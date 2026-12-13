@@ -2939,17 +2939,19 @@ msgid ""
 " any server its owner can reach, including machines other people run. The "
 "engine that answers receives the request as the caller sent it; the router "
 "itself records no prompt or completion text on any key. Tick "
-"<em>Private</em> to keep this key on its owner's own hardware. That choice "
-"is made once: a key minted shared stays shared, so changing it means "
-"revoking this key and minting a new one."
+"<em>Private</em> to keep this key on its owner's own hardware. The choice "
+"can be changed later from the key's own row, and changing it to "
+"<em>shared</em> widens that exposure without changing the key value anyone "
+"is already using."
 msgstr ""
-"With <em>Private — yer own hulls only</em> left unticked, this key can be "
-"routed to any vessel its owner can reach, includin' machines other crews "
-"run. The engine that answers takes the request as the caller sent it; the "
-"router itself writes no prompt or completion text on any key. Tick "
-"<em>Private</em> to keep this key on its owner's own hardware. That choice "
-"be made once: a key minted shared stays shared, so changin' it means "
-"scuttlin' this key and mintin' a new one."
+"Wi' <em>Private — yer own fleet only</em> if ye leave this key unticked, it"
+" can be sent to any vessel its owner can reach, even hulls run by other "
+"scallywags. The engine that replies gets the request just as the caller "
+"sent it; the router itself keeps no log o' prompt or completion text on any"
+" key. Tick <em>Private</em> to keep this key on its owner's own hardware. "
+"Ye can change yer mind later from the key's own row, and changin' it to "
+"<em>shared</em> widens the reach without changin' the key value any sailor "
+"be usin'."
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
@@ -3011,6 +3013,29 @@ msgid "shared ok"
 msgstr "shared fine"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid ""
+"Make %(name)s shared? Any server its owner can reach may answer it, "
+"including machines other people run. The key value its clients hold does "
+"not change, so they pick this up on their next call."
+msgstr ""
+"Make %(name)s shared? Any vessel its owner can reach may answer it, even "
+"hulls run by other scallywags. The key value its clients hold stays the "
+"same, so they pick it up on their next call."
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Private — own servers only, for %(name)s"
+msgstr "Private — yer own fleet only, for %(name)s"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "Hoist it"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "inherits"
 msgstr "the router's own number"
 
@@ -3022,13 +3047,6 @@ msgstr "no bound at all"
 #, python-format
 msgid "Waiting bound for %(name)s"
 msgstr "How many requests %(name)s may hold waitin'"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "Hoist it"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html

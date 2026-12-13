@@ -690,17 +690,30 @@ class KeyCreate(BaseModel):
 
 
 class KeyUpdate(BaseModel):
-    """The one field #342 makes settable after minting: this key's waiting-bound exception.
+    """What may change on a key after it is minted: its waiting-bound exception and its confinement.
 
-    Deliberately the only writable field on a key. A credential's entitlements — its queue tier, its
-    privacy confinement — stay fixed at minting, because those decide who else is exposed to the key's
-    traffic; a queue bound decides how much of the router's line this key may hold, which is the
-    router's decision to hand out and take back. Explicit null clears the exception, so the key inherits
-    the router-wide number again; an absent field changes nothing.
+    **#748's ruling (2026-12-13) reversed #342's recorded property here, deliberately.** #342 (commit
+    `27fa0cf`) held that a credential's entitlements — its queue tier, its privacy confinement — stay
+    fixed at minting "because those decide who else is exposed to the key's traffic". What that cost was
+    a real one: an owner who minted a key private and later wanted to share it had no way short of
+    revoking and re-minting, which changes the key value every client holding it must update. So the
+    confinement is editable now, and **the warning on the Keys page is the compensating control** — the
+    private→shared change is made deliberately by the owner in their own admin session, and the page
+    names what it does before it happens. There is no re-auth, no cooling-off and no notification to
+    existing clients: that is what the ruling decided was sufficient, not an oversight.
+
+    The queue tier is still fixed at minting — nothing in this schema writes it — and so is the
+    available-models allowlist, which the maintainer parked as a future idea (#748, point 3) rather than
+    rejected. An absent field changes nothing; an explicit `waiting_bound: null` clears the exception so
+    the key inherits the router-wide number again.
     """
 
     # Same bounds as on minting, including the storage's upper end (#778).
     waiting_bound: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
+    # #748: editable after minting. `None` means the field was not sent and the row keeps what it had;
+    # a boolean is the new confinement. There is no third state — a key is either confined to its owner's
+    # own servers or it is not.
+    privacy_mode: bool | None = None
 
 
 class KeyOut(BaseModel):

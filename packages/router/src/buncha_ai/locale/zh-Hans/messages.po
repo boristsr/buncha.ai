@@ -2484,14 +2484,15 @@ msgid ""
 " any server its owner can reach, including machines other people run. The "
 "engine that answers receives the request as the caller sent it; the router "
 "itself records no prompt or completion text on any key. Tick "
-"<em>Private</em> to keep this key on its owner's own hardware. That choice "
-"is made once: a key minted shared stays shared, so changing it means "
-"revoking this key and minting a new one."
+"<em>Private</em> to keep this key on its owner's own hardware. The choice "
+"can be changed later from the key's own row, and changing it to "
+"<em>shared</em> widens that exposure without changing the key value anyone "
+"is already using."
 msgstr ""
-"未勾选 <em>私有 —— 仅限自己的服务器</em> "
-"时，此密钥可被路由到其所有者能够访问的任何服务器，包括其他人运行的机器。应答的引擎会收到调用方原样发出的请求；路由器本身不会在任何密钥上记录提示词或输出文本。勾选"
-" <em>私有</em> "
-"可让此密钥只使用其所有者自己的硬件。这一选择只在创建时作出一次：以共享方式创建的密钥会一直保持共享，因此要改变它，只能撤销此密钥并创建一个新的。"
+"勾选 <em>私有 —— "
+"仅限自有服务器</em>，未勾选此密钥可被路由到所有者可访问的任何服务器，包括他人运行的机器。响应请求的引擎会按调用者发送的原样接收请求；路由器本身不会在任何密钥上记录提示词或输出文本。勾选"
+" <em>私有</em>可将此密钥保留在所有者的自有硬件上。该选项稍后可以在密钥自身的行中更改，将其更改为 "
+"<em>共享</em>会在不改变任何人正在使用的密钥值的情况下扩大暴露范围。"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
@@ -2553,6 +2554,26 @@ msgid "shared ok"
 msgstr "可共享"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid ""
+"Make %(name)s shared? Any server its owner can reach may answer it, "
+"including machines other people run. The key value its clients hold does "
+"not change, so they pick this up on their next call."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Private — own servers only, for %(name)s"
+msgstr "私有 —— 仅限自有服务器，适用于 %(name)s"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "保存"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "inherits"
 msgstr "沿用全局值"
 
@@ -2564,13 +2585,6 @@ msgstr "不设上限"
 #, python-format
 msgid "Waiting bound for %(name)s"
 msgstr "%(name)s 的等待请求上限"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "保存"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/tokens.html

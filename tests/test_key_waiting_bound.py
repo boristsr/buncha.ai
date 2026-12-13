@@ -730,25 +730,34 @@ def test_the_mint_form_warns_while_the_key_is_being_minted_shared():
 
     It is not a dialog and not something JavaScript conjures: a browser with no script must read it in
     the state the key is actually being minted in. The copy names what widens (an account the caller
-    does not own may answer) and what does not (no key records prompt or completion text), and it states
-    today's rule that the choice is made once at minting — #748 holds the open question about changing
-    it, and this copy moves when that answer arrives.
+    does not own may answer) and what does not (no key records prompt or completion text).
+
+    #748's ruling (2026-12-13) moved the last sentence of this copy: the choice is no longer made once
+    at minting, so the warning now says the confinement can be changed later from the key's row — and
+    that changing it to shared widens the exposure without changing the key value. The old sentence
+    ("a key minted shared stays shared, so changing it means revoking this key") is asserted gone below,
+    because a warning that names a rule the code no longer follows is worse than no warning.
     """
     uid = _uid()
     owner = f"page-warn-{uid}"
     _create_user(owner)
     with _as_user(owner) as user:
         page = user.get("/keys").text
+        lowered = page.lower()
         assert 'data-privacy-warning="key-privacy-warning"' in page, (
             "the checkbox does not name the warning it controls, so JavaScript cannot tie them")
         assert 'id="key-privacy-warning"' in page
         assert 'class="warn-box" id="key-privacy-warning"' in page, (
             "the warning is rendered hidden, which is the failure this warning exists to prevent")
-        assert "another account" in page.lower() and "revoking" in page.lower(), (
-            "the warning does not say whose machine may answer, and does not say the choice is fixed "
-            "at minting")
+        assert "another account" in lowered, (
+            "the warning does not say whose machine may answer")
         assert "records no prompt or completion text" in page, (
             "the warning implies privacy is about what gets logged; it is not")
+        assert "changed later" in lowered, (
+            "#748 made the confinement editable; the warning still says the choice is made once")
+        assert "that choice is made once" not in lowered and "revoking this key and minting" not in lowered, (
+            "the warning still states the pre-#748 rule that changing the confinement means revoking "
+            "the key")
 
 
 def test_the_column_is_nullable_so_an_existing_key_keeps_inheriting():

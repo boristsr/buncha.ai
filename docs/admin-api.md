@@ -1512,12 +1512,16 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
-`PATCH /admin/api/v1/keys/{key_id}` (#342: the one writable field is `waiting_bound`, this key's exception
-to `queue_per_key_depth`; admin-only, `null` clears it back to inheriting the router-wide number). The
-**Keys** page prints that field as `inherits` / `unbounded` / a number, and an administrator can set or
-clear it there (`POST /keys/{key_id}/bound`, #710) — the same three readings and the same bounds as this
-route, refused with the route's own sentence, and the key's cached principal is dropped so the change
-answers on the key's next call rather than after the lookup cache ages out.
+`PATCH /admin/api/v1/keys/{key_id}` (two writable fields: `waiting_bound` — #342's exception to
+`queue_per_key_depth`, admin-only, `null` clears it back to inheriting the router-wide number — and
+`privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting; an absent field changes
+nothing, so one PATCH writes one field without clearing the other. The queue tier stays fixed at
+minting, and the available-models allowlist is parked as a future idea, so neither is writable). The
+**Keys** page prints the bound as `inherits` / `unbounded` / a number and an administrator can set or
+clear it there (`POST /keys/{key_id}/bound`, #710); it carries the confinement as a checkbox with the
+same two routes' worth of effect (`POST /keys/{key_id}/privacy`, #748), warned on the private→shared
+direction because that is the act that widens. Both drop the key's cached principal, so a change answers
+on the key's next call rather than after the lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
 

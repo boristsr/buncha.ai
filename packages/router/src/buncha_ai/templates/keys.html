@@ -81,9 +81,9 @@
         {% trans trimmed %}With <em>Private — own servers only</em> unticked this key can be routed to any
         server its owner can reach, including machines other people run. The engine that answers receives
         the request as the caller sent it; the router itself records no prompt or completion text on any
-        key. Tick <em>Private</em> to keep this key on its owner's own hardware. That choice is made once:
-        a key minted shared stays shared, so changing it means revoking this key and minting a new
-        one.{% endtrans %}
+        key. Tick <em>Private</em> to keep this key on its owner's own hardware. The choice can be
+        changed later from the key's own row, and changing it to <em>shared</em> widens that exposure
+        without changing the key value anyone is already using.{% endtrans %}
       </div>
       <button type="submit">{% trans %}Create key{% endtrans %}</button>
     </form>
@@ -139,7 +139,7 @@
              REST surface still exposes `key_prefix` for a caller that needs it — this is a page rule,
              not a schema change. #}
           <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">{% trans %}Priority{% endtrans %}</th>
-          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not. Set when the key is minted, and not changeable afterwards: minting it shared again means revoking it (#342's entitlements rule, and #748 has the open question).">{% trans %}Private{% endtrans %}</th>
+          <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not. An administrator can change it here after minting (#748's ruling): switching a key to `shared ok` widens where its requests may be answered, and does not change the key value its clients hold.">{% trans %}Private{% endtrans %}</th>
           {# #710: `waiting_bound` has been writable through `PATCH /admin/api/v1/keys/{id}` since #342
              and this table never showed it, so an exception an admin named at minting could not be seen,
              tightened, or removed without a JSON call. The box is the admin's; a plain account sees the
@@ -156,7 +156,25 @@
           <tr>
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
             <td>{{ k.priority.value }}</td>
-            <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
+            <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}
+              {# #748: the confinement is editable after minting, so the cell carries the control the
+                 way the Waiting cell carries its number box. A checkbox that posts on Save, not one
+                 that submits on change: the act needs a second step, and the confirm below is that
+                 step. It is rendered **only on the private→shared direction** — a confirm that fires
+                 on every save trains the reader to click through it, and tightening a key widens
+                 nothing, so the only thing worth interrupting for is the widening. #}
+              {% if user.is_admin %}
+                <form method="post" action="/keys/{{ k.id }}/privacy" class="inline key-bound"
+                      {% if not k.privacy_mode %}data-confirm="{% trans name=k.name %}Make {{ name }} shared? Any server its owner can reach may answer it, including machines other people run. The key value its clients hold does not change, so they pick this up on their next call.{% endtrans %}"{% endif %}>
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="sr-only" for="key-privacy-{{ k.id }}">
+                    {% trans name=k.name %}Private — own servers only, for {{ name }}{% endtrans %}</label>
+                  <input id="key-privacy-{{ k.id }}" type="checkbox" name="privacy_mode" value="on"
+                         {% if k.privacy_mode %}checked{% endif %}>
+                  <button type="submit" class="link">{% trans %}Save{% endtrans %}</button>
+                </form>
+              {% endif %}
+            </td>
             <td>
               {% if k.waiting_bound is none %}<span class="muted">{% trans %}inherits{% endtrans %}</span>
               {% elif k.waiting_bound == 0 %}<span class="muted">{% trans %}unbounded{% endtrans %}</span>
@@ -260,7 +278,7 @@
             <th title="The account this key belongs to.">{% trans %}Owner{% endtrans %}</th>
             <th title="The label the key's owner gave it.">{% trans %}Name{% endtrans %}</th>
             <th title="The queue priority carried by requests that authenticate with this key.">{% trans %}Priority{% endtrans %}</th>
-            <th title="Whether this key can reach servers shared with it.">{% trans %}Private{% endtrans %}</th>
+            <th title="Whether this key can reach servers shared with it. An administrator can change it here: switching a key to `shared ok` widens where its requests may be answered.">{% trans %}Private{% endtrans %}</th>
             <th title="How many requests this key may hold waiting at once.">{% trans %}Waiting{% endtrans %}</th>
             <th title="When the key was created, in UTC.">{% trans %}Created{% endtrans %}</th>
             <th title="The last request that authenticated with this key.">{% trans %}Last used{% endtrans %}</th>
@@ -274,7 +292,21 @@
               <td>{% if ko.get(k.id) %}{{ ko[k.id] }}{% else %}—{% endif %}</td>
               <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
               <td>{{ k.priority.value }}</td>
-              <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}</td>
+              <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}
+                {# #748: the same control the reader's own rows carry, for the reason the Waiting box
+                   above it is live here too — an administrator administers these rows, and #821's
+                   `Owner` column is what lets them judge the act before pressing Save. The confirm is
+                   on the widening direction only, as in the table above. #}
+                <form method="post" action="/keys/{{ k.id }}/privacy" class="inline key-bound"
+                      {% if not k.privacy_mode %}data-confirm="{% trans name=k.name %}Make {{ name }} shared? Any server its owner can reach may answer it, including machines other people run. The key value its clients hold does not change, so they pick this up on their next call.{% endtrans %}"{% endif %}>
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="sr-only" for="foreign-key-privacy-{{ k.id }}">
+                    {% trans name=k.name %}Private — own servers only, for {{ name }}{% endtrans %}</label>
+                  <input id="foreign-key-privacy-{{ k.id }}" type="checkbox" name="privacy_mode" value="on"
+                         {% if k.privacy_mode %}checked{% endif %}>
+                  <button type="submit" class="link">{% trans %}Save{% endtrans %}</button>
+                </form>
+              </td>
               <td>
                 {% if k.waiting_bound is none %}<span class="muted">{% trans %}inherits{% endtrans %}</span>
                 {% elif k.waiting_bound == 0 %}<span class="muted">{% trans %}unbounded{% endtrans %}</span>

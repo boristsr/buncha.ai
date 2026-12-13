@@ -137,32 +137,60 @@ async def update_key(
     user: User = Depends(require_admin),
     db: AsyncSession = Depends(session_scope),
 ) -> KeyOut:
-    """Set or clear one key's exception to the waiting bound (#342). Admin-only.
+    """Change what may change on a key: its waiting-bound exception, and its privacy confinement.
 
-    `queue_per_key_depth` bounds how much of the router's line one credential may hold waiting. A key
-    that legitimately needs more — a heavy client the operator knows and wants served — gets the
-    exception here rather than the bound being switched off for everybody, which is the way a bound gets
-    worked around. `waiting_bound: 0` un-bounds that one key; `waiting_bound: null` puts it back under the
-    router-wide number; an omitted field changes nothing. `PATCH` and not `PUT`: the row's other fields
-    are minting-time entitlements with no update route, and this route must not look like it writes them.
+    Admin-only for both fields, and for the reason each has.
 
-    Admin-only by the same argument as at minting: a bound an account can lift for its own keys protects
-    nothing. Somebody else's key answers 404 to a non-admin as usual — but a non-admin never reaches the
-    body at all, because `require_admin` answers 403 first, which is the honest answer here: the field is
-    not theirs to ask for. The key's own cache entry is dropped after the write, so a lift takes effect on
-    the key's next call instead of after the 60 s lookup cache ages out — the bound is read from the cached
-    principal, so a change that waited for the TTL would look like it did not take. Only this key's entry:
-    a write about one credential has no business discarding every other account's (#449).
+    `waiting_bound` is `queue_per_key_depth`'s exception (#342): a key that legitimately needs more than
+    the router-wide number — a heavy client the operator knows and wants served — gets it here rather
+    than the bound being switched off for everybody, which is the way a bound gets worked around.
+    `waiting_bound: 0` un-bounds that one key; `waiting_bound: null` puts it back under the router-wide
+    number.
+
+    `privacy_mode` is the field #748's ruling made editable (#342 had it fixed at minting). It decides
+    which servers the key may reach, so it is the field the page warns about on a private→shared change,
+    and the warning is the ruling's compensating control. The route takes it whether the change widens
+    or narrows: an owner tightening a shared key back to private is the safer direction, and refusing
+    only the widening half would leave no way back from a mistake in the other one.
+
+    An admin acting on another account's key may write either field — this is the same act as the page's
+    own controls on the admin's view, and #141's narrowing-only rule governs *sharing*, not a credential
+    an admin already administers. A non-admin never reaches the body: `require_admin` answers 403 first,
+    which is the honest answer — the field is not theirs to ask for, even on their own key, because a
+    confinement an account can lift for itself confines nobody.
+
+    The key's own cache entry is dropped after any write, so a change takes effect on the key's next
+    call instead of after the 60 s lookup cache ages out — the bound and the confinement are both read
+    from the cached principal, so a change that waited for the TTL would look like it did not take. Only
+    this key's entry: a write about one credential has no business discarding every other account's
+    (#449). `PATCH` and not `PUT`: the row's other fields have no update route, and this route must not
+    look like it writes them.
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")
-    if "waiting_bound" in payload.model_fields_set:
+    fields = payload.model_fields_set & {"waiting_bound", "privacy_mode"}
+    if not fields:
+        return _to_out(record)
+    # #748: unlike `waiting_bound`, whose `null` is a value (clear the exception, inherit again), the
+    # confinement has no cleared state — a key is private or it is shared — so an explicit
+    # `privacy_mode: null` names nothing the row can hold. Refuse it with the sentence instead of
+    # writing NULL into a NOT NULL column: #745's rule is one validation source and a refused post
+    # that says why, and a 500 from a NULL write would say neither.
+    if "privacy_mode" in fields and payload.privacy_mode is None:
+        raise HTTPException(
+            status_code=422,
+            detail="`privacy_mode` has no cleared state: a key is private or it is shared. Omit the "
+                   "field to leave the confinement unchanged.",
+        )
+    if "waiting_bound" in fields:
         record.waiting_bound = payload.waiting_bound
-        db.add(record)
-        await db.commit()
-        evict_client_key(record.key_hash)
-        await db.refresh(record)
+    if "privacy_mode" in fields:
+        record.privacy_mode = payload.privacy_mode
+    db.add(record)
+    await db.commit()
+    evict_client_key(record.key_hash)
+    await db.refresh(record)
     return _to_out(record)
 
 

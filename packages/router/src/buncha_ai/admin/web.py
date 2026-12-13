@@ -4139,9 +4139,9 @@ async def keys_bound(
 
     `PATCH /admin/api/v1/keys/{id}` has written this field since #342 and the page never had a control
     for it: an operator could mint a key with an exception and then neither see it nor change it, so the
-    only way back to inheriting the router-wide number was a JSON call. The row's other fields stay off
-    this route for the reason #342 gave — tier and privacy confinement decide who else is exposed to this
-    key's traffic and have no update path (#748 holds the open question about privacy mode).
+    only way back to inheriting the router-wide number was a JSON call. The confinement is the other
+    writable field now — #748's ruling made `privacy_mode` editable — and it has its own route below,
+    because a checkbox and a number box are two different acts with two different warnings.
 
     Three readings, the same ones the door gives: a number is that key's bound, `0` is the named lift
     (unbounded whatever the router says), and a blank box puts the key back under
@@ -4181,6 +4181,75 @@ async def keys_bound(
         message = f"{record.name} is unbounded: its requests may queue without a per-key cap."
     else:
         message = f"{record.name} may hold {value} requests waiting."
+    return await _redirect(request, "/keys", category="success", message=message)
+
+
+@router.post("/keys/{key_id}/privacy")
+async def keys_privacy(
+    request: Request,
+    key_id: RowId,
+    # #748: replace semantics like every other checkbox on this router (#98, #139) — checked sends
+    # "on"/"true", unchecked sends nothing, and the box that renders always renders, so an absent field
+    # is the admin *clearing* confinement rather than a field that never arrived.
+    privacy_mode: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Change one key's privacy confinement after minting, from the page (#748's ruling).
+
+    #342 held a credential's privacy confinement fixed at minting, which meant an owner who wanted to
+    share a key they had minted private had to revoke it and mint another — changing the key value every
+    client holding it must update. The 2026-12-13 ruling reversed that, and named the page's warning as
+    the compensating control: the change is made deliberately by the owner in their own admin session,
+    and this handler's job is to record what they decided and to say it back to them.
+
+    **The warning is the second step, and it is sufficient.** No re-authentication, no cooling-off window
+    and no notification to the clients already holding the key — that is what the ruling decided, not a
+    step this handler forgot. What it does instead is refuse to be quiet: the flash names the direction
+    the key moved in, so a private→shared change reads back as a widening rather than as a save.
+
+    Both directions are writable. An owner tightening a shared key back to private is the safer move and
+    refusing only the widening half would leave no way back from a mistake in the other one.
+
+    **Admin-only**, through the page's own role gate and for the reason `require_admin` gives on the REST
+    door: a confinement an account can lift for its own keys confines nobody. A revoked key is refused
+    rather than flashed "updated" — it authenticates nothing, so there is no routing this box could
+    change, and #660's rule is that a quiet success reads to the operator as a save that happened. The
+    key's own cached principal is dropped after the write: the confinement is read from it, so a change
+    that waited out the 60 s lookup TTL would look like it had not worked (#342, and #449's rule that
+    only this key's entry goes).
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    record = await db.get(ClientKey, key_id)
+    if record is None:
+        return await _redirect(request, "/keys", category="error", message="Key not found.")
+    if record.revoked_at is not None:
+        return await _redirect(request, "/keys", category="error",
+                               message="That key is revoked, so its privacy mode routes nothing.")
+    wanted = _checked(privacy_mode)
+    if wanted == record.privacy_mode:
+        # Not an error and not a success: the box already read the way the row reads, so there is
+        # nothing to flash in either voice.
+        return await _redirect(request, "/keys", category="success",
+                               message=f"{record.name} was already "
+                                       f"{'private' if record.privacy_mode else 'shared'}.")
+    record.privacy_mode = wanted
+    db.add(record)
+    await db.commit()
+    evict_client_key(record.key_hash)
+    if wanted:
+        # Narrowing: the key gave up reach. Worth naming, because it is the direction a client notices
+        # as refusals rather than as a save.
+        message = (f"{record.name} is private now: it routes only to servers its owner owns, and no "
+                   f"longer to any server shared with it.")
+    else:
+        # Widening — the act #748's ruling named as needing the warning, so the read-back names it too
+        # rather than reading like any other save.
+        message = (f"{record.name} is shared now: any server its owner can reach may answer it, "
+                   f"including machines other people run.")
     return await _redirect(request, "/keys", category="success", message=message)
 
 
