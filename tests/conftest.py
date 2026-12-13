@@ -155,6 +155,8 @@ async def _fresh_world() -> None:
     from buncha_ai.db import get_engine
     from buncha_ai.monitor.health import clear_health_state
     from buncha_ai.proxy import ratelimit
+    from buncha_ai.proxy.admission_cache import clear as clear_admission_cache
+    from buncha_ai.proxy.admission_cache import register_write_hooks
     from buncha_ai.proxy.eligibility import clear_owner_gate_cache
     from buncha_ai.proxy.route_gaps import route_gaps
     from buncha_ai.routing import warmth
@@ -188,6 +190,8 @@ async def _fresh_world() -> None:
     login_guard.reset_login_guard()  # #244: same, for the failed-sign-in guard's counters
     route_gaps.clear()  # #234: routing's memory is keyed by server id too, and ids restart with the schema
     clear_owner_gate_cache()  # #395: so does the parked-owner set, which is keyed by user id
+    clear_admission_cache()  # #630: and the admission read-set, whose ids restart with the schema too
+    register_write_hooks()  # #630: the hooks that invalidate it are class-level and process-wide
     reset_prewarm()  # #334: the pre-warm's decline memo is keyed by server id, and ids restart too
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call

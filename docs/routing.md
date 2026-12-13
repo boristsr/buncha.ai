@@ -155,6 +155,17 @@ which disables a host under its own guard cause and leaves it until a person re-
 lookup is an outage, not a violation). Nested routers are refused unless `allow_nested_router`
 (#139, #296). Tombstoned servers and models (#168, #88) are excluded by the queries that find them.
 
+**Where these rows come from since #630.** The live `Server` rows, the caller's `ServerUser` grants, and
+the `ServerModel` rows for the id being asked for are read once and kept in-process
+(`proxy/admission_cache.py`) instead of being queried on every request — #530's F3 measured that read at
+7.0 % + 4.3 % of GIL samples. The cache has **no clock**: a write to any of those tables throws away what
+depends on it before the next request is admitted, so an admission cannot answer from a fact that stopped
+being true (§11). The rows handed to the rest of the request are detached copies, so a consumer cannot
+mutate the cache or write a cached row back. What sets the warm-up rate is the periodic writers, not the
+request rate: discovery and the health beat change a row at most once per interval per machine, and a beat
+that finds the state it already recorded writes nothing and invalidates nothing. Routing settings are not
+part of this read-set; revoking a key stops the caller at the key cache (#449), not here.
+
 ## 5. Ordering — who is tried first
 
 `routing/scoring.py::rank_candidates` ranks a bare model id; a virtual profile's pool is ordered by
@@ -1297,11 +1308,11 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Five rules below are decisions with no queue
+guard verdict and a ticket all name the same rule (#474). Six rules below are decisions with no queue
 behaviour to prove, so they get no id and are catalogued that way in the principles file — the three
-newest of them are #523's ruling of 2026-11-29 on what may become a model row, #690's of 2026-12-13 on
-which endpoints conversation residency reaches, and #712's of the same day on what a virtual model may
-not do to a private key. The five objectives at the end of
+newest of them are #690's ruling of 2026-12-13 on which endpoints conversation residency reaches, #712's
+of the same day on what a virtual model may not do to a private key, and #630's of the same day on what
+may leave admission answering from a cached read-set. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1519,6 +1530,30 @@ this section are the tie-breakers those rules trade between.
 * **SPEC-R4.** A refusal never names a shared server's load state (#206); the machines ride the
   log line.
 * A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).
+* **Admission's cached read-set is invalidated by writes and never by a clock (#630, ruled by the
+  maintainer 2026-12-13).** Every write that changes what eligibility may answer — sharing a server
+  (#141), `Server.enabled`, `model_access_mode` and the block-list (#99), a discovery cycle that moves
+  `ServerModel.status`, a tombstone (#88) — throws away the cached rows before the next request is
+  admitted. None of them gets a lag bound, because an admission that answers from a fact which stopped
+  being true is a correctness bug with a security shape: a machine shared away still serving, a blocked id
+  still a candidate. #227's "one beat stale" ruling stays where it was, on ranking, and does not extend to
+  eligibility's `ready` tier. Two of the ruling's bullets are satisfied upstream rather than here, and are
+  named so the mechanism is not read as narrower than the ruling: **revoking a key** stops at the key
+  cache's eviction on both revoke surfaces (#449), and **parking an owner** is refused by #395's gate,
+  which both account write paths flush and which keeps its ruled ≤60 s window for a row no path touched
+  (#168 gap 4) — this cache deliberately holds no copy of the parked-owner fact, because tightening that
+  window from here would reverse a decision rather than honour it. Routing settings are ruled **out** of
+  the read-set rather than assumed out: eligibility answers from rows and account state, and the residency,
+  warmth and queue decisions read `get_settings()` later in the request, so a settings save invalidates
+  nothing. The width is the accepted cost and it is measured: invalidation is on any column a row changes
+  rather than on a list of eligibility's columns, because the same cached rows are what the door reads
+  `max_concurrent` and `backoff_until` from, and a forgotten column with no clock to correct it is the bug
+  this rule exists to prevent. That makes the periodic writers the warm-up rate — one refill per health
+  beat, none per request. What the rule does **not** bound is another worker's copy: a write invalidates
+  the process that ran it, there is no shared state to tell the others, and with no clock a second worker
+  keeps its read-set until it runs such a write or restarts. That is weaker than the ≤60 s lookup TTL the
+  key and parked-owner caches accept (#168 gap 4), and closing it is the maintainer's decision, not this
+  module's — it is recorded on #630.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between

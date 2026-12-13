@@ -31,6 +31,7 @@ from ..models import (
 from ..names import split_prefixed
 from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
+from . import admission_cache
 from .admission import (
     AVAILABILITY,
     CAPABILITY,
@@ -269,6 +270,45 @@ def capability_denied(requested: str, requirements: Requirements) -> OpenAIAPIEr
     )
 
 
+async def _fleet_rows(db: AsyncSession) -> list[Server]:
+    """The live `Server` rows: every machine that has not been tombstoned (#88, #168).
+
+    Served from #630's in-process read-set, which a write invalidates rather than a clock. Detached
+    copies come back rather than the caller's ORM rows: the list outlives the request's session in the
+    cache, and a consumer must not be able to flush a cached row or mutate one. The rule logic that
+    *uses* these rows stays in :func:`authorized_servers`, untouched.
+    """
+    stamp = admission_cache.begin_read()
+    cached = admission_cache.cached_fleet()
+    if cached is not None:
+        return cached
+    rows = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+    fresh = [admission_cache.detach(row) for row in rows]
+    admission_cache.store_if_current(stamp, fleet=fresh)
+    return [admission_cache.detach(row) for row in fresh]
+
+
+async def _granted_server_ids(db: AsyncSession, user_id: int) -> set[int]:
+    """Server ids granted to this account by a `ServerUser` row (#395's batched read, cached by #630).
+
+    #395 replaced one query per candidate with this one query per request; the cache removes the query
+    for every request after the first, and the grant write paths — a share edit, a cascade, a server
+    tombstone — are exactly what invalidates it.
+    """
+    cached = admission_cache.cached_grants(user_id)
+    if cached is not None:
+        return set(cached)
+    stamp = admission_cache.begin_read()
+    granted = frozenset(
+        _scalar_id(row)
+        for row in (
+            await db.exec(select(ServerUser.server_id).where(ServerUser.user_id == user_id))
+        ).all()
+    )
+    admission_cache.store_if_current(stamp, grants={user_id: granted})
+    return set(granted)
+
+
 async def authorized_servers(
     db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True,
     trace: AdmissionTrace | None = None,
@@ -297,7 +337,7 @@ async def authorized_servers(
     re-reads on the refusal-decision path are deliberately untraced, because a server held there in
     order to classify the refusal was not excluded from this request's candidates.
     """
-    servers = (await db.exec(select(Server).where(Server.deleted_at.is_(None)))).all()
+    servers = await _fleet_rows(db)
     inactive = await inactive_owner_ids(db)
     # #395: the `specific` grant check used to ask the database once per candidate the key does not
     # own — an N+1 whose cost grew with the fleet, and whose answer was the same fact for every row
@@ -309,19 +349,10 @@ async def authorized_servers(
     # fleet could grow past SQLite's host-parameter ceiling, and one statement shape whatever the
     # mix of share scopes. A privacy-mode or owner-scope key never consults the result — it is
     # refused by the checks above — so for the common case this is one indexed read nobody pays for
-    # twice.
+    # twice, and since #630 not even that one, unless a share changed.
     granted: set[int] = set()
     if not principal.is_anonymous and principal.user_id is not None:
-        granted = {
-            _scalar_id(row)
-            for row in (
-                await db.exec(
-                    select(ServerUser.server_id).where(
-                        ServerUser.user_id == principal.user_id
-                    )
-                )
-            ).all()
-        }
+        granted = await _granted_server_ids(db, principal.user_id)
     out: list[Server] = []
     for server in servers:
         live = owner_is_active(server, inactive)
@@ -397,6 +428,40 @@ async def route_absent_servers(
     return out
 
 
+async def _model_rows(db: AsyncSession, server_ids: list[int], model: str) -> list[ServerModel]:
+    """`ServerModel` rows hosting `model` on any of `server_ids`, tombstones excluded (#88).
+
+    #630's cache holds the rows fetched for one candidate set, keyed by the bare model id, and a hit is
+    only taken when that stored set **covers** the set being asked about now: an admission for a
+    different key can legitimately have a different envelope (share scope, privacy mode, a parked
+    owner), and rows fetched for a narrower one cannot answer for a machine that was not in it. Cover is
+    a subset test, so the common case — the same fleet, the same caller, the next request — hits, and a
+    wider envelope simply re-reads rather than inventing a routing candidate.
+
+    A discovery cycle that changes `status` invalidates every stored entry for this table, which is the
+    ruling's discovery case: eligibility's `ready` tier does not inherit #227's one-beat staleness. A
+    cycle that rewrites `meta_json` invalidates too — the invalidation is on any column a row changes, not
+    on the ones read here, and the beat costs one re-read rather than one per request.
+    """
+    wanted = frozenset(server_ids)
+    stamp = admission_cache.begin_read()
+    hit = admission_cache.cached_models(model, wanted)
+    if hit is not None:
+        return hit
+    rows = (
+        await db.exec(
+            select(ServerModel).where(
+                ServerModel.server_id.in_(server_ids),
+                ServerModel.model_id == model,
+                ServerModel.deleted_at.is_(None),  # tombstoned models are not routable (#88)
+            )
+        )
+    ).all()
+    fresh = [admission_cache.detach(row) for row in rows]
+    admission_cache.store_if_current(stamp, models=(model, fresh, wanted))
+    return [admission_cache.detach(row) for row in fresh]
+
+
 async def candidates_for_model(
     db: AsyncSession, servers: list[Server], model: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
@@ -445,15 +510,7 @@ async def candidates_for_model(
     if not servers:
         return []
     server_ids = [s.id for s in servers]
-    rows = (
-        await db.exec(
-            select(ServerModel).where(
-                ServerModel.server_id.in_(server_ids),
-                ServerModel.model_id == model,
-                ServerModel.deleted_at.is_(None),  # tombstoned models are not routable (#88)
-            )
-        )
-    ).all()
+    rows = await _model_rows(db, server_ids, model)
     by_server = {sm.server_id: sm for sm in rows}
     # #99: a model blocked by its server's availability mode is not a routing candidate —
     # and because _unavailable_error resolves through here too, a blocked id 404s like an
