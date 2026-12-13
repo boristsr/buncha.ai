@@ -5125,9 +5125,13 @@ def _price_field(value: str, label: str) -> tuple[float | None, str | None]:
     `max(0.0, float("nan"))` is `0.0`, so a model priced at 1.5 became *free* — a billing change
     reported as a save. The REST door has the same hole and is closed the same way, in its schema.
 
-    The negative clamp is left exactly as it was: `max(0.0, ...)` stays, refusing nothing about signs.
-    Four doors answer a negative price four different ways and that contradiction is a ruling (#662),
-    not a typo this ticket can settle by picking a side.
+    The sign is refused too, and the old clamp is gone (#662). `max(0.0, float(value))` folded a
+    fourth meaning into the same silent `None`: `-5` became `0.0` and was filed under "Cost updated.",
+    which is this file's own erase-behind-a-green-banner pattern one branch over — and `0.0` is not the
+    unset state, it is a real price of free, which beats every paid candidate in the tie-breaker, so a
+    mistyped minus and a deliberately free model ended up indistinguishable in routing. The maintainer
+    ruled a price is non-negative or unset, the same rule `schemas/admin.py`'s `ge=0.0` encodes and the
+    field's own `pattern` already enforces in the browser; the config door says it too.
     """
     text = (value or "").strip()
     if not text:
@@ -5141,7 +5145,12 @@ def _price_field(value: str, label: str) -> tuple[float | None, str | None]:
         return None, (f"{label}: {text!r} is not a price. A price must be finite — an infinite one "
                       f"beats every other model on cost forever, and a model that costs nothing is "
                       f"priced by entering 0.")
-    return max(0.0, price), None
+    if price < 0:
+        return None, (f"{label}: {text!r} is not a price. A price is zero or more. A negative one is "
+                      f"not a discount — the cost comparison adds it, so this model would win every "
+                      f"comparison it appears in — and it is not the same as leaving the field empty, "
+                      f"which means unpriced. Enter 0 for a model that costs nothing.")
+    return price, None
 
 
 # --------------------------------------------------------------------------- model params (#150)

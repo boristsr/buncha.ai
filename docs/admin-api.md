@@ -1615,11 +1615,13 @@ answers `restore_skipped` — see §6a)
   `in − cached`). **The server's owner only** (#243): an administrator gets no pricing rights on a
   machine they do not own, so a price cannot be set — or cleared — by somebody else. Partial: an
   omitted key or a null leaves the stored value, so this route sets prices
-  and never clears one. A price is a **finite** number: `NaN` and an overflow are `422`
-  (`finite_number`), because `routing/virtual.py` sums these columns into the cost tie-breaker and one
+  and never clears one. A price is a **finite, non-negative** number or unset: `NaN` and an overflow are
+  `422` (`finite_number`), because `routing/virtual.py` sums these columns into the cost tie-breaker and one
   infinite price wins every comparison its model appears in, forever — and because a non-finite value
   used to be accepted with a response body reading `"cost_in_per_mtok": null`, so the row said infinity
-  and every read of it said unset (#661). Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
+  and every read of it said unset (#661). A negative is `422` (`greater_than_equal`) for the same
+  reason: a price is a summand, so `-5` is not a discount but a permanent first preference, and `0` is
+  already the way to say free (#662). Refusals (#229): `404` for an unknown id, `410 Gone` for a tombstoned model row
   or a row on a deleted server — pricing one used to answer 200 and write money nothing routes to.
   Refusals (#243): `403` with the rule for an administrator pricing a foreign row (they can read it, so
   `404` would be a lie), and `404` for anyone else, which is how this API hides an object that is not
@@ -1640,8 +1642,11 @@ answers `restore_skipped` — see §6a)
   reprice a sub-cent price. A field that names no price is **refused**, naming the field and quoting the
   value, and the stored prices are left exactly as they were: an unreadable field used to arrive as
   `None`, the same value an empty field means, and the page approved the deletion of a price nobody had
-  asked to remove — `1,5`, a comma decimal point, was enough (#661). Emptying a field is still the only
-  way to unprice that one price, and *Clear* still clears all three (#203). A row whose stored price is
+  asked to remove — `1,5`, a comma decimal point, was enough (#661). A negative price is refused in the
+  same shape rather than clamped: `max(0.0, …)` used to store `-5` as `0.0` under a green "Cost updated."
+  banner, and `0.0` is not the unset state — it is a price of free, which beats every paid candidate in
+  the cost tie-breaker, so a mistyped minus ended up indistinguishable from a deliberately free model
+  (#662). Emptying a field is still the only way to unprice that one price, and *Clear* still clears all three (#203). A row whose stored price is
   not a finite number — which only an older build's config import could leave behind (#667) — still
   renders: the price prints as `$inf`, and the cached discount says nothing rather than deriving a
   percentage from a pair that cannot be compared. It used to answer `500`, and this page is how an
@@ -3010,11 +3015,17 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     `servers[].{connect_mode,node_type,share_scope,model_access_mode,max_concurrent}`,
     `virtual_profiles[].{strategy,share_scope}`, and the three `model_costs[].cost_*` prices. The check
     *is* the applier's own cast, so it cannot refuse a value the applier would have taken:
-    `max_concurrent: "8"` and a negative price still import, `null` and `""` on an enum field mean the
-    entry says nothing, and this router's own export round-trips. Two values made that identity
-    insufficient rather than wrong (#667), and both are refused now: `int()` refuses an infinity by
-    raising `OverflowError`, which is neither of the two exceptions the door used to catch, so
-    `max_concurrent: 1e999` answered `500` on both import routes and `max_concurrent: .inf` in
+    `max_concurrent: "8"` and `cost_in_per_mtok: "0.5"` still import, `null` and `""` on an enum field
+    mean the entry says nothing, and this router's own export round-trips. One rule is deliberately
+    stricter than the cast (#662): a **negative price is refused**, because `float("-5")` parses and
+    stores and the price is a summand — `routing/virtual.py:32` adds the input and output prices into
+    the cost tie-breaker, so a negative row is a permanent first preference rather than a discount, and
+    the cached-input price is a billing figure. That is the same answer `PATCH /admin/api/v1/models/{id}`
+    gives at `ge=0.0`, the Costs page gives with a refusal flash, and the browser's own `pattern` gives
+    before submitting; a document that imported before this landed now imports nothing. Two values made
+    that identity insufficient rather than wrong (#667), and both are refused now: `int()` refuses an
+    infinity by raising `OverflowError`, which is neither of the two exceptions the door used to catch,
+    so `max_concurrent: 1e999` answered `500` on both import routes and `max_concurrent: .inf` in
     `data/config.yaml` answered `Application startup failed. Exiting.`; and `NaN`/`Infinity` *parse*
     as floats, so they waved themselves through into a stored price. The wording keeps the two
     mistakes apart — `cost_in_per_mtok: "free"` reads `not a number`, `Infinity` reads

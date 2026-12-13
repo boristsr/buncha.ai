@@ -76,7 +76,7 @@ from ..reasoning import (
     levels_phrase,
     parse_levels,
 )
-from ..schemas.admin import ServerCreate, VirtualProfileCreate
+from ..schemas.admin import ModelCostUpdate, ServerCreate, VirtualProfileCreate
 from ..settings_runtime import (
     POSTURE_SETTINGS,
     SECRET_RUNTIME_SETTINGS,
@@ -310,6 +310,37 @@ class _WholeNumberRange:
         return f"{bounds}, where 0 means unlimited" if self.ge == 0 else bounds
 
 
+class _NonNegativeNumber:
+    """A kind marker for a float field the typed REST door bounds by **value** (#662).
+
+    `_WholeNumberRange`'s argument one type over, and the reason #658's cleanest property stops
+    holding here on purpose: `float("-5")` parses, so "the check is the applier's own cast" cannot
+    see a sign, and the applier stores what it parses. A price is not decoration —
+    `routing/virtual.py:32` adds `cost_in_per_mtok` and `cost_out_per_mtok` into the cost
+    tie-breaker, so a negative price is a permanent first preference in every comparison that model
+    appears in, not a discount, and `cost_cached_in_per_mtok` (#162) is a billing figure. #662 ruled
+    **a price is non-negative or unset**, which is what `schemas/admin.py`'s `ge=0.0` already
+    encodes; this door now says the same thing as that schema instead of contradicting it. The bound
+    is read off the schema rather than repeated here, because two copies of a number are two numbers
+    that can drift.
+    """
+
+    __name__ = "float"  # the cast this kind stands for; the drift guard reads it
+
+    def __init__(self, schema: Any, schema_field: str) -> None:
+        info = schema.model_fields[schema_field]
+        self.ge = next((m.ge for m in info.metadata if getattr(m, "ge", None) is not None), None)
+        self.le = next((m.le for m in info.metadata if getattr(m, "le", None) is not None), None)
+
+    def contains(self, value: float) -> bool:
+        return (self.ge is None or value >= self.ge) and (self.le is None or value <= self.le)
+
+    def expectation(self) -> str:
+        if self.le is None:
+            return f"a number at or above {self.ge:g}" if self.ge is not None else "a number"
+        return f"between {self.ge:g} and {self.le:g}"
+
+
 
 # The entry-level counterpart of `CONFIG_SECTION_SHAPES` (#658): the fields whose value each applier
 # hands straight to an enum constructor, `int()` or `float()`. A document can hold the right shapes
@@ -321,6 +352,10 @@ class _WholeNumberRange:
 # YAML operator writes and the appliers parse happily — keep importing. The classes and casts listed
 # here are exactly the ones the appliers perform; `tests/test_config_entry_values.py` pins that
 # against the source, because a field this table forgot is a 500 this door would wave through.
+# Four kinds are the deliberate exceptions to "the check is the cast", each because the cast cannot
+# see the rule the typed door already has: enums and text length (#658, #788), a switch whose
+# `bool()` means something other than what it parsed and a name list read by iterating (#787), an
+# integer cap whose range changed meaning (#697), and a price whose sign the cast cannot see (#662).
 CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
     "servers": {
         "connect_mode": ConnectMode,
@@ -353,9 +388,12 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "name": _TextLength(VirtualProfileCreate, "name"),
     },
     "model_costs": {
-        "cost_in_per_mtok": float,
-        "cost_cached_in_per_mtok": float,
-        "cost_out_per_mtok": float,
+        # #662: not the bare `float` any more. The cast parses `-5` and the applier stores it, and the
+        # REST door (`PATCH /admin/api/v1/models/{id}`) refuses that same value at `ge=0.0` — so the
+        # document door was the one surface in the repo that called a negative number a price.
+        "cost_in_per_mtok": _NonNegativeNumber(ModelCostUpdate, "cost_in_per_mtok"),
+        "cost_cached_in_per_mtok": _NonNegativeNumber(ModelCostUpdate, "cost_cached_in_per_mtok"),
+        "cost_out_per_mtok": _NonNegativeNumber(ModelCostUpdate, "cost_out_per_mtok"),
     },
 }
 
@@ -373,6 +411,8 @@ def _value_expectation(kind: Any) -> str:
         return "a list of model names"
     if isinstance(kind, _TextLength):
         return f"at most {kind.max_length} characters"
+    if isinstance(kind, _NonNegativeNumber):
+        return kind.expectation()
     if kind is int or isinstance(kind, _WholeNumberRange):
         return "a whole number"
     return "a number"
@@ -397,6 +437,15 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
     arriving through a field the table had not learned. Those two are checked against a written rule
     (`_is_bool_spelling`, `_is_name_list`) and the appliers call the same helpers the table names, so
     the door and the write are still one fact rather than two.
+
+    A third kind goes the other way on a rule rather than on a crash (#662): the three `model_costs`
+    prices are refused for their **sign**, which `float()` cannot see. #658's tolerance existed for
+    values that would raise in the applier; `-5` does not raise, it stores, and then steers —
+    `routing/virtual.py:32` sums it into the cost tie-breaker and `cost_cached_in_per_mtok` (#162)
+    bills it. The maintainer ruled a price is non-negative or unset, so this door now agrees with
+    `ge=0.0` on the typed door, the Costs page, and the browser's own `pattern`. It is a deliberate
+    narrowing: a document that imported before stops importing, and `docs/admin-api.md` is rewritten
+    in the same commit rather than left claiming the old tolerance.
     """
     problems: list[tuple[str, str, str]] = []
     for field, kind in CONFIG_ENTRY_VALUE_KINDS.get(section, {}).items():
@@ -441,6 +490,25 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
                 problems.append((field, repr(value), _value_expectation(kind)))
                 continue
             if not kind.contains(parsed):
+                problems.append((field, repr(value), kind.expectation()))
+            continue
+        if isinstance(kind, _NonNegativeNumber):
+            # #662: the cast parses a sign it cannot judge. `float(-5)` succeeds and the applier
+            # stores it, while `PATCH /admin/api/v1/models/{id}` answers 422 on the same number — so
+            # the document door was the last surface in the repo that called a negative price a price.
+            # A price is a summand (`routing/virtual.py:32`), so a negative row is not a discount but
+            # a permanent first preference in every cost comparison that model appears in. The cast is
+            # still performed first, and keeps its own wording, so a typo reads `a number` rather than
+            # a bound it never got far enough to violate (#667's order).
+            try:
+                price = float(value)
+            except (TypeError, ValueError, OverflowError):
+                problems.append((field, repr(value), "a number"))
+                continue
+            if not math.isfinite(price):
+                problems.append((field, repr(value), "a finite number"))
+                continue
+            if not kind.contains(price):
                 problems.append((field, repr(value), kind.expectation()))
             continue
         try:

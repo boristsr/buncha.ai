@@ -184,17 +184,65 @@ def test_values_the_appliers_parse_are_not_refused():
     """The check is the applier's cast, so it cannot dislike what the applier accepts.
 
     `max_concurrent: "8"` and `cost_in_per_mtok: "0.5"` are what a YAML file and a hand-edited JSON
-    document both write, and both parsed before this ticket; a negative price parses and stores (the
-    question of whether it should is a pricing-policy question, deliberately not settled here). A
-    value that fails *this* test means the door has grown a policy the appliers do not share.
+    document both write, and both must keep importing: a value that fails *this* test means the door
+    has grown a policy the appliers do not share. Two field families are the recorded exceptions —
+    `max_concurrent`'s range because #697 changed what a non-positive cap *means*, and the three prices'
+    sign because #662 ruled a price is non-negative or unset. Both are refused on a rule the typed REST
+    door already had, not on a rule only this door holds; each has its own test below.
     """
     assert entry_value_problems("servers", {"name": "a", "max_concurrent": "8"}) == []
     assert entry_value_problems("servers", {"name": "a", "max_concurrent": 8}) == []
     assert entry_value_problems("model_costs", {
-        "server": "s", "model": "m", "cost_in_per_mtok": -5}) == []
+        "server": "s", "model": "m", "cost_in_per_mtok": 0}) == []
+    assert entry_value_problems("model_costs", {
+        "server": "s", "model": "m", "cost_in_per_mtok": -0.0}) == []
     assert entry_value_problems("model_costs", {
         "server": "s", "model": "m", "cost_out_per_mtok": "0.5"}) == []
     assert entry_value_refusal({"version": 2, "servers": [{"name": "a", "max_concurrent": "8"}]}) is None
+
+
+@pytest.mark.parametrize("field", ["cost_in_per_mtok", "cost_cached_in_per_mtok",
+                                   "cost_out_per_mtok"])
+@pytest.mark.parametrize("value", [-5, "-0.0001", -1e308])
+def test_a_negative_price_is_refused_by_the_document_door(field: str, value) -> None:
+    """#662's ruling on the third door: a price is non-negative or unset, everywhere.
+
+    Until the ruling this was the repo's only surface that called `-5` a price: `float("-5")` parses, the
+    applier stores it, and #658's principle — "the check is the applier's own cast, so it cannot refuse
+    what the applier would take" — kept the door out of it deliberately. That tolerance was written for
+    values that *crash* the applier. A negative price crashes nothing and steers instead:
+    `routing/virtual.py:32` adds the column into the cost tie-breaker, so a row priced at `-5` is first
+    in every comparison its model appears in, permanently, and `cost_cached_in_per_mtok` (#162) is a
+    billing figure. `PATCH /admin/api/v1/models/{id}` already answered `422` on this value, so the
+    document door was contradicting the schema in the same build.
+
+    `-0.0` is the value that must still import: it is `0.0`, which is free, and free is a price.
+    """
+    entry = {"server": "s", "model": "m", field: value}
+    if value == -0.0:
+        assert entry_value_problems("model_costs", entry) == []
+        return
+    problems = entry_value_problems("model_costs", entry)
+    assert [p[0] for p in problems] == [field], problems
+    assert problems[0][2].startswith("a number at or above"), problems
+    refusal = entry_value_refusal({"version": 2, "model_costs": [entry]})
+    assert refusal is not None and f"`{field}`" in refusal, refusal
+    assert "Nothing in this document was applied" in refusal
+
+
+def test_a_negative_price_is_named_apart_from_a_typo_and_a_non_finite_number() -> None:
+    """Three refusals, three sentences, so the fix is obvious from the answer (#667's order).
+
+    All three are values in a price field, and the thing an operator does about them is different each
+    time: look at the value, look for a division by zero, or take the minus off. The order the checks
+    run in is what decides which sentence they get, so it is pinned here: parse, then finite, then sign.
+    """
+    entry = lambda value: {"server": "s", "model": "m", "cost_in_per_mtok": value}  # noqa: E731
+    assert entry_value_problems("model_costs", entry("free")) == [
+        ("cost_in_per_mtok", "'free'", "a number")]
+    assert entry_value_problems("model_costs", entry(float("nan"))) == [
+        ("cost_in_per_mtok", "nan", "a finite number")]
+    assert entry_value_problems("model_costs", entry(-5))[0][2] == "a number at or above 0"
 
 
 def test_a_numeric_field_that_cannot_parse_is_refused_even_when_falsy():
@@ -567,6 +615,39 @@ def test_both_import_doors_refuse_a_non_finite_price_and_change_nothing(door: st
         finally:
             _forget(server_name, row_id)
     assert stored == 1.5, "the stored price moved behind a refusal"
+
+
+@pytest.mark.parametrize("door", [ADMIN_POST, SCOPED_POST])
+@pytest.mark.parametrize("value", [-5, "-0.0001"])
+def test_both_import_doors_refuse_a_negative_price_and_change_nothing(door: str, value: str):
+    """#662's ruling on the write side, on both document doors, with the row as the witness.
+
+    The unit-level refusal above is half of it. This is the half that matters to an operator: a
+    hand-edited `data/config.yaml`-shaped document, or the one an agent posts to
+    `POST /admin/api/v1/config`, that reprices a live model to `-5` now applies nothing at all — and the
+    row still reads the price it had. The assertion is the stored number, never the status code, because
+    `200` with `costs_updated: 1` was this door's answer and is exactly what a green banner looks like
+    to a scripted caller.
+
+    The cost of the ruling is here too: a document that imported before this landed stops importing, so
+    `docs/admin-api.md`'s #658 sentence is rewritten in the same commit rather than left promising a
+    tolerance the code no longer has.
+    """
+    _tables_ready()
+    tag = uuid.uuid4().hex[:8]
+    with TestClient(app) as client:
+        _login(client)
+        server_name, row_id = _plant_priced_model(f"negsrv-{tag}", f"neg-{tag}", 1.5)
+        try:
+            body = {"version": 2, "model_costs": [
+                {"server": server_name, "model": f"neg-{tag}", "cost_in_per_mtok": value}]}
+            r = client.post(door, json=body)
+            assert r.status_code == 422, (door, value, r.status_code, r.text[:300])
+            assert "cost_in_per_mtok" in r.text, r.text[:300]
+            stored = _price_of(row_id)
+        finally:
+            _forget(server_name, row_id)
+    assert stored == 1.5, "a refused document moved the price behind the refusal"
 
 
 def test_a_valid_server_and_an_overflowed_one_import_nothing():

@@ -285,21 +285,37 @@ def test_a_real_price_still_saves_on_every_field():
         client.close()
 
 
-def test_a_negative_price_is_still_clamped_to_zero():
-    """Pinned so #662 is a decision and not an accident.
+@pytest.mark.parametrize("value", ["-5", "-0.0001", "-1e308", "-0"])
+def test_a_negative_price_is_refused_and_the_stored_price_survives(value: str):
+    """#662's ruling on the web door: a price is non-negative or unset, so `-5` is refused.
 
-    `max(0.0, ...)` stays: the web door clamps `-5` to `0.0`, the API refuses it at `ge=0.0`, config
-    import stores it, and the browser's own `pattern` refuses to submit it. Four doors, four answers —
-    which one is the rule is #662's ruling, so this test exists to make whoever rules on it change a
-    test deliberately rather than discover the behaviour had drifted.
+    This test is the one #661 left behind on purpose, pinned so the door that clamped could not be
+    changed by accident while the sign question was still open. It is changed now deliberately, because
+    the maintainer ruled Rule A. What the clamp did was file `-5` as `0.0` under "Cost updated.", and
+    `0.0` is not the unset state: `routing/virtual.py:32` sums the column into the cost tie-breaker, so
+    a mistyped minus made that model free and first in every comparison it appears in — indistinguishable
+    from a model an operator priced at 0 on purpose. The REST door already answered `422` on this value
+    at `ge=0.0`, and the field's own `pattern` already stopped the browser submitting it; the clamp was
+    the one door that adjusted the operator's number and said nothing.
+
+    `-1e308` is the finite edge: it parses, it is not infinite, and it is still not a price. `-0` is
+    Python's `0.0`, which is a legitimate price — entered as minus zero by a spreadsheet export — and
+    must save, so it is here as the value this refusal must *not* fire on.
     """
     client, row = _fixture()
     try:
-        status, flashes = _post(client, row, cost_in="-5")
+        status, flashes = _post(client, row, cost_in=value)
         assert status == 303, status
-        # The clamp adjusts the operator's number and calls it a save. Pinned as loudly as the value:
-        # whoever rules on #662 changes both the row and this flash, not one of the two.
-        assert [t for cat, t in flashes if cat == "success"], flashes
-        assert _read(row)[0] == 0.0, "the clamp is #662's open question, unchanged by #661"
+        if value == "-0":
+            assert [t for cat, t in flashes if cat == "success"], flashes
+            assert _read(row)[0] == 0.0, "minus zero is zero, and zero is a price"
+            return
+        errors = [t for cat, t in flashes if cat == "error"]
+        assert errors, f"expected a refusal, saw {flashes}"
+        assert "Cost in" in errors[0], errors[0]
+        assert repr(float(value)) in errors[0] or value in errors[0], errors[0]
+        assert not [t for cat, t in flashes if cat == "success"], (
+            f"a refusal must not also claim success: {flashes}")
+        assert _read(row)[0] == STORED, "the refused field must keep the price it held"
     finally:
         client.close()
