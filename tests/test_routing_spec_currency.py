@@ -41,7 +41,7 @@ STATUS_RE = re.compile(r"\*\*Status:\*\* (implemented|partial|not built|contradi
 FIELDS = ("**Rule.**", "**Status:**", "**Today.**", "**Proves it.**")
 # Any `tests/x.py::test_y` a document names — a design test, a corpus control, or a witness.
 NAMED_TEST_RE = re.compile(r"tests/(test_\w+\.py)::(test_\w+)")
-# `docs/routing.md` §11, the current-state policy list. Its two id-less bullets are the rules #474 lists as
+# `docs/routing.md` §11, the current-state policy list. Its id-less bullets are the rules #474 lists as
 # binding but uncitable, because they shape what the router records and stores, not what it dispatches.
 SECTION_11 = "## 11. Rules that are policy, not tuning"
 IDLESS_POLICIES = (
@@ -51,6 +51,11 @@ IDLESS_POLICIES = (
     # like the two above it is guarded by its own implementation tests (`tests/test_audio_engines.py`)
     # and catalogued in the principles file under "Also binding".
     "* A model row is either the engine's own claim or the router's, and says which (#523, ruled by the",
+    # #690's ruling of 2026-12-13: exempting the stateless single-shot endpoints from conversation
+    # residency is a rule about which requests the mechanism is ever asked of, not about how a queue
+    # orders them, so it has no queue behaviour to prove. Its proof is
+    # `tests/test_residency_stateless_endpoints.py`, and the principles file catalogues it the same way.
+    "* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -338,7 +343,7 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Three bullets are exempt because they shape what the router *records* rather than what it dispatches, so
+    Four bullets are exempt because they shape what the router *records* rather than what it dispatches, so
     there is no queue behaviour to prove — the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.
     """

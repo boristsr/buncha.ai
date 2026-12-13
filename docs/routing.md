@@ -428,6 +428,16 @@ Queue bounds and drain order:
   plain global order wins again, so a family can be preferred and never monopolised.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
+* **A stateless request pays no residency hold (#690).** The speech and image routes — image
+  generation, variation and edit, text-to-speech, transcription and translation — answer one request
+  and forget it: there is no next turn whose prefix a hold would defend, so a hold on them occupies a
+  machine and buys nothing. They are exempt at the source rather than at each question: no conversation
+  identity is computed for such a request, and every residency ask, the shadow, the dispatch note and
+  the eviction-side resident record are asked *of* a conversation, so none of them is asked at all and
+  the request lands wherever the walk sends it. What this closed is a JSON body on one of these routes
+  that carries `messages`: the identity instrument read that field on every route (§10), so such a body
+  became a resident conversation holding a machine for a chat that would not continue. The ledger's
+  identity columns stay NULL on these routes, which is "no conversation", not "a short one" (#66).
 * **A caller paying a residency hold stands in the queue while it pays it (#473 item 1, SPEC-F2).**
   #439 put the residency wait *in front of* `acquire_slot` so a held caller never occupies an engine, and
   that placement had a cost nobody measured until #472: during the hold the caller was in no queue at all,
@@ -1130,7 +1140,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
 | `key_priority`, `request_priority` | §9. |
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
-| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. |
+| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. NULL on the speech and image routes even when such a body carries `messages`: those endpoints are exempt from conversation identity (#690), so their rows say "no conversation" rather than naming a chat nobody continues. |
 | `conv_parent_verdict` | #514 (#476's ruling that a supplied parent is evidence, not only a route): what the `previous_response_id` the caller supplied contributed to the identity above — `confirmed` (it matches what the chain inferred), `resolved` (the body carried `input`, not `messages`, so the identity came from the parent), `diverged` (the caller named a parent and a chain the router itself recognised said otherwise; the inferred identity stands and the row records the disagreement), `unseen` (a parent this caller has no usable record of — unknown, expired, or another key's, which #141 makes unusable). NULL means no parent was named, which is not "the parent agreed". Records only: no pin, lease, hold or candidate reads it, and `routing/sticky.py`'s hard route is decided without it. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by`, `residency_wait_bound`, `residency_pair_waiters` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). Since #531 the question is asked of the server that **serves**: a request the fleet award moved onto a residency box is asked again there, so a moved row is no longer NULL-by-never-asked, and `residency_wait_ms` on such a row is the **sum** of the two holds it paid while `residency_declined_by` / `residency_wait_bound` / `residency_pair_waiters` describe the machine that answered last, which is the machine that dispatched. The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through) — spent, not the figure the planner first proposed, since #441 re-asks in slices and a pair that frees early releases the caller then. The saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered — and since #465 each one says whose conversation it measured: `resident-below-floor` (the **resident's** chain is
@@ -1275,9 +1285,10 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Three rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the last of
-them, on what may become a model row, is #523's ruling of 2026-11-29. The five objectives at the end of
+guard verdict and a ticket all name the same rule (#474). Four rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the two
+newest of them are #523's ruling of 2026-11-29 on what may become a model row, and #690's of
+2026-12-13 on which endpoints conversation residency reaches. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1459,6 +1470,16 @@ this section are the tie-breakers those rules trade between.
   violation. The boundary it leaves in place: the switch governs what may be saved, a hard address
   guarantee means storing a literal IP, and a tunnel server's agent dials its own `ENGINE_URL` with no
   guard at all (#331, parked by that answer).
+* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the
+  maintainer 2026-12-13). Speech and image requests answer one request and forget it, so they carry no
+  conversation identity and therefore ask no residency question: the hold that keeps a machine warm for
+  a chat is not made for them and they are not held behind one. The exemption is **evidence-based, not
+  permanent** — "exempt until we see evidence that something is going wrong here" — so it is reopened by
+  a measurement showing an engine keeping per-session state on one of these routes, or a client that
+  interleaves chat and speech turns and loses its prefix, and that finding becomes the reason to put the
+  holds back. Embeddings and moderations are single-shot for the same reason and are **not** exempted:
+  the ruling named speech and image, and widening the exemption to a third family is the maintainer's
+  call rather than this one's.
 * A model row is either the engine's own claim or the router's, and says which (#523, ruled by the
   maintainer 2026-11-29). A `GET /v1/models` that answers 404/405/501 used to end the cycle, which left
   an engine that publishes no model list permanently unroutable behind a healthy tunnel. Such a server

@@ -311,15 +311,18 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Three decisions that shape what the router records and stores rather than what it dispatches. They get no
-`SPEC-*` id because an id carries a queue-behaviour proof, and these have none: they are guarded by their
-own implementation tests.
+Four decisions that shape what the router records, stores, and defends, rather than the queue order a
+`SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
+none: they are guarded by their own implementation tests.
 
 - **A router-authored ledger row is never counted as traffic** — it is shown as the router's own work, not
   a request someone made. — #334
 - **The engine-address guard is a standing check on the health cadence**, not a save-time-only one: a
   stored hostname that resolves somewhere the policy forbids disables the server under its own guard
   cause until a person re-enables it, and a lookup failure is an outage, not a violation. — #289, #331
+- **Conversation residency does not reach the stateless single-shot endpoints**: a speech or image request
+  answers once and forgets, so it carries no conversation identity and no residency hold is ever asked of
+  it, and the exemption is reopened only by evidence that such an engine keeps per-session state. — #690
 - **A model row is either the engine's claim or the router's, and says which**: an engine that publishes no
   model list may be catalogued only by a family this router detected, from an endpoint that engine does
   answer or the single model that family ships — never by a guess, and never over a refusal that smells of

@@ -302,6 +302,19 @@ class _Endpoint:
     fanout: bool = False  # model optional: fall back to every authorized server
     retry_on_missing: bool = True  # upstream 404/405/501 means the engine lacks the route
     gen_params: bool = False  # generation endpoint: per-model generation defaults apply here (#150)
+    # #690: whether a request on this route is a **turn of a conversation**, and so may carry a
+    # conversation identity. The stateless single-shot routes — one image, one speech, one
+    # transcription — have no turns to accumulate and no prompt cache to keep warm across them, so a
+    # residency hold on them buys nothing and only occupies a machine. The flag is read at the one
+    # place the identity is computed, which is what makes it exempt those requests from every
+    # residency touchpoint at once: the shadow, the hold, the dispatch note and the chain instrument
+    # all take `conv`, and a NULL there means "no conversation", not "a short one" (#66). A multipart
+    # upload already answers that way because a file body carries no chain; what this closes is a
+    # JSON body on these routes that happens to carry `messages` — a shape a client can send and the
+    # router forwards verbatim (§2), which until now became a resident conversation.
+    # Embeddings and moderations are single-shot for the same reason and are **not** exempted: #690's
+    # ruling is about speech and image endpoints, so widening it is the maintainer's call, not this one.
+    conversation_turn: bool = True
 
 
 # The router's API surface (§5). Anything not listed here is answered by the catch-all.
@@ -312,12 +325,15 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         _Endpoint("/v1/embeddings"),
         _Endpoint("/v1/responses", gen_params=True),
         _Endpoint("/v1/responses/compact", gen_params=True),
-        _Endpoint("/v1/images/generations"),
-        _Endpoint("/v1/images/variations"),
-        _Endpoint("/v1/images/edits", multipart=True),
-        _Endpoint("/v1/audio/speech"),
-        _Endpoint("/v1/audio/transcriptions", multipart=True),
-        _Endpoint("/v1/audio/translations", multipart=True),
+        # #690: the six routes below are the stateless single-shot surface — one answer per request,
+        # no history to carry — so none of them is a conversation turn and none of them can hold a
+        # machine's residency. Bodies are forwarded to the engine exactly as sent either way.
+        _Endpoint("/v1/images/generations", conversation_turn=False),
+        _Endpoint("/v1/images/variations", conversation_turn=False),
+        _Endpoint("/v1/images/edits", multipart=True, conversation_turn=False),
+        _Endpoint("/v1/audio/speech", conversation_turn=False),
+        _Endpoint("/v1/audio/transcriptions", multipart=True, conversation_turn=False),
+        _Endpoint("/v1/audio/translations", multipart=True, conversation_turn=False),
         _Endpoint("/v1/moderations", requires_model=False, fanout=True),
         # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
         # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
@@ -2878,7 +2894,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Keyless traffic is not instrumented (#208): the identity is keyed on the key, and every
         # anonymous stranger hitting one model would merge into a single "conversation" whose turn
         # counts and residency numbers describe nobody's actual chat.
-        if get_settings().conv_telemetry_enabled and not principal.is_anonymous:
+        # #690 adds the second half of that exclusion: an endpoint whose request is a single shot is
+        # not a conversation either, whatever its body happens to contain. Skipping the lookup here is
+        # how the speech and image routes stay out of the residency holds — every consumer of `conv`
+        # below already treats None as "nothing to defend".
+        if (get_settings().conv_telemetry_enabled and not principal.is_anonymous
+                and endpoint.conversation_turn):
             # #514: read the conversation out of whichever wire shape it arrived in. `messages` is
             # canonicalized exactly as before, so every existing identity witness is untouched; `input`
             # is read only on the surface that defines it as conversation input, because that is the
