@@ -90,9 +90,9 @@
           {% for m in available_models %}
             <option value="{{ m }}">{{ m }}</option>
           {% endfor %}
-          {% if show_unavailable and unavailable_models %}
+          {% if unavailable_models %}
             {% for m in unavailable_models %}
-              <option value="{{ m }}" class="model-unavailable">{{ m }} ({% trans %}unavailable{% endtrans %})</option>
+              <option value="{{ m }}" class="model-unavailable"{% if not show_unavailable %} hidden{% endif %}>{{ m }} ({% trans %}unavailable{% endtrans %})</option>
             {% endfor %}
           {% endif %}
         </select>
@@ -215,9 +215,9 @@
                   {% for m in available_models %}
                     <option value="{{ m }}">{{ m }}</option>
                   {% endfor %}
-                  {% if show_unavailable and unavailable_models %}
+                  {% if unavailable_models %}
                     {% for m in unavailable_models %}
-                      <option value="{{ m }}" class="model-unavailable">{{ m }} ({% trans %}unavailable{% endtrans %})</option>
+                      <option value="{{ m }}" class="model-unavailable"{% if not show_unavailable %} hidden{% endif %}>{{ m }} ({% trans %}unavailable{% endtrans %})</option>
                     {% endfor %}
                   {% endif %}
                 </select>

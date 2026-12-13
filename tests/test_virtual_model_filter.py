@@ -95,14 +95,15 @@ def test_the_model_picker_hides_unavailable_models_by_default(client):
 
     # The available model should be in the select
     assert available_model in page
-    # The blocked model should NOT be in the select (hidden by default)
-    assert blocked_model not in page
+    # The blocked model should be rendered but hidden by default (so JS can unhide it)
+    assert f"{blocked_model} (unavailable)" in page
+    assert f'class="model-unavailable" hidden' in page
     # The toggle should be present
     assert "Show unavailable models" in page
 
 
 def test_the_show_unavailable_toggle_reveals_blocked_models(client):
-    """When show_unavailable=1, blocked models appear in the picker."""
+    """When show_unavailable=1, blocked models appear in the picker and are not hidden."""
     uid = _uid()
     server_name = f"srv-{uid}"
     available_model = f"model-available-{uid}"
@@ -128,6 +129,8 @@ def test_the_show_unavailable_toggle_reveals_blocked_models(client):
     assert blocked_model in page
     # The blocked model should be marked as unavailable
     assert f"{blocked_model} (unavailable)" in page
+    # The option should NOT be hidden (this is the no-JS path)
+    assert 'class="model-unavailable" hidden' not in page
 
 
 def test_the_toggle_is_only_shown_when_there_are_unavailable_models(client):
