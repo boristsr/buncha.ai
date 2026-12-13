@@ -136,13 +136,18 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 20_600,
+        Gap("setting help prose", ("button.tip",), 20_750,
             "the 115 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
             "`admission_note` and what the report reads per machine) and 26 more in commit 3 (the two windows "
             "with no ledger row are read from counters in the process). Neither commit raised this ceiling "
-            "when it landed, so the page sat 236 words past its own declaration until this line moved."),
+            "when it landed, so the page sat 236 words past its own declaration until this line moved. "
+            "Measured 20,740 after #642's tooltip came back: the per-key queue depth's help said nothing "
+            "about the refusal this setting causes, because its commit hand-edited the generated table "
+            "instead of the catalogue, and the tooltip lost the sentence the document kept — that a per-key "
+            "queue-full answer carries no `Retry-After`, and that `queue_bound` records which of the two "
+            "depths spoke. 140 words of that is this string's own growth, counted twice."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

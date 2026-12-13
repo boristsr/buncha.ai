@@ -249,10 +249,16 @@ CALLER_OWNED_ASKED_REVISION_FILE = "c4e7a1b9d5f2_residency_caller_ownership_rela
 # to outlive `requestlog`, and the reason it carries no account, key or conversation column.
 DAY_SUMMARY_REVISION = "d8f3a1c6b2e9"
 DAY_SUMMARY_REVISION_FILE = "d8f3a1c6b2e9_request_day_stats.py"
+# #642's `requestlog.queue_bound`: which depth spoke on a `queue_full` refusal, `fleet` or `per_key`,
+# NULL on every row that was not refused for depth. Added late — the commit landed the migration without
+# moving this pin, which left the chain assertion red for the next author, the exact failure mode this
+# file exists to catch (#502's note below).
+QUEUE_BOUND_REVISION = "e6a2b4c8d173"
+QUEUE_BOUND_REVISION_FILE = "e6a2b4c8d173_queue_bound_ledger_column.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last.
-HEAD_REVISION = DAY_SUMMARY_REVISION
+HEAD_REVISION = QUEUE_BOUND_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -429,6 +435,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
     # new revision written off a head that was already superseded, which is the fork this test exists for.
     assert revisions[CALLER_OWNED_ASKED_REVISION] == LEADERBOARD_OPT_OUT_REVISION, \
         "#765's caller-ownership column did not extend #645's revision"
+    assert revisions[QUEUE_BOUND_REVISION] == DAY_SUMMARY_REVISION, \
+        "#642's refusal-bound column did not extend #716's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
