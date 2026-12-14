@@ -1,7 +1,7 @@
 """**The clock, not the queue, ends a residency claim — at the row** (#587 item 6, as ruled by #664).
 
 The yield rule (#441, #480's floor, and since #664 an AND of the two) bounds a conversation's run in two
-units: `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies`
+units: `conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies`
 replies. Before #664 there was a third boundary that is not a number in a setting — **another conversation
 standing for this pair** (#446): while one was standing, the owner's claim ended at its floor, and the
 arrival was waved through with `pair-contended` on its row. The maintainer's answer on #664 removed it:
@@ -85,7 +85,7 @@ _BASE = {
     # planner, and a rig with a floor up would have two candidate reasons for one decline. The enforce
     # ratio stays at its 0 default for the same reason — `price` is another witness (#587).
     "conv_residency_floor_chars": 0,
-    "conv_residency_slice_floor_replies": _FLOOR_REPLIES,
+    "conv_residency_min_replies": _FLOOR_REPLIES,
     "conv_residency_grace_s": _GRACE_S,
     "conv_residency_hold_cap_s": _CAP_S,
     "conv_residency_enforce_ratio": 0.0,

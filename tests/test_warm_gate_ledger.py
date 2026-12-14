@@ -283,13 +283,20 @@ CACHE_EPOCH_REVISION_FILE = "e5c9a7b3d6f2_admission_cache_epoch.py"
 # rides beside it, on #315's `backlog_alt_count` precedent.
 FLIP_OUTRANKING_REVISION = "f7a2c5d8e3b1"
 FLIP_OUTRANKING_REVISION_FILE = "f7a2c5d8e3b1_flip_outranking_ledger_column.py"
+# #668's data-only revision: `conv_residency_slice_floor_replies` became
+# `conv_residency_min_replies`, and the row moves with the name because the stored value still
+# means something (#480's minimum, which #664 made the run's floor). No column is added or
+# dropped — the JSON is copied by the database, so an override an operator chose survives the
+# rename instead of reverting to 3.
+MIN_REPLIES_NAME_REVISION = "a6c1e4f8b2d7"
+MIN_REPLIES_NAME_REVISION_FILE = "a6c1e4f8b2d7_rename_residency_min_replies_setting.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last. #691's blacklist was written off
 # `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on devnext, so the merge re-parents it
 # onto the stream lever — the fork this pin exists to catch, resolved by moving the branch's revision
 # rather than by forking the chain.
-HEAD_REVISION = FLIP_OUTRANKING_REVISION
+HEAD_REVISION = MIN_REPLIES_NAME_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -468,6 +475,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#765's caller-ownership column did not extend #645's revision"
     assert revisions[QUEUE_BOUND_REVISION] == DAY_SUMMARY_REVISION, \
         "#642's refusal-bound column did not extend #716's revision"
+    assert revisions[MIN_REPLIES_NAME_REVISION] == FLIP_OUTRANKING_REVISION, \
+        "#668's row rename did not extend #673's revision"
     assert revisions[RELAY_TARGET_REVISION] == QUEUE_BOUND_REVISION, \
         "#752's route-level target column did not extend #642's revision"
     assert revisions[STREAM_LEVER_REVISION] == RELAY_TARGET_REVISION, \

@@ -23,7 +23,7 @@ Four entries, and what the corpus says about each in today's code:
   **The bound is built (#480), on the enforcement path only, and #664 ruled what it is bound by.** Three
   conversations with equal, continuous demand are served `A B C A B C …` today (`test_conversations_with_equal_demand_are_served_one_at_a_time`,
   green), so the ruled shape is not exotic, and a run now ends at `conv_residency_window_s` of unbroken
-  ownership **and** `conv_residency_slice_floor_replies` replies — both, not either. Measured on that rig:
+  ownership **and** `conv_residency_min_replies` replies — both, not either. Measured on that rig:
   a waiting conversation entered the served order at position **7** having paid **311 ms** with a 0.4 s
   window, and at position **27** having paid **2,005 ms** with the window widened to 2.0 s on the same fast
   traffic — far past the 8 replies #480's retired `conv_residency_slice_replies` used to stop a run at,
@@ -43,7 +43,7 @@ Four entries, and what the corpus says about each in today's code:
   best-ranked candidate for it is mid-hold. Both rigs now agree at **second of seven**.
 * **SPEC-F3** — *the slice boundary beats the connection pin, deliberately.* **The units are ruled**
   (#480, 2026-11-26, restated by #664, 2026-12-11): `conv_residency_window_s` of ownership **and**
-  `conv_residency_slice_floor_replies` replies, both before either may end a run — so a boundary is
+  `conv_residency_min_replies` replies, both before either may end a run — so a boundary is
   something a test can be written against, and
   `test_a_conversation_keeps_its_window_and_gives_up_the_machine_at_its_clock` is that test. What the
   entry still cannot conclude is *what a floor costs on a given machine*: `scripts/queue_guard.py` SPEC-F3
@@ -190,13 +190,13 @@ async def _hold_a_run(*, window_s: float, turns: int = 60) -> tuple[int, int, li
     in the served order — against a fleet whose ownership window is `window_s`. At 60 ms a turn the wide
     leg's 2.0 s is ~33 turns, so a run of short replies is what the leg is built out of: the two legs
     differ in the clock and in nothing else, which since #664 is the only way this rig can make a run
-    last longer. `conv_residency_slice_floor_replies` is 1 in both legs, so the floor is not what they
+    last longer. `conv_residency_min_replies` is 1 in both legs, so the floor is not what they
     disagree about either; `test_residency_enforcement.py` is where the floor itself is checked.
     """
     knobs = {"conv_residency_window_s": window_s,
              # The floor is met by the second turn so this rig measures the *bound* and not the
              # minimum; `test_residency_enforcement.py` is where the floor itself is checked.
-             "conv_residency_slice_floor_replies": 1, "conv_residency_hold_cap_s": 3.0}
+             "conv_residency_min_replies": 1, "conv_residency_hold_cap_s": 3.0}
     async with sim_fleet(**_fleet(**knobs)) as fleet:
         owner = asyncio.create_task(_work(fleet, "a", turns))
         await asyncio.sleep(2 * TURN_MS / 1000.0)  # A has taken the pair and answered twice

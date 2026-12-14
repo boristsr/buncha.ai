@@ -54,7 +54,7 @@ KNOBS = {
     # The shipped default, named so the rig states itself: the owner must have taken its floor
     # before the boundary is allowed to bind, or a red run here could be read as "the floor was
     # jumped", which is #480's separate rule.
-    "conv_residency_slice_floor_replies": 3,
+    "conv_residency_min_replies": 3,
     # Deliberately far away from the window. The wait under test is the scheduler's queue behind a
     # turn; a cap near it would make the hold's own ceiling and the queue indistinguishable, which
     # is exactly the confusion #446 had to unpick from live rows.

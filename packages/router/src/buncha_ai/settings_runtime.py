@@ -86,10 +86,12 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "conv_shadow_enabled": (bool, None, None),  # #165 shadow kill switch, read per dispatch
     "conv_residency_floor_chars": (int, 1_024, 4_194_304),  # #165 residency floor (canonical chars)
     "conv_residency_window_s": (int, 1, 3600),  # #441 absolute run of ownership per conversation
-    # #480's floor, and since #664 the *only* reply half of the yield rule: a run must get this many
-    # replies before its clock may end it, and there is no upper reply bound (see
-    # `RETIRED_SLICE_REPLIES` below). Read per dispatch, like the window beside it.
-    "conv_residency_slice_floor_replies": (int, 0, 100),  # #480 replies a run must get before it yields
+    # #480's reply minimum, and since #664 the *only* reply half of the yield rule: a run must get this
+    # many replies before its clock may end it, and there is no upper reply bound (see
+    # `RETIRED_SLICE_REPLIES` below). Read per dispatch, like the window beside it. #668 renamed the key
+    # from `conv_residency_slice_floor_replies` once the slice had lost its other half; the old name is
+    # carried over at boot, not dropped (`RETIRED_SLICE_FLOOR` below).
+    "conv_residency_min_replies": (int, 0, 100),  # #480 replies a run must get before it yields
     "conv_residency_deficit_turns": (int, 0, 100),  # #165 turns added to the SHADOW horizon (#441)
     "conv_residency_hold_cap_s": (int, 1, 3600),  # #165 starvation floor for any shadow hold
     # #632 (#570's ruled owner clause): the total a borrower's warm claim may keep the machine's own owner
@@ -1102,9 +1104,22 @@ RETIRED_SLICE_REPLIES = "conv_residency_slice_replies"
 # who had it on learns to put their front proxy's address in `trusted_proxy_cidrs` rather than finding
 # out from a request log that names one address for every caller again.
 RETIRED_TRUST_FORWARDED = "trust_forwarded_for"
+
+# #668 renamed `conv_residency_slice_floor_replies` to `conv_residency_min_replies` — "slice floor"
+# stopped naming anything when #664 retired the slice's other half, and the label on a page the
+# maintainer reads was asking what the floor was a floor of. Unlike the four names above this is a
+# **rename with a value that still means something**: the ruling is explicit that #390's
+# retire-and-re-add (read, log `setting_retired`, drop) is right only where the value no longer means
+# anything, and an operator who raised the minimum to 6 replies would have that choice silently
+# discarded. So the row is folded into the live field and the move is logged as `setting_name_retired`,
+# the shape #478 set with `model_swap_quiet_period_s`: `config.get_settings` folds the environment
+# variable, this module folds the stored row, and neither writes a value the operator did not save.
+RETIRED_SLICE_FLOOR = "conv_residency_slice_floor_replies"
+SLICE_FLOOR_LIVE = "conv_residency_min_replies"
+
 RETIRED_SETTING_NAMES = frozenset(
     {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES,
-     RETIRED_TRUST_FORWARDED})
+     RETIRED_TRUST_FORWARDED, RETIRED_SLICE_FLOOR})
 
 
 def validate_log_level(value: Any) -> str:
@@ -1162,6 +1177,7 @@ async def load_runtime_settings() -> dict[str, Any]:
     factor = overrides.pop(RETIRED_QUEUE_FACTOR, None)
     slice_replies = overrides.pop(RETIRED_SLICE_REPLIES, None)
     forwarded = overrides.pop(RETIRED_TRUST_FORWARDED, None)
+    slice_floor = overrides.pop(RETIRED_SLICE_FLOOR, None)
     settings = get_settings()
     applied: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -1187,13 +1203,13 @@ async def load_runtime_settings() -> dict[str, Any]:
                       "dropped")
     if slice_replies is not None:
         # Nothing to fold either: #664 turned the two halves of the slice into an AND, so the reply
-        # bound that remains (`conv_residency_slice_floor_replies`) is a minimum the run must be given,
+        # bound that remains (`conv_residency_min_replies`) is a minimum the run must be given,
         # not the maximum this one was. An operator who had tuned it down to shorten a machine's slices
         # has to learn the knob no longer shortens anything.
         log.info("setting_retired", key=RETIRED_SLICE_REPLIES, value=slice_replies,
                  source="stored setting",
                  note="the reply half of the residency slice is retired — #664: a run yields at "
-                      "conv_residency_window_s AND conv_residency_slice_floor_replies replies, so no "
+                      "conv_residency_window_s AND conv_residency_min_replies replies, so no "
                       "reply count ends a run early, and this row is dropped")
     if forwarded is not None:
         # The same shape again, and the one retirement here that changes what a request log says: a
@@ -1234,6 +1250,30 @@ async def load_runtime_settings() -> dict[str, Any]:
                  value=getattr(settings, RETIRED_QUIET_NAME), source="boot environment",
                  note=f"rename BUNCHA_AI_{RETIRED_QUIET_NAME.upper()} to "
                       f"BUNCHA_AI_{QUIET_NAME_LIVE.upper()}")
+    if slice_floor is not None and SLICE_FLOOR_LIVE not in applied:
+        # #668's carry-over, and the reason it is a fold rather than a retirement: #664 left this value
+        # meaning something (it is the minimum a run must be given), so a deployment that raised it to 6
+        # has to boot on 6, not on the default. Only when the live name has no row of its own — an
+        # operator who has already saved the new knob has answered the question, and the retired row
+        # must not answer it again underneath them.
+        try:
+            folded = _coerce(SLICE_FLOOR_LIVE, slice_floor)
+        except (ValueError, TypeError):
+            log.warning("runtime_setting_invalid", key=RETIRED_SLICE_FLOOR)
+        else:
+            setattr(settings, SLICE_FLOOR_LIVE, folded)
+            log.info("setting_name_retired", key=RETIRED_SLICE_FLOOR, renamed_to=SLICE_FLOOR_LIVE,
+                     value=folded, source="stored setting",
+                     note="the stored value carries over to the new name; the retired name is no "
+                          "longer writable, and the page card is the new one")
+    elif getattr(settings, RETIRED_SLICE_FLOOR, None) is not None and SLICE_FLOOR_LIVE not in applied:
+        # The environment door, for the same reason the quiet-period rename has one: pydantic-settings
+        # ignores a retired variable silently, so the boot line is the only notice a deployment gets
+        # that the variable it still sets is being read as the new knob.
+        log.info("setting_name_retired", key=RETIRED_SLICE_FLOOR, renamed_to=SLICE_FLOOR_LIVE,
+                 value=getattr(settings, RETIRED_SLICE_FLOOR), source="boot environment",
+                 note=f"rename BUNCHA_AI_{RETIRED_SLICE_FLOOR.upper()} to "
+                      f"BUNCHA_AI_{SLICE_FLOOR_LIVE.upper()}")
     if overrides.get(ANON_KEY) and not anonymous_access_allowed(settings):
         # The pair rule applied to a persisted pair (#208): a database written by an older release,
         # a direct edit, or a partial config import can hold "on" beside an uncapped bucket. The

@@ -644,11 +644,14 @@ async def _api_startability(base: str, token: str) -> dict[int, dict[str, dict[s
 
 _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency_grace_s",
           "conv_residency_window_s", "conv_residency_floor_chars", "conv_residency_enforce_ratio",
-          # #480's slice floor — the reply half that survives #664. A guard that could not read it had to
-          # assume the ruling's number and say so; a router that has tuned it would otherwise be measured
-          # against the wrong bound, so the name is asked for whenever the router publishes it.
-          "conv_residency_slice_floor_replies",
-          # `conv_residency_slice_replies` is the cap #480 paired with that floor and #664 retired: no
+          # #480's reply minimum — the reply half that survives #664. A guard that could not read it had
+          # to assume the ruling's number and say so; a router that has tuned it would otherwise be
+          # measured against the wrong bound, so the name is asked for whenever the router publishes it.
+          # `conv_residency_slice_floor_replies` is that knob's name before #668 renamed it: a router
+          # built before the rename still publishes only the old name, and a report has to say which
+          # spelling the floor it is measuring came from.
+          "conv_residency_min_replies", "conv_residency_slice_floor_replies",
+          # `conv_residency_slice_replies` is the cap #480 paired with that minimum and #664 retired: no
           # field, no card, and no bound this guard applies. It is still asked for, for the same reason
           # #478 still reads `model_swap_quiet_period_s` below — so a report can tell a pre-#664 router's
           # reply-capped runs from a current build's clock-bounded ones instead of silently disagreeing
@@ -2602,7 +2605,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         h1 = Check(
             spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
             ruling="A hold is a short intervention: it ends at the slice — the residency window **and** "
-                   "the slice floor, both spent — at the grace, or when the resident's own claim goes "
+                   "the reply minimum, both spent — at the grace, or when the resident's own claim goes "
                    "stale; the cap is what it hits when none of those can fire (#441, #480, #664). A "
                    "queue for the pair no longer ends a claim (#664): what a waiter pays is bounded by "
                    "the window plus the turn in flight, and `residency_pair_waiters` describes the wait "
@@ -3079,17 +3082,28 @@ def _slice_knobs(knobs: dict[str, Any], *, slice_s: float,
     build's own rows say they did — so the name is reported when present rather than used.
     """
     clock_knob = knobs.get("conv_residency_window_s")
-    floor_knob = knobs.get("conv_residency_slice_floor_replies")
+    # #668 renamed the reply minimum. Either spelling is the same bound: the new name is what a current
+    # router publishes (the retired one is no longer writable), and the old one is what a router older
+    # than the rename publishes, so the source string names the spelling the number came from instead of
+    # a report implying the current name produced it.
+    floor_knob = knobs.get("conv_residency_min_replies")
+    floor_name = "conv_residency_min_replies"
+    if floor_knob is None:
+        floor_knob = knobs.get("conv_residency_slice_floor_replies")
+        floor_name = "conv_residency_slice_floor_replies"
     seconds = float(clock_knob or slice_s)
     floor = int(floor_knob if floor_knob is not None else floor_replies)
     clock_source = (f"the router's own `conv_residency_window_s` ({seconds:.0f} s) — the bound #664 "
                     "leaves as the only upper bound on a run" if clock_knob is not None else
                     f"the ruled {slice_s:.0f} s (#480, as #664 rewrites it): this reader cannot see the "
                     "router's `conv_residency_window_s`, so the ruling's number is the bound")
-    reply_source = (f"the router's own `conv_residency_slice_floor_replies` ({floor}) — a floor, and "
+    reply_source = (f"the router's own `{floor_name}` ({floor}) — a minimum, and "
                     "since #664 the only reply half there is" if floor_knob is not None else
-                    f"the ruled {floor_replies}-reply floor (#480): this reader cannot see the router's "
-                    "floor, so the ruling's number is the bound")
+                    f"the ruled {floor_replies}-reply minimum (#480): this reader cannot see the router's "
+                    "minimum, so the ruling's number is the bound")
+    if floor_knob is not None and floor_name == "conv_residency_slice_floor_replies":
+        reply_source += ("; that router predates #668's rename to `conv_residency_min_replies`, which is "
+                         "the same bound under its old name")
     retired = knobs.get("conv_residency_slice_replies")
     if retired is not None:
         reply_source += (f"; this router still publishes the retired `conv_residency_slice_replies` "
@@ -3217,7 +3231,7 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
 
     The ruling (#472) is a rotation — A has a slice, then B, then C, then back to A — and #480 gave a
     slice its units, which #664 ruled into an AND: a run ends at `conv_residency_window_s` of ownership
-    **and** `conv_residency_slice_floor_replies` replies, both spent. The clock is therefore the only
+    **and** `conv_residency_min_replies` replies, both spent. The clock is therefore the only
     upper bound a run can end at, and the floor the only reply figure in play; both are read from the
     router when this reader can see them, so a tuned router is not read as a compliant one, and #480's
     retired reply cap is reported as retired rather than applied.

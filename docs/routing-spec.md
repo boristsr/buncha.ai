@@ -478,7 +478,7 @@ which order they are fixed. A verbatim record is needed before a residency chang
 residency should end when 60 seconds AND 3 replies have been met, or if grace period for follow up messages
 has been exceeded."*
 **Today.** The clock and the think-gap are the bounds; the queue is a measurement. A resident's claim ends
-when `conv_residency_window_s` **and** `conv_residency_slice_floor_replies` are both spent, or when
+when `conv_residency_window_s` **and** `conv_residency_min_replies` are both spent, or when
 `conv_residency_grace_s` closes — and the answer is the same whether or not other requests are parked on the
 pair (`_slice_state` reports only the clock boundary; `pair-contended` is legacy vocabulary this build never
 writes, and the acting path still re-asks on every poll so a bound that closes mid-wait releases the caller
@@ -784,7 +784,7 @@ are quoted there; what these entries add is what the code does about them.
 had nothing bounding it. **#664 (2026-12-11) ruled what the bound is**, retiring #480's reply cap and
 rewriting "whichever comes first" as an AND.
 **Today.** A conversation's run of service ends when `conv_residency_window_s` (60) of unbroken ownership
-**and** `conv_residency_slice_floor_replies` (3) replies have both been spent:
+**and** `conv_residency_min_replies` (3) replies have both been spent:
 `routing/residency.py` counts the run's replies on `_Resident.run_replies`, `_slice_state` reports only the
 clock boundary, and past it the pair stops being defended *for* that owner — the arrival is told to go and
 queue, ahead of the owner's next turn (#446's yield, unchanged). No reply count ends a run early any more, so
@@ -969,7 +969,7 @@ on real traffic is what offered load does, not necessarily what the ruling says.
 **Status:** partial — the boundary is built (#480), and what it costs is still not priced, so it can be
 shipped and not tuned.
 **Today.** A slice exists: `routing/residency.py` ends a conversation's run when
-`conv_residency_window_s` **and** `conv_residency_slice_floor_replies` replies are both spent (#664 ruled the
+`conv_residency_window_s` **and** `conv_residency_min_replies` replies are both spent (#664 ruled the
 two together and retired #480's reply cap), and the decision consults **no pin table** — a client pinned to this
 machine cannot extend the resident's run, and the owner's next turn goes to whoever is queued. That is the
 outranking this id rules, and it holds by construction rather than by precedence. What remains open is what
@@ -980,7 +980,7 @@ worth. A rotation with no price can still be shipped; it cannot be tuned.
 — the boundary firing while another conversation waits, with the clock the only thing that can end the run
 (500 ms against 2,005 ms, position 6 against 27). `scripts/queue_guard.py` SPEC-F3 — **a pre-flight
 read, still**: per (machine, model), the reply-duration distribution and the earliest wall clock at which the
-**configured** reply floor permits a cut — `conv_residency_slice_floor_replies`, read from the router since
+**configured** reply floor permits a cut — `conv_residency_min_replies`, read from the router since
 #664 rather than quoted as the ruling's 3. It stays a pre-flight read rather than a compliance one because
 the boundary has no price: `residency_enabled` is on for only two of this instance's machines
 (`box-anon`, `box-anon`, read 2026-12-11), so most of the window's runs have no boundary to
@@ -1400,7 +1400,7 @@ waiter that has already waited as long as the claim has left to run — #478 ask
 
 **#472 is no longer on this list** (it was, until 2026-11-26): all four of its rulings are answered — the
 rotation (SPEC-F1), priority decides (SPEC-F2), no carve-out for a newcomer (SPEC-F4), and the unit of a
-slice — since #664, `conv_residency_window_s` of ownership **and** `conv_residency_slice_floor_replies`
+slice — since #664, `conv_residency_window_s` of ownership **and** `conv_residency_min_replies`
 replies, both spent (SPEC-F3). #480 and #478 carry those as mechanisms, and what remains open there is a
 *measurement* question (#438, #466), not a decision.
 

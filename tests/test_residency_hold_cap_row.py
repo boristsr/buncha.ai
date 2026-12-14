@@ -66,7 +66,7 @@ _BASE = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
     "conv_residency_window_s": 30,
-    "conv_residency_slice_floor_replies": 1,
+    "conv_residency_min_replies": 1,
     # 4 s: longer than the 2 s ceiling, so in the reached leg the cap is always the tightest bound a held
     # caller is given, and shorter than the 10 s one, so in the release leg the grace is.
     "conv_residency_grace_s": 4,

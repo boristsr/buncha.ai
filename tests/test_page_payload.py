@@ -184,7 +184,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 270 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 271 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #668 raised it 270 → 271 KB, for a rename's copy. `conv_residency_slice_floor_replies` is
+    # `conv_residency_min_replies`, because #664 retired the slice's other half and left a label asking
+    # what the floor was the floor of: the label is one word longer, and the help now names the old
+    # spelling so a reader who saved the knob under that name recognises the control in front of them.
+    # Measured on this fixture: 276,581 bytes, against the 276,480 this line carried (+101).
+    # 271 KB = 277,504 leaves ~920 bytes, so this stays the tightest budget here. Nothing was shortened
+    # to fit — that one parenthetical is the only place the page says the old name and this control are
+    # the same knob, which is the whole operator-facing half of the rename.
     # #793 raised it 268 → 270 KB: the guards card gained the identify door's per-account bound, whose
     # label and help render twice like every runtime field's (#543's `title` and `data-tip`). Measured on
     # this fixture: 275,575 bytes. 270 KB = 276,480 leaves ~900 bytes, so this stays the tightest budget
@@ -284,7 +292,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # #446 raised this line 243 → 244 KB, for copy rather than for a control.
     # Nothing new is switchable here: #446 rules contention to *end* a residency claim, and the four
     # meaning lines that explain the ruling are what the page now carries — `conv_residency_window_s`
-    # saying the window is what an **uncontested** owner keeps, `conv_residency_slice_floor_replies`
+    # saying the window is what an **uncontested** owner keeps, `conv_residency_min_replies`
     # saying the floor is the bound a queued pair ends a run at, `conv_residency_grace_s` saying one
     # think-gap is all a queue now has to outlast, and `conv_residency_hold_cap_s` saying the ceiling is
     # a starvation floor and never a service length, with the two ledger columns that tell a cap-length
@@ -319,7 +327,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     #
     # What #493 wrote when it raised this line to 226 KB, kept because a ceiling is a statement of what
     # the page carries and how it grew: the page had been over the *old* 222 KB ceiling since #480 put
-    # the two slice knobs (`conv_residency_slice_replies`, `conv_residency_slice_floor_replies`) on the
+    # the two slice knobs (`conv_residency_slice_replies`, `conv_residency_min_replies`) on the
     # residency card — a label, a control and the tooltip naming what each bounds, per knob — measuring
     # 232,018 bytes there against the 227,328 then written here. #493 was filed rather than quietly
     # absorbed, and it set the ceiling at 226 KB, the nearest one above the 230,439 then measured, with
@@ -373,7 +381,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # The ceiling then sat crossed by #480, and #493 exists because nobody wanted a budget raise written
     # into somebody else's commit. #480 puts two slice knobs on that same residency card —
     # `conv_residency_slice_replies` (how many replies one conversation may take before its slice ends)
-    # and `conv_residency_slice_floor_replies` (the fewest replies it is given before a slice may take
+    # and `conv_residency_min_replies` (the fewest replies it is given before a slice may take
     # the machine away at all) — each its label, its control and the tooltip that says what it bounds:
     # 232,018 bytes on plain `origin/devnext` against the 227,328 this line carried, where 221,589 was
     # the last figure anyone measured. #488 then took 1,219 back off, for 230,799 here — the sweep that

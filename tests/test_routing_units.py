@@ -466,7 +466,7 @@ async def test_the_retired_slice_reply_cap_is_gone():
 
     `conv_residency_slice_replies` (#480) was the upper half of *"8 replies or 60 seconds, whichever
     first"*. The maintainer's ruling on #664 makes the yield an AND of the window and
-    `conv_residency_slice_floor_replies`, and says a fast run keeps its whole window — *"if you can get
+    `conv_residency_min_replies`, and says a fast run keeps its whole window — *"if you can get
     20 replies in 60 seconds, good for you. You still got the 60 seconds"* — so a field that bounds a run
     by replies must not return. It is retired the way #494's award switch and SPEC-R1's per-machine cap
     were: no field, no card, no write, and a stored row read at boot and logged as `setting_retired`

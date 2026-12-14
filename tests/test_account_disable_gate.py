@@ -1083,7 +1083,7 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # to cap, never to reorder, so residency itself stays owner-blind. One field and no second knob:
     # 0 turns the bound off and restores every population's behaviour from before the rule existed.
     # #664 takes it back to (139, 115) by retiring a field rather than adding one: the yield rule became
-    # an AND of `conv_residency_window_s` and `conv_residency_slice_floor_replies`, so #480's upper reply
+    # an AND of `conv_residency_window_s` and `conv_residency_min_replies`, so #480's upper reply
     # bound `conv_residency_slice_replies` no longer ends anything — a run that fits 20 replies inside its
     # window keeps the window. It leaves the way #494's switch and SPEC-R1's cap did: no field, no card,
     # no write, and a stored row read at boot and logged as `setting_retired`.

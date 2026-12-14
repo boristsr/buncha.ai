@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 143 settings fields, 119 are runtime-editable — settable on the Settings page or through
+Of the 144 settings fields, 119 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -129,6 +129,7 @@ Key variables:
 | `BUNCHA_AI_ENGINE_KEY_MIGRATE_INTERVAL_S` | `30` | Boot-only cadence of the background pass that moves stored upstream keys onto the current engine key (#247). One pass also runs at startup, which is what decouples keys written before the split from the session secret. The Settings page's re-encrypt action does not wait for it. |
 | `BUNCHA_AI_SECRET_KEY` | — | **Retired name of `BUNCHA_AI_SESSION_SECRET`** (#247). Still read, so an upgrade that has not renamed its variable does not silently boot with a fresh random secret — `get_settings()` folds it into `session_secret` and startup logs `session_secret_name_retired`. Rename it at your next deploy. |
 | `BUNCHA_AI_MODEL_SWAP_QUIET_PERIOD_S` | — | **Retired name of `BUNCHA_AI_MODEL_LEASE_IDLE_RELEASE_S`** (#478, and #400 before it). The key is no longer runtime-editable and no longer has a card on the Settings page, but a value set under the old name is still honoured: startup folds it into `model_lease_idle_release_s` and logs `setting_name_retired`, for the environment and for a stored row alike. Writing the old key through `PUT /admin/api/v1/settings` is refused like any unknown key. Rename it at your next deploy. |
+| `BUNCHA_AI_CONV_RESIDENCY_SLICE_FLOOR_REPLIES` | — | **Retired name of `BUNCHA_AI_CONV_RESIDENCY_MIN_REPLIES`** (#668). No longer runtime-editable and no card on the Settings page, but a value set under the old name is still honoured: startup folds it into `conv_residency_min_replies` and logs `setting_name_retired`, and a row stored under it is renamed by #668's migration on the first boot of the new build, so the override an operator chose survives the rename rather than reverting to the default. Rename the variable at the next deploy. |
 | `BUNCHA_AI_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |

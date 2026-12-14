@@ -557,8 +557,11 @@ def test_the_documented_rules_match_the_code():
     # the card #290's per-address figure already sits on, and neither of them a posture control — and
     # #793's key-lookup cap to (143, 119): one runtime field on the same card, the bound on the
     # paste-a-key identify door, charged per account rather than per address because the door is
-    # authenticated.
-    assert "Of the 143 settings fields, 119 are runtime-editable" in deployment
+    # authenticated. #668 moves only the first number, to (144, 119): the retired name of the residency
+    # reply minimum stays a field so startup can fold a stored value into the new key, and a field that
+    # no write may name and no card shows is boot-only by this file's counting — the same shape as #478's
+    # quiet-period name, which is why the runtime count is unchanged.
+    assert "Of the 144 settings fields, 119 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

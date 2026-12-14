@@ -14,7 +14,7 @@ Two expectations, and they belong to **two different mechanisms**, which is the 
 had to settle. "Owner gets priority" is SPEC-P1's ladder — the order the queue hands out a freed slot —
 and it is the only place ownership enters dispatch (#494). "Prefill delays once per period" is SPEC-H1's
 run rule: a conversation keeps its prefix on the box that holds it until its run of service ends, and the
-run ends at `conv_residency_window_s` **and** `conv_residency_slice_floor_replies` replies (#664). They
+run ends at `conv_residency_window_s` **and** `conv_residency_min_replies` replies (#664). They
 cannot both be asserted on one box, because #570 ruled that a residency hold is **owner-blind** — the
 box's owner waits behind another account's warm claim exactly like a stranger does
 (`tests/test_residency_owner_blind.py`) — so a rig with residency on is measuring the queue's owner rung
@@ -82,7 +82,7 @@ RESIDENCY_KNOBS = {
     "conv_residency_floor_chars": 0,
     "conv_residency_grace_s": 1.0,
     "conv_residency_window_s": 3.0,
-    "conv_residency_slice_floor_replies": FLOOR_REPLIES,
+    "conv_residency_min_replies": FLOOR_REPLIES,
     # Three runs of service: a conversation arriving just after another took the pair may wait out every
     # other conversation's run before its own turn, and #439's cap is what keeps that a bounded wait.
     "conv_residency_hold_cap_s": 10.0,

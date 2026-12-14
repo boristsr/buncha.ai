@@ -40,7 +40,7 @@ measuring again, and no routing state depends on it.
 `hold_before_dispatch` is the acting half (#439), and since #441 it does **not** evaluate the
 §3 horizon described above. What it applies instead is one yield rule: a conversation keeps the pair
 while its turn is in flight, then for `conv_residency_grace_s` after it, and its run ends when
-`conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies` replies
+`conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies` replies
 have both been met (#664, maintainer 2026-12-11: *"a residency should end when 60 seconds AND 3 replies
 have been met, or if grace period for follow up messages has been exceeded"*). A turn already running is
 never cut off. §3's arithmetic stays what `decide` and #344's window condition compute, so the shadow's
@@ -473,7 +473,7 @@ class ResidencyPlanner:
           and #438 measured what defending nothing costs.
         * **Ownership is capped by the window, and the window yields — with a floor under it.** A
           conversation's run ends when `conv_residency_window_s` of unbroken ownership **and**
-          `conv_residency_slice_floor_replies` replies have both been met (#664: *"a residency should end
+          `conv_residency_min_replies` replies have both been met (#664: *"a residency should end
           when 60 seconds AND 3 replies have been met"*; #441 measured the clock half, #480 ruled the
           floor). Measured from when it took the pair, not a base that its turn cost inflates. Past the
           boundary the pair stops being defended *for* that conversation, including while its turn is
@@ -626,7 +626,7 @@ class ResidencyPlanner:
             if slice_bound is not None:
                 # #480's floor, now half of an AND: the clock has fired, but this run has not yet been
                 # given the turns the ruling says a run must get before its machine may be taken away
-                # (`conv_residency_slice_floor_replies`). The floor wins, and
+                # (`conv_residency_min_replies`). The floor wins, and
                 # what the caller is told to wait is the shortest thing that actually bounds the wait —
                 # the owner's own turn — not the boundary number, which has already expired. The caller
                 # re-asks there, and either the run reaches the floor and this branch stops applying, or
@@ -642,7 +642,7 @@ class ResidencyPlanner:
                 # on the floor half.
                 wait_ms, bound_by = _turn_bound(resident, cap_ms, _borrower_bounds(borrower_left_ms))
                 _report_floor(resident, server_id=server_id, model=model,
-                              floor_replies=settings.conv_residency_slice_floor_replies,
+                              floor_replies=settings.conv_residency_min_replies,
                               slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
                               pair_waiters=pair_waiters)
                 return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
@@ -701,7 +701,7 @@ class ResidencyPlanner:
             wait_ms, bound_by = _tightest(
                 ((HOLD_BOUND_GRACE, grace_left_ms), *_borrower_bounds(borrower_left_ms)), cap_ms)
             _report_floor(resident, server_id=server_id, model=model,
-                          floor_replies=settings.conv_residency_slice_floor_replies,
+                          floor_replies=settings.conv_residency_min_replies,
                           slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
                           pair_waiters=pair_waiters)
         else:
@@ -1220,7 +1220,7 @@ def _slice_state(resident: _Resident, settings: Settings,
     """Is this run's slice spent, and **which boundary** says so?
 
     Returns `(released, bound)`. `bound` is `"clock"` or None; `released` is True only when the clock has
-    fired **and** the run has taken at least `conv_residency_slice_floor_replies` turns. The two halves
+    fired **and** the run has taken at least `conv_residency_min_replies` turns. The two halves
     are ANDed, which is the whole content of the ruling: *"a residency should end when 60 seconds AND 3
     replies have been met, or if grace period for follow up messages has been exceeded"* (maintainer,
     2026-12-11, #664). A `bound` of `"clock"` with `released` False is the floor holding a run open, and
@@ -1250,7 +1250,7 @@ def _slice_state(resident: _Resident, settings: Settings,
     taking it away.
     """
     clock_fired = owned_ms >= settings.conv_residency_window_s * 1000.0
-    under_floor = max(0, resident.run_replies) < max(0, settings.conv_residency_slice_floor_replies)
+    under_floor = max(0, resident.run_replies) < max(0, settings.conv_residency_min_replies)
     return clock_fired and not under_floor, SLICE_BOUND_CLOCK if clock_fired else None
 
 

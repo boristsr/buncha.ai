@@ -137,7 +137,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 21_905,
+        Gap("setting help prose", ("button.tip",), 21_937,
             "the 116 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -165,7 +165,11 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "another rate limit and wonders why the first one did not hold), and the wait cap beside it. "
             "Measured 21,905 after #793: the guards card gained the identify door's per-account bound, "
             "and its help has to say the charge lands before the lookup and a match pays it back — a cap "
-            "that silently refunds would otherwise read as a cap that does not apply."),
+            "that silently refunds would otherwise read as a cap that does not apply. Measured 21,937 "
+            "after #668: the residency reply minimum is `conv_residency_min_replies` now, and its "
+            "help names the retired spelling — the one place the page tells an operator that the "
+            "knob they saved under a name that no longer exists is this control — while the "
+            "window's and the grace's help cross-reference it by its longer new name."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

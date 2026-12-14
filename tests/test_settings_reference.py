@@ -57,7 +57,7 @@ def test_the_reference_names_every_settings_field_once():
     text = REFERENCE.read_text(encoding="utf-8")
     rows = [line for line in _generated_block(text).split("\n")
             if line.startswith("| `") and not line.startswith("| Setting")]
-    assert len(rows) == len(Settings.model_fields) == 143, len(rows)
+    assert len(rows) == len(Settings.model_fields) == 144, len(rows)
 
     for key in Settings.model_fields:
         assert f"| `{key}` |" in text, f"{key} has no row"
@@ -235,7 +235,7 @@ def test_a_withdrawn_setting_name_is_answered_in_the_reference():
         assert f"| `{name}` |" in _generated_block(text), f"{name} lost its generated row"
         assert f"| `{name}` |" not in section, f"{name} is a field and belongs in the tables above"
 
-    for successor in ("queue_per_key_depth", "conv_residency_slice_floor_replies", "one-rung ladder"):
+    for successor in ("queue_per_key_depth", "conv_residency_min_replies", "one-rung ladder"):
         assert successor in section, f"the retired section does not say what answers with {successor}"
 
     runtime = (REPO / "packages" / "router" / "src" / "buncha_ai" / "settings_runtime.py").read_text(

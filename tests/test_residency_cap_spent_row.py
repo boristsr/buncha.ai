@@ -59,7 +59,7 @@ _BASE = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
     "conv_residency_window_s": 30,
-    "conv_residency_slice_floor_replies": 1,
+    "conv_residency_min_replies": 1,
     "conv_residency_grace_s": 2,
     "queue_wait_timeout_s": 25,
     "warm_probe_timeout_s": 2.0,

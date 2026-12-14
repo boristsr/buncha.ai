@@ -918,7 +918,7 @@ class RequestLog(SQLModel, table=True):
     # `residency_declined_by` names the rule that stopped a hold when one was considered and refused,
     # from the first answer: `resident-below-floor`, `over-capacity`, `grace-elapsed`, `window-elapsed`,
     # `cap-spent` or `price`. `window-elapsed` is the only slice ending since #664 ruled a run ends at
-    # `conv_residency_window_s` **and** `conv_residency_slice_floor_replies`, both spent; a row written
+    # `conv_residency_window_s` **and** `conv_residency_min_replies`, both spent; a row written
     # before that ruling may instead read `turns-elapsed` (#480's reply cap, "8 replies or 60 seconds,
     # whichever first") or `pair-contended` (#446's queue), and both names stay readable so old rows keep
     # their meaning. It also carries

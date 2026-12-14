@@ -222,7 +222,7 @@ queued afresh. — #472
 Ending a conversation's turn costs the next visit a cold prefix, and paying that occasionally is the
 point of slicing: 1/10th or 1/100th of the time, not on every message.
 **Decides:** a boundary may break affinity — nobody owns a warm machine until their slice ends — and the
-slice is `conv_residency_window_s` of ownership **and** `conv_residency_slice_floor_replies` replies, both
+slice is `conv_residency_window_s` of ownership **and** `conv_residency_min_replies` replies, both
 spent: ruled an AND by #664, because *"if you can get 20 replies in 60 seconds, good for you. You still got
 the 60 seconds. The point is to limit prefilling, while not starving other agents."* No reply count cuts a
 fast run short, and both numbers are configurable. What a boundary *costs* is still #438's and #466's to

@@ -1,7 +1,7 @@
 """**`window-elapsed` reaches a ledger row** (#587 item 5, #441's ownership ceiling).
 
 The yield rule (#441, #480's floor, and since #664 an AND of the two) bounds a conversation's run in two
-units — `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies`
+units — `conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies`
 replies — and the run yields only when both are spent. Then the arrival is waved through **without paying
 anything**, and its wait moves from `residency_wait_ms` to `queue_wait_ms`, behind the turn in flight and
 ahead of the owner's next turn. That is #446's yield.
@@ -56,7 +56,7 @@ _BASE = {
     "conv_residency_enabled": True,
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 0,
-    "conv_residency_slice_floor_replies": 1,
+    "conv_residency_min_replies": 1,
     "conv_residency_grace_s": 2,
     "conv_residency_hold_cap_s": 15,
     "queue_wait_timeout_s": 20,

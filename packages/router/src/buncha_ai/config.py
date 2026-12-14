@@ -476,19 +476,33 @@ class Settings(BaseSettings):
     # Since #664 the yield rule is an AND: a run ends when this clock has run **and** the floor below has
     # been reached, never before, and nothing else shortens it — not a turn count, and not a queue.
     conv_residency_window_s: int = 60
-    # The **floor** half of the yield rule (#480). #480 ruled this as the lesser of two bounds — *"8
-    # replies or 60 seconds, whichever first, and never before 3 replies"* — and #664 removed the upper
-    # reply bound (`conv_residency_slice_replies`, now a retired name) and made the two remaining
-    # conditions AND: the maintainer's ruling, *"no, regardless of waiters, a residency should end when 60
+    # The reply half of the yield rule (#480): the fewest replies a run is given before the clock may
+    # take the pair away. #480 ruled it as the lesser of two bounds — *"8 replies or 60 seconds,
+    # whichever first, and never before 3 replies"* — and #664 removed the upper reply bound
+    # (`conv_residency_slice_replies`, now a retired name) and made the two remaining conditions AND.
+    #
+    # Renamed from `conv_residency_slice_floor_replies` by #668, and the old name is still read (its
+    # field is below this one). The maintainer's ruling is that a name has to say what the knob
+    # enforces, and "slice floor" lost its referent when #664 retired the slice's other half;
+    # `conv_residency_floor_replies` was rejected because `conv_residency_floor_chars` already owns
+    # "floor" for a different job, and two floors meet a Settings reader.
+    #
+    # The maintainer's ruling of #664: *"no, regardless of waiters, a residency should end when 60
     # seconds AND 3 replies have been met... if you can get 20 replies in 60 seconds, good for you. You
     # still got the 60 seconds. The point is to limit prefilling, while not starving other agents."* So
-    # this is now only a floor: the fewest replies a run is given before the clock may take the pair away,
-    # never a ceiling on how many it may have. #480's evidence for the floor stands on its own — 24 h of
-    # `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **291** runs that passed 60 s without
-    # reaching 3 replies, and on the slowest pair a reply is 144 s at p95, so one exchange there *is* a
-    # fair run. Turns are counted when they reach the engine, served or not: a failed attempt still used
-    # the engine and the warm prefix, and a run that answered nobody is defending nothing.
-    conv_residency_slice_floor_replies: int = 3
+    # this is only a minimum, never a ceiling on how many replies a run may have. #480's evidence for it
+    # stands on its own — 24 h of `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC) found **291**
+    # runs that passed 60 s without reaching 3 replies, and on the slowest pair a reply is 144 s at p95,
+    # so one exchange there *is* a fair run. Turns are counted when they reach the engine, served or
+    # not: a failed attempt still used the engine and the warm prefix, and a run that answered nobody is
+    # defending nothing.
+    conv_residency_min_replies: int = 3
+    # Retired name of `conv_residency_min_replies` (#668). Still read, so a value an operator saved
+    # before the rename keeps its meaning instead of silently becoming 3: `get_settings` folds it into
+    # the new field unless that field was set by name, `settings_runtime` does the same for a stored
+    # row, and both log `setting_name_retired`. No card on the Settings page and not writable, so the
+    # move is announced rather than becoming a second knob to save.
+    conv_residency_slice_floor_replies: int | None = None
     conv_residency_deficit_turns: int = 3  # missing turns in the SHADOW horizon only (unused since #441)
     conv_residency_hold_cap_s: int = 300  # starvation floor: no request waits out a longer hold
     # #632 (#570's ruled owner clause, maintainer answer 2026-12-05 comment 16107): the total a
@@ -975,6 +989,17 @@ def get_settings() -> Settings:
         # The notice belongs to startup, not here: `get_settings` runs before `configure_logging`, so a
         # line from this module would render before the log format exists.
         # `settings_runtime.load_runtime_settings` logs `setting_name_retired` for both paths.
+    if settings.conv_residency_slice_floor_replies is not None and (
+        "conv_residency_min_replies" not in settings.model_fields_set
+    ):
+        # #668 renamed `conv_residency_slice_floor_replies` to `conv_residency_min_replies`, keeping the
+        # value (#664's AND made this knob the run's minimum, so an override still means something —
+        # which is why it is folded rather than retired-and-dropped the way #390 drops a dead name).
+        # pydantic-settings ignores a retired variable silently, so a deployment still setting
+        # BUNCHA_AI_CONV_RESIDENCY_SLICE_FLOOR_REPLIES would boot on 3 and lose the number it chose.
+        settings.conv_residency_min_replies = settings.conv_residency_slice_floor_replies
+        # The notice belongs to `settings_runtime.load_runtime_settings`, which runs once the log
+        # format exists — same reason as the rename above.
     if not settings.session_secret and settings.secret_key:
         # #247 retired `secret_key` in favour of `session_secret` + `engine_secret`. A misspelled
         # or renamed env variable is ignored silently by pydantic-settings, so an upgrade that

@@ -63,7 +63,7 @@ _KNOBS = {
     "conv_shadow_enabled": True,
     "conv_residency_floor_chars": 1_000,
     "conv_residency_window_s": 1.0,
-    "conv_residency_slice_floor_replies": 3,
+    "conv_residency_min_replies": 3,
     "conv_residency_grace_s": 5.0,
     "conv_residency_hold_cap_s": 10.0,
     "conv_residency_enforce_ratio": 0.0,
@@ -292,7 +292,7 @@ def test_only_the_reporter_emits_the_floor_event():
     assert len(_FLOOR_LOG_CALL.findall(inside)) == 2, (
         "the reporter must emit the event at exactly two levels — one for a first decision, "
         "one for a repeat")
-    # Quoted, because `conv_residency_slice_floor_replies` is a setting and appears elsewhere.
+    # Quoted, because `conv_residency_min_replies` is a setting and appears elsewhere.
     outside = body[:reporter.start()] + body[reporter.end():]
     assert '"conv_residency_slice_floor"' not in outside, (
         "a floor log line exists outside `_report_floor`, where nothing deduplicates it")

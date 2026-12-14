@@ -1176,7 +1176,7 @@ none of it. `residency_enabled` on the server row, together with the fleet-wide
 - An arriving request from a **different** conversation waits **before** it asks for a slot, while the
   resident still has ownership left to defend, and the wait ends at the earliest of three things: the
   resident's turn completing, its grace running out, or its run of ownership reaching its slice —
-  `conv_residency_window_s` of unbroken ownership **and** `conv_residency_slice_floor_replies` replies,
+  `conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies` replies,
   which both have to be spent before the run ends (#480's floor, ruled into an AND by #664: *"a residency
   should end when 60 seconds AND 3 replies have been met"*). Nothing else ends a run: no reply count,
   because a conversation that fits 20 replies inside its window has done nothing wrong
@@ -2209,7 +2209,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
   fired on a field that was already right; without JavaScript it posts all 119 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **119 of the 143 settings fields**, and
+  **119 of the 144 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2954,7 +2954,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   path exists to answer.
 - All eleven conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,
   `conv_residency_floor_chars`, `conv_residency_window_s`,
-  `conv_residency_slice_floor_replies`, `conv_residency_grace_s`,
+  `conv_residency_min_replies`, `conv_residency_grace_s`,
   `conv_residency_deficit_turns`, `conv_residency_hold_cap_s`, `conv_residency_enforce_ratio`,
   `conv_residency_credit_turns`, `conv_prefill_ms_per_kchar` — are runtime-editable on the Settings
   page and through `PUT /admin/api/v1/settings`.
