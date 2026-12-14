@@ -32,5 +32,9 @@
 </svg>
 {%- endmacro %}
 {% macro roll_icon() -%}
-<svg class="roll-icon" aria-hidden="true" focusable="false"><use href="#icon-roll"/></svg>
+{# The intrinsic size is the fallback for a stylesheet that is absent, stale or failed to apply
+   (#810): an un-sized icon SVG falls back to the replaced-element default, which is the hundreds of
+   pixels the maintainer's screenshot showed. With the stylesheet up, the em rule wins — a
+   presentation attribute loses to any selector. #}
+<svg class="roll-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="#icon-roll"/></svg>
 {%- endmacro %}
