@@ -2316,6 +2316,32 @@ async def acquire_slot(
         return QueueRefusal(exc.status, exc.message, exc.err_type, exc.code, exc.param,
                             exc.headers, shadow=entry.shadow, displacement=displacement)
 
+    def timeout_hint() -> dict[str, str] | None:
+        """#805: the wait that ran out names when the line it waited in may have drained.
+
+        A caller refused by the queue's own ceiling used to be sent away with no number at all, so the
+        only thing it could do with the wait it had just paid was what #730 measured on the live ledger:
+        retry five seconds later and pay exactly the same wait again, six times over. This is the same
+        figure #362 publishes at a fleet-depth `queue_full` — the waiters still ahead of this one times
+        this machine's measured mean served time, clamped to `[1, queue_wait_timeout_s]` — read here
+        after `cancel_waiter`, so the depth is the line this caller would rejoin **at the back of** if it
+        retried now. Which is the honest clock: a retry pays fresh (SPEC-Q1's single order, the ruling
+        that closed #805), so the wait ahead of it is the whole line, not what was left of its own place.
+
+        Published only when something was measured to project from. A machine with no served request yet,
+        or a line this caller was the last of, answers with #362's one-second floor, and `Retry-After: 1`
+        at the end of a `queue_wait_timeout_s` wait is an invitation to do the storm #338 counted. #642's
+        rule for a hint that is not the clock blocking you — say nothing rather than invent a number —
+        covers a hint that has nothing behind it: absence is the third answer (#66).
+
+        The machine whose mean is used is the one this wait ended on, which is the machine
+        `admission_note` names on the row; #497's fleet award can have been serving this line from
+        elsewhere, but aggregating the candidates' estimates into one number is #548's open question, not
+        this refusal's to answer.
+        """
+        hint, measured = queue_full_hint(sched, depth_ahead=scheduler_registry.global_queued())
+        return {"retry-after": str(hint)} if measured else None
+
     try:
         if hold_wait is not None:
             # #473 item 1: the caller pays its residency hold here, with its place in the line already taken.
@@ -2351,6 +2377,10 @@ async def acquire_slot(
                     raise refused(OpenAIAPIError(
                         504, "Timed out waiting for a free slot", "server_error",
                         code="queue_timeout",
+                        # #805: the wait that ran out is the one refusal in this fleet that tells the
+                        # caller nothing it can act on unless it says how long the line is. The 499
+                        # above gets no hint for the opposite reason: nobody is left to receive it.
+                        headers=timeout_hint(),
                     ))
                 # Slot granted first — it outranks a simultaneous disconnect by the rule in
                 # the docstring. .result() propagates fail_all's ConnectionError (or an
@@ -2360,7 +2390,11 @@ async def acquire_slot(
             sched.cancel_waiter(entry)
             entry.future.cancel()
             raise refused(OpenAIAPIError(
-                504, "Timed out waiting for a free slot", "server_error", code="queue_timeout"
+                504, "Timed out waiting for a free slot", "server_error", code="queue_timeout",
+                # #805: same hint as the polled path above. Both raise sites end the same wait, and a
+                # caller that happens to arrive with `cancel_queued_on_disconnect` off would otherwise
+                # get the number only when that switch is on.
+                headers=timeout_hint(),
             )) from exc
         except asyncio.CancelledError:
             sched.cancel_waiter(entry)
