@@ -1662,7 +1662,9 @@ this section are the tie-breakers those rules trade between.
   back to a family a probe has switched on is refused exactly as `true` is, because what is refused is the
   outcome (a non-streamed request that starts going upstream as a stream), not the spelling of it. **A
   family's default is earned by a measurement** and stated beside the evidence that earned it (#329's rule
-  that a claim names machine, version and date); every family ships off today, because what 23210 made the
+  that a claim names machine, version and date — `scripts/loadtest/streamprobe.py` sends one prompt three
+  ways and prints that evidence sentence when a family passes); every family ships off today, because what
+  23210 made the
   verification gate — the ledger's token counts surviving reassembly — has been measured on no engine yet,
   and two guard tests make a family switched on without that evidence a red run. What the ruling does not
   allow, and the reason the mechanism is a lever at all: a stream whose chunks do not add up to one body is

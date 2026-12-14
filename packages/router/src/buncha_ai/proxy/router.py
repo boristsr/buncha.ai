@@ -1596,10 +1596,19 @@ async def _reassembled_answer(resp: httpx.Response, client: httpx.AsyncClient, c
             model=ch.model, reason=exc.reason)
         _record_failure(ctx, ch, resolved, 502, NOT_REASSEMBLABLE, start)
         raise _reassemble_refusal() from None
+    # One line per reassembled answer, at DEBUG: the lever is inferred per request and the caller cannot
+    # see it (#159's invisibility), so this is the only place an operator can confirm the engine really
+    # streamed rather than ignoring the ask and answering a body. `scripts/loadtest/streamprobe.py` reads
+    # it to decide whether a family has earned its default, because a default earned on an engine that
+    # never streamed would be a lie about that family rather than a no-op.
+    get_logger("proxy").debug(
+        "stream_answer_reassembled", server_id=ch.server.id, server=ch.server.name,
+        model=ch.model, path=path, bytes_read=seen, usage_present=acc.saw_usage)
     if not acc.saw_usage:
         # Not a fault and not a refusal: an engine whose stream omits usage is answered with the body it
         # sent, and the cost columns go empty. Stated once per answer because that silence is otherwise
-        # indistinguishable from an engine that served zero tokens, which is the reading #66 forbids.
+        # indistinguishable from an engine that served zero tokens, which is the reading #66 forbids, and
+        # kept separate from the line above because the DEBUG line only exists when somebody asks for it.
         get_logger("proxy").info(
             "stream_reassembled_without_usage", server_id=ch.server.id, server=ch.server.name,
             model=ch.model, bytes_read=seen)

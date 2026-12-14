@@ -39,6 +39,7 @@ from sqlmodel import SQLModel, select
 
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
+from buncha_ai.logging_config import apply_log_level
 from buncha_ai.main import app
 from buncha_ai.models import (
     ClientKey,
@@ -548,3 +549,55 @@ def test_a_lever_that_is_off_sends_the_callers_request_unchanged():
             assert r.json()["choices"][0]["message"]["content"] == "plain body"
             assert h.rows[0].error_class is None
             assert h.slots_held == 0
+
+
+# --------------------------------------------------------------------------- the engagement line
+def _post_at_level(h: _Harness, level: str) -> httpx.Response:
+    """One request with the router's log level moved, applied *inside* the client's lifespan.
+
+    The app's startup runs `configure_logging()`, so a level set before `TestClient` enters is overwritten
+    by it; the proxy takes its logger per call, which is what makes a level applied after startup take
+    effect rather than reaching only loggers created afterwards (#781). INFO is restored on the way out so
+    a DEBUG run cannot leak into the next test in this file.
+    """
+    try:
+        with TestClient(app, headers={"Authorization": f"Bearer {h.key}"}) as c:
+            apply_log_level(level)
+            return c.post("/v1/chat/completions",
+                          json={"model": h.model, "messages": [{"role": "user", "content": "hi"}]})
+    finally:
+        apply_log_level("INFO")
+
+
+def test_the_log_says_the_answer_came_from_a_stream_when_somebody_asks_for_debug(capfd):
+    """The exchange is invisible on the wire by ruling (#159), so the log is the only place it says it happened.
+
+    `scripts/loadtest/streamprobe.py` reads this line as the engagement half of a family's verdict, and
+    that half is what stops a family earning its default on a false positive: an engine that ignored the
+    stream ask and answered a body would compare identical and still have streamed nothing.
+    """
+    with _Harness("sse-usage", flag=True) as h:
+        capfd.readouterr()
+        r = _post_at_level(h, "DEBUG")
+        assert r.status_code == 200, r.text
+        lines = _log_lines(capfd.readouterr().out, "stream_answer_reassembled")
+        assert len(lines) == 1, lines
+        assert lines[0]["path"] == "/v1/chat/completions", lines
+        assert lines[0]["server_id"] == h.server_ids[0] and lines[0]["model"] == h.model, lines
+        assert lines[0]["bytes_read"] > 0 and lines[0]["usage_present"] is True, lines
+
+
+def test_the_engagement_line_is_quiet_at_the_default_level_and_the_gap_is_not(capfd):
+    """DEBUG for the per-answer fact, INFO for the one an operator must never miss.
+
+    A fleet with the lever on answers every non-streamed caller this way, so an INFO line here would make
+    #269's operational log a per-request trace. The no-usage line stays at INFO because an engine that
+    reports nothing is exactly what a deployment has to notice without turning debugging on.
+    """
+    with _Harness("sse-usage", flag=True) as h:
+        capfd.readouterr()
+        r = h.post()
+        assert r.status_code == 200, r.text
+        out = capfd.readouterr().out
+        assert _log_lines(out, "stream_answer_reassembled") == []
+        assert _log_lines(out, "stream_reassembled_without_usage") == []

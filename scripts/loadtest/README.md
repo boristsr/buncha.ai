@@ -100,6 +100,7 @@ API instead: `POST /admin/api/v1/keys` (`{"name": …, "priority": "high"}`, key
 | `reasoning` | Reasoning-effort comparison: same question × each effort, per model, both transports | 1 baseline + 1-per-effort-per-model |
 | `realtime` | Realtime websocket sessions on `/v1/realtime`: style comparison, concurrent sessions, sustained sessions + reconnects | 1-per-model-per-style, N-at-one-model, held sessions |
 | `secprobe` | Security probe (#195): the scraper's path battery, the local-file-inclusion shapes a scanner asks for (`/etc/passwd`, `/proc/self/environ`) (#445), every public and admin surface unauthenticated, control paths that must answer as themselves, and the browser-facing hardening headers #281 — each for its value, the CSP for its presence; verdicts written to the report, with a tally of which `server:`/`via:` values answered the run (#445). `--engine-addresses` adds the stored engine-host classification (#289). Reports `Strict-Transport-Security` as its own advisory verdict line (#444) | **none** — GET/HEAD only, no credential, no inference (`--engine-addresses` wants an admin token for two admin GETs, still no writes) |
+| `streamprobe` | Evidence probe for the stream-to-upstream lever (#434): the same prompt to one model through three legs — lever off, lever on, caller streaming — then a verdict on whether that engine family has earned the lever by default. Moves `stream_to_upstream` on that one server and puts it back | **none** — `--reps` sequential requests per leg, needs a client key **and** the server owner's admin token |
 
 `probe`, `stress` and `soak` use a **route-flip fallback**: the `/v1/models` *list*
 carries no capability flags, so the tool guesses chat-vs-embedding from the model id (and the owning
@@ -1316,6 +1317,59 @@ authors, and jsdelivr plus `'unsafe-inline'` only on `/docs` and `/redoc`, the t
 That test also asserts the route census, so a route added later cannot inherit the exemption by having a
 name that merely starts with `/docs`.
 
+## Stream-to-upstream evidence probe (`streamprobe`, #434)
+
+Ruling 23210 made **usage surviving reassembly** the verification gate for the lever that answers a
+non-streamed caller from the engine's streamed answer, and ruling 23215 said that lever is on by default
+only for an engine family a probe has measured. `EngineAdapter.stream_to_upstream_default` in
+`proxy/engines/base.py` is therefore `False` for every family until this mode earns one, and the sentence
+it earns goes in `stream_to_upstream_evidence` naming the machine, the engine version, the router build and
+the date — #329's rule that a claim about a machine says *which* machine.
+
+```bash
+python -m scripts.loadtest streamprobe --server gpu1 \
+    --key-file secure_content/client-key --token-file secure_content/admin-token \
+    --reps 3 --log-file secure_content/router.log --json-out secure_content/434-gpu1.jsonl
+```
+
+Three legs, one prompt, one model, and the lever is the only thing that moves:
+
+| Leg | Lever | What the engine is asked for | What the leg establishes |
+|---|---|---|---|
+| A | off | one body | the answer's text and `usage` as they are today — the baseline |
+| B | on | a stream the router reassembles into one body | the gate: A's text and A's counts, out of the other shape |
+| C | on | a stream, and the caller reads SSE | the engine's own streamed answer, so a B that disagrees with C has lost something in reassembly |
+
+Verdicts, and the exit code each returns:
+
+- **`earns-on` (0)** — A and B agree on text and on token counts, C agrees with B, nothing was refused, and
+  the router's log shows the reassembly happening. Prints the evidence sentence ready to paste beside
+  setting that family's default to `True`.
+- **`keep-off` (1)** — the measurement answered *no*: a stream refused to reassemble, the counts do not
+  survive reassembly, the engine reports no usage in either shape so the ledger would price an answer at
+  nothing, or the reassembled body is not the buffered answer.
+- **`inconclusive` (2)** — the measurement could not be made: a leg did not answer, the engine was
+  nondeterministic at the temperature sent, the server is out of rotation, the token is not the server's
+  owner (only an owner may turn the lever on — #434 inherits #439's direction), or engagement could not be
+  confirmed.
+
+**Engagement is the half nobody can see from the caller's side.** By ruling, a reassembled answer is
+indistinguishable from a buffered one on the wire, so an engine that ignored the stream ask and answered a
+body would compare identical here. The probe therefore reads the router's own log for
+`stream_answer_reassembled`, which the door writes at **DEBUG** per reassembled answer: run the router with
+`BUNCHA_AI_LOG_LEVEL=debug` and pass `--log-file`. A run that cannot see that line reports engagement
+unconfirmed rather than claiming a family earned something it did not.
+
+Two things this mode does that the others do not, both deliberate:
+
+- It **writes, and puts it back**. `stream_to_upstream` on the named server goes to off for leg A and on for
+  legs B and C, then returns to whatever the row held — `NULL` included, which is the engine family's
+  statement — on the way out, even when a leg raises.
+- It **defers a refusal instead of booking it** (`--retry-after-max`, #182). A `queue_full` mid-run says
+  nothing about answer shape, and #338 is what ignoring a `Retry-After` costs somebody's fleet.
+
+Run it on a machine you own: `--reps` sequential requests per leg is not load, but it is real engine work.
+
 ## What each run is for
 
 - **`probe`** — breadth: does every advertised model answer on its correct route? Failures point at a
@@ -1341,6 +1395,9 @@ name that merely starts with `/docs`.
   `sessions_dropped`, and `reconnects_failed`.
 - **`secprobe`** — not load: is any path on this deployment serving a config file, or leaking a path in
   an error? Watch the `findings:` block and the `RESULT:` line, and keep `--json-out` with the run.
+- **`streamprobe`** — not load: has this engine family earned the stream-to-upstream lever (#434)? Watch
+  the three legs' text hashes and usage pairs, the router-log counters, and the verdict line, and keep
+  `--json-out` with the run — that record is the evidence a family default is later quoted from.
 
 ### Measuring an idle-time pre-warm (#334) needs the run to *stop* asking
 

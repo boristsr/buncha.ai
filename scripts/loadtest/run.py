@@ -1,6 +1,8 @@
 """CLI for the router OpenAI-endpoint load tests (#92-#101): every request style the router serves.
 
-Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime / secprobe.
+Modes: list / probe / random / stress / soak / batchsoak / features / reasoning / realtime / secprobe,
+and `streamprobe` (#434) — not a load mode but an evidence probe: it decides whether one engine family
+earns the stream-to-upstream lever.
 Auth + connection settings are shared by every subcommand. The base URL and client key come from CLI
 flags or the ``BUNCHA_AI_BASE_URL`` / ``BUNCHA_AI_API_KEY`` environment variables; a key can also be
 read from a file (``--key-file``) so it never lands in shell history. Two ways to ask for no key:
@@ -16,6 +18,7 @@ import asyncio
 import contextlib
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 from .batchsoak import LiveSampler, cmd_batchsoak
@@ -25,6 +28,7 @@ from .features import cmd_features
 from .realtime import _RealtimeConnection, cmd_realtime
 from .reasoning import DEFAULT_EFFORTS, DEFAULT_KNOB, REASONING_PROMPT, cmd_reasoning
 from .secprobe import cmd_secprobe
+from .streamprobe import DEFAULT_PROMPT, cmd_streamprobe
 
 # #195: one mode needs no client key, because it authenticates nothing and generates nothing — it only
 # GETs and HEADs the paths a scraper hunts. Requiring a key there would make the security pass depend on
@@ -355,6 +359,69 @@ def _build_parser() -> argparse.ArgumentParser:
                            "instead of only console text (#195)",
     )
 
+    p_lever = sub.add_parser(
+        "streamprobe", parents=[common],
+        help="stream-to-upstream evidence probe (#434): one model, one prompt, three legs — the lever off, "
+             "the lever on, and the caller streaming — and a verdict on whether that engine family has "
+             "earned the lever by default",
+    )
+    p_lever.add_argument(
+        "--server", required=True, metavar="NAME-OR-ID",
+        help="the server to measure: its name (the advertised id prefix) or its numeric id. The lever is "
+             "moved on this row only, and put back afterwards",
+    )
+    p_lever.add_argument(
+        "--model", metavar="PUBLIC-ID",
+        help="the model to ask (defaults to the first advertised id on --server, so the run cannot drift "
+             "onto another machine hosting the same model)",
+    )
+    p_lever.set_defaults(prompt=DEFAULT_PROMPT)
+    p_lever.add_argument(
+        "--prompt-file", metavar="PATH",
+        help="ask the prompt in this file instead of the built-in one. A long prompt is worth sending: the "
+             "engine's stream then has many chunks, which is the shape reassembly is being tested on",
+    )
+    p_lever.add_argument("--max-tokens", type=int, default=128,
+                         help="output cap for the three legs (default 128: enough chunks to reassemble)")
+    p_lever.add_argument(
+        "--temperature", type=float, default=0.0,
+        help="sent on every leg so the three answers can be compared as text (default 0; a temperature "
+             "above that makes the verdict inconclusive rather than wrong)",
+    )
+    p_lever.add_argument("--reps", type=int, default=3,
+                         help="requests per leg (default 3 — one answer proves the shape, three prove it twice)")
+    p_lever.add_argument(
+        "--admin-token", default=os.environ.get("BUNCHA_AI_ADMIN_TOKEN"),
+        help="admin bearer token (or BUNCHA_AI_ADMIN_TOKEN): reads the server row and moves "
+             "stream_to_upstream for legs B and C. Must be the server's **owner** — #434's authority rule "
+             "is that a non-owner may turn the lever off and not on",
+    )
+    p_lever.add_argument(
+        "--token-file", help="read the admin token from this file (avoids shell history)",
+    )
+    p_lever.add_argument(
+        "--log-file", metavar="PATH",
+        help="the router's own log, read for the engagement lines. `stream_answer_reassembled` is written "
+             "at DEBUG, so the router must be running at that level (BUNCHA_AI_LOG_LEVEL=debug) for a run "
+             "to confirm the engine really streamed; without this the verdict says engagement is "
+             "unconfirmed rather than claiming it (#159's invisibility is why this needs the log at all)",
+    )
+    p_lever.add_argument(
+        "--request-timeout", type=float, default=600.0,
+        help="per-request cap for the three legs (default 600s, above the router's queue ceiling so a "
+             "queued answer is measured and not hung up on — #409)",
+    )
+    p_lever.add_argument(
+        "--retry-after-max", type=float, default=30.0,
+        help="defer a refusal once when its Retry-After is within this many seconds (#182; 0 books every "
+             "refusal instead)",
+    )
+    p_lever.add_argument(
+        "--json-out", help="append one JSON record for the run to this file: the three legs, the log "
+                           "counts, the verdict and its reasons, so the evidence a family default was "
+                           "earned on survives the console",
+    )
+
     return parser
 
 
@@ -523,6 +590,16 @@ def _execute(args: argparse.Namespace, api_key: str, json_file: Any = None) -> i
                 extra_paths=tuple(args.extra_paths), head_pass=args.head_pass, json_file=json_file,
                 admin_token=args.admin_token, engine_addresses=args.engine_addresses,
             ))
+        if args.command == "streamprobe":
+            # #434's probe owns its two clients (an admin one and an inference one) and reads raw bodies:
+            # the verdict compares answer text, which `RouterClient` deliberately does not keep.
+            return asyncio.run(cmd_streamprobe(
+                args.base_url, api_key=api_key, admin_token=args.admin_token, server=args.server,
+                model=args.model, prompt=args.prompt, max_tokens=args.max_tokens,
+                temperature=args.temperature, reps=args.reps, verify=not args.insecure,
+                request_timeout=args.request_timeout, log_file=args.log_file,
+                retry_after_max=args.retry_after_max, json_file=json_file,
+            ))
         return asyncio.run(_run(args, api_key, json_file))
     except KeyboardInterrupt:
         return 130
@@ -537,6 +614,20 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "no_key", False) and (args.api_key or args.key_file):
         parser.error("--no-key sends no credential and --api-key/--key-file send one: pick the tier to "
                      "measure (#208)")
+    if args.command == "streamprobe":
+        # Two credentials for two surfaces: a client key for the three legs, and an admin token to move the
+        # server's lever. Neither is printed by anything in this mode (#338's repro discipline aside, this
+        # one is a measurement rather than a loop).
+        if args.token_file:
+            args.admin_token = Path(args.token_file).read_text(encoding="utf-8").strip()
+        if not args.admin_token:
+            parser.error("streamprobe needs an admin token: --admin-token, BUNCHA_AI_ADMIN_TOKEN, or "
+                         "--token-file. It moves stream_to_upstream on the server row, and only that "
+                         "server's owner may turn the lever on (#434)")
+        if args.prompt_file:
+            args.prompt = Path(args.prompt_file).read_text(encoding="utf-8")
+        if args.reps < 1:
+            parser.error("--reps has to be at least 1")
     api_key = _resolve_api_key(args)
     if api_key is None and args.command not in KEYLESS_MODES:
         parser.error("no client key: pass --api-key, --key-file, or set BUNCHA_AI_API_KEY, or pass "

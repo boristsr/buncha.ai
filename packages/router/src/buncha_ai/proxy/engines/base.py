@@ -325,6 +325,7 @@ class EngineAdapter:
     # family that turns it on states the machine, version and date that earned it in
     # `stream_to_upstream_evidence`, the same discipline `route_knowledge` holds its bands to (#329): a
     # shipped verdict that cannot be audited is folklore, and the gate here is a measurement, not a guess.
+    # `scripts/loadtest/streamprobe.py` is the measurement, and it prints the sentence this field holds.
     stream_to_upstream_default: ClassVar[bool] = False
     stream_to_upstream_evidence: ClassVar[str | None] = None
 

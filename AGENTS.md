@@ -54,7 +54,9 @@ development guide: [`docs/development.md`](docs/development.md).
    `ui-screenshot`) or `@ui-screenshot`.
 10. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
    `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
-   live router, plus `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
+   live router, plus `streamprobe` (#434 — not load: three legs on one model that decide whether an
+   engine family has earned the stream-to-upstream lever, and the evidence a family default is recorded
+   against), `fake_engine` (a fixed-latency echo engine, so throughput and priority can be measured
    without a real backend) and `sim_engine` (#370: its fork, which loads and swaps resident models, scales
    prefill with prompt size, evicts under KV pressure, refuses `queue_full` with a drain hint, and starts N
    profiles from one `--fleet fleet.toml`): the full flag reference, recommended load profiles, how to read
@@ -148,6 +150,7 @@ Pick the mode by the question being asked, not by how hard you want to push:
 | Does every advertised model answer on the right route? | `probe` | one request per model, sequential — a census, not load |
 | How does the router admit, queue and fail over? | `stress` with `--concurrency` **above** the summed `max_concurrent` of the fleet | the refusals are the measurement: `503 queue_full` vs `504 queue_timeout`, `queue_events` |
 | Is a warm fleet stable over time? | `soak --filter <family> --concurrency 4 --delay 0.5 --duration 3600` | steady-state drift: reconnects, late-run 5xx, `max_consecutive_failures` |
+| Has this engine family earned the stream-to-upstream lever? | `streamprobe --server <name> --reps 3 --log-file <router log>` (#434) | not load: one prompt three ways — lever off, lever on, caller streaming — and a verdict on whether the text and the token counts survive reassembly. Needs the server **owner's** admin token (a non-owner may turn the lever off and not on), and the router at `debug` so the log proves the engine really streamed |
 | Does a single-model-mode server survive real engine churn? | `batchsoak` (`--sticky-min 1 --sticky-max 100` for medium churn, `--fair-server` for equal offered load) | sticky same-model phases are the shape these engines want; a uniform `soak` over all their models spends the run cold-loading (`--delay` is the rate limiter, not a cosmetic pause) |
 | Can a single-model fleet reach the 10–60 req/min band? | `batchsoak --pool-phase --phase-seconds 120 --burst-every 0` (#363) | per-worker stickiness offers N models at once, so a `single_model_mode` machine swaps on nearly every admission and caps near 5 req/min at any worker count; one resident model per shared phase keeps the model gate open and every slot busy. With `--admin-token`, `engine_model_changes` is the machine's side of the churn — the client's `model_switches` can read 0 over a ledger full of transitions |
 
