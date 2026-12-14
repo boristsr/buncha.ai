@@ -93,7 +93,7 @@ from ..models import Server, ServerModel
 # zero — a reversal, and it would break `test_owner_gate_cache.py`, whose whole point is that a row no
 # write path touched is bounded by the window. #630's cache holds no copy of that fact, so it adds no lag
 # of its own: the bound an out-of-band account flip has after this change is the bound it had before.
-_WATCHED = frozenset({"server", "servermodel", "serveruser"})
+_WATCHED = frozenset({"server", "servermodel", "serveruser", "userblacklist"})
 
 # --------------------------------------------------------------------------- generations
 # A reader stamps `_generation` before it queries and may store only while that stamp is still current.
@@ -117,6 +117,11 @@ _WRITE_NOTED = "admission_cache_write"
 
 _fleet: list[Server] | None = None
 _grants: dict[int, frozenset[int]] = {}
+# #691: user id -> (excluded server ids, excluded owner ids). Read by `authorized_servers` on every
+# admission, so it takes the same discipline as the grants beside it: cached, and invalidated by the
+# write hook for `userblacklist` rather than by the handler remembering to. Without the entry a warm
+# admission issued one query per request, which is the cost #395/#630's cache exists to remove.
+_blacklists: dict[int, tuple[frozenset[int], frozenset[int]]] = {}
 # model id -> (rows fetched for one candidate set, that candidate set). See `store_if_current`.
 _models: dict[str, tuple[list[ServerModel], frozenset[int]]] = {}
 
@@ -147,6 +152,7 @@ def store_if_current(
     *,
     fleet: list[Server] | None = None,
     grants: dict[int, frozenset[int]] | None = None,
+    blacklists: dict[int, tuple[frozenset[int], frozenset[int]]] | None = None,
     models: tuple[str, list[ServerModel], frozenset[int]] | None = None,
 ) -> None:
     """Store what a read fetched — unless a write began or finished while it was in flight.
@@ -167,6 +173,8 @@ def store_if_current(
         _fleet = fleet
     if grants is not None:
         _grants.update(grants)
+    if blacklists is not None:
+        _blacklists.update(blacklists)
     if models is not None:
         model_id, rows, fetched_for = models
         _models[model_id] = (rows, fetched_for)
@@ -180,6 +188,11 @@ def cached_fleet() -> list[Server] | None:
 
 def cached_grants(user_id: int) -> frozenset[int] | None:
     return _grants.get(user_id)
+
+
+def cached_blacklist(user_id: int) -> tuple[frozenset[int], frozenset[int]] | None:
+    """The caller's exclusions — `(server ids, owner ids)` — when an earlier admission read them."""
+    return _blacklists.get(user_id)
 
 
 def cached_models(model_id: str, server_ids: frozenset[int]) -> list[ServerModel] | None:
@@ -206,6 +219,13 @@ def invalidate_grants(user_id: int | None = None) -> None:
         _grants.pop(user_id, None)
 
 
+def invalidate_blacklist(user_id: int | None = None) -> None:
+    if user_id is None:
+        _blacklists.clear()
+    else:
+        _blacklists.pop(user_id, None)
+
+
 def invalidate_models(model_id: str | None = None) -> None:
     if model_id is None:
         _models.clear()
@@ -218,6 +238,7 @@ def clear() -> None:
     global _fleet, _generation, _in_flight
     _fleet = None
     _grants.clear()
+    _blacklists.clear()
     _models.clear()
     _generation = 0
     _in_flight = 0
@@ -245,6 +266,8 @@ def _drop(tables: set[str]) -> None:
         invalidate_grants()
     if "servermodel" in tables:
         invalidate_models()
+    if "userblacklist" in tables:
+        invalidate_blacklist()
 
 
 # --------------------------------------------------------------------------- the write hooks

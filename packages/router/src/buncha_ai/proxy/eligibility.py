@@ -372,17 +372,30 @@ async def authorized_servers(
     excluded_servers: set[int] = set()
     excluded_owners: set[int] = set()
     if not principal.is_anonymous and principal.user_id is not None:
-        for server_id, owner_id in (
-            await db.exec(
-                select(UserBlacklist.server_id, UserBlacklist.owner_id).where(
-                    UserBlacklist.user_id == principal.user_id
+        # #691 read through #630's admission cache, exactly as `_granted_server_ids` does: this is
+        # consulted on every admission, so an uncached read here put one query back on the request
+        # path that #395 and #630 removed — and the cache's write hook already watches
+        # `userblacklist`, so adding or removing an exclusion invalidates it without the handlers
+        # remembering to.
+        cached = admission_cache.cached_blacklist(principal.user_id)
+        if cached is None:
+            stamp = admission_cache.begin_read()
+            rows = (
+                await db.exec(
+                    select(UserBlacklist.server_id, UserBlacklist.owner_id).where(
+                        UserBlacklist.user_id == principal.user_id
+                    )
                 )
+            ).all()
+            servers_excluded = frozenset(sid for sid, _ in rows if sid is not None)
+            owners_excluded = frozenset(oid for _, oid in rows if oid is not None)
+            admission_cache.store_if_current(
+                stamp, blacklists={principal.user_id: (servers_excluded, owners_excluded)}
             )
-        ).all():
-            if server_id is not None:
-                excluded_servers.add(server_id)
-            if owner_id is not None:
-                excluded_owners.add(owner_id)
+        else:
+            servers_excluded, owners_excluded = cached
+        excluded_servers = set(servers_excluded)
+        excluded_owners = set(owners_excluded)
     out: list[Server] = []
     for server in servers:
         live = owner_is_active(server, inactive)
