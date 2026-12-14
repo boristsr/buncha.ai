@@ -253,8 +253,15 @@ Worth reading before you point a machine at somebody else's router.
   read the **`agent <build>`** tag after the restart (§5). It is the one read that separates a host that
   restarted onto the new image from one still running the old container — which is the failure an upgrade
   on a machine you do not administer actually has.
-* **One server row, one machine.** The token *is* the credential for a row; re-running the same command
-  on a second machine does not add a second server.
+* **One server row, one machine, one connection.** The token *is* the credential for a row; re-running
+  the same command on a second machine does not add a second server. A server holds **one connection at
+  a time**: when a second tunnel presents the same token, the **newer connection replaces the older
+  one** (#692's ruling) — the replaced connection's in-flight requests fail with *"replaced by a newer
+  connection"* and its socket closes with code 1000. That is what makes a reconnect clean: an agent
+  restarting, or a recreated container taking over, gets the row without waiting for the old connection
+  to time out. The failure mode the rule accepts is named: two *different* machines sharing one token is
+  a config error, and the older machine's in-flight work fails as a result — fix it at the source, one
+  token per machine.
 * **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,
   because the models, keys and history all live on the router.
 * If your engine loads and unloads models under memory pressure, that is fine and expected — the router

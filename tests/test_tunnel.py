@@ -1577,3 +1577,38 @@ async def test_a_realtime_turn_that_waited_out_charges_nothing_to_the_machine() 
             await asyncio.wait_for(router_task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):
             pass
+
+
+# --------------------------------------------------------------------------- one connection per server (#692)
+async def test_a_second_connection_with_the_same_token_replaces_the_first() -> None:
+    """#692's ruling (option A, 2026-12-13): latest-wins, and the replaced connection's work fails.
+
+    Two tunnels present the same token — an agent restarting, or a second container wrongly sharing
+    one token. The token identifies **one** server slot, so the registry holds one connection per
+    server row and the **newer** connection takes it: `register` marks the older one closed, fails
+    its pending requests with "replaced by a newer connection", and closes its socket with code 1000.
+    The second connection is not refused — option B was rejected, because refusing a duplicate until
+    the old connection times out turns every legitimate reconnect into a wait — and the two do not
+    fight for residency. What the ruling accepts: two *different* machines sharing one token is a
+    config error, and the older machine's in-flight work fails as a result; the operator fixes it at
+    the source, one token per machine.
+    """
+    old_ws = _FakeWs([])
+    old = TunnelConnection(old_ws, server_id=4242)
+    pending = old.new_pending()
+    await registry.register(old)
+
+    new_ws = _FakeWs([])
+    new = TunnelConnection(new_ws, server_id=4242)
+    await registry.register(new)
+
+    try:
+        assert registry.get(4242) is new, "the newer connection did not take the slot"
+        assert old.closed, "the replaced connection was not marked closed"
+        assert old_ws.close_calls == [(1000, "replaced by a newer connection")], old_ws.close_calls
+        assert isinstance(pending.error, ConnectionError), pending.error
+        assert "replaced by a newer connection" in str(pending.error), pending.error
+        assert pending.head.done() and pending.head.exception() is pending.error, (
+            "the replaced connection's in-flight request did not fail on its head future")
+    finally:
+        registry.unregister(4242, new)
