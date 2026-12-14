@@ -72,6 +72,14 @@ IDLESS_POLICIES = (
     # the ceiling, the resume that keeps #165 §2's rule intact, and the planner's own answer to "what is
     # claimed" — with the digest line guarded in `tests/test_routing_digest.py`.
     "* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed",
+    # #434's rulings of 2026-12-13 (23210 put the lever on the server, 23215 settled the default's scope):
+    # who may switch a machine's stream-to-upstream on, and what a family must have measured before it is
+    # on by default, are rules about when a request may go upstream differently — not about how a queue
+    # orders candidates, so there is no queue behaviour to prove. Its proof is
+    # `tests/test_stream_to_upstream_flag.py` (the three-state resolution, the authority direction, and the
+    # two guards that keep a family off until a probe earns it) with
+    # `tests/test_stream_upstream_proxy.py` on the exchange itself.
+    "* **A machine's stream-to-upstream lever is its owner's, and no engine family has it on (#434, ruled by",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -359,7 +367,7 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Seven bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    Eight bullets are exempt because they rule on which machines and which requests a mechanism is ever
     reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
     the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.

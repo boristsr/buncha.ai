@@ -312,7 +312,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Seven decisions that shape what the router records, stores, and defends, rather than the queue order a
+Eight decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 

@@ -46,6 +46,12 @@ from dataclasses import dataclass, field
 CHAT_CHUNK = "chat.completion.chunk"
 COMPLETION_CHUNKS = frozenset({"text_completion.chunk", "text_completion"})
 
+# The `error_class` on the ledger row and the `code` on the caller's envelope for a stream this module
+# refused (#271's vocabulary rule: the Requests page filter and the client's error code name one
+# condition with one name). It is the router's own translation failing, not an engine being sick, which
+# is why it is not `upstream_5xx` and why the server is charged nothing that a healthy engine deserves.
+NOT_REASSEMBLABLE = "stream_not_reassemblable"
+
 # Top-level chunk keys the body derives rather than inherits: `object` is rewritten, `choices` and
 # `usage` are accumulated, and `id`/`created`/`model` come from the first chunk that carried one.
 _DERIVED = frozenset({"object", "choices", "usage", "id", "created", "model"})
@@ -314,12 +320,17 @@ class Reassembler:
         """
         return self._usage is not None
 
-    def body(self) -> bytes:
-        """The non-streamed body these chunks add up to.
+    def body_dict(self) -> dict[str, object]:
+        """The non-streamed body these chunks add up to, as the object the dispatch reads.
 
         Raises :class:`StreamNotReassemblable` unless the stream said how it ended: every choice has a
         `finish_reason`, or `[DONE]` arrived. That is the difference between "the model had nothing more to
         say" and "the connection did", and only the first may be answered with a 200 and a short reply.
+
+        The dispatch reads the object rather than the bytes: `usage` feeds the ledger row, a
+        `/v1/responses`-style `id` would feed the chain record, and §5 re-renders `model` to what this
+        door reports. Serialising once at the end is what keeps that a read rather than a parse of JSON
+        this module just wrote.
         """
         if not self._choices:
             raise StreamNotReassemblable("the engine's stream carried no choices at all")
@@ -337,7 +348,11 @@ class Reassembler:
         body.update(self._extra)
         body["choices"] = [self._body_choice(choice) for _, choice in sorted(self._choices.items())]
         body["usage"] = self._usage if self._usage is not None else {}
-        return json.dumps(body, ensure_ascii=False).encode("utf-8")
+        return body
+
+    def body(self) -> bytes:
+        """`body_dict()` rendered — the one body a non-streamed caller is answered with."""
+        return json.dumps(self.body_dict(), ensure_ascii=False).encode("utf-8")
 
     def _body_choice(self, choice: _Choice) -> dict[str, object]:
         out: dict[str, object] = {"index": choice.index, "finish_reason": choice.finish_reason, "logprobs": None}

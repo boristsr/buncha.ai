@@ -1090,6 +1090,38 @@ failures mark a server degraded and exclude it until it recovers (#121). Each re
 either direction, from whichever mechanism wrote it — also records itself as one `server_health_changed`
 log line naming its cause (#739; `docs/deployment.md` §7 carries the vocabulary).
 
+**A non-streamed caller can be served from a streamed engine answer** (#434). A server's
+`stream_to_upstream` lever — read in one place by `proxy/stream_upstream.py`, where NULL means the engine
+family's statement decides and `True`/`False` are the owner's override either way — sends a
+`stream: false` request upstream as `stream: true` on the two doors whose chunks map back onto a body
+(`/v1/chat/completions`, `/v1/completions`), and `proxy/reassemble.py` puts those chunks back into the one
+JSON body the caller asked for. What this changes is the **wait**, not the bytes: an engine that is still
+thinking has already sent its headers once it streams, so the caller's wait stops depending on whether that
+engine begins its non-streamed response before its answer exists — #432 measured the same 18 s of engine
+work as either 0.9 ms or 18.2 s of silence, decided by that one flag. It adds no window of its own: the
+reassembly span rides §8's existing patience, as #616's ruling requires, and on a tunneled server with the
+lever on `tunnel_head_timeout_s` stops being the ceiling an answer has to fit inside.
+
+Nothing of the exchange reaches the caller (#159's invisibility): the response is one
+`application/json` body with the model re-rendered as on every other answer, the row says
+`streamed=False` because the caller asked for one body and got one whatever the engine was asked to do, and
+the row's token columns are the engine's own `usage` read out of the reassembled body. That last part is
+the gate the mechanism is judged by — a body that quietly lost a clause prices an answer that never
+happened — so a stream this router cannot put back together is **refused, not shortened**:
+`502 stream_not_reassemblable`, terminal for the request on #266's reasoning (the generation is already
+paid for, so walking on buys a second full answer for an outcome nobody can predict), attributed to the
+machine that sent the stream, with the reason for the refusal in the operator's log and not on the
+caller's error (#206). A stream that carried no `usage` at all is not a refusal: the body is served and the
+cost columns stay NULL, logged once per answer as `stream_reassembled_without_usage` — that silence is
+otherwise indistinguishable from an engine that served zero tokens (#66).
+
+No engine family ships with the lever on. The per-family default is a statement on the adapter
+(`EngineAdapter.stream_to_upstream_default` beside the `stream_to_upstream_evidence` that earned it, which
+is #329's rule that a claim names machine, version and date), and every family is off today because no
+family has been measured for reassembled usage: a server reaches the mechanism only when its owner turns
+it on, and a family reaches it as a default only when a probe quotes the measurement. Two guard tests in
+`tests/test_stream_to_upstream_flag.py` make a family shipping `on` without that evidence a red run.
+
 **The caller leaving has three states** (#322, extending #169 past the queue — #321 measured 93 % of one
 machine's engine time going to clients who had already gone):
 
@@ -1215,6 +1247,14 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 * **The router's patience running out**: `upstream_timeout` (status 0, #432) — the engine was reached and
   had not begun its answer when `tunnel_head_timeout_s` expired. A failed attempt a report must list, and
   not something the machine did, so it sits in neither of the groups above.
+* **The router's own translation failing**: `stream_not_reassemblable` (#434) — the server's
+  stream-to-upstream lever was on, the engine answered a stream, and its chunks did not add up to the one
+  body the caller asked for (the stream stopped mid-choice, or a `data:` line was not JSON). The row keeps
+  the machine's `server_id` and its real latency and is charged like any other failed attempt — an engine
+  whose stream cannot be read as a body is not serving this caller, which is #266's call for an answer it
+  cannot hold — but it is a different remedy from `upstream_5xx`, because the same machine answers this
+  request fine when the caller asks to stream. Only the lever's owner can change it; the caller's own
+  remedy is stated in the refusal.
 * **The route's absence**: `unsupported_endpoint` and `unsupported_error_body` (#231/#234), each with
   a `gap_reason` saying why the router asked at all — `known`, `never_tried`, `route_answered`,
   `forgotten_version`, `forgotten_refresh`, `forgotten_reset`. A candidate whose gap is *remembered*
@@ -1335,12 +1375,13 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Seven rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the four
-newest of them are #690's ruling of 2026-12-13 on which endpoints conversation residency reaches, #712's
-of the same day on what a virtual model may not do to a private key, #630's of the same day on what may
-leave admission answering from a cached read-set, and #629's of the same day on what the conversation
-registry is allowed to forget. The five objectives at the end of
+guard verdict and a ticket all name the same rule (#474). Eight rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the five
+newest of them are #434's ruling of 2026-12-13 on who may turn a machine's stream-to-upstream lever on
+and what a family has to do to get it on by default, #690's of the same day on which endpoints
+conversation residency reaches, #712's of the same day on what a virtual model may not do to a private
+key, #630's of the same day on what may leave admission answering from a cached read-set, and #629's of
+the same day on what the conversation registry is allowed to forget. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1605,6 +1646,25 @@ this section are the tie-breakers those rules trade between.
   The ceiling **numbers** are deliberately untouched: #442 item 1's `at the cap` counters are read on the
   deployed build before any number moves, so this rule decides what happens when a number is bad rather
   than moving one.
+* **A machine's stream-to-upstream lever is its owner's, and no engine family has it on (#434, ruled by
+  the maintainer 2026-12-13).** Ruling 23210 put the lever on the server rather than on the router —
+  *"i fear there is edge cases where this would be bad. So why don't we make it a server flag, and enable
+  it by default for now"* — and 23215 settled what "by default" reaches: on for the engine families a
+  probe measured, off for families nobody measured, with the per-server flag overriding the family's
+  statement **both ways**. Three things there are rule and not tuning. **The column is nullable because
+  the ruling has three answers, not two**: `NULL` is "the family's statement decides", which is what stops
+  a freshly registered host from reaching the mechanism on its own, and a hand-back to `NULL` is a real
+  edit rather than a no-op. **The direction is inherited from #439**: switching the lever on is the owner's act, and an
+  operator or admin may switch it off — and the gate judges the **resolved** verdict, so handing a `NULL`
+  back to a family a probe has switched on is refused exactly as `true` is, because what is refused is the
+  outcome (a non-streamed request that starts going upstream as a stream), not the spelling of it. **A
+  family's default is earned by a measurement** and stated beside the evidence that earned it (#329's rule
+  that a claim names machine, version and date); every family ships off today, because what 23210 made the
+  verification gate — the ledger's token counts surviving reassembly — has been measured on no engine yet,
+  and two guard tests make a family switched on without that evidence a red run. What the ruling does not
+  allow, and the reason the mechanism is a lever at all: a stream whose chunks do not add up to one body is
+  **refused, not shortened** (§8), so the worst an unreadable engine costs this caller is one refusal
+  instead of an answer with a clause quietly missing.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
