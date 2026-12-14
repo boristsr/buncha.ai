@@ -290,13 +290,20 @@ FLIP_OUTRANKING_REVISION_FILE = "f7a2c5d8e3b1_flip_outranking_ledger_column.py"
 # rename instead of reverting to 3.
 MIN_REPLIES_NAME_REVISION = "a6c1e4f8b2d7"
 MIN_REPLIES_NAME_REVISION_FILE = "a6c1e4f8b2d7_rename_residency_min_replies_setting.py"
-# The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
-# without updating it and left this test red — so it is named from the revision file that is actually the
-# head rather than from whichever ticket happened to add it last. #691's blacklist was written off
-# `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on devnext, so the merge re-parents it
-# onto the stream lever — the fork this pin exists to catch, resolved by moving the branch's revision
-# rather than by forking the chain.
-HEAD_REVISION = MIN_REPLIES_NAME_REVISION
+# #693's `servers.share_windows_json`: the weekly sharing schedule, a text column holding the UTC window
+# list because a schedule is read whole at admission and never queried by part. It adds no setting, so the
+# settings guards stay where they are and only this chain moves.
+SHARE_WINDOWS_REVISION = "c7d3a5f1e9b4"
+SHARE_WINDOWS_REVISION_FILE = "c7d3a5f1e9b4_share_windows_json.py"
+# The chain head, which every new revision has to move. It was stale here once — #502 landed
+# `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
+# is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
+# mistake exactly: `7710929f` added `c7d3a5f1e9b4` and left this pin where it was, which reddened this
+# test in the **quick** set, which is the least painful place for that particular mistake to be found.
+# #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
+# devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
+# by moving the branch's revision rather than by forking the chain.
+HEAD_REVISION = SHARE_WINDOWS_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -488,6 +495,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#839's shared admission epoch did not extend #691's revision"
     assert revisions[FLIP_OUTRANKING_REVISION] == CACHE_EPOCH_REVISION, \
         "#673's outranking column did not extend #839's revision"
+    assert revisions[SHARE_WINDOWS_REVISION] == MIN_REPLIES_NAME_REVISION, \
+        "#693's sharing-schedule column did not extend #668's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -1283,4 +1292,69 @@ def test_the_outranking_column_round_trips_on_a_database_that_predates_it(tmp_pa
         assert [tuple(r) for r in conn.execute(sa.text(
             "SELECT id, flip_outranking FROM requestlog ORDER BY id"
         )).all()] == [(1, None), (2, None)], "the re-upgrade invented a count on the old rows"
+    engine.dispose()
+
+
+def test_the_sharing_schedule_column_round_trips_on_a_database_that_predates_it(tmp_path):
+    """#693's column on a `server` table full of machines that never had a schedule.
+
+    The stored `'[]'` is the migration's whole safety argument, so that byte-for-byte value is what this
+    pins. The column is NOT NULL, which means the upgrade has to write *something* into every server row a
+    deployed instance already holds, and `'[]'` is the one value that reads as **no schedule** — shared
+    whenever the scope allows. Had the default been NULL or an empty string instead, what a machine from
+    before the feature does would fall out of `parse_windows`' corrupt-value fallback rather than out of
+    the ruling, and the promise that a fleet keeps routing exactly as it did before would depend on which
+    fallback a reader happened to choose. That the value *means* always-shared is pinned beside the reader
+    itself, in `test_share_windows.py::test_no_schedule_means_always_shared_and_an_unreadable_blob_does_too`.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "share_windows_migration",
+        os.path.join(VERSIONS_DIR, SHARE_WINDOWS_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'share-windows.db'}"))
+    legacy = Table(
+        "server", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("name", String, nullable=False),
+        Column("share_scope", String, nullable=False),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        # Two servers from before the schedule existed: one shared with nobody, one with everyone. Both
+        # must come out still sharing exactly as they were shared.
+        conn.execute(legacy.insert().values(id=1, name="mine", share_scope="owner"))
+        conn.execute(legacy.insert().values(id=2, name="public", share_scope="all"))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("server")}
+        assert "share_windows_json" in columns, "the column is missing after the migration"
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, share_windows_json FROM server ORDER BY id"
+        )).all()] == [(1, "[]"), (2, "[]")], (
+            "a server that never had a schedule did not get the stored value that means 'no schedule'")
+        # Down and back up, as §6's rollback does: the column goes, the servers stay.
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+        assert "share_windows_json" not in {
+            c["name"] for c in inspect(conn).get_columns("server")
+        }, "the downgrade left the column behind"
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, share_scope FROM server ORDER BY id"
+        )).all()] == [(1, "owner"), (2, "all")], "the downgrade disturbed the servers it kept"
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, share_windows_json FROM server ORDER BY id"
+        )).all()] == [(1, "[]"), (2, "[]")], "the re-upgrade left the old servers without a schedule"
     engine.dispose()
