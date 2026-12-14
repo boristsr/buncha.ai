@@ -1526,7 +1526,14 @@ private→shared direction because that is the act that widens, and an administr
 account's confinement as state with no box. Both drop the key's cached principal, so a change answers
 on the key's next call rather than after the lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
-`GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)
+`GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list),
+`POST /admin/api/v1/keys/identify` (#793's paste-a-key lookup: the body carries the whole pasted
+value, a match answers `{"name": ...}` and nothing of the value, and every miss — never-a-key,
+another account's key, an empty box — answers the same `404` `{"detail": "No such key."}` with no
+timing difference, admins included, because the door traces a user's own keys. Bounded per account by
+`key_identify_limit_per_min` — charged before the lookup, refunded on a match, `429` + `Retry-After`
+when out. The **Keys** page carries the same form (`POST /keys/identify`) and answers and refuses
+with the same words).
 
 **Routing blacklist** (#691) — `GET /admin/api/v1/blacklist`, `POST /admin/api/v1/blacklist`
 (exactly one of `server_id` / `owner_id`; an owner row covers that account's present and future
@@ -2200,9 +2207,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 118 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 119 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **118 of the 142 settings fields**, and
+  **119 of the 143 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

@@ -180,6 +180,7 @@ SETTING_LABELS: dict[str, str] = {
     "signup_ip_limit_per_min": "Sign-up attempts per address",
     "signup_global_limit_per_min": "Sign-up attempts for the router",
     "signup_backoff_max_s": "Sign-up delay cap",
+    "key_identify_limit_per_min": "Key lookups per account",
     "public_url": "Public URL",
     "agent_image": "Agent image",
     "agent_container_name": "Agent container name",
@@ -396,6 +397,7 @@ ROUTING_HELP: dict[str, str] = {
     "signup_global_limit_per_min": "Sign-up submissions accepted per minute across the whole router, whichever address they arrive from. The per-address figure above is the first line; this is the one a run cannot move by changing source address, because nothing about it is keyed on the address. It bounds how often the form can be asked which username or email already exists: past this many submissions in a minute, every further one is refused with 429 and Retry-After, and that wait doubles per refused attempt up to the cap below, so a sustained run pays the ceiling every time. The wait is announced rather than served, so a flood cannot become a flood of open connections. 0 turns this half off, leaving the per-address cap in place.",
     "signup_backoff_max_s": "The longest wait a refused sign-up submission is told to wait for. Past the router's per-minute budget the wait starts at a second and doubles per refused attempt up to this cap, and it ages out as the budget refills. 0 keeps the refusals and leaves the wait at the one a full budget already implies, so nothing grows.",
     "signup_ip_limit_per_min": "Sign-up submissions accepted per minute from one source address. Sign-up needs no credential and can create account rows or approval requests, so it is bounded per address rather than per username — no identity exists yet. Charged before the form is validated, because what a submission costs is a mail-server lookup, a uniqueness query and a password hash. A successful sign-up gets its token back, so several applicants behind one office exit are not punished; only refusals cost. Excess is answered 429 with Retry-After — a wait, not a lockout. 0 turns it off, and the address is the TCP peer unless that peer is one of the proxies in `trusted_proxy_cidrs`, like the sign-in cap.",
+    "key_identify_limit_per_min": "Key lookups accepted per minute from one signed-in account, on either door of the identify form. The lookup answers a key's name from a value the caller already holds, and it is a hash plus an indexed read of that account's own keys, so the charge lands before it — that is the work being bounded. A match gets its token back, so working through one's own keys costs nothing; only misses do, which is also what a fishing run produces, and the cap is for that. Every miss answers the same sentence whether the value was never a key or belongs to another account, so the bound cannot be turned into a way to tell the two apart. Excess is answered 429 with Retry-After. 0 turns it off.",
 }
 
 # Notification framework (#110): bus semantics and the traffic-spike heuristic.
@@ -676,12 +678,14 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "security", "Sign-in & sign-up guards",
         "What guessing a password or flooding the sign-up form costs: how many failures "
         "start slowing an account down, how long the delay runs, what one source address may do "
-        "a minute, and what the whole router will accept for the sign-up form before it starts "
-        "refusing. The cookie flag and the client-address rule are on the Security posture card "
-        "above — those three are posture, not throttling.",
+        "a minute, what the whole router will accept for the sign-up form before it starts "
+        "refusing, and what one account may ask the key-identify door per minute. The cookie "
+        "flag and the client-address rule are on the Security posture card above — those three "
+        "are posture, not throttling.",
         ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
          "login_ip_limit_per_min", "signup_ip_limit_per_min",
-         "signup_global_limit_per_min", "signup_backoff_max_s"),
+         "signup_global_limit_per_min", "signup_backoff_max_s",
+         "key_identify_limit_per_min"),
     ),
 )
 

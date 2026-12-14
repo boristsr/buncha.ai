@@ -184,7 +184,11 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 268 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 270 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #793 raised it 268 → 270 KB: the guards card gained the identify door's per-account bound, whose
+    # label and help render twice like every runtime field's (#543's `title` and `data-tip`). Measured on
+    # this fixture: 275,575 bytes. 270 KB = 276,480 leaves ~900 bytes, so this stays the tightest budget
+    # here. Nothing was shortened to fit.
     # #452 raised it 264 → 268 KB: the sign-up guard gained its second line — `signup_global_limit_per_min`
     # and `signup_backoff_max_s` — and each renders a label plus a help sentence twice (#543's `title` and
     # `data-tip`). Measured on this fixture: 273,423 bytes, against 269,963 as #443 recorded it (+3,460).

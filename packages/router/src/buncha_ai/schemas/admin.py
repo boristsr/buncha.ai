@@ -759,6 +759,23 @@ class KeyCreated(KeyOut):
     key: str  # full secret, shown once
 
 
+class KeyIdentify(BaseModel):
+    """The pasted credential itself, whole (#793).
+
+    No shape rule on the field, and that is the point: a value that is not a key must miss through
+    the same path a key that is not the caller's does, and a validation refusal here would answer
+    faster than the lookup and echo the input back — both things the ruling refused.
+    """
+
+    key: str
+
+
+class KeyIdentified(BaseModel):
+    """What a match answers: the key's name, and nothing of its value (#675's rule, kept)."""
+
+    name: str
+
+
 # --------------------------------------------------------------------------- routing blacklist (#691)
 class BlacklistCreate(BaseModel):
     """One exclusion, of one server or of one owner — exactly one of the two, per the ruling.

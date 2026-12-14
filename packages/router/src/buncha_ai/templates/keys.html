@@ -89,6 +89,22 @@
     </form>
   </details>
 
+  {# #793: the deliberate lookup — paste a key you hold, get its name back. Collapsed like the
+     create form (#161): an operator reaches for it when a client config has lost its name, not
+     daily. The box is a password field so the secret is not rendered on screen nor offered to the
+     browser's saver, and the answer comes back as a flash naming the key — never a fragment of the
+     value (#675's rule). #}
+  <details class="admin-create">
+    <summary>{% trans %}Identify a key{% endtrans %}</summary>
+    <form method="post" action="/keys/identify" class="card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>{% trans %}Key{% endtrans %} <input type="password" name="key" placeholder="sk-lr-…" autocomplete="off" required></label>
+      <small class="hint">{% trans trimmed %}Paste the whole key — the answer is its name, never part of its
+        value.{% endtrans %}</small>
+      <button type="submit">{% trans %}Identify{% endtrans %}</button>
+    </form>
+  </details>
+
   {# #821: `_list_keys` drops its `user_id` filter for an administrator, so the table under a
      heading that said *Your keys* held every account's keys. That is not a labelling quibble — the
      actions in a row are **Config** and **Revoke**, and an admin reading *Revoke* beside another

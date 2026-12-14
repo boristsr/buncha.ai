@@ -6,8 +6,8 @@ browser surface — the router's only limiter was the per-client-key bucket on `
 unreachable before a key is valid. Sign-up is the panel's other door that needs no credential, and
 unlike sign-in it is a *write* path: it can create account rows or approval requests (#290).
 
-Three per-address controls, plus one budget for the deployment as a whole — all on by default (a guard
-that ships `off` protects nobody):
+Three per-address controls, one budget for the deployment as a whole, and one per-account bound on
+the identify door (#793) — all on by default (a guard that ships `off` protects nobody):
 
 1. **Per-username backoff** — the primary sign-in control. After `login_fail_threshold` failures
    against one username inside `login_fail_window_s`, each further attempt is answered only after a
@@ -39,6 +39,14 @@ that ships `off` protects nobody):
    Unlike the per-address cap, this budget refunds nothing: an accepted submission is the work, so a
    run of valid forms spends the brake as fast as a run of refused ones. The two figures differ in
    that respect on purpose — see `charge_signup_global`.
+5. **Per-account cap on the identify door** (#793) — `key_identify_limit_per_min` lookups accepted
+   per minute from one signed-in account, on both doors of the paste-a-key form. The door is
+   authenticated, so the bucket is keyed on the account rather than the address, and it follows this
+   module's sign-in pattern: charged before the lookup, refunded when the pasted value matches one of
+   the caller's own keys, so only misses cost — which is also what a fishing run produces. Every miss
+   answers the same "No such key." whether the value was never a key or belongs to another account,
+   so the bound cannot become a way to tell the two apart. Excess is answered `429` with
+   `Retry-After`. 0 turns it off.
 
 Both address-keyed caps read the client address through `net.client_ip`, so both follow the same trust
 rule (#443): `X-Forwarded-For` is read only when the connection came from an address the operator listed
@@ -164,6 +172,9 @@ class _IpBucket:
 _failures: OrderedDict[str, list[float]] = OrderedDict()
 # address -> attempt bucket, and the key it was charged under (so a refund finds the same bucket).
 _address_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
+# #793: account -> identify bucket. The identify door is authenticated, so its bound is keyed on the
+# account rather than the address; same bucket shape, same charge-first/refund-on-match semantics.
+_identify_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 # username -> when its last login_storm was emitted (cooldown).
 _storm_emitted: dict[str, float] = {}
 # #290: address -> sign-up buckets, and the refusals that address has caused. Sign-up is bounded on
@@ -192,6 +203,7 @@ def reset_login_guard() -> None:
     _signup_global_bucket = None
     _signup_over_budget.clear()
     _signup_global_storm_emitted = None
+    _identify_buckets.clear()
 
 
 def _limits() -> tuple[int, int, float, int]:
@@ -298,6 +310,34 @@ def refund_login_address(ip: str | None) -> None:
     if limit <= 0:
         return
     _refund_address_token(_address_buckets, ip, limit)
+
+
+def charge_key_identify(user_id: int) -> int | None:
+    """Consume one identify token for the account; return `Retry-After` seconds when out of tokens.
+
+    The bound on #793's paste-a-key door, and it follows the sign-in pattern above: the charge lands
+    before the lookup because the hash and the indexed read are the work being bounded, and
+    `refund_key_identify` gives it back when the value matches, so an operator working through their
+    own keys is never throttled and only misses cost — which is also what a fishing run produces,
+    and the cap is for that. `key_identify_limit_per_min = 0` disables the cap. Keyed on the account
+    rather than the address because the door is authenticated; the cap logs the account and the wait,
+    never the pasted value (#793's ruling: the value reaches no log line).
+    """
+    limit = get_settings().key_identify_limit_per_min
+    if limit <= 0:
+        return None
+    retry_after = _take_address_token(_identify_buckets, f"user:{user_id}", limit, time.monotonic())
+    if retry_after is not None:
+        _log().warning("key_identify_capped", user_id=user_id, limit=limit, retry_after=retry_after)
+    return retry_after
+
+
+def refund_key_identify(user_id: int) -> None:
+    """Return the token a lookup paid when the pasted value matched the account's own key."""
+    limit = get_settings().key_identify_limit_per_min
+    if limit <= 0:
+        return
+    _refund_address_token(_identify_buckets, f"user:{user_id}", limit)
 
 
 def charge_signup_address(ip: str | None) -> int | None:

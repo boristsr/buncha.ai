@@ -371,6 +371,16 @@ class Settings(BaseSettings):
     signup_global_limit_per_min: int = 30
     signup_backoff_max_s: int = 60
 
+    # The identify door's bound (#793's ruling, 2026-12-14): the lookup answers a key's name from a
+    # value the caller already holds, so it is bounded per **account** rather than per address, and
+    # it follows the failed-sign-in guard's pattern — charged before the lookup (the hash and the
+    # indexed read are the work being bounded), refunded when the value matches one of the caller's
+    # own keys, so only misses cost. A miss is also what a fishing run produces, and the cap is for
+    # that; every miss answers the same "No such key.", so the bound cannot be turned into a way to
+    # tell a known key from an unknown one. Excess is answered 429 with `Retry-After` — a wait, not
+    # a lockout. 0 turns it off. Process-local like the rest of the guard.
+    key_identify_limit_per_min: int = 10
+
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     # SPEC-R1 (ruled 2026-11-27, #393 comment 14939) retired `queue_per_server_factor`: the

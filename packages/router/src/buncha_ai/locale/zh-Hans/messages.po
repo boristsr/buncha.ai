@@ -1658,6 +1658,7 @@ msgstr "本行所属请求的 API 密钥。另一个账户的密钥会显示「�
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Key"
@@ -2497,6 +2498,18 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
 msgstr "创建密钥"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Identify a key"
+msgstr "识别密钥"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Paste the whole key — the answer is its name, never part of its value."
+msgstr "粘贴完整密钥——回答是它的名称，绝不包含密钥值的一部分。"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Identify"
+msgstr "识别"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Your keys"

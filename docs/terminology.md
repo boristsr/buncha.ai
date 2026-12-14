@@ -395,6 +395,8 @@ row that shows why a slash there has to mean a slash.
 | `Bare model ids` | 裸模型 ID | | the plural of the row above; Chinese does not mark the plural here, and both spellings print the same name |
 | `ID` | ID | | the bare column header is the name the ecosystem prints, so the answer is the source itself — the one identical-answer ruling #561 makes, declared in the brief's `name_ids` |
 | `Identity` | 身份 | | the Servers legend names an identity, a word rather than a column; the catalog already answers it 身份, and #561's 编号/标识符 word row is for prose only |
+| `Identify a key` | 识别密钥 | | the verb, not a name-shaped id: #561's 编号/标识符 ruling is for the noun `id`, and the paste-a-key lookup names the act of working out which key a value is. 识别 is the mainland's own word for that act (人脸识别), and 密钥 is the ruled credential word |
+| `Identify` | 识别 | | the same verb as the form's button; the row above and this one are one ruling in two ids, and the fuzzy-match to 身份 — the `Identity` row's answer — is exactly the confusion they exist to prevent |
 | `Not idle` | 非空闲 | | the Analytics column: a model not free to push out; 空闲 is the ruled slot word (#533 decision 4b), and the negation reads 非空闲, which the catalog already answers |
 | `Request #%(id)s` | 请求 #%(id)s | | #561 pins the catalog's answer: 请求 is ruled above, and the ledger number prints through the placeholder, so `#%(id)s` stays byte-identical |
 | `Public-id prefix: clients address %(name)s/&lt;model&gt;` | 公开标识符前缀：客户端通过 %(name)s/&lt;model&gt; 访问 | | a sentence, not a header, so #561's point 4 sends its `id` to the sentence's verdict: the public id is what clients paste, and the catalog says 标识符 for a requestable id; `%(name)s` and the `&lt;model&gt;` span stay byte-identical |

@@ -18,7 +18,16 @@ from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
 from ..db import session_scope
 from ..models import ClientKey, RequestLog, User, utcnow
-from ..schemas.admin import KeyCreate, KeyCreated, KeyOut, KeySnippetsOut, KeyUpdate
+from ..schemas.admin import (
+    KeyCreate,
+    KeyCreated,
+    KeyIdentified,
+    KeyIdentify,
+    KeyOut,
+    KeySnippetsOut,
+    KeyUpdate,
+)
+from .login_guard import charge_key_identify, refund_key_identify
 from .row_id import RowId
 from .snippets import (
     base_netloc,
@@ -128,6 +137,57 @@ async def create_key(
     return KeyCreated(
         **_to_out(record).model_dump(), key=raw,
     )
+
+
+async def identify_own_key(db: AsyncSession, user_id: int, raw: str) -> ClientKey | None:
+    """Hash the pasted value and match it against the caller's own keys — nothing else (#793).
+
+    One query, and the owner predicate is inside it: a value belonging to another account misses
+    exactly like a value that was never a key, which is the ruling's ownership clause and its
+    uniform failure in the same shape — there is no second path for the door to answer differently
+    along. No state filter either: a revoked key matches like a live one, because the answer is a
+    name and a revoked key's story stays available wherever the key is still visible (#356/#449).
+    The value itself goes only into the hash; it reaches no log line and no table (#704's method).
+    """
+    stmt = select(ClientKey).where(
+        ClientKey.user_id == user_id,
+        ClientKey.key_hash == hash_token(raw),
+    )
+    return (await db.exec(stmt)).first()
+
+
+@router.post("/identify", response_model=KeyIdentified)
+async def identify_key(
+    payload: KeyIdentify,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> KeyIdentified:
+    """Paste a key you hold, get its name back — the deliberate lookup #793's ruling asked for.
+
+    A key's value is shown once and cannot be re-read (#675), so an operator who lost the mint
+    response had only the printed prefix on the snippets page to compare by eye. This answers the
+    question with the **name** and nothing of the value, which satisfies #675's rule instead of
+    bending it. The ruling (2026-12-14, comment 24473) settled the shape: full-value match only;
+    one identical "No such key." for everything that is not the caller's own live-or-revoked key,
+    with no timing difference, so the door is not an oracle over the key table; the pasted value
+    reaches no log line, no error message and no table; and the bound follows the failed-sign-in
+    guard's pattern — per account, charged before the lookup, refunded on a match. The page door
+    (`POST /keys/identify`) answers and refuses with the same words (#60).
+    """
+    retry_after = charge_key_identify(user.id)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many key lookups. Try again in {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    record = await identify_own_key(db, user.id, payload.key)
+    if record is None:
+        # One answer for every miss — a value that was never a key, another account's key, an empty
+        # box — and the token stays charged: only misses cost (#793's ruling).
+        raise HTTPException(status_code=404, detail="No such key.")
+    refund_key_identify(user.id)
+    return KeyIdentified(name=record.name)
 
 
 @router.patch("/{key_id}", response_model=KeyOut)

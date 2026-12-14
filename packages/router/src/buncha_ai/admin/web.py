@@ -171,14 +171,16 @@ from .credential_revocation import invalidate_credentials, latest_revolutions
 from .digest import digest_text, human_ms
 from .display import status_display, status_note
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
-from .keys import last_used_by_key, owner_names_by_key
+from .keys import identify_own_key, last_used_by_key, owner_names_by_key
 from .login_guard import (
+    charge_key_identify,
     charge_login_address,
     charge_signup_address,
     charge_signup_global,
     clear_sign_in_failures,
     record_sign_in_failure,
     record_sign_in_success,
+    refund_key_identify,
     refund_login_address,
     refund_signup_address,
     sign_in_failure_total,
@@ -4104,6 +4106,43 @@ async def keys_create(
                   # it needs the owner map too — an admin who just minted sees their own key in the
                   # right section rather than an unlabeled row.
                   key_owners=await owner_names_by_key(db, [k.id for k in keys]))
+
+
+@router.post("/keys/identify")
+async def keys_identify(
+    request: Request,
+    # #755's shape: a missing or empty box is the page's to answer, not the framework's JSON to
+    # raise — and here the answer is the uniform miss, because an empty box is a value that was
+    # never a key and #793's ruling wants one answer for every miss.
+    key: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """The page half of #793's paste-a-key lookup; the REST half is `POST /keys/identify`.
+
+    Same lookup, same bound, same words (#60): the form posts the whole value, the answer on a match
+    is the key's **name** and nothing of the value (#675's rule), and every miss — never-a-key,
+    another account's key, an empty box — flashes one identical sentence with no timing difference,
+    so the door is not an oracle over the key table. The bound is the same per-account bucket the
+    REST route charges, and a deactivated account is refused here with the sentence the REST door's
+    `require_active_account` answers with — "a valid user", the ruling's own word (#292).
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/keys")) is not None:
+        return resp
+    retry_after = charge_key_identify(user.id)
+    if retry_after is not None:
+        return await _redirect(request, "/keys", category="error",
+                               message=f"Too many key lookups. Try again in {retry_after} seconds.")
+    record = await identify_own_key(db, user.id, key or "")
+    if record is None:
+        return await _redirect(request, "/keys", category="error", message="No such key.")
+    refund_key_identify(user.id)
+    return await _redirect(request, "/keys", category="success",
+                           message=f'That key is named "{record.name}".')
 
 
 @router.post("/keys/{key_id}/revoke")

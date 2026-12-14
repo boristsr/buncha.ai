@@ -1094,8 +1094,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # shadow. `0` means the router never rewrites the file itself.
     # #452's sign-up budget takes it to (142, 118): two runtime fields on the sign-in card, the
     # submission budget for the whole router and the cap on the wait it announces. #292 itself still
-    # adds nothing configurable.
-    assert (fields, runtime) == (142, 118)
+    # adds nothing configurable. #793's key-lookup bound takes it to (143, 119): one more runtime
+    # field on the guards card, the paste-a-key identify door's per-account cap.
+    assert (fields, runtime) == (143, 119)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

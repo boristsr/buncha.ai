@@ -63,6 +63,16 @@ the reason the list has none. It is owner-or-admin gated, so the fragment reache
 that owns the key. The rule #675 states is therefore the narrow one: **no partial display where
 there is no reason for one**, not "no page anywhere prints a prefix".
 
+#793's identify door is the narrow rule kept, not bent. An operator who lost a mint response could
+compare the printed prefix on the snippets page by eye; the paste-a-key lookup answers the question
+with the key's **name** and nothing of its value. The pasted value itself goes only into a hash —
+no log line, no error message, no table, no database file byte — and every miss answers the same
+`No such key.` whether the value was never a key or belongs to another account, with no timing
+difference, so the door is not an oracle over the key table. It is an authenticated door for tracing
+one's own keys: a key that exists but is not the caller's is "no such key", administrators included.
+The lookup is bounded per account by `key_identify_limit_per_min` (`admin/login_guard.py`), charged
+before the lookup and refunded when the value matches, so only misses cost.
+
 ### Why a tunnel server is handed its engine key over the tunnel (#283, won't fix)
 
 For a tunnel server the router decrypts `engine_api_key_enc` per request and the credential travels
@@ -1855,6 +1865,7 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `login_fail_window_s` | `900` | live | How far back failed sign-ins are counted, so a penalty ages out instead of becoming a lockout. | §4 |
 | `login_backoff_max_s` | `60` | live | The longest one sign-in attempt is held. `0` turns the delay off; the address cap below still applies. | §4 |
 | `login_ip_limit_per_min` | `60` | live | Sign-in attempts per minute from one address, charged before the password is checked. `0` turns it off. | §4 |
+| `key_identify_limit_per_min` | `10` | live | Key lookups per minute from one signed-in account, on either door of the paste-a-key identify form — charged before the lookup, refunded when the value matches one of the account's own keys, so only misses cost. `0` turns it off. | §2 |
 | `allow_anonymous_access` | `false` | live | Whether `/v1` answers at all without a client key. Refused while the keyless address cap below is `0`, in both directions. | §7 |
 | `anonymous_max_request_body_bytes` | `1048576` | live | The body ceiling for a keyless request, enforced before routing; only ever tighter than the general request cap. | §7 |
 | `rate_limit_per_key_per_min` | `0` | live | Requests per minute per client key. `0` means uncapped, which is the shipped default — a key is a bearer token, so this is the cap that bounds what one leaked key can spend. | §7 |

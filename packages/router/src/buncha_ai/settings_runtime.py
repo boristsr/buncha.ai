@@ -288,6 +288,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # for, so it is a duration rather than a rate. 0 stops the wait growing: over-budget attempts are
     # still refused, with the bucket's own refill estimate as `Retry-After` (#290's shape).
     "signup_global_limit_per_min": (int, 0, 100_000),
+    # #793: the identify door's bound, keyed per account rather than per address because the door is
+    # authenticated. Same bucket shape as the login cap, read per request, refunded on a match so
+    # only misses cost. 0 turns it off.
+    "key_identify_limit_per_min": (int, 0, 100_000),
     "signup_backoff_max_s": (int, 0, 3600),
     # Agent-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.

@@ -1997,6 +1997,7 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Key"
@@ -2961,6 +2962,18 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Create key"
 msgstr "Create key"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Identify a key"
+msgstr "Identify a key"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Paste the whole key — the answer is its name, never part of its value."
+msgstr "Paste the whole key — the answer is its name, never part of its value."
+
+#: packages/router/src/buncha_ai/templates/keys.html
+msgid "Identify"
+msgstr "Identify"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Your keys"

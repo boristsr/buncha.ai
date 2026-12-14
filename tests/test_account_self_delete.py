@@ -729,7 +729,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # database file is rewritten on so that pruned rows return their space to the filesystem.
     # #452's sign-up budget with its delay cap takes it to (142, 118) — two runtime fields on the
     # sign-in card, neither to do with accounts being deleted. #294 still adds nothing here.
-    assert (fields, runtime) == (142, 118)
+    # #793's key-lookup bound takes it to (143, 119) — one more runtime field on the guards card,
+    # also with nothing to do with accounts being deleted.
+    assert (fields, runtime) == (143, 119)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

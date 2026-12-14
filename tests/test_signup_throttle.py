@@ -554,8 +554,11 @@ def test_the_documented_rules_match_the_code():
     # `test_docs_currency.py` derives). #716's `db_vacuum_interval_s` returns the pair to (140, 116):
     # one runtime field on the retention card, the cadence the database file is rewritten on — and
     # #452's sign-up budget with its delay cap to (142, 118): two runtime fields on the sign-in card,
-    # the card #290's per-address figure already sits on, and neither of them a posture control.
-    assert "Of the 142 settings fields, 118 are runtime-editable" in deployment
+    # the card #290's per-address figure already sits on, and neither of them a posture control — and
+    # #793's key-lookup cap to (143, 119): one runtime field on the same card, the bound on the
+    # paste-a-key identify door, charged per account rather than per address because the door is
+    # authenticated.
+    assert "Of the 143 settings fields, 119 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api
