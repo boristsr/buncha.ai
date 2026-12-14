@@ -280,8 +280,18 @@ async def test_sticky_conflict_honors_model_and_drops_chain():
 
 
 async def test_queue_saturates_and_rejects_over_cap_with_503():
-    """A saturated server queues requests up to its per-server cap, then rejects the
-    overflow with an OpenAI-format 503 + Retry-After (§6.2)."""
+    """A saturated server queues requests up to its depth bound, then rejects the overflow with an
+    OpenAI-format 503 whose headers say which bound spoke.
+
+    The burst is 12 concurrent requests on **one client key** against one slot. That shape meets the
+    **per-key** bound (`queue_per_key_depth`, default 8) long before the fleet's (`queue_global_depth`,
+    default 256) — 12 arrivals on one credential cannot reach 256 — so every refusal here is a per-key
+    one. #642 ruled that refusal carries **no `Retry-After`**: the caller is not behind a drain it can
+    wait out — the work ahead of it empties whether or not it waits — and a number pointed at the wrong
+    clock is what #338's storm followed. The absence on the wire is the assertion below. The fleet bound's
+    header — the one `Retry-After` is honest about — is proven in `tests/test_queue_full_hint.py` (the
+    projection, its floor, the unmeasured-candidate exclusion, and it arriving over a live router).
+    """
     model_name = f"queued-{uuid.uuid4().hex[:8]}"
     engine_port, router_port = _free_port(), _free_port()
     engine = await _start(_make_engine(model_name, "Q", slow_s=0.3), engine_port)
@@ -310,7 +320,11 @@ async def test_queue_saturates_and_rejects_over_cap_with_503():
 
         rejected = next(r for code, r in results if code == 503)
         assert rejected.json()["error"]["code"] == "queue_full"
-        assert "retry-after" in {k.lower() for k in rejected.headers}
+        # #642: the per-key bound spoke (12 arrivals on one key against a depth of 8), and a refusal on
+        # the caller's own share carries no Retry-After — the docstring says why, and test_queue_full_hint.py
+        # is where the fleet bound's header is proven. This fixture is the only place that shape occurs, so
+        # the absence on the wire is pinned here rather than left to happen by accident.
+        assert "retry-after" not in {k.lower() for k in rejected.headers}
     finally:
         await _shutdown(engine, router)
 
