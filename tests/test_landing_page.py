@@ -144,23 +144,28 @@ def test_landing_page_has_animated_background():
     assert 'aria-hidden="true"' in html
     assert 'class="landing-geo"' in html
     assert "landing-glow" in html
+    # #813: the shared topbar's locale flag is an inline SVG with `<rect>` and `<circle>` in
+    # `base.html`, so it appears on every page. The geometry rules below are about the landing
+    # background's own artwork (#77), not the chrome around it — reading the whole page would let
+    # the flag trip the no-rect rule and inflate the node counts.
+    bg = html.split('class="landing-bg"', 1)[1].split("</div>", 1)[0]
     # Dense network: many nodes (cores + halos) and many wires, plus the data-flow orb layer.
-    assert html.count("<circle") >= 30
-    assert html.count("<line") >= 50
-    assert 'class="geo-flow"' in html
+    assert bg.count("<circle") >= 30
+    assert bg.count("<line") >= 50
+    assert 'class="geo-flow"' in bg
     # Orbs were reduced to a subset of the wires (18 of 36) to cut per-frame paint.
-    assert 12 <= html.count('pathLength="100"') <= 20
-    assert html.count('pathLength="100"') < html.count("<line")
+    assert 12 <= bg.count('pathLength="100"') <= 20
+    assert bg.count('pathLength="100"') < bg.count("<line")
     # Trails were removed (they looked off and cost extra animated lines).
-    assert 'class="geo-trail"' not in html
+    assert 'class="geo-trail"' not in bg
     # Halos are a gradient def, not a blur filter.
-    assert "<radialGradient" in html and 'id="haloGrad"' in html
+    assert "<radialGradient" in bg and 'id="haloGrad"' in bg
     # Nodes have a clear size hierarchy: large hubs and small minor nodes.
-    assert '<circle cx="430" cy="420" r="19"' in html   # a large hub core
-    assert '<circle cx="300" cy="90" r="5"' in html     # a tiny minor-node core
+    assert '<circle cx="430" cy="420" r="19"' in bg   # a large hub core
+    assert '<circle cx="300" cy="90" r="5"' in bg     # a tiny minor-node core
     # Filled shapes (triangles + hexagon); the old wireframe boxes are gone.
-    assert html.count("<polygon") >= 3
-    assert "<rect" not in html
+    assert bg.count("<polygon") >= 3
+    assert "<rect" not in bg
     # Landing-only: the login page has no animated background layer.
     with TestClient(app) as c:
         assert "landing-bg" not in c.get("/login").text
