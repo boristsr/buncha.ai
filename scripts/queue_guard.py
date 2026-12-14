@@ -30,7 +30,9 @@ Fifteen checks, one per ruled behaviour, sharing their ids with the corpus and w
            from the rival #315 recorded beside it (#801)
   SPEC-M1  model lease: a machine keeps its model for a lease, not for one request (SPEC-M4's
            ping-pong prevention is measured in the same check, from the service side)
-  SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box
+  SPEC-C1  prefill thrash: a conversation keeps its prefix, and a chain survives its box; and the
+           pin-flip shadow's census — the verdict on keeping a caller pinned, and the outranking
+           count that splits `no_alt` into merely late and starved with nowhere to move (#352, #673)
   SPEC-H1  a residency hold ends when the machine stops changing hands: the row now says what bounded
            the wait and how many others were standing for that pair (#446)
   SPEC-H2  a declined hold names the arrival's own reason
@@ -290,6 +292,15 @@ class Row:
     # before this read has no value for it; None then means "this reader carried nothing", not "the
     # caller named no model", which `model_requested` is not nullable for anyway.
     model_requested: str | None = None
+    # #673: the pin-flip shadow's verdict, and the count it was weighed against. Read with the same
+    # defaults as the optional columns above, and the two NULLs mean different things: a router older
+    # than #352 answers None for the verdict, and older than #673 for the count. A NULL count on a
+    # verdict row is "the count was never taken" — a pre-#673 build, or the `chain` verdict, whose
+    # door answers before any rank question — never "nobody outranked them", which is what a 0 says
+    # (#66). Both are facts about the router's own decision rather than identities, so both readers
+    # see them on another account's row too (#471's line, drawn where `backlog_alt_count` is).
+    flip_verdict: str | None = None
+    flip_outranking: int | None = None
 
     @property
     def served(self) -> bool:
@@ -450,6 +461,11 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 # rather than asserted from a settings constant.
                 prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
                 cached_tokens=log.cached_tokens,
+                # #673: the pin-flip verdict and the count it was weighed against, straight off the
+                # row. Neither names a machine — the pinned server's id is the one identity on this
+                # family, and it is not carried here.
+                flip_verdict=log.flip_verdict,
+                flip_outranking=log.flip_outranking,
             ))
         return out
 
@@ -578,6 +594,12 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     prompt_tokens=item.get("prompt_tokens"),
                     completion_tokens=item.get("completion_tokens"),
                     cached_tokens=item.get("cached_tokens"),
+                    # #673's two, read the same way. Both are facts about the router's own decision and
+                    # the queue's shape rather than identities, so unlike the pinned machine's id they
+                    # ride the listing on another account's row too (#471's line, drawn where
+                    # `backlog_alt_count` is) — the guard's census never depends on whose row it is.
+                    flip_verdict=item.get("flip_verdict"),
+                    flip_outranking=item.get("flip_outranking"),
                 )
                 if row.router_work:
                     continue
@@ -663,6 +685,10 @@ _KNOBS = ("conv_residency_enabled", "conv_residency_hold_cap_s", "conv_residency
           # off or the fleet simply never answered at the depth, and those are different readings of the
           # same empty count (#528) — which only the router itself can answer.
           "queue_displacement_enabled",
+          # #352's pin-flip shadow switch. SPEC-C1's pin-flip census has the same three causes for an
+          # empty one as SPEC-F4's count (#528's shape): an older build, the switch off, or a fleet
+          # whose pins never contended — and only the router says which.
+          "pin_flip_shadow_enabled",
           "model_swap_cooldown_max_swaps", "model_swap_cooldown_window_s", "model_swap_cooldown_s",
           # #478's lease: the ceiling, and the grace that is now bounded by it. Both are settings, so a
           # router an operator has tuned is measured against what it actually enforces rather than
@@ -2201,6 +2227,153 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
                  f"and {len(movable_elsewhere)} died though another machine could have taken them, and "
                  f"{len(far)} turn(s) resumed after more than a minute"
                  if turns else "no conversation turns to measure"),
+        metrics=metrics, hints=hints,
+    )
+
+
+def _pin_flip_switch(knobs: dict[str, Any]) -> tuple[bool | None, str]:
+    """Whether #352's pin-flip shadow is switched on, and **where that answer came from** (#528).
+
+    The pin-flip census's empty verdict has the same three causes as SPEC-F4's displacement count, and
+    the ledger cannot tell them apart: a build older than #352 that writes none of the columns, a build
+    with the switch off that records nothing by design, and a build with the switch on whose fleet
+    never put a pin in contention. The first two mean the shadow is not running, the third means it is
+    running and idle. Same shape as `_displacement_switch`: ask the router, and name where the number
+    came from. `None` is the honest answer when the read does not carry the setting.
+    """
+    raw = knobs.get("pin_flip_shadow_enabled")
+    if raw is None:
+        return None, "`pin_flip_shadow_enabled` is not on this read (a router older than #352)"
+    return bool(raw), "the router's own `pin_flip_shadow_enabled`"
+
+
+def check_pin_flip(rows: list[Row], knobs: dict[str, Any]) -> Check:
+    """SPEC-C1: the pin-flip shadow's census — and the count that makes a silent verdict readable.
+
+    #673's ruling (option B) left one piece of open work, and this is it. The guard had no pin-flip
+    check because on a fleet where each model lives on exactly one authorized machine `displaced` and
+    `cooldown` are unreachable by construction: a census of verdicts alone cannot tell "the rule
+    almost never fires" from "the rule is never asked". `flip_outranking` is the population that was
+    missing — how many waiters on the pinned machine held a strictly better rank than this request
+    when the verdict was weighed — so `no_alt` with `0` reads as a caller who is merely late and
+    `no_alt` with a non-zero count as a starved caller with nowhere to move, the case the rule exists
+    for. The ratio between them is a fleet figure, measurable on exactly the fleets where the verdict
+    column is silent.
+
+    The check reads the instrument, it does not stand in for it: #673 rejected a `nodata`-only check
+    as the answer to that ticket, and this reads the column #673 added beside the verdict. The
+    readings it keeps apart are the ones the column was written for:
+
+    * `no_alt` with `0` — nobody outranked the caller, and no other machine could start the model
+      either. A caller who is merely late.
+    * `no_alt` with a non-zero count — waiters ahead of it on the pinned machine and nowhere else the
+      request could go. A starved caller with nowhere to move.
+    * `NULL` — neither: the count was never taken. The switch off, no pin at dispatch, the pin
+      startable, or the `chain` verdict, whose door answers before any rank question. Folding NULLs
+      into either answer is wrong in the direction that hides the rule (#66), and a non-`chain`
+      verdict row with a NULL count is a build older than #673, which the census names rather than
+      counts as late.
+
+    The ruling names no bound to check against — it chose to make the population readable, and a
+    starved caller with nowhere to move is an availability fact about the fleet (one machine may be
+    authorized for this model), not a routing failure. So the verdict is `info` whenever the census
+    exists, and `nodata`, with the switch's own state named, when nothing in the window carries it.
+    """
+    enabled, switch_source = _pin_flip_switch(knobs)
+    weighing = [r for r in rows if r.flip_verdict is not None]
+    carrying = [r for r in rows if r.flip_verdict is not None or r.flip_outranking is not None]
+    if not carrying:
+        hints = ["a router older than #352 writes none of these columns, so this is also what an "
+                 "older build looks like"]
+        if enabled is None:
+            hints.append(
+                f"{switch_source}: this run cannot tell a disabled shadow from an idle fleet, so "
+                "read the setting on the router before acting on this verdict (#528's shape)")
+        elif enabled:
+            hints.append(
+                "`pin_flip_shadow_enabled` is **on** here: with the columns present and no verdict "
+                "in the window, the pin-flip question never arose — every pinned request's machine "
+                "could start it at dispatch, or no pin was present at all. The shadow is idle, not "
+                "disabled")
+        else:
+            hints.append(
+                "`pin_flip_shadow_enabled` is **off** here: the shadow records nothing, so an "
+                "empty census is the switch rather than an idle fleet")
+        hints.append("the census fills only when a pinned request's machine cannot start it at "
+                     "dispatch — a `scripts/loadtest stress` pass above the fleet's summed "
+                     "`max_concurrent` makes pins contend")
+        return Check(
+            spec="SPEC-C1", title="the pin-flip census: starved with nowhere to move, or merely late",
+            ruling="the verdict on keeping a caller pinned is weighed against how many waiters "
+                   "outranked it, and the count rides on the row beside it: NULL means the count was "
+                   "never taken, and 0 is a finding (#673)",
+            how="rows carrying `flip_verdict` / `flip_outranking`: the verdict census, and the "
+                "`no_alt` rows split by that count into merely-late and starved-with-nowhere-to-move",
+            verdict=NODATA,
+            summary="no row in this window carries a pin-flip verdict",
+            metrics={"pin_flip_shadow_enabled": enabled, "switch_source": switch_source},
+            hints=hints,
+        )
+    # The census, and the split #673's count exists for. `no_alt` is the verdict a one-machine-per-
+    # model fleet produces for every pinned request it cannot start now, so the split is the whole
+    # reading there: how many of those callers were merely late, and how many had waiters outranking
+    # them with nowhere else the model could run.
+    verdicts: dict[str, int] = {}
+    for r in weighing:
+        verdicts[r.flip_verdict or "?"] = verdicts.get(r.flip_verdict or "?", 0) + 1
+    no_alt = [r for r in weighing if r.flip_verdict == "no_alt"]
+    no_alt_late = [r for r in no_alt if r.flip_outranking == 0]
+    no_alt_starved = [r for r in no_alt if (r.flip_outranking or 0) > 0]
+    # A NULL count means "never taken", and a verdict row can carry one for two different reasons:
+    # `chain` answers before any rank question by design, and any other verdict with a NULL count is
+    # a build older than #673, which wrote the verdict before the column existed. The census keeps
+    # both apart from the 0 and the non-zero, which are answers.
+    chain_rows = sum(1 for r in weighing if r.flip_verdict == "chain")
+    uncounted = [r for r in weighing
+                 if r.flip_outranking is None and r.flip_verdict != "chain"]
+    counted = [r for r in weighing if r.flip_outranking is not None]
+    metrics = {
+        "rows_carrying_a_verdict": len(weighing),
+        "verdicts": dict(sorted(verdicts.items())),
+        "no_alt_late": len(no_alt_late),
+        "no_alt_starved_nowhere_to_move": len(no_alt_starved),
+        "no_alt_starved_share": _share(len(no_alt_starved), len(no_alt)),
+        "outranking_waiters": _pct(counted, lambda r: r.flip_outranking or 0),
+        "chain_verdict_rows": chain_rows,
+        "verdict_rows_without_a_count": len(uncounted),
+        "pin_flip_shadow_enabled": enabled,
+        "switch_source": switch_source,
+    }
+    hints = []
+    if no_alt_starved:
+        hints.append(
+            f"{len(no_alt_starved)} row(s) were `no_alt` with waiters outranking them on the pinned "
+            "machine and no other machine that could start the model — a starved caller with nowhere "
+            "to move, the case #673's count exists to make visible. It is an availability fact about "
+            "the fleet, not a routing failure: what answers it is another machine authorized for "
+            "that model, not a knob")
+    if uncounted:
+        hints.append(
+            f"{len(uncounted)} verdict row(s) carry no count: written by a build older than #673, "
+            "which recorded the verdict before the column existed. They are neither late nor "
+            "starved, and the census keeps them apart from both")
+    if weighing and not no_alt:
+        hints.append(
+            "no `no_alt` row in this window: every pinned request either started on its own machine "
+            "or had somewhere to move, so the split #673's count reads has nothing to split")
+    return Check(
+        spec="SPEC-C1", title="the pin-flip census: starved with nowhere to move, or merely late",
+        ruling="the verdict on keeping a caller pinned is weighed against how many waiters "
+               "outranked it, and the count rides on the row beside it: NULL means the count was "
+               "never taken, and 0 is a finding (#673)",
+        how="rows carrying `flip_verdict` / `flip_outranking`: the verdict census, and the `no_alt` "
+            "rows split by that count into merely-late and starved-with-nowhere-to-move",
+        verdict=INFO,
+        summary=(f"{len(weighing)} row(s) carry a pin-flip verdict — "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(verdicts.items()))
+                 + (f"; of {len(no_alt)} `no_alt` row(s), {len(no_alt_late)} were merely late and "
+                    f"{len(no_alt_starved)} were starved with waiters ahead and nowhere to move"
+                    if no_alt else "; no `no_alt` row to split")),
         metrics=metrics, hints=hints,
     )
 
@@ -3988,6 +4161,7 @@ def run_checks(rows: list[Row], meta: dict[int, dict[str, Any]], args, *,
                            max_swaps_per_hour=args.max_swaps_per_hour,
                            lease_s=args.model_lease_s, release_s=args.model_lease_release_s),
         check_prefill_thrash(rows, cold_resume_ms=args.cold_resume_ms),
+        check_pin_flip(rows, args.knobs),
         *check_residency_rules(rows, args.knobs),
         check_residency_asked(rows, meta),
         check_fairness(rows, meta, args.knobs,

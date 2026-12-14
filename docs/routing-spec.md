@@ -516,7 +516,12 @@ Live:
 because their body carried nothing to replay against ones refused though another machine could have started the
 model, and turn gaps against the `warm_gate_ms` a resumption paid. Since #355 a chain death is a GAP only when
 the turn could have been continued and was not: reporting the ruled-against kind as a gap would train a reader
-to ignore the check.
+to ignore the check. The same id carries #673's pin-flip census (#865): #352's shadow verdicts counted, and
+the `no_alt` rows split by `flip_outranking` into callers merely late and callers starved with waiters ahead
+and nowhere to move — the reading a fleet with one machine per model can make while `displaced` and
+`cooldown` stay unreachable by construction. NULL stays apart from both: the count was never taken, and a
+verdict row without one is a build older than #673. What the guard makes of the count — the split, and the
+two NULLs — is pinned by `tests/test_queue_guard_pin_flip.py`.
 **Measured:** **info** — 101 holds, median 63.8 s, max 300.0 s, 4,527 s of re-prefill bought back on 516
 conversations; **0 `sticky_target_unavailable` refusals** in that window; 646 turns returned after more than
 a minute, of which 1 paid a cold load window. Pins are holding: 4,277 turns served by their pinned server
