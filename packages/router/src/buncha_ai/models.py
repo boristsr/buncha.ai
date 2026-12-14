@@ -383,6 +383,15 @@ class Server(SQLModel, table=True):
     # degraded); True = an explicit operator opt-in to route through the nesting anyway.
     allow_nested_router: bool = False
     share_scope: ShareScope = ShareScope.owner
+    # #693: WHEN that scope is in force, as a weekly schedule of UTC windows ("shared 09:00-17:00 Mon-Fri").
+    # `[]` — the default, and what every server that has never had a window holds — means **no schedule**:
+    # shared whenever `share_scope` allows, exactly as it was before this column. The owner states the
+    # windows in their own clock and the router stores UTC (ruling 24662 ¶1); the shape, the read rules, and
+    # why an empty blob cannot mean "never" are `share_windows`'s, not this row's. Kept as JSON beside
+    # `model_selection_json` rather than as child rows for the same reason: it is one small document the
+    # owner replaces whole, it round-trips through the config document whole (#693 ¶4), and no query needs
+    # to ask the database about a single window.
+    share_windows_json: str = Field(default="[]", sa_column=Column(Text))
     # Per-server model availability control (#99): which models on this server are advertised
     # and routable — blocklist (all except selected — default), allowlist (only selected),
     # disabled (none). The selection holds the *bare* engine ids as advertised by this server;

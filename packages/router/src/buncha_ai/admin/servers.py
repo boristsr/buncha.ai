@@ -14,12 +14,14 @@ are enforced here by the shared checks in ``server_authority.py`` and ``sharing.
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import share_windows
 from ..auth.account_state import account_may_route
 from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
@@ -103,6 +105,29 @@ def _selection_list(server: Server) -> list[str]:
     return [str(x) for x in raw] if isinstance(raw, list) else []
 
 
+def _windows_json(items: list[Any] | None) -> str | None:
+    """A `share_windows` payload from any write surface, as the blob the column holds.
+
+    `None` — the field absent — stays `None`, because "this edit says nothing about the schedule" and
+    "this schedule is empty" are different instructions and only the second one clears it. Anything
+    else goes through the one parser (`share_windows`), so a REST body, a settings form and a config
+    entry cannot store three different readings of the same words; a schedule that cannot be stored is
+    this door's 422 with the parser's sentence, which names the window and what was wrong with it.
+    """
+    if items is None:
+        return None
+    payloads = [item if isinstance(item, dict) else item.model_dump() for item in items]
+    try:
+        return share_windows.json_from_payload(payloads)
+    except share_windows.WindowError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _windows_of(server: Server) -> list[dict[str, Any]]:
+    """The stored schedule as API payloads (unreadable entries dropped rather than raising)."""
+    return share_windows.payloads_of(server.share_windows_json)
+
+
 def _to_out(
     server: Server, model_count: int, *, owner_active: bool, route_matrix: str
 ) -> ServerOut:
@@ -145,6 +170,13 @@ def _to_out(
         node_type=server.node_type,
         max_concurrent=server.max_concurrent,
         share_scope=server.share_scope,
+        # #693: the schedule, and whether it is open at this instant. The second field is the door's own
+        # answer (`share_windows.shared_now`), so the owner reading their own card — or an administrator
+        # reading somebody else's — can tell "not shared right now" from "not shared at all" without
+        # reimplementing the window arithmetic, and a fleet page can stop badging a sharing the clock has
+        # already closed. Rows for a server one is merely *shared with* never reach here (#206).
+        share_windows=_windows_of(server),
+        share_windows_now=share_windows.shared_now(server.share_windows_json),
         created_at=server.created_at,
         last_seen_at=server.last_seen_at,
         online=online,
@@ -373,6 +405,9 @@ async def create_server(
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         share_scope=payload.share_scope,
+        # #693: WHEN that scope is in force. An absent field is "no schedule" — the column's default and
+        # the behaviour every server had before the column existed.
+        share_windows_json=_windows_json(payload.share_windows) or "[]",
         enabled=payload.enabled,  # #61: register disabled (not yet routable) if requested
         # #99: availability control at creation (default blocklist + empty selection =
         # every discovered model available).
@@ -659,7 +694,10 @@ async def update_server(
     less preferred node, single-model on, the gate closed, models hidden, `enabled` off. Sharing keeps
     #141's rule on top: an admin may narrow it and never widen it, and a grant id naming an unknown,
     disabled or tombstoned account is 422 before anything is written. An echoed field is not an edit, so
-    the read-modify-write round trip an agent does still applies its narrowing changes.
+    the read-modify-write round trip an agent does still applies its narrowing changes. A #693 sharing
+    schedule falls under the same rule, judged on minutes rather than on window lists: the proposed
+    schedule may share no minute the current one did not, so an hour can be cut from someone else's
+    window and cannot be added to it, and clearing the schedule (which shares everything) is refused.
 
     Two edits re-probe a direct engine: an `engine_url` change and a #139 override flip both force a full
     discovery, so a cached verdict — a nested-router refusal, stale context lengths — cannot follow the
@@ -677,6 +715,10 @@ async def update_server(
     # (#141 owns that rule and its wording). The #434 lever needs no pre-resolution here: `ServerChanges`
     # carries its three states as they are, and the authority gate resolves `"default"` against this
     # server's engine family before judging it.
+    # #693: parsed before any gate runs, so a schedule that cannot be stored is this door's 422 rather
+    # than a write half-applied and a 403 about something else. `None` is "the body says nothing about
+    # the schedule"; `"[]"` is a real instruction and clears it.
+    windows_blob = _windows_json(payload.share_windows)
     changes = ServerChanges(
         name=payload.name.strip() if payload.name is not None else None,
         display_name=payload.display_name,
@@ -691,6 +733,7 @@ async def update_server(
         model_selection=payload.model_selection,
         share_scope=payload.share_scope,
         share_user_ids=payload.share_user_ids,
+        share_windows_json=windows_blob,
         enabled=payload.enabled,
         upstream_api_key=payload.upstream_api_key,
     )
@@ -699,10 +742,11 @@ async def update_server(
         raise HTTPException(status_code=403, detail=refusal)
     before = await snapshot(db, server)
     # #141: an admin editing someone else's server may narrow sharing (tighten the scope,
-    # drop grantees) but never widen it; owners are unconstrained.
-    if payload.share_scope is not None or payload.share_user_ids is not None:
+    # drop grantees) but never widen it; owners are unconstrained. #693 adds the schedule to the same
+    # check, where "narrower" is judged on minutes rather than on window lists (ruling 24662 ¶2).
+    if windows_blob is not None or payload.share_scope is not None or payload.share_user_ids is not None:
         error = await sharing_widen_check(
-            db, server, user.id, payload.share_scope, payload.share_user_ids
+            db, server, user.id, payload.share_scope, payload.share_user_ids, windows_blob
         )
         if error is not None:
             raise HTTPException(status_code=403, detail=error)
@@ -748,6 +792,11 @@ async def update_server(
         server.node_type = payload.node_type
     if payload.share_scope is not None:
         server.share_scope = payload.share_scope
+    # #693: the schedule is replaced whole, like the grant set beside it — `[]` clears it back to "no
+    # schedule", which shares every minute the deleted windows held closed (and is therefore a widening
+    # on a foreign server, refused above rather than applied and then logged).
+    if windows_blob is not None:
+        server.share_windows_json = windows_blob
     # #99: availability control. Mode is switched directly; the selection is REPLACED
     # ([] clears it). Selection ids are bare engine ids as this server advertises them.
     if payload.model_access_mode is not None:

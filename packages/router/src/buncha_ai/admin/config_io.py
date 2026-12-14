@@ -30,6 +30,7 @@ import yaml
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import share_windows
 from ..auth.tokens import generate_tunnel_token, hash_token
 from ..capabilities import (
     CAP_KEYS,
@@ -257,6 +258,57 @@ def _is_name_list(value: Any) -> bool:
     return True
 
 
+def _windows_entry(entry: dict[str, Any]) -> str | None:
+    """#693: a `share_windows` entry key as the stored blob, or `None` when the entry says nothing.
+
+    Presence is the whole distinction: `"share_windows": []` is the statement "this server has no
+    schedule" (the widest thing the field can hold), while a key the document does not carry is not a
+    proposal at all and must leave the row's windows alone — the same rule #301 set for `"entries": []`
+    on a pool. Values were refused by `entry_value_problems` before anything applied, so what reaches
+    here parses; the tolerant cast is still used so the first-boot seed cannot be bricked by a window
+    this door never saw (#658).
+    """
+    if "share_windows" not in entry or entry["share_windows"] is None:
+        return None
+    return json.dumps(_share_window_list(entry["share_windows"]))
+
+
+def _is_share_window_list(value: Any) -> bool:
+    """Whether a #693 `share_windows` value is a list of windows, item by item.
+
+    Same division of labour as `_is_name_list`: the door refuses what the applier would otherwise read
+    as an empty list, which for this field is the widest answer it can give — an unreadable window
+    dropped in silence would leave a machine the owner narrowed shared around the clock. So the door is
+    strict about every item: a list of objects, each with at least one weekday number and two `HH:MM`
+    times, and no more than `share_windows.MAX_WINDOWS` of them.
+    """
+    if not isinstance(value, list):
+        return False
+    if any(not isinstance(item, dict) for item in value):
+        return False
+    return share_windows.windows_payload_ok(value)
+
+
+def _share_window_list(value: Any) -> list[dict[str, Any]]:
+    """The applier's cast: a `share_windows` value as canonical payloads, unreadable items dropped.
+
+    Never raises — an applier reached past the door (the first-boot seed, an older caller) must not take
+    the route or the boot down, which is #658's whole argument. The door has refused what it refuses;
+    what is left is normalised through `share_windows`, so `start: 540` and `start: "09:00"` arrive at
+    the same stored blob and a schedule the router exported re-imports byte-identically.
+    """
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in value:
+        try:
+            window = share_windows.parse_window_payloads([item])[0]
+        except (share_windows.WindowError, IndexError, TypeError):
+            continue
+        out.append(window.to_payload())
+    return out[: share_windows.MAX_WINDOWS]
+
+
 class _TextLength:
     """A kind marker for a text field the typed REST door bounds by length (#788).
 
@@ -377,6 +429,11 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "stream_to_upstream": _bool_flag,
         "allow_nested_router": _bool_flag,
         "model_selection": _name_list,
+        # #693: the sharing schedule. Read by parsing, so the identity "the check is the cast" does not
+        # hold — an unreadable window would otherwise be dropped into an *empty* schedule, which is the
+        # opposite of what the owner wrote (no schedule means shared around the clock). The door refuses
+        # the document instead, and the applier keeps the tolerant cast for the seed's sake.
+        "share_windows": _share_window_list,
         # #788: text the typed door bounds and this door read unbounded. `name` is the first half of
         # every public model id, so an over-long one is not a cosmetic problem: `<server>/<model>`
         # rides the model listing, the ledger, and every card on the Servers page.
@@ -413,6 +470,8 @@ def _value_expectation(kind: Any) -> str:
         return "true or false"
     if kind is _name_list:
         return "a list of model names"
+    if kind is _share_window_list:
+        return 'a list of {"days": [0-6], "start": "HH:MM", "end": "HH:MM"} sharing windows'
     if isinstance(kind, _TextLength):
         return f"at most {kind.max_length} characters"
     if isinstance(kind, _NonNegativeNumber):
@@ -472,6 +531,12 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
             # characters: the identity "the check is the cast" buys nothing here, and the rule is
             # written out below (`_is_name_list`).
             if not _is_name_list(value):
+                problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if kind is _share_window_list:
+            # #693, same reasoning one field over: a window that cannot be parsed would be dropped by
+            # the applier's cast, and the absence it leaves is "no schedule" = shared around the clock.
+            if not _is_share_window_list(value):
                 problems.append((field, repr(value), _value_expectation(kind)))
             continue
         if isinstance(kind, _TextLength):
@@ -822,6 +887,10 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
             # #99: model availability control round-trips through the config document.
             "model_access_mode": s.model_access_mode.value,
             "model_selection": _selection_of(s),
+            # #693: the sharing schedule round-trips (ruling 24662 ¶4) — an exported fleet restores its
+            # windows, including the ones that wrap past UTC midnight. An empty list is exported for a
+            # server with no schedule, which re-imports as the same "no schedule" it was written from.
+            "share_windows": share_windows.payloads_of(s.share_windows_json),
             # There is no `protocols` key (#239): what the engine speaks is a probe finding, not
             # configuration, so it is not exported and an import cannot restate it. Exports written
             # before #239 still carry it; `note_stale_protocols` ignores such a key with a warning
@@ -1211,6 +1280,10 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
         ),
         model_selection=selection,
         share_scope=ShareScope(entry["share_scope"]) if entry.get("share_scope") else None,
+        # #693: presence, not truthiness — `"share_windows": []` is the statement "no schedule", the
+        # same way `"entries": []` means an empty pool, while an entry that omits the key proposes
+        # nothing. The #141 gate this travels behind is the sharing check below, on minutes.
+        share_windows_json=_windows_entry(entry),
         # "" is a proposal to clear the label, None is "the entry says nothing about it".
         display_name=(
             str(entry["display_name"]).strip() if entry.get("display_name") is not None else None
@@ -1354,6 +1427,14 @@ async def _apply_servers(
                                 if entry.get("max_concurrent") is not None else 8),
                 node_type=NodeType(entry.get("node_type") or NodeType.auto.value),
                 share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
+                # #693: read through `_share_window_list`, which is the cast the import door also
+                # checks (#787's rule that the table and the appliers stay one fact: the drift guard in
+                # `test_config_entry_values.py` reads this line). Presence rather than truthiness, though
+                # the two agree here: `"share_windows": []` says "no schedule", and so does a key the
+                # document does not carry, because on a server that does not exist yet both mean the row
+                # every export written before this field describes — shared whenever its scope allows.
+                share_windows_json=(json.dumps(_share_window_list(entry["share_windows"]))
+                                    if entry.get("share_windows") is not None else "[]"),
                 # #98: single-model mode at creation (default False = historical interleaving).
                 # #255: a config document that names the key is an explicit human statement about
                 # this machine, so it stamps the flag as owned and inference never runs. An entry
@@ -1418,6 +1499,7 @@ async def _apply_servers(
             before = await snapshot(db, existing)
             actor = await db.get(User, admin_id)
             allowed_scope: ShareScope | None = None  # whatever the #141 rule below actually applied
+            allowed_schedule: str | None = None  # #693, same: what the #141 minute test accepted
             url_verdict: EngineUrlVerdict | None = None  # #284: badged after the entry actually lands
 
             if allowed.engine_url is not None and allowed.engine_url != existing.engine_url:
@@ -1449,6 +1531,19 @@ async def _apply_servers(
                 else:
                     existing.share_scope = new_scope
                     allowed_scope = new_scope
+            if allowed.share_windows_json is not None:
+                # #693: the schedule is #141 material, so a foreign entry may only narrow it — and
+                # "narrower" is the minute test ruling 24662 ¶2 set, not a comparison of window lists.
+                # A widening is skipped and named, exactly as a widening `share_scope` above is: the
+                # import stays additive and the entry's other fields still land.
+                schedule_error = await sharing_widen_check(
+                    db, existing, admin_id, None, None, allowed.share_windows_json
+                )
+                if schedule_error is not None:
+                    log.warning("config_server_schedule_skipped", name=name, reason=schedule_error)
+                else:
+                    existing.share_windows_json = allowed.share_windows_json
+                    allowed_schedule = allowed.share_windows_json
             # #98: declarative like max_concurrent — a present key is applied, absent leaves
             # the server's flag untouched.
             # #255: the stamp is on the *change*, not on the key being present. Every export
@@ -1509,7 +1604,10 @@ async def _apply_servers(
             # an import, because the two say different things about the same raise — an owner reading
             # "by a config import" beside a concurrency that went *up* would conclude #243 had been
             # broken, when what happened is that somebody restored a backup across the owner boundary.
-            summary = describe(before, replace(allowed, share_scope=allowed_scope))
+            summary = describe(
+                before,
+                replace(allowed, share_scope=allowed_scope, share_windows_json=allowed_schedule),
+            )
             foreign = existing.owner_id != admin_id
             if actor is not None:
                 await record_edit(

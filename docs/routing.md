@@ -140,7 +140,13 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
    than widening or replacing it: the caller's own opt-out — one server, or one account's whole
    fleet, present and future — is evaluated after the private-key confinement, so the two compose
    rather than compete, and a server that is both unshared and blacklisted is recorded as
-   `not_shared` because the envelope's answer comes first.
+   `not_shared` because the envelope's answer comes first. A #693 sharing **schedule** narrows the same
+   envelope in the other direction — it says *when* the machine is offered, not to whom — so it is tested
+   here rather than as a later step: an out-of-window host is absent from the candidate list and from the
+   model listing exactly as an unshared one is, and the refusal is the door's existing `not_shared`, with
+   no code of its own (ruling 24662 ¶3, so a window leaks nothing to a caller). It gates other accounts
+   only: the machine's own account routes to it whatever its windows say, and the cache this step reads
+   carries no clock, so a schedule is re-evaluated per request and an edit lands immediately.
 2. **Liveness**, in this order: **owner parked** (#292 — a deactivated or tombstoned account's servers
    serve nothing, whatever the row looks like), then **manually disabled** (#33), then the tunnel
    connection **and** the degraded mark (#121, #556: the mark disqualifies a tunnel server too, because

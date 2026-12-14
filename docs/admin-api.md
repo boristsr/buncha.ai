@@ -367,6 +367,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `max_concurrent` | int 0–64 | `1` | concurrency cap on this engine; **0 means unlimited** (#697) — the router stops counting and the provider's own limit decides |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
+| `share_windows` | list of `{"days": [0–6], "start": "HH:MM", "end": "HH:MM"}` | `[]` | **when** that scope is in force (#693, see 4.4j). `days` are weekdays with `0 = Monday`; `start` is inclusive and `end` exclusive, both whole minutes of a UTC day; `end <= start` wraps past midnight, and `start == end` is twenty-four hours from its start, which is how "all day" is written. An empty list — and a create that says nothing — is **no schedule**: shared whenever `share_scope` allows, which is every server written before this field existed. Times on the wire are UTC; the settings page states them in the owner's own clock and converts on submit |
 | `enabled` | bool | `true` | register already-disabled (present but not routable) if `false` |
 | `model_access_mode` | `blocklist` \| `allowlist` \| `disabled` | `blocklist` | which models of this server are advertised/routable (#99, see 4.4a) |
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
@@ -433,6 +434,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "id": 7, "name": "gpu1", "display_name": null, "connect_mode": "tunnel",
   "engine_url": "http://127.0.0.1:8000", "status": "offline",
   "node_type": "auto", "max_concurrent": 4, "share_scope": "owner",
+  "share_windows": [], "share_windows_now": true,
   "online": false, "enabled": true, "deleted": false,
   "model_count": 0, "routable": false,
   "model_access_mode": "blocklist", "model_selection": [],
@@ -497,7 +499,9 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `stream_to_upstream` (#434: `true`/`false` set the operator's override and the string `"default"` hands the decision back to the engine family — the third state, which a JSON `null` cannot express because `null` is this API's "leave it unchanged"; see 4.4i), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `share_windows` (#693: the whole schedule is
+replaced, `[]` clears it back to no schedule, and on a foreign server it is #141 material like the two
+fields beside it — see 4.4j), `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `stream_to_upstream` (#434: `true`/`false` set the operator's override and the string `"default"` hands the decision back to the engine family — the third state, which a JSON `null` cannot express because `null` is this API's "leave it unchanged"; see 4.4i), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, a sharing schedule (#693), and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available, source}` (#99, #523). `source` is `advertised` when the engine listed the id on `GET /v1/models` and `inferred` when it refused that route and a detected engine family named it elsewhere — the distinction tells you where to fix a catalog you do not like: an inferred id is corrected by giving the engine a model list, never by editing the row |
 | Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` (**only for a run whose `start_state` says the model was already resident** — a press that had to load pays the load inside `first`, and a load-dominated number wearing a prefill unit is how #381's ceiling gets set wrong, #417) and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. **Disable cuts** (#406, reversing #124's drain, ruled 2026-12-13): nothing new is admitted, callers parked in this machine's queue are released — awarded another server that can serve them where one exists, ended with `503 server_offline` where none is — and its conversation residency ends. The single thing preserved is the request already running: it keeps its slot and finishes without an error, and the slot it frees goes to nobody. An enable reverses the flag and re-admits nothing, since each released waiter was answered at the instant of the switch. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail **every** queued waiter with 503, including those another server could have served — gone fails all, switched off releases what can still be served. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
@@ -526,6 +530,10 @@ the owner may open their server up; safety actions (`disable`/`revoke`/delete) a
 operational edits are unchanged. A bulk `POST /admin/api/v1/config` entry that tries to widen a
 foreign server skips just the `share_scope` field (logged `config_server_share_skipped`) and
 still applies the entry's other fields.
+
+The #693 schedule is the same rule with a minute-level test: an administrator may cut minutes out of a
+foreign `share_windows` and may not add any, so clearing a schedule (which shares every minute the
+deleted windows held shut) is a widening and answers the same 403. See 4.4j.
 
 **Authority over someone else's server (#194).** The same rule the sharing policy follows, on the
 on/off switch: an admin may take a server **off** the router — `disable`, `revoke`, un-share,
@@ -1300,6 +1308,56 @@ in effect, and the same read-only line a foreign card shows for `residency_enabl
 document carries the field in `servers[].stream_to_upstream`, round-tripping `null` as the family state,
 and a word in it (`"false"`, `no`) is refused at the import door as #787 rules rather than stored as
 `true`.
+
+### 4.4j Scheduled sharing hours (`share_windows`, #693)
+
+`share_scope` says **who** may use a machine. `share_windows` says **when** that answer is in force: a
+weekly schedule of windows, one or more per weekday, evaluated at admission (ruling 23305, option A —
+the alternative on the table was an external cron re-writing the scope, and it was refused because a
+second writer of a sharing decision is a second thing to audit).
+
+```json
+{"share_windows": [
+  {"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00"},
+  {"days": [5], "start": "22:00", "end": "02:00"}
+]}
+```
+
+- **`days` are weekdays, `0 = Monday`.** `start` is inclusive, `end` exclusive, whole minutes only.
+  `end <= start` **wraps past UTC midnight** (the second window above is Saturday night into Sunday),
+  and `start == end` is twenty-four hours from its start — the only way to write "all day", since
+  `24:00` is not a time the parser accepts. Overlapping windows share the union of their minutes, which
+  is also what makes #141's narrowing test come out right.
+- **`[]` means no schedule, not no sharing.** A create that names none, and every row written before the
+  column existed, is shared whenever `share_scope` allows — so turning the feature on changes nothing on
+  a fleet that has not asked for a window. A stored blob that cannot be parsed reads the same way: a
+  column nobody can read must not lock a fleet out of its own sharing (#66's rule for an
+  unattributable value), and the same reading is used by the admin gate below, which is why an
+  unreadable schedule offers no protection rather than false comfort.
+- **Times on the wire are UTC** (ruling 24662 ¶1). The settings page renders a schedule in the
+  browser's own clock and converts on submit, so an owner writes "09:00" and means their 09:00. The
+  conversion happens **once, at save**: the stored interval is fixed minutes, so a zone that moves its
+  clock keeps the interval and drifts against the wall clock until somebody edits it. `GET` answers
+  `share_windows_now` — the door's own verdict for this instant — so a caller can tell "not shared
+  right now" from "not shared at all" without reimplementing the arithmetic.
+- **The window is checked at admission, and the owner is exempt.** A server another account may use is
+  excluded from `authorized_servers` when this minute falls outside every window, and the exclusion is
+  the door's existing `not_shared` (ruling 24662 ¶3 — no new refusal code, so an out-of-window machine
+  is indistinguishable from an unshared one and `GET /v1/models` leaks no window). The machine's own
+  account is never locked out by its schedule: a window is a statement about other people's access. The
+  admission cache carries no clock, so a schedule is re-read per request and a save takes effect
+  immediately; the cache is invalidated by the write like any other column on the row.
+- **On someone else's server the schedule is #141 material** (ruling 24662 ¶2): an administrator may cut
+  minutes out of a foreign schedule and may not add any. The test is on minutes rather than on window
+  lists, so `{Mon 09–12, Mon 11–14}` → `Mon 09–15` is a widening even though every proposed window looks
+  like one that was already there, and **clearing** a schedule is a widening too, since no schedule
+  shares the minutes the deleted windows held shut. `PATCH` answers the sharing policy's 403.
+- **The config document carries it** in `servers[].share_windows` and round-trips it (ruling 24662 ¶4),
+  so a backup restores a fleet with its hours as they were. An entry that names no key proposes nothing;
+  `"share_windows": []` is the statement "no schedule". A foreign entry that widens the schedule is
+  skipped and logged (`config_server_schedule_skipped`) while the entry's other fields still land, the
+  same shape a widened `share_scope` already takes, and a window that cannot be parsed is refused by the
+  import door whole — dropping an unreadable window would leave the *widest* value the field holds.
 
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
@@ -3329,7 +3387,11 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     `virtual_profiles[].{strategy,share_scope}`, and the three `model_costs[].cost_*` prices. The check
     *is* the applier's own cast, so it cannot refuse a value the applier would have taken:
     `max_concurrent: "8"` and `cost_in_per_mtok: "0.5"` still import, `null` and `""` on an enum field
-    mean the entry says nothing, and this router's own export round-trips. One rule is deliberately
+    mean the entry says nothing, and this router's own export round-trips. Two of them are checked by a
+    predicate written beside the cast rather than by running it, for the reason the switches below state
+    as a rule: the cast cannot refuse what the door must. The #99 `model_selection` would iterate a
+    scalar, and #693's `share_windows` would drop an unreadable window into an **empty** schedule — the
+    widest value the field holds, and the opposite of the restriction the document was carrying. One rule is deliberately
     stricter than the cast (#662): a **negative price is refused**, because `float("-5")` parses and
     stores and the price is a summand — `routing/virtual.py:32` adds the input and output prices into
     the cost tie-breaker, so a negative row is a permanent first preference rather than a discount, and
@@ -3351,7 +3413,7 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     `config_seed_entry_skipped` naming section, entry, field and the value found, and boots.
   - **the fields whose cast cannot fail are refused against a written rule** (#787):
     `servers[].{single_model_mode,residency_enabled,allow_nested_router,stream_to_upstream}`,
-    `servers[].model_selection`
+    `servers[].model_selection`, `servers[].share_windows`
     and `virtual_profiles[].entries`. `bool()` answers True for `"false"`, so a quoted boolean — or one
     interpolated from an env file, where every value is a string — turned `single_model_mode: "false"`
     into the flag being ON and stamped #255's ownership marker, which means the fingerprint cycle never
@@ -3361,7 +3423,11 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     startup failed. Exiting.` reached from the seed. So a switch accepts `true`/`false`, the numbers `0`
     and `1`, and the empties `null`/`""`, and refuses a word with `not true or false`; a name list must
     be a list of names, where a `{model: …}` item is read as that name because it is the shape the
-    export writes and the reader accepts. An empty list stays a statement, not an omission (#301).
+    export writes and the reader accepts. An empty list stays a statement, not an omission (#301), and a
+    #693 `share_windows` is refused item by item for the same reason its cast cannot be the check: the
+    applier's cast drops a window it cannot parse, and the empty schedule that is left is the **widest**
+    value the field holds — shared around the clock, which is the opposite of the restriction the
+    document carried (4.4j).
   - **a text field longer than the typed door's bound is refused too** (#788): `servers[].name`,
     `servers[].display_name` and `virtual_profiles[].name`. `POST /servers` refuses either server
     field over 120 characters (`Field(max_length=120)` on `ServerCreate`) and
@@ -3681,7 +3747,9 @@ gate and `PRICE_RULE`. Everything else still refuses:
   no client key, and **no tunnel token minted or cleared on an update** — the create-only rule above
   holds under the flag, so a restore cannot cut a connected agent.
 - **Sharing stays narrowing-only** (#141). A widened `share_scope` is still skipped, since making a
-  foreign server readable by more people repairs nothing.
+  foreign server readable by more people repairs nothing, and so is a widened #693 `share_windows`: the
+  minute test is the same rule, so a document may cut hours out of somebody else's schedule and may not
+  add one back (4.4j).
 - **Nothing is invented.** A server this instance does not have, or a model no engine has advertised
   onto it, is still a skip and still counted, with or without the flag.
 

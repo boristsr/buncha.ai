@@ -16,6 +16,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import Server, ServerUser, ShareScope, User
+from ..share_windows import narrowing_ok
 
 # One error string reused by every surface: REST 403 detail, SSR flash, import log reason.
 WIDEN_DETAIL = "Admins may not widen sharing on a server they do not own (they may narrow it)."
@@ -27,6 +28,7 @@ async def sharing_widen_check(
     actor_id: int,
     new_scope: ShareScope | None,
     new_user_ids: Iterable[int] | None,
+    new_windows: str | None = None,
 ) -> str | None:
     """Return an error message when a non-owner actor would widen a server's audience.
 
@@ -34,9 +36,18 @@ async def sharing_widen_check(
     scope, or grantees who could already see the server). `new_scope=None` /
     `new_user_ids=None` mean "leave that field unchanged" (REST PATCH semantics); the SSR
     settings form always submits both fields, a bulk config import entry only the scope.
+
+    `new_windows` is #693's schedule in its stored JSON form, and `None` likewise means "not being
+    touched". Ruling 24662 ¶2 puts it under the same #141 rule with a minute-level test — a proposed
+    schedule is a narrowing only when every minute it shares was already shared — so an admin may cut
+    an hour off someone's window and may not add one, and `share_windows.narrowing_ok` is the one place
+    that question is answered (it reads a window list into minutes first, which is what makes a set of
+    overlapping windows judge correctly).
     """
     if server.owner_id == actor_id:
         return None
+    if new_windows is not None and not narrowing_ok(server.share_windows_json, new_windows):
+        return f"{WIDEN_DETAIL} This edit: the sharing schedule would share minutes it did not share before."
     old_scope = server.share_scope
     scope_after = new_scope if new_scope is not None else old_scope
 

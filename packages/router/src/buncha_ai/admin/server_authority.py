@@ -68,6 +68,7 @@ from ..models import (
 from ..notify import ServerEditedByAdmin, emit
 from ..proxy.eligibility import model_is_available
 from ..proxy.stream_upstream import family_statement, stream_to_upstream_enabled
+from ..share_windows import describe as describe_schedule
 
 log = get_logger("server_authority")
 
@@ -211,6 +212,11 @@ class ServerChanges:
     model_selection: list[str] | None = None
     share_scope: ShareScope | None = None
     share_user_ids: list[int] | None = None
+    # #693: the sharing schedule in its stored JSON form, already validated by the surface that parsed
+    # it (`share_windows`), because the #141 gate this field travels behind compares *minutes* and needs
+    # one canonical reading of what was proposed. `None` is "not being touched"; `"[]"` is a real write,
+    # and it is the widest one the field can hold, since no schedule means shared around the clock.
+    share_windows_json: str | None = None
     # The manual on/off switch (#33). Not checked by `foreign_edit_refusal`: #194's
     # ``_enable_needs_owner`` owns the one direction that spends resources (0→1), and it is
     # called by the enable surfaces. Carrying the field here keeps the audit line complete.
@@ -412,6 +418,11 @@ async def split_import_changes(
         "display_name": changes.display_name,
         "share_scope": changes.share_scope,
         "share_user_ids": changes.share_user_ids,
+        # #693: kept here, narrowed at the same call site as `share_scope` — #141's schedule rule is
+        # that same sharing gate with a minute-level test, and the import already skips (and logs) a
+        # widening `share_scope` rather than refusing the entry, so the schedule follows the shape the
+        # field's own rule lives in instead of inventing a third one.
+        "share_windows_json": changes.share_windows_json,
         "enabled": changes.enabled,
         "engine_url": changes.engine_url,
         "upstream_api_key": changes.upstream_api_key,
@@ -532,6 +543,9 @@ async def snapshot(db: AsyncSession, server: Server) -> dict[str, Any]:
         "model_selection": json.loads(server.model_selection_json or "[]"),
         "share_scope": server.share_scope.value,
         "share_user_ids": sorted(grants),
+        # #693: the stored blob, compared as text by `describe()` and described as a schedule line. It is
+        # not in ENGINE_ANSWER_FIELDS: when a machine is offered changes nothing about what it answers.
+        "share_windows_json": server.share_windows_json,
         "enabled": server.enabled,
         "has_engine_key": server.engine_api_key_enc is not None,
         # Compared by `engine_answers_may_have_moved` (#328), never described: an audit line says
@@ -685,6 +699,18 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
         for verb, ids in (("removed", sorted(current - wanted)), ("added", sorted(wanted - current))):
             if ids:
                 out.append(f"{verb} {len(ids)} share grant{'s' if len(ids) != 1 else ''}")
+    if changes.share_windows_json is not None and (
+        changes.share_windows_json != (before["share_windows_json"] or "[]")
+    ):
+        # #693: named as the schedule rather than as a blob, because this line is what the owner reads
+        # on their history card to work out who opened their machine up. Both sides are described, so a
+        # narrowing says "Mon-Fri 09:00-17:00 UTC became Mon-Wed 09:00-17:00 UTC" rather than naming a
+        # field the owner has to decode.
+        out.append(
+            "sharing schedule "
+            f"{describe_schedule(before['share_windows_json'])} became "
+            f"{describe_schedule(changes.share_windows_json)}"
+        )
     if changes.enabled is not None and changes.enabled != before["enabled"]:
         out.append("took the server out of rotation" if not changes.enabled else "enabled it")
     if changes.upstream_api_key is not None:

@@ -773,9 +773,11 @@ def _entry_casts_in(module, func_names: set[str]) -> tuple[set[tuple[str, str]],
                     locals_[sub.targets[0].id] = key
             if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Name):
                 name = sub.func.id
+                # `_share_window_list` (#693) is in this set the way `_name_list` is: the applier parses
+                # rather than casts, so the pair is what keeps the table and the applier one fact.
                 if name not in {"ConnectMode", "NodeType", "ShareScope", "ModelAccessMode",
                                 "VirtualStrategy", "int", "float", "bool",
-                                "_bool_flag", "_name_list"}:
+                                "_bool_flag", "_name_list", "_share_window_list"}:
                     continue
                 if not sub.args:
                     continue
@@ -925,6 +927,61 @@ def test_a_string_is_not_a_list_of_one_character_models() -> None:
         "name": "a", "entries": [{"model": "qwen"}]}) == []
 
 
+def test_a_sharing_window_that_cannot_parse_is_refused_rather_than_dropped() -> None:
+    """#693's field, and the reason its cast cannot be the check.
+
+    `_share_window_list` drops a window it cannot parse — harmless for a model list, and for a sharing
+    schedule the **widest** answer the field holds, because no schedule means shared around the clock. A
+    document whose author wrote a restriction would then open the machine. So every item is checked: the
+    day range, the `HH:MM` spelling, the window cap, and the list-and-item shapes around them.
+    """
+    problems = entry_value_problems("servers", {
+        "name": "a", "share_windows": [{"days": [0], "start": "10pm", "end": "17:00"}]})
+    assert [p[0] for p in problems] == ["share_windows"], problems
+    assert "sharing windows" in problems[0][2], problems
+
+    # An empty schedule is the entry saying "no schedule", not a mistake (#301's reading of `[]`).
+    assert entry_value_problems("servers", {"name": "a", "share_windows": []}) == []
+    assert entry_value_problems("servers", {"name": "a", "share_windows": [
+        {"days": [0, 1], "start": "09:00", "end": "17:00"}]}) == []
+    for value in (
+        "09:00",  # a scalar is not a schedule
+        5,
+        [{"days": [], "start": "09:00", "end": "17:00"}],  # a window with no day shares nothing
+        [{"days": [7], "start": "09:00", "end": "17:00"}],  # and 7 is not a weekday
+        [{"start": "09:00", "end": "17:00"}],
+        ["qwen"],
+    ):
+        assert entry_value_problems("servers", {"name": "a", "share_windows": value}), value
+
+
+def test_the_seed_drops_a_window_it_cannot_read_rather_than_seeding_it_open() -> None:
+    """The seed degrades instead of refusing (#658), which on this field is the dangerous direction.
+
+    Dropping the **value** would create the server with no schedule — shared with everyone its scope
+    reaches, from a file whose author had written a restriction. Dropping the **entry** creates nothing:
+    the box boots, the good rows seed, and the machine this row describes stays as its owner left it.
+    """
+    _tables_ready()
+    _wipe_servers()
+    bad, good = _name("swbad"), _name("swgood")
+    _write_seed({"version": 2, "servers": [
+        {"name": bad, "connect_mode": "tunnel", "share_scope": "all",
+         "share_windows": [{"days": [1], "start": "10pm", "end": "02:00"}]},
+        {"name": good, "connect_mode": "tunnel", "max_concurrent": 2},
+    ]})
+    try:
+        with capture_logs() as logs:
+            asyncio.run(seed_config_from_yaml())
+        skips = _entry_skips(logs)
+        assert [e["field"] for e in skips] == ["share_windows"], skips
+        names = _server_names()
+        assert bad not in names, "an unreadable window must not seed a server with no schedule"
+        assert good in names, "and the bad row must not cost the good one"
+    finally:
+        _remove_seed()
+
+
 @pytest.mark.parametrize("door", [ADMIN_POST, SCOPED_POST])
 @pytest.mark.parametrize("section,field,value", [
     ("servers", "single_model_mode", "false"),
@@ -932,6 +989,8 @@ def test_a_string_is_not_a_list_of_one_character_models() -> None:
     ("servers", "allow_nested_router", "off"),
     ("servers", "model_selection", 5),
     ("servers", "model_selection", "abc"),
+    ("servers", "share_windows", "09:00"),
+    ("servers", "share_windows", [{"days": [1], "start": "10pm", "end": "02:00"}]),
     ("virtual_profiles", "entries", 5),
     ("virtual_profiles", "entries", "abc"),
 ])

@@ -173,6 +173,24 @@ class InviteOut(BaseModel):
     used_by_usernames: list[str] = []
 
 
+class ShareWindowBody(BaseModel):
+    """One recurring weekly sharing window (#693), stated in UTC and evaluated at admission.
+
+    `days` are weekday numbers with **Monday = 0** (the same numbering `datetime.weekday()` uses, and
+    the one the config document writes), `start`/`end` are 24-hour `HH:MM` times of a UTC day, and `end`
+    is exclusive. `end <= start` wraps past UTC midnight, so nights are storable as `22:00`–`02:00`;
+    `start == end` is that wrap undiminished, i.e. twenty-four hours.
+
+    The shape is validated by `share_windows`, which is also where the read rules live (an empty
+    schedule means *always shared*, and the union of two windows is what a narrowing test compares).
+    A whole-day window is `00:00`–`00:00` rather than `00:00`–`24:00`, because `24:00` is not a time.
+    """
+
+    days: list[int]
+    start: str
+    end: str
+
+
 class ServerCreate(BaseModel):
     # #207: optional. Omitted, None, or blank/whitespace means "give me a generated
     # `<Verb>-<Creature>` name" (see `names.suggested_server_name`); the old literal `"server"`
@@ -187,6 +205,11 @@ class ServerCreate(BaseModel):
     max_concurrent: int = Field(default=1, ge=0, le=64)
     node_type: NodeType = NodeType.auto
     share_scope: ShareScope = ShareScope.owner
+    # #693: WHEN the scope is in force. Absent or `[]` is "no schedule" — shared whenever `share_scope`
+    # allows — so a create that says nothing about windows behaves exactly as a create did before this
+    # field. Times are UTC on the wire; the settings page states them in the owner's own clock and
+    # converts on submit (`share_windows.shift_to_utc`).
+    share_windows: list[ShareWindowBody] | None = None
     # Manual on/off switch (#33) at creation (#61): default True; pass False to register a
     # server that is present but not yet routable (e.g. staged before its agent connects).
     enabled: bool = True
@@ -272,6 +295,13 @@ class ServerOut(BaseModel):
     node_type: NodeType
     max_concurrent: int
     share_scope: ShareScope
+    # #693: the weekly schedule that says WHEN `share_scope` is in force, in the same UTC shape the API
+    # takes. An empty list is "no schedule" = shared whenever the scope allows, and it is what every
+    # server that has never had a window answers; `share_windows_now` is the same question already
+    # answered for this instant, so a caller does not reimplement the window arithmetic to learn whether
+    # the machine it is looking at is shareable right now.
+    share_windows: list[ShareWindowBody] = Field(default_factory=list)
+    share_windows_now: bool = True
     created_at: datetime
     last_seen_at: datetime | None = None
     online: bool = False  # live tunnel connection present (§4)
@@ -411,6 +441,11 @@ class ServerUpdate(BaseModel):
     # not own these fields may only narrow sharing (#141): tightening share_scope or
     # dropping grantees is accepted, any widening is rejected with 403.
     share_user_ids: list[RowIdBody] | None = None
+    # #693: the sharing schedule, replaced whole (`[]` clears it back to "no schedule"). On a foreign
+    # server this is #141 material like the two fields above: accepted only when every minute it shares
+    # was already shared, refused 403 otherwise, and the comparison is on minutes rather than on window
+    # lists, which is what makes an overlapping pair judge correctly.
+    share_windows: list[ShareWindowBody] | None = None
     # Model availability control (#99): None leaves each unchanged. Setting model_access_mode
     # switches the mode (blocklist / allowlist / disabled); setting model_selection REPLACES
     # the selected bare engine ids ([] clears the selection). Selection ids are the bare ids
