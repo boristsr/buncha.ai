@@ -160,7 +160,7 @@ from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
 from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
 from .stream_upstream import stream_upstream_for
-from .transport import build_client
+from .upstream_clients import ClientHandle, client_for
 from .wire import (
     RESPONSES_FAMILY,
     _extract_cached_tokens,  # noqa: F401 — re-export: tests import the usage-shape helpers from router
@@ -1505,7 +1505,7 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
 
 
-async def _buffered_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx: _Ctx,
+async def _buffered_answer(resp: httpx.Response, handle: ClientHandle, ctx: _Ctx,
                            ch: Choice, resolved: str | None, start: float,
                            slot: Slot) -> bytes:
     """Read an answer the router has to hold, under the response cap (#266).
@@ -1533,7 +1533,7 @@ async def _buffered_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx:
         return await read_answer(resp, limit)
     except OpenAIAPIError:
         await resp.aclose()
-        await client.aclose()
+        await handle.release()
         slot.release()
         _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
         raise
@@ -1566,7 +1566,7 @@ def _reassemble_refusal() -> OpenAIAPIError:
     )
 
 
-async def _reassembled_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx: _Ctx,
+async def _reassembled_answer(resp: httpx.Response, handle: ClientHandle, ctx: _Ctx,
                               ch: Choice, resolved: str | None, start: float, slot: Slot,
                               path: str) -> dict[str, object]:
     """Read an engine stream back into the one body a non-streamed caller asked for (#434).
@@ -1610,13 +1610,13 @@ async def _reassembled_answer(resp: httpx.Response, client: httpx.AsyncClient, c
         # agent's engine request), then the slot, then the row — #264's rule that capacity is returned
         # before bookkeeping, so a fault inside the row cannot strand it.
         await resp.aclose()
-        await client.aclose()
+        await handle.release()
         slot.release()
         _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
         raise
     except StreamNotReassemblable as exc:
         await resp.aclose()
-        await client.aclose()
+        await handle.release()
         slot.release()
         # The reason lives here and not in the refusal above: the caller is told the kind (#206), and this
         # is the only place the sentence that says *which* check fired exists.
@@ -1669,7 +1669,7 @@ def _record_abandon(ctx: _Ctx, ch: Choice, resolved: str | None, start: float) -
 
 async def _watched_step[T](
     work: Awaitable[T], ctx: _Ctx, ch: Choice, resolved: str | None,
-    start: float, client: httpx.AsyncClient, slot: Slot,
+    start: float, handle: ClientHandle, slot: Slot,
     disconnect_check: Callable[[], Awaitable[bool]] | None,
     *, resp: httpx.Response | None = None,
 ) -> T:
@@ -1688,7 +1688,7 @@ async def _watched_step[T](
 
     A confirmed disconnect ends the walk, not just this step: close in #264's order
     (`resp.aclose()` — the tunnel transport turns that into the agent's `cancel` frame and a direct
-    transport aborts httpx — then `client.aclose()`, then `slot.release()`), record the
+    transport aborts httpx — then `handle.release()`, then `slot.release()`), record the
     caller's own class, and raise. No failover, no fault attempt, no penalty (#214's rule for
     refusals: there is nobody left to answer). The engine's side of what follows is the engine's
     business — closing the connection is the whole obligation (#322 item 7).
@@ -1712,7 +1712,7 @@ async def _watched_step[T](
             await task
         if resp is not None:
             await resp.aclose()
-        await client.aclose()
+        await handle.release()
         slot.release()
         _record_abandon(ctx, ch, resolved, start)
         raise OpenAIAPIError(
@@ -1724,8 +1724,10 @@ async def _watched_step[T](
             await poller
         # #616: this helper's await can now be cancelled from outside — the request's own ceiling
         # (`request_timeout_s`) expired while its engine was still composing. `asyncio.wait` has not
-        # cancelled the engine send on the way out since 3.11, so without this the send runs on behind
-        # the closed client the patience arm is about to close: #264's orphan attempt, in a third coat.
+        # cancelled the engine send on the way out since 3.11, so without this the send runs on after
+        # the patience arm above has given the client back: #264's orphan attempt, in a third coat.
+        # Since #529 the cancellation is the whole abort — the client is shared and stays open, and a
+        # direct-mode send dies with its own httpcore connection.
         # On every other path out of here the task is already settled — answered, or cancelled and
         # drained above — so this is a no-op unless someone upstream cancelled us.
         if not task.done():
@@ -1754,7 +1756,7 @@ def _patience_log(ctx: _Ctx, ch: Choice, patience: RequestPatience, *, where: st
 
 async def _head_within_patience[T](
     step: Awaitable[T], *, patience: RequestPatience, ctx: _Ctx, ch: Choice,
-    resolved: str | None, start: float, client: httpx.AsyncClient, slot: Slot,
+    resolved: str | None, start: float, handle: ClientHandle, slot: Slot,
 ) -> T:
     """Await one attempt's response **head**, cut short by the request's own ceiling (#616 option A).
 
@@ -1773,16 +1775,21 @@ async def _head_within_patience[T](
 
     The step is run as a task the helper owns, and cancelled on the way out. That is not decoration:
     `asyncio.wait_for` would cancel only this helper's own await, leaving `_watched_step`'s engine send
-    running on behind a closed client — an orphan attempt whose exception nobody retrieves, which is
-    #264's leaked-slot problem in a different coat. So the task is cancelled and drained here, with its
-    errors suppressed, because the caller has already been answered.
+    running on as an orphan attempt whose exception nobody retrieves — which is #264's leaked-slot problem
+    in a different coat. So the task is cancelled and drained here, with its errors suppressed, because the
+    caller has already been answered. Since #529 the cancellation is the **whole** abort: the attempt's
+    client is shared and stays open, so the old `client.aclose()` that used to sit in this arm and drag
+    the connection down with it is gone. Both transports honour the cancellation — a tunnel send's
+    `except BaseException` sends the agent its `cancel` frame (`tunnel/transport.py`), and a direct send
+    dies with its httpcore connection — and `tests/test_upstream_clients.py` holds the direct half,
+    because a pool that kept a cancelled connection busy would be a ceiling quietly shrinking.
 
-    Cleanup is the disconnect arm's order (#264): close the client, then give the slot back, then record,
-    then raise — so a fault inside the bookkeeping cannot strand capacity. The row names this machine and
-    is charged to no fault column, for the reason #432 gives its own head wait: an engine that was asked
-    and had not begun answering says nothing about whether it is unwell. What is different is the answer:
-    the caller is told the router ended the wait, in its own ceiling's number, and is sent with no
-    `Retry-After` because a retry joins the line at the back and pays it fresh (#805's ruling).
+    Cleanup is the disconnect arm's order (#264): give the handle back, then give the slot back, then
+    record, then raise — so a fault inside the bookkeeping cannot strand capacity. The row names this
+    machine and is charged to no fault column, for the reason #432 gives its own head wait: an engine that
+    was asked and had not begun answering says nothing about whether it is unwell. What is different is
+    the answer: the caller is told the router ended the wait, in its own ceiling's number, and is sent with
+    no `Retry-After` because a retry joins the line at the back and pays it fresh (#805's ruling).
     """
     step_task = asyncio.ensure_future(step)
     try:
@@ -1792,7 +1799,7 @@ async def _head_within_patience[T](
         step_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await step_task
-        await client.aclose()
+        await handle.release()
         slot.release()
         _record_failure(ctx, ch, resolved, 0, "request_timeout", start, count_error=False)
         _patience_log(ctx, ch, patience, where="head_wait")
@@ -1964,7 +1971,7 @@ def _strip_usage_event(chunk: bytes) -> bytes | None:
     return b"\n\n".join(kept) + b"\n\n"
 
 
-async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
+async def _sse_stream(resp: httpx.Response, handle: ClientHandle,
                       on_complete, on_first_chunk, on_usage,
                       suppress_usage: bool = False,
                       scan: Callable[[bytes], tuple[int | None, int | None, int | None]] = _scan_sse_usage,
@@ -2038,11 +2045,11 @@ async def _sse_stream(resp: httpx.Response, client: httpx.AsyncClient,
         if not read_task.done():
             read_task.cancel()
         await resp.aclose()  # tunnel: sends cancel to the agent; direct: aborts httpx
-        await client.aclose()
+        await handle.release()
         await on_complete(ok=ok, status=resp.status_code)
 
 
-async def _raw_stream(resp: httpx.Response, client: httpx.AsyncClient, on_complete) -> AsyncIterator[bytes]:
+async def _raw_stream(resp: httpx.Response, handle: ClientHandle, on_complete) -> AsyncIterator[bytes]:
     ok = True
     try:
         async for chunk in resp.aiter_bytes():
@@ -2052,7 +2059,7 @@ async def _raw_stream(resp: httpx.Response, client: httpx.AsyncClient, on_comple
         raise
     finally:
         await resp.aclose()
-        await client.aclose()
+        await handle.release()
         await on_complete(ok=ok, status=resp.status_code)
 
 
@@ -3139,9 +3146,10 @@ def _patience_refusal(stream: bool, head_timeout_s: float) -> OpenAIAPIError:
     tell them apart retries the wrong thing.
 
     `head_timeout_s` is the window that expired on the attempt that failed, carried on the exception
-    rather than read off the setting when the answer is rendered: the setting is runtime-editable and
-    the transport is built per attempt, so the number a caller is told has to be the number their own
-    request was held to.
+    rather than read off the setting when the answer is rendered: the setting is runtime-editable, and
+    since #529 it reaches a live transport only when that server's client is rebuilt, so the setting
+    and the window the caller's request was actually held to can legitimately disagree. The number a
+    caller is told has to be the one their own request was held to.
 
     Two messages, because the two requests mean different things by the same window. A non-streaming
     request over a tunnel gets nothing — not even a status line — until the whole completion exists,
@@ -3178,10 +3186,11 @@ def _transport_failure_error(exc: httpx.HTTPError | None) -> OpenAIAPIError:
     on the head-timeout path this function sits beside.
 
     So each branch names the **kind** of failure, because that is the whole of what a caller can act on,
-    and no branch quotes the transport. No number is quoted either: the windows are runtime-editable and
-    the transport is built per attempt, so the rule #432 wrote for the head timeout — the figure a caller
-    is told is the one their own request was held to — cannot be met here without carrying the window on
-    every transport failure, and an unnamed window is honest where a wrong one would not be.
+    and no branch quotes the transport. No number is quoted either: the windows are runtime-editable, and
+    since #529 a live transport carries the value its server's client was built with rather than whatever
+    the page says now, so the rule #432 wrote for the head timeout — the figure a caller is told is the
+    one their own request was held to — cannot be met here without carrying the window on every transport
+    failure, and an unnamed window is honest where a wrong one would not be.
 
     What this function deliberately does **not** touch is the class the ledger writes and whether the
     machine is charged: those are set at the attempt, and whether a read timeout taken on a server the
@@ -4567,14 +4576,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # starts this clock after acquire_slot).
             start = time.monotonic()
 
-        # Reading the credential is part of building the client, so an unreadable one fails here
+        # Reading the credential is part of building a client, so an unreadable one fails here
         # rather than mid-request (#247). Retrying this server cannot help — nothing about the
         # engine or its load is wrong, the router cannot read its own stored key — so move to the
         # next candidate instead of burning an attempt on it. The row is server-attributed on
         # purpose: a server whose credential is unreadable is failing, and per-server failure
         # views should say so. If no candidate answers, `misconfigured_error` below is the reply.
         try:
-            client = build_client(ch.server, endpoint.protocol)
+            handle = await client_for(ch.server, endpoint.protocol)
+            client = handle.client
         except EngineKeyUnreadable:
             _record_failure(ctx, ch, resolved, 500, "decrypt_failed", start)
             slot.release()
@@ -4591,6 +4601,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # keeps it out of the fault aggregates for #432's reason — an engine that was asked and had not
         # answered says nothing about whether the machine is unwell.
         if patience.spent():
+            await handle.release()
             _record_failure(ctx, ch, resolved, 0, "request_timeout", start, count_error=False)
             slot.release()
             _patience_log(ctx, ch, patience, where="after_warm_gate")
@@ -4604,12 +4615,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # stream that follows (`_head_within_patience` for the boundary and the attribution).
                 resp = await _head_within_patience(
                     client.send(req, stream=True), patience=patience, ctx=ctx, ch=ch,
-                    resolved=resolved, start=start, client=client, slot=slot,
+                    resolved=resolved, start=start, handle=handle, slot=slot,
                 )
                 if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
-                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
+                    body = await _buffered_answer(resp, handle, ctx, ch, resolved, start, slot)
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     _route_answered(ctx, ch)  # a cold answer is still an answer about this route
                     _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                     slot.release()
@@ -4621,7 +4632,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # the walk paid an engine's answer size for no reason. Closing the response also
                     # tells a tunnel agent to abort the request.
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     # #234 Part 2: read the reason *before* noting the answer, so the row says why this
                     # server was asked — never tried, or remembered and then forgotten.
                     _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
@@ -4634,20 +4645,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     route_gaps.note(ch.server.id, engine_path)
                     continue
                 if resp.status_code >= 500:  # failure before first byte → failover
-                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
+                    body = await _buffered_answer(resp, handle, ctx, ch, resolved, start, slot)
                     last_failure = (resp.status_code, _response_headers(resp), body,
                                     resp.headers.get("content-type", "application/json"))
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                     slot.release()
                     attempts += 1
                     await failover_pause()  # #104: give the engine a beat before retrying
                     continue
                 if resp.status_code >= 400:  # upstream rejection: read it and forward it verbatim
-                    body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
+                    body = await _buffered_answer(resp, handle, ctx, ch, resolved, start, slot)
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     _record_rejection(ctx, ch, resolved, start, resp)
                     slot.release()
                     return Response(content=body, status_code=resp.status_code,
@@ -4659,12 +4670,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # Suppression follows injection: only when we added stream_options ourselves.
                 # A gated engine answering a chat stream with a non-SSE body is a live-verified
                 # non-case (lmstudio/omlx stream SSE); _raw_stream stays byte-identical anyway.
-                gen = (_sse_stream(resp, client, on_complete, on_first_chunk, on_usage,
+                gen = (_sse_stream(resp, handle, on_complete, on_first_chunk, on_usage,
                                    suppress_usage=inject_usage,
                                    scan=wire.stream_usage_scanner(path),  # #224: per-door stream reader
                                    error_event=wire.stream_error_event,
                                    server=ch.server.name, model=resolved)
-                       if is_sse else _raw_stream(resp, client, on_complete))
+                       if is_sse else _raw_stream(resp, handle, on_complete))
                 resp_headers = _response_headers(resp)
                 resp_headers["x-accel-buffering"] = "no"  # never buffer SSE (§7)
                 return StreamingResponse(gen, status_code=resp.status_code, headers=resp_headers, media_type=media)
@@ -4678,11 +4689,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # generated, so the disconnect watch belongs here as much as on the read below.
             resp = await _head_within_patience(
                 _watched_step(
-                    client.send(req, stream=True), ctx, ch, resolved, start, client, slot,
+                    client.send(req, stream=True), ctx, ch, resolved, start, handle, slot,
                     inflight_check,
                 ),
                 patience=patience, ctx=ctx, ch=ch, resolved=resolved, start=start,
-                client=client, slot=slot,
+                handle=handle, slot=slot,
             )
             if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
                 # The engine advertises this model but has no such route: fail over rather
@@ -4692,7 +4703,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # Checked before the read rather than after it for the same reason: an oversized
                 # "no such route" answer must still let the walk reach a server that can answer.
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                 start, count_error=False,
                                 # #234 Part 2: read before `note`, so the row says why this server was
@@ -4716,10 +4727,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # to compose.
             if lever_on and resp.status_code == 200 and "text/event-stream" in resp.headers.get("content-type", ""):
                 data = await _watched_step(
-                    _reassembled_answer(resp, client, ctx, ch, resolved, start, slot, path),
-                    ctx, ch, resolved, start, client, slot, inflight_check, resp=resp,
+                    _reassembled_answer(resp, handle, ctx, ch, resolved, start, slot, path),
+                    ctx, ch, resolved, start, handle, slot, inflight_check, resp=resp,
                 )
-                await client.aclose()
+                await handle.release()
                 await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage, data=data)
                 slot.release()
                 # Echo policy is per-wire (§5, #163 Phase 2), applied to the reassembled object rather than
@@ -4739,11 +4750,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # `client.post` left it, so `_passthrough_json`, `resp.json()` and `_complete_success`
             # below are all unchanged.
             await _watched_step(
-                _buffered_answer(resp, client, ctx, ch, resolved, start, slot),
-                ctx, ch, resolved, start, client, slot, inflight_check, resp=resp,
+                _buffered_answer(resp, handle, ctx, ch, resolved, start, slot),
+                ctx, ch, resolved, start, handle, slot, inflight_check, resp=resp,
             )
             if resp.status_code == 503 and "retry-after" in resp.headers:  # forward, don't penalize (§7)
-                await client.aclose()
+                await handle.release()
                 _route_answered(ctx, ch)  # a cold answer is still an answer about this route
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                 slot.release()
@@ -4751,14 +4762,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             if resp.status_code >= 500:  # failure before first byte → failover
                 last_failure = (resp.status_code, _response_headers(resp), resp.content,
                                 resp.headers.get("content-type", "application/json"))
-                await client.aclose()
+                await handle.release()
                 _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                 slot.release()
                 attempts += 1
                 await failover_pause()  # #104: give the engine a beat before retrying
                 continue
             if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
-                await client.aclose()
+                await handle.release()
                 _record_rejection(ctx, ch, resolved, start, resp)
                 slot.release()
                 return _passthrough_json(resp, resolved)
@@ -4769,7 +4780,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # in if none can. The engine's body is not relayed — the client would get an object
                 # with no `input_tokens` to read and no way to tell it from a zero-token count.
                 # Relaying it is what the pass-through rule (§7) asks of every *other* route.
-                await client.aclose()
+                await handle.release()
                 # The row keeps the engine's real status: it answered 200 and was technically
                 # unsuccessful, which is the fact an operator needs to see on the Requests page.
                 # Not a health signal (§7), and it spends no fault attempt (#233's gap rule).
@@ -4796,7 +4807,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # (§7), and the gap is remembered exactly as an engine's own 404 is (#233), so the
                 # next request for this route is not sent here again — including for callers who did
                 # not name a machine. It spends no fault attempt, for the same reason.
-                await client.aclose()
+                await handle.release()
                 # Read before `note`: the row says why the router asked this host (#234 Part 2).
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY, start,
                                 count_error=False,
@@ -4807,7 +4818,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # what this door reports (§5). Everything else, including the error text, is the
                 # engine's own answer.
                 return _passthrough_json(resp, wire.echo_model(requested, resolved))
-            await client.aclose()
+            await handle.release()
             await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage)
             slot.release()
             # Echo policy is per-wire (#163 Phase 2): OpenAI reports the resolved concrete
@@ -4826,7 +4837,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # own wire.
             raise
         except httpx.HTTPError as exc:  # connect error / timeout → failover
-            await client.aclose()
+            await handle.release()
             # Capacity first (#264): the slot is charged back before anything is recorded, so a
             # fault inside the bookkeeping cannot strand it. Releasing is idempotent, and what the
             # row and the health verdict say about this attempt does not depend on the order.
@@ -4879,6 +4890,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # live stream still owns — over-admission, the opposite leak, and a harder one to see.
             # `Slot.release()` is idempotent, so this arm can only ever give back the slot this
             # attempt is aborting.
+            await handle.release()  # #529: the client too, and before it — same order as #264 above
             slot.release()
             log.warning(
                 "dispatch_attempt_aborted",
@@ -5503,7 +5515,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
     # frame path (§5). Same ceiling as any other request from this caller, keyless cap included.
     body = await _read_body(request, principal)
     try:
-        client = build_client(server)
+        handle = await client_for(server)
     except EngineKeyUnreadable as exc:
         # #247: the sticky target's stored credential is unreadable, so the engine is unreachable
         # regardless of the request. Named, not a bare 500 from a Fernet InvalidToken.
@@ -5516,9 +5528,9 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
                                resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
     try:
-        resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
+        resp = await handle.client.request(method, path, headers=_forward_headers(request), content=body or None)
     except httpx.HTTPError as exc:
-        await client.aclose()
+        await handle.release()
         # Same answer as the dispatch path's last rung: the kind of failure, not the transport's own text
         # (#613). A relay targets one named server, so this is the one place a caller already knows which
         # machine it asked — and the sentence still names none of it, because the engine's address is not
@@ -5547,11 +5559,18 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
                                error_class=answer.code or "server_error", start=start,
                                resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
+    except BaseException:
+        # A cut, not a transport failure: `httpx.HTTPError` matched above, and the row and the operator
+        # line in that arm belong to attempts that reached an engine. This one only gives the client
+        # back — the reason #264 gives for the dispatch walk's own catch-all applies unchanged to a
+        # door that holds a reused client instead of one it built itself (#529).
+        await handle.release()
+        raise
     try:
         status = resp.status_code
         return _passthrough_json(resp, resolved_model)
     finally:
-        await client.aclose()
+        await handle.release()
         enqueue_log({
             "ts": utcnow(),  # #155: stamped at completion, not at the later bulk flush
             "key_id": principal.key_id, "user_id": principal.user_id, "server_id": server.id,

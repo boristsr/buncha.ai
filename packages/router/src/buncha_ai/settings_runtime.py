@@ -42,7 +42,15 @@ from urllib.parse import urlsplit
 
 from sqlmodel import select
 
-from .config import ENV_PREFIX, PII_RETENTION_CEILING_DAYS, Settings, get_settings, normalize_security_contact
+from .config import (
+    ENV_PREFIX,
+    PII_RETENTION_CEILING_DAYS,
+    TRANSPORT_CONSTRUCTION_SETTINGS,
+    Settings,
+    bump_runtime_revision,
+    get_settings,
+    normalize_security_contact,
+)
 from .db import get_session_factory
 from .engine_keys import (
     CredentialUnreadable,
@@ -1390,6 +1398,32 @@ async def get_runtime_overrides() -> dict[str, Any]:
     return out
 
 
+def retire_built_clients(*keys: str) -> None:
+    """Retire the live objects a settings write has just made stale (#529's third obstacle).
+
+    Most settings are read where they are used, so updating the cached `get_settings()` instance is the
+    whole job. The keys in `config.TRANSPORT_CONSTRUCTION_SETTINGS` are the exception: they are read
+    once, when an outbound client is built, and are then baked into a client this process reuses per
+    server, so the edit has to say "anything built from the old value is retired". Building a client per
+    dispatch attempt made the difference invisible; this is #432's freshness property kept by a counter
+    instead of by a construction.
+
+    Every door that moves a runtime setting reaches the counter through here, which is the point of the
+    helper: the two per-key doors below write the live instance themselves — the config importer, which
+    skips a refused key and keeps going, and the Settings page's per-key Reset — and a door that bumped
+    only in `apply_runtime_settings` would be a settings edit that never reached a live client until the
+    process restarted. Called **after** the live value moves, never before (see
+    `config.bump_runtime_revision`).
+
+    Public because the rule is about doors, not about modules: `tests/sim_fleet.py::patched_settings` is a
+    fifth door, a test one, that writes the same cached instance directly — and a design proof that
+    tightens `upstream_read_timeout` that way has to reach a live client exactly as the Settings page does.
+    #529's own long-set run is what found the helper standing outside the funnel it exists to protect.
+    """
+    if set(keys) & TRANSPORT_CONSTRUCTION_SETTINGS:
+        bump_runtime_revision()
+
+
 async def set_runtime_setting(
     key: str, value: Any, *, actor_name: str = "the router", guard_reports: list[Any] | None = None
 ) -> Any:
@@ -1421,6 +1455,7 @@ async def set_runtime_setting(
     await _reconcile_engine_guard([key], actor_name, guard_reports)
     if key == "log_level":
         _sync_log_level(actor_name)
+    retire_built_clients(key)
     return stored
 
 
@@ -1451,6 +1486,9 @@ async def clear_runtime_setting(
         # The per-key Reset: back to the environment's level, which is what the field now holds
         # again (#781). Same call as the write path; `_sync_log_level` reads the live field.
         _sync_log_level(actor_name)
+    # Removing an override is as much a construction-time edit as writing one: the field now holds the
+    # environment's timeout, and a client built under the override is stale either way (#529).
+    retire_built_clients(key)
 
 
 async def apply_runtime_settings(
@@ -1531,6 +1569,11 @@ async def apply_runtime_settings(
         # The Settings page and `PUT /settings` both land here, so this is the write door the docs
         # always implied: saving the level moves the logger with it (#781).
         _sync_log_level(actor_name)
+    # #529's third obstacle, and the same call the two per-key doors make: a document that moves a
+    # construction-time timeout retires every outbound client built from the old one, so the next
+    # dispatch rebuilds it. Bumping unconditionally would also be correct, and would rebuild a fleet's
+    # worth of pools every time an operator renamed a server-visible string.
+    retire_built_clients(*moved)
 
     # Only the keys that moved are reported, because that is what the caller can honestly say about
     # the write (#372). `persisted` covers the rest of the document: validation and encryption ran for
@@ -1558,3 +1601,6 @@ async def reset_runtime_settings(
         setattr(settings, key, getattr(fresh, key))
     await _reconcile_engine_guard(RUNTIME_SETTINGS.keys(), actor_name, guard_reports)
     _sync_log_level(actor_name)  # a Reset restores the environment's level too (#781)
+    # Unconditional, unlike the keyed check in `apply_runtime_settings`: a Reset moves every runtime
+    # setting, so whatever an outbound client was built from is now the environment's value (#529).
+    bump_runtime_revision()

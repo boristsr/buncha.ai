@@ -23,6 +23,7 @@ from ..proxy.discovery import (
     discover_server,
     log_health_change,
 )
+from ..proxy.upstream_clients import close_server as close_server_clients
 from ..routing import warmth
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
@@ -396,5 +397,12 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
         scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
         pin_table.invalidate_server(server.id)
+        # #529: and drop the per-server outbound client, which is the third of the close owners the
+        # ruling named (disabled, deleted, **link closed**). What closed here is the entry, not a socket:
+        # a tunnel row's client wraps `TunnelTransport`, whose connection is the WebSocket unregistered
+        # two lines above, so there is no pool underneath it. Asking again after the agent returns builds
+        # a fresh one, which is the point — this process should not be holding transport state for a
+        # machine it can no longer reach, and a reconnect is exactly when the row's facts move.
+        await close_server_clients(server.id)
         await _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code)
         log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)

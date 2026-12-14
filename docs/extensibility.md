@@ -47,8 +47,11 @@ Server.protocols_json (empty = never probed)   ── same-origin probe battery,
         │                                  cycles only, ON only, never while a human owns the flag
         ├─ proxy/protocols.py           ── inference-free battery: which wires this origin answers
         ├─ models.py:EngineType         ── the family enum (no migration needed to add a value)
-        └─ proxy/router.py, proxy/transport.py, proxy/wire.py ── the request hot path: engine-agnostic
-                                            at the *transport* level, protocol-aware at the *wire* level
+        ├─ proxy/router.py, proxy/transport.py, proxy/wire.py ── the request hot path: engine-agnostic
+        │                                  at the *transport* level, protocol-aware at the *wire* level
+        └─ proxy/upstream_clients.py    ── the outbound client cache: one leased `httpx.AsyncClient` per
+                                           (server, wire), retired when the row or a construction-time
+                                           setting moves it (#529)
 ```
 
 The two halves are cleanly separated:
@@ -109,9 +112,12 @@ protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
 5. **A generic context fallback.** `_context_length` scans many spellings/nestings on the `/v1/models`
    entry itself, so a context window is captured even for a family with no dedicated enricher (this is
    how oMLX's `max_model_len` is captured without an oMLX enricher).
-6. **Transport is engine-agnostic.** `build_client(server, protocol=OPENAI)` yields an
-   `httpx.AsyncClient` at the server's base URL over the chosen transport and knows nothing about engine
-   families. Its one protocol input (#163 Phase 2) is the *credential shape*: the wire adapter's
+6. **Transport is engine-agnostic.** `proxy/upstream_clients.client_for(server, protocol=OPENAI)`
+   yields a leased `httpx.AsyncClient` at the server's base URL over the chosen transport, and knows
+   nothing about engine families — the client is one per server, reused, and released back rather than
+   closed (#529), so a new caller asks for a lease and does not own the socket. `transport.build_client`
+   is what the cache calls; it is public because its construction shape is what tests assert on. Its
+   one protocol input (#163 Phase 2) is the *credential shape*: the wire adapter's
    `engine_auth_headers` picks the header names, so a stored engine key reaches an Anthropic-speaking
    engine as `x-api-key` as well as `Authorization` (`proxy/transport.py:29-36`).
 

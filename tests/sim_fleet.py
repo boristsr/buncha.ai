@@ -63,6 +63,7 @@ from buncha_ai.models import (
 )
 from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.security import hash_password
+from buncha_ai.settings_runtime import retire_built_clients
 
 if TYPE_CHECKING:
     # Only ever a name in an annotation here: `park_waiter` imports the scheduler lazily, and the
@@ -100,11 +101,19 @@ def patched_settings(**overrides) -> Any:
     prev = {k: getattr(s, k) for k in overrides}
     for k, v in overrides.items():
         setattr(s, k, v)
+    # #529: this helper is a door — it moves the same cached instance the Settings page moves — so it has
+    # to honour the same funnel. A construction-time key (`upstream_read_timeout` and its two siblings)
+    # is baked into a reused client, so a test that tightens one here and then asks for a request must get
+    # a client built from the new value, exactly as it did while every attempt built its own. Bumped on
+    # the way back too: the value restored is a different one again, and a client built from the patched
+    # value would otherwise outlive the block that made it.
+    retire_built_clients(*overrides)
     try:
         yield
     finally:
         for k, v in prev.items():
             setattr(s, k, v)
+        retire_built_clients(*overrides)
 
 
 async def start(app: FastAPI, port: int):

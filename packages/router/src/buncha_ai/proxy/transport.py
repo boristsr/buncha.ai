@@ -3,6 +3,13 @@
 Tunnel mode → TunnelTransport (HTTP ↔ tunnel req/res). Direct mode → stock httpx
 HTTP transport dialing the engine URL, adding the optional upstream API key header in the
 shape the wire adapter says the engine expects (#163 Phase 2).
+
+**This module builds; `proxy/upstream_clients.py` owns the lifetime.** `build_client` is a
+constructor, not an acquisition: it decides what a client for this server looks like (transport, base
+URL, credential shape, timeouts, connection ceiling) and hands it over unclosed. Who *holds* one, who
+reuses it, and who closes it is the other module's rule (#529), because building one per dispatch
+attempt was measured as the largest single piece of per-request work on the path — 89.6 → 180.9 req/s
+and −49 % CPU per request without it (#529's ruling).
 """
 from __future__ import annotations
 
@@ -17,8 +24,97 @@ from ..tunnel.transport import TunnelTransport
 from .protocols import OPENAI
 from .wire import wire_for
 
+# What the router sends to one engine that §6.2 never admitted, and which therefore must not queue
+# behind admitted inference for a connection (#529's obstacle 2). The chain relays (`_relay_to` has no
+# slot by design, §6.8), the health/discovery/load-state probes, a warm probe, a benchmark run, and the
+# realtime turn's own error paths all dial an engine outside the admission count.
+#
+# Eight, because these callers are one-request-each and per server per interval, and the number that
+# matters is that it is *not zero*: with a head of 0 a health probe arriving on a saturated machine
+# would wait for a pool connection and time out, and the router would call a healthy engine ill because
+# it was busy. A ceiling derived from `max_concurrent` is only honest if the traffic the operator did
+# not count cannot be mistaken for the machine failing.
+PROBE_HEADROOM = 8
+
+
+def upstream_limits(server: Server) -> httpx.Limits:
+    """The outbound connection ceiling for one server, derived from what the operator configured.
+
+    #529's second obstacle: a reused client owns a connection pool, and a pool has a ceiling. What
+    every per-attempt client actually had was **httpx's `DEFAULT_LIMITS` — 100 connections, 20 idle** —
+    because `AsyncHTTPTransport.__init__` applies that default even when nobody passes a `limits=`
+    (`_transports/default.py:139`, verified against `httpx 0.28.1`). Per attempt it never bound: one
+    request, one connection, and the client was thrown away. Shared, `100` is a ceiling the Settings
+    page says nothing about and no request log explains, and `20` idle sockets is a second one — a
+    server busier than twenty concurrent keepalives would re-dial and reload the TLS context on the
+    requests above it, which is the cost #628 removed. So the ceiling is derived from the number the
+    operator did set:
+
+    * `max_concurrent > 0` → that plus :data:`PROBE_HEADROOM`. Admitted traffic to one engine never
+      exceeds `max_concurrent` in flight (§6.2 counts it, and a slot is held until the stream ends), so
+      the inference pool cannot be the thing that blocks; the headroom is the unadmitted traffic above.
+    * `max_concurrent == 0` → unlimited, which is what #697 ruled for that value ("the router stops
+      counting against this row and admits whatever the engine answers for"). A transport cap invented
+      here would be a *tighter* ceiling than today's 100, and #697 refused to emulate any. `None` is
+      what httpcore reads as unlimited (`sys.maxsize`, `_async/connection_pool.py:94`), so this branch
+      really is the no-change branch and not a default.
+
+    The tunnel arm ignores the result: `TunnelTransport` has no pool (it multiplexes onto the agent's
+    one WebSocket), so `max_concurrent` is already the only ceiling such a server has ever had.
+    """
+    if server.max_concurrent <= 0:
+        return httpx.Limits(max_connections=None, max_keepalive_connections=None)
+    ceiling = server.max_concurrent + PROBE_HEADROOM
+    # Idle sockets die on httpx's own 5 s keepalive expiry, so keeping as many idle as the ceiling does
+    # not mean holding a fleet's worth of open sockets open: it means a burst does not have to re-dial
+    # for the five seconds it is running.
+    return httpx.Limits(max_connections=ceiling, max_keepalive_connections=ceiling)
+
+
+class NoStoreCookieJar(httpx.Cookies):
+    """A cookie jar that never remembers (#529).
+
+    httpx keeps a cookie jar per client. While a client was built per attempt that jar was
+    unobservable: it died with the attempt, so an engine's `Set-Cookie` went into an object nothing
+    reused. Reuse one client per server and the jar becomes shared state between the callers riding it
+    — a cookie the engine set for caller A would be sent on caller B's next request to that machine,
+    on the router's own origin and beside the router's own engine credential. The response allow-list
+    already stops an engine's cookie reaching a *caller* (#267); this stops one travelling sideways,
+    between callers.
+
+    One method is overridden because that is the whole mechanism: nothing is ever stored, so the jar
+    stays empty, and httpx's `_merge_cookies` (`_client.py:413`) then leaves a request's own `Cookie`
+    header alone — §7 still forwards a caller's cookies to their own engine. That half is asserted in
+    `tests/test_upstream_clients.py` rather than assumed, because a jar that *stripped* incoming
+    headers would look identical here and would forward less than it should.
+    """
+
+    def extract_cookies(self, response: httpx.Response) -> None:
+        """Ignore whatever the engine offered to set."""
+
+
+class ServerClient(httpx.AsyncClient):
+    """An `AsyncClient` shaped for one inference server (#529): stateless about who is riding it.
+
+    The only thing this subclass does is install :class:`NoStoreCookieJar`. It has to be a subclass
+    because `httpx.Client.__init__` builds its own `Cookies(cookies)` from its argument, so passing a
+    no-store jar to `cookies=` gets copied into a real one (`_client.py:211`).
+    """
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        kwargs.pop("cookies", None)  # the jar below is the whole argument; nothing seeds it
+        super().__init__(*args, **kwargs)
+        self._cookies = NoStoreCookieJar()
+
 
 def upstream_timeout() -> httpx.Timeout:
+    """The four timeouts every dispatch attempt to an engine runs under.
+
+    A **construction-time read** (#529): it is stamped into the client, so an edit on the Settings page
+    reaches a live client through `config.TRANSPORT_CONSTRUCTION_SETTINGS` and the revision counter
+    beside it, not by this function being called again per request. Add a settings read here and that
+    list has to gain the key in the same commit — one guard test checks the two agree.
+    """
     settings = get_settings()
     return httpx.Timeout(
         connect=settings.upstream_connect_timeout,
@@ -64,13 +160,27 @@ def upstream_ssl_context() -> ssl.SSLContext:
     return _ssl_context
 
 
-def build_client(server: Server, protocol: str = OPENAI) -> httpx.AsyncClient:
-    """Return an AsyncClient addressed at the server via its transport.
+def build_client(server: Server, protocol: str = OPENAI) -> ServerClient:
+    """Construct the client addressed at one server through its transport.
 
     ``protocol`` (#163 Phase 2) selects the credential shape the engine is handed: the wire
     adapter's ``engine_auth_headers`` decides the header names, so a stored key reaches an
     Anthropic-speaking engine as ``x-api-key`` too. Callers that only speak OpenAI (health
     probes, realtime, responses relays) keep the default.
+
+    **Callers do not call this.** Ask `proxy/upstream_clients.client_for` for a client and
+    :meth:`ClientHandle.release` when done with it: this returns a live client with a connection pool
+    and no owner, and the whole point of #529 is that the owner is not whoever happens to be dispatching
+    a request. It is public because the construction shape is what several tests assert on directly
+    (the credential header, the TLS context, the timeouts), and because the cache itself is its only
+    other user.
+
+    Two things a per-attempt client got for free and a reused one has to be told: how many connections
+    it may hold, and that it may not keep cookies between the callers that share it
+    (:class:`NoStoreCookieJar`). The ceiling is :func:`upstream_limits`, and it goes to the
+    **transport**, not to the client: `AsyncClient(limits=...)` only configures the default transport
+    httpx builds when it is *not* given one, so passing it beside `transport=` would be a number that
+    binds nothing — which is why the argument is absent below.
     """
     # The engine's own credential (if configured) rides on the outbound request. The
     # caller's router key was already stripped by _forward_headers, so this is the engine's
@@ -80,22 +190,28 @@ def build_client(server: Server, protocol: str = OPENAI) -> httpx.AsyncClient:
     headers: dict[str, str] = {}
     if server.engine_api_key_enc:
         # `EngineKeyUnreadable` propagates on purpose: the proxy turns it into an OpenAI-shaped
-        # `server_misconfigured`, and the probe paths log it naming the server (#247).
+        # `server_misconfigured`, and the probe paths log it naming the server (#247). Since #529 the
+        # exception travels out of the cache's build step, so a call site catches it exactly where it
+        # caught it before: at the moment it asked for a client.
         key = decrypt_engine_key(
             server.engine_api_key_enc, server_id=server.id, server_name=server.name
         )
         headers.update(wire_for(protocol).engine_auth_headers(key))
     if server.connect_mode == ConnectMode.tunnel:
-        return httpx.AsyncClient(
+        # No `limits=` here: TunnelTransport has no connection pool to bound (§ `upstream_limits`).
+        return ServerClient(
             transport=TunnelTransport(server.id),
             base_url="http://tunnel.invalid",
             headers=headers,
             timeout=upstream_timeout(),
         )
-    return httpx.AsyncClient(
-        # `retries=0` is per-attempt on purpose; the context above is not. See the note on
-        # `_ssl_context`: httpx would otherwise build one here on every dispatch attempt (#628).
-        transport=httpx.AsyncHTTPTransport(retries=0, verify=upstream_ssl_context()),
+    return ServerClient(
+        # `retries=0` is per-client on purpose; the TLS context is per-process (#628) and is passed in
+        # rather than rebuilt — see the note above `_ssl_context`. Without it httpx would build a fresh
+        # OpenSSL context here for every server this process has ever cached a client for.
+        transport=httpx.AsyncHTTPTransport(
+            retries=0, verify=upstream_ssl_context(), limits=upstream_limits(server),
+        ),
         base_url=server.engine_url,
         headers=headers,
         timeout=upstream_timeout(),

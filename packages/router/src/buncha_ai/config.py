@@ -1057,3 +1057,48 @@ def get_settings() -> Settings:
         settings.session_secret = _secrets.token_urlsafe(48)
         settings.session_secret_is_ephemeral = True
     return settings
+
+
+# ----------------------------------------------------------- the runtime-settings revision (#529)
+#
+# Most settings are read where they are used, so an edit on the Settings page reaches the next request
+# by itself. A handful are not: they are read once, when an outbound client is *built*, and are then
+# baked into that object. Before #529 that was invisible, because a client was built per dispatch
+# attempt and "baked in" and "fresh" were the same moment. Reusing one client per server is what makes
+# the difference matter, and #529's ruling answers it with an invalidation rather than by giving the
+# property up: these keys bump a counter, and a cached client stamped with an old value of it is
+# retired so the next dispatch rebuilds it.
+#
+# The list is exactly the settings a transport reads at construction time, and it is checked against
+# the source of the two transport modules by
+# `tests/test_upstream_clients.py::test_every_construction_time_setting_is_listed` — a new
+# `get_settings()` read in a transport constructor has to join this set in the same commit that adds it.
+TRANSPORT_CONSTRUCTION_SETTINGS: frozenset[str] = frozenset({
+    # `proxy/transport.py::upstream_timeout` (connect and read; write and pool reuse the connect value).
+    "upstream_connect_timeout",
+    "upstream_read_timeout",
+    # `tunnel/transport.py::TunnelTransport.__init__` — how long a tunnel request waits for its head.
+    "tunnel_head_timeout_s",
+})
+
+_runtime_revision = 0
+
+
+def runtime_revision() -> int:
+    """What generation of runtime settings a construction-time read belongs to (#529)."""
+    return _runtime_revision
+
+
+def bump_runtime_revision() -> int:
+    """Say that a setting some live object was built from has moved, and return the new revision.
+
+    Called by `settings_runtime` after the live values are updated, never before: a reader that stamps
+    the revision while a write is half-applied would then keep an object built from the old value and
+    stamp it with the new one. Callers are per-process, like every other in-process structure here
+    (`docs/routing.md` §13), so an edit applied by another worker reaches this worker when that worker
+    next applies a settings write or restarts — the same bound the runtime settings themselves have
+    always had, since `apply_runtime_settings` only ever moved *this* process's `get_settings()`.
+    """
+    global _runtime_revision
+    _runtime_revision += 1
+    return _runtime_revision

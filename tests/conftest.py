@@ -163,6 +163,8 @@ async def _fresh_world() -> None:
     from buncha_ai.proxy.admission_cache import register_write_hooks
     from buncha_ai.proxy.eligibility import clear_owner_gate_cache
     from buncha_ai.proxy.route_gaps import route_gaps
+    from buncha_ai.proxy.upstream_clients import close_all as close_upstream_clients
+    from buncha_ai.proxy.upstream_clients import register_write_hooks as register_upstream_write_hooks
     from buncha_ai.routing import warmth
     from buncha_ai.routing.conversation import conversation_registry
     from buncha_ai.routing.last_used import last_used_registry
@@ -196,6 +198,12 @@ async def _fresh_world() -> None:
     clear_owner_gate_cache()  # #395: so does the parked-owner set, which is keyed by user id
     clear_admission_cache()  # #630: and the admission read-set, whose ids restart with the schema too
     register_write_hooks()  # #630: the hooks that invalidate it are class-level and process-wide
+    # #529: the outbound clients are process state keyed by server id, and ids restart with the schema.
+    # Closing them is tidiness rather than correctness — `upstream_clients._identity` means a recycled id
+    # can never dial the previous file's machine — but the sockets underneath belong to servers that no
+    # longer exist, and one test file's live client should not outlive it.
+    await close_upstream_clients()
+    register_upstream_write_hooks()  # #529: class-level and process-wide, same reason as #630's
     reset_prewarm()  # #334: the pre-warm's decline memo is keyed by server id, and ids restart too
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call

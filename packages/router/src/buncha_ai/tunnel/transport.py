@@ -33,9 +33,10 @@ class TunnelHeadTimeout(httpx.ConnectTimeout):
     enters the existing arm and its slot is charged back exactly like any other transport failure
     (#264).
 
-    `head_timeout_s` is the window that bounded *that* attempt. The setting is runtime-editable and
-    the transport is rebuilt per attempt, so quoting whatever the setting says when the refusal is
-    rendered would tell the caller a number that may never have applied to their request (#66).
+    `head_timeout_s` is the window that bounded *that* attempt. The setting is runtime-editable and it
+    reaches a transport only when its server's client is built (#529), so quoting whatever the setting
+    says when the refusal is rendered would tell the caller a number that may never have applied to
+    their request (#66).
     """
 
     def __init__(self, message: str, *, request: httpx.Request | None = None,
@@ -103,9 +104,14 @@ class _TunnelByteStream(httpx.AsyncByteStream):
 
 class TunnelTransport(httpx.AsyncBaseTransport):
     def __init__(self, server_id: int, *, head_timeout: float | None = None) -> None:
-        # Read from settings unless a caller names a value (#432): the transport is built per
-        # attempt, so a Settings-page edit reaches the next request without a restart, and one
-        # number in `config.py` is the whole contract rather than a default duplicated here.
+        # Read from settings unless a caller names a value (#432): one number in `config.py` is the
+        # whole contract rather than a default duplicated here. #432's freshness property — a
+        # Settings-page edit reaches the next request without a restart — used to come from the
+        # transport being built per attempt. Since #529 it comes from `proxy/upstream_clients.py`,
+        # which stamps this value's generation onto the cached client and rebuilds when
+        # `tunnel_head_timeout_s` moves (`config.TRANSPORT_CONSTRUCTION_SETTINGS`), so editing it on
+        # the page still reaches the next request. A new construction-time read here must join that
+        # list; `tests/test_upstream_clients.py` parses this module and fails if it does not.
         self.server_id = server_id
         self.head_timeout = (
             get_settings().tunnel_head_timeout_s if head_timeout is None else head_timeout

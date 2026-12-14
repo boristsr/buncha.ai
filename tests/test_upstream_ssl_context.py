@@ -1,8 +1,12 @@
 """#628: one verifying TLS context per process, not one per dispatch attempt.
 
 `httpx.AsyncHTTPTransport.__init__` calls `create_ssl_context(...)` unconditionally, and
-`build_client()` constructs a transport per attempt, so every direct-mode request loaded a CA bundle
-and built an OpenSSL context — including for `http://` engine URLs, where the context is never used.
+`build_client()` constructed a transport per dispatch attempt, so until #628 every direct-mode request
+loaded a CA bundle and built an OpenSSL context — including for `http://` engine URLs, where the
+context is never used. #529 has since made the client one per server rather than one per attempt, so
+the transport is built far less often; that reduces the cost of a regression here without removing it
+(one context per process is still what these tests assert, and per-attempt construction is exactly what
+`proxy/upstream_clients.py` now exists to prevent).
 Measured on this tree against `httpx 0.28.1`, construction only (no load offered to anything):
 **4.428 ms** per `AsyncHTTPTransport(retries=0)`, **0.002 ms** with a context passed in, and
 `create_ssl_context(verify=True)` alone is **4.587 ms** — the context is effectively the entire cost
@@ -68,9 +72,10 @@ def _close(client: httpx.AsyncClient) -> None:
 def test_the_context_is_built_once_across_many_clients(monkeypatch):
     """The cost property, asserted as a count of constructions rather than a stopwatch.
 
-    #432 made each dispatch attempt build its own client so that each attempt carries its own
-    timeouts. That per-attempt property is untouched by #628, and this is the test that says so:
-    three clients, one context.
+    Three clients were what #432's per-attempt construction meant on a three-request run, and are what
+    #529's cache means for three servers: however many clients this process builds, the expensive part
+    is built once. Counted rather than timed, so a loaded CI box cannot make it red for the right
+    reason.
     """
     real = httpx.create_ssl_context
     built: list[bool] = []
@@ -181,12 +186,14 @@ def test_the_scheme_does_not_change_what_is_verified(monkeypatch):
     assert len(built) == 1
 
 
-def test_each_attempt_still_builds_its_own_client():
-    """#432's per-attempt property survives: the client is new, only the context is shared.
+def test_each_client_is_still_its_own_object():
+    """`build_client` is a constructor, not a cache: the reuse lives in `proxy/upstream_clients.py`.
 
-    Per-attempt timeouts live on the client, which is why `build_client` is called per attempt at
-    all. A cache that reached past the context to the client would pin a timeout to the first request
-    that built it, and a caller waiting on a 600 s queue would be timed out by a 5 s connect.
+    Worth keeping after #529 for the direction of the sharing. The TLS context is shared *into* each
+    transport; nothing else is. Were `build_client` itself to start memoising, the cache above it would
+    stop being the place lifetime is decided — and the freshness checks in
+    `tests/test_upstream_clients.py` (row identity, settings revision) would no longer be what guards a
+    live client.
     """
     first = build_client(_server())
     second = build_client(_server())

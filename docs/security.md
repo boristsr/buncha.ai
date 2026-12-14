@@ -1604,6 +1604,23 @@ stored one, and a read of it returns only the marker.
   `insecure_transport` rather than refusing it (§6). Use `https://` on the engine URL, or tunnel mode,
   where the agent dials the engine locally. An engine on `localhost` or your LAN is deliberately
   unwarned.
+* **An engine's `Set-Cookie` cannot travel sideways between callers (#529).** The outbound client is
+  one per server rather than one per request, and an `httpx.AsyncClient` carries a cookie jar, so
+  without a decision here a cookie an engine set while answering caller A would be sent on caller B's
+  next request to that machine — on the router's own origin, beside the router's own engine
+  credential. `proxy/transport.py::NoStoreCookieJar` stores nothing, so nothing can be replayed, and
+  `tests/test_upstream_clients.py` asserts both the quarantine and the control (a plain client on the
+  same transport *does* replay it, so the check cannot rot into a no-op). §7's forwarding of a caller's
+  own `Cookie:` header to their own engine is untouched, and that is asserted too — a jar that
+  stripped would look exactly like a jar that stores nothing. The response allow-list (#267) covers the
+  other direction, an engine's cookie reaching a *caller*; neither test catches the other's regression.
+* **A decrypted engine key now lives as long as the server's client, not as long as a request (#529).**
+  `build_client` puts the decrypted engine key into the client's default headers, so one keyed server
+  holds one plaintext copy of that key in process memory between requests, until the row's address,
+  credential or capacity is edited, its Settings timeouts move, or the router restarts. It was
+  decrypted per attempt before, so this lengthens the lifetime of a copy that was always in the same
+  process and never on the wire beyond the engine leg (§6 and §10's first bullet). It is not written to
+  the database, the logs, or a config export.
 
 
 ### A cookie this router did not issue buys nothing (#674)

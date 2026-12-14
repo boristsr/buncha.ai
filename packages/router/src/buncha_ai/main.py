@@ -54,6 +54,8 @@ from .proxy.admission_cache import clear as clear_admission_cache
 from .proxy.admission_cache import ensure_shared_epoch_row, register_write_hooks
 from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
+from .proxy.upstream_clients import close_all as close_upstream_clients
+from .proxy.upstream_clients import register_write_hooks as register_upstream_write_hooks
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
 from .routing.metrics import load_scores_from_db, metrics_snapshot_loop, snapshot_to_db
 from .routing.pins import pin_table
@@ -140,6 +142,11 @@ async def lifespan(app: FastAPI):
     # direction: nothing here may serve a read-set from before this process began.
     register_write_hooks()
     clear_admission_cache()
+    # #529: the same class-level-listener discipline for the outbound clients, which are retired by the
+    # writes that say a server is gone or switched off. Registered beside #630's because they are the same
+    # kind of object: process state keyed by server id, watched at the session class so no write path can
+    # forget to say so.
+    register_upstream_write_hooks()
     # Schema lifecycle (#257): startup creates the schema only on an empty database and otherwise
     # verifies what is there, refusing to boot against a schema behind this build. The old
     # unconditional `create_all` could half-apply a release — its tables yes, its columns no — and
@@ -240,6 +247,10 @@ async def lifespan(app: FastAPI):
     # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
     # the interval the next process would otherwise have to re-measure from scratch.
     await snapshot_to_db()
+    # #529: the outbound clients are per-process too. Closed here rather than left to GC because a client
+    # owns a pool of keepalive sockets to somebody's engine, and this process is finished with them. Any
+    # stream still holding one at this point has outlived uvicorn's drain, and gets what it gets.
+    await close_upstream_clients()
     await dispose_engine()
     log.info("shutdown_complete")
 

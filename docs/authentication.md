@@ -122,7 +122,8 @@ replacement and revoke the old row.
 
 - Accepted in `Authorization: Bearer` or in `x-api-key` so Anthropic clients need no
   reconfiguration (#163). Bearer wins when both are present. The caller's key is stripped before
-  the engine hop; the engine's own key is injected there instead (`proxy/transport.py:40-46`).
+  the engine hop; the engine's own key is injected there instead (`build_client` in
+  `proxy/transport.py`, and since #529 it rides the server's reused client as a default header).
 - Authentication is a SHA-256 lookup for a row with `revoked_at IS NULL`, then a live owner check
   — a key whose owner is deactivated stops working (`auth/keys.py`, `account_may_route`). This is
   the one place #292's suspension reaches an inference client, and it stays a generic
