@@ -20,15 +20,21 @@ first test on a *string* field, deliberately, so nobody repairs this by touching
 """
 from __future__ import annotations
 
+import asyncio
+import html as _html
 import json
 import math
 import os
+import re
 
 import pytest
 from fastapi.encoders import jsonable_encoder
 from fastapi.testclient import TestClient
+from sqlmodel import select
 
+from buncha_ai.db import get_session_factory
 from buncha_ai.main import _json_safe, app
+from buncha_ai.models import User, VirtualProfile, VirtualStrategy
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -56,6 +62,40 @@ def _client() -> TestClient:
                                        "csrf_token": client.cookies.get("lr_csrf")},
                        follow_redirects=False).status_code == 303
     return client
+
+
+def _profile_row() -> int:
+    """A live profile owned by the bootstrap admin, on a strategy the refusal must not move."""
+    async def _go() -> int:
+        async with get_session_factory()() as s:
+            admin = (await s.exec(select(User).where(User.username == ADMIN_USER))).first()
+            profile = VirtualProfile(owner_id=admin.id, name="strategy-flash",
+                                     strategy=VirtualStrategy.fastest, entries_json="[]")
+            s.add(profile)
+            await s.commit()
+            await s.refresh(profile)
+            return profile.id
+
+    return asyncio.run(_go())
+
+
+def _profile_strategy(profile_id: int) -> VirtualStrategy:
+    async def _go() -> VirtualStrategy:
+        async with get_session_factory()() as s:
+            return (await s.get(VirtualProfile, profile_id)).strategy
+
+    return asyncio.run(_go())
+
+
+def _error_flash(client: TestClient, path: str) -> str:
+    errors = []
+    for match in re.finditer(r'class="flash flash-(\w+)"[^>]*>(.*?)</div>',
+                             client.get(path).text, re.S):
+        if match.group(1) == "error":
+            text = _html.unescape(re.sub(r"<[^>]+>", " ", match.group(2)))
+            errors.append(re.sub(r"\s+", " ", text).strip())
+    assert errors, f"expected an error flash on {path}"
+    return " | ".join(errors)
 
 
 # --------------------------------------------------------------------------- the 500
@@ -131,19 +171,24 @@ def test_an_ordinary_validation_error_is_left_exactly_as_fastapi_renders_it():
 
 
 def test_the_web_doors_validation_error_still_reaches_the_caller():
-    """The same handler serves the web forms, whose 422s are a `Form(...)` refusal.
+    """A cleared mandatory field on a web form is the page's refusal, not the framework's JSON (#757).
 
-    #660 deliberately kept a *missing* `strategy` loud — 422 rather than a quiet success — and that
-    decision is only worth anything if the body still arrives.
+    #660 deliberately kept a *missing* `strategy` loud — 422 rather than a quiet success — and #757's
+    ruling reads that as loudness, not a status code: a 303 carrying the flash `strategy: Field
+    required` is loud, and the quiet-success mistake #660 refused does not occur. So #745's rule wins
+    on this surface and the refusal is the page's own sentence, like the other mandatory fields. #663's
+    subject — the refusal reaches the caller encoded and legible — survives with the flash as the
+    encoded refusal; the 422 body this test used to assert still has the tests above it.
     """
     with _client() as client:
-        client.get("/virtual")
-        r = client.post("/virtual/1", data={"entries": "", "share_scope": "owner",
-                                            "csrf_token": client.cookies.get("lr_csrf")},
+        profile_id = _profile_row()
+        r = client.post(f"/virtual/{profile_id}",
+                        data={"strategy": "", "entries": "", "share_scope": "owner",
+                              "csrf_token": client.cookies.get("lr_csrf")},
                         follow_redirects=False)
-        assert r.status_code == 422, r.status_code
-        detail = r.json()["detail"]
-        assert detail[0]["loc"] == ["body", "strategy"], detail
+        assert r.status_code == 303, r.text
+        assert _error_flash(client, "/virtual") == "strategy: Field required"
+        assert _profile_strategy(profile_id) is VirtualStrategy.fastest, "the refusal wrote nothing"
 
 
 # --------------------------------------------------------------------------- the helper itself

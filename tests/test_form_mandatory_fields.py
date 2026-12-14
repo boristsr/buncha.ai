@@ -18,9 +18,10 @@ Two handlers needed no refusal of their own because their own validators already
 (`validate_username_password` for the Users form, the password checks on Profile) — those are asserted
 here too, because what they were *reaching* is the point.
 
-`strategy` on the virtual edit form is deliberately not in this file: `tests/test_validation_error_body.py`
-records #660's choice to keep its 422, and #757 asks the maintainer whether #745 supersedes it. The last
-test here pins that remainder so a later sweep cannot quietly change it.
+`strategy` on the virtual edit form was the one field this sweep left alone while #757 asked whether
+#745 supersedes #660's 422. The ruling (2026-12-14, option A) says it does: the flash wins, `strategy`
+joins the sweep with the same `strategy: Field required` sentence, and its refusal is pinned in
+`tests/test_validation_error_body.py::test_the_web_doors_validation_error_still_reaches_the_caller`.
 """
 from __future__ import annotations
 

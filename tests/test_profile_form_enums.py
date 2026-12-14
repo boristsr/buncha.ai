@@ -321,12 +321,17 @@ def test_case_and_surrounding_space_are_read_as_the_value_they_mean():
             _remove([name])
 
 
-def test_a_blank_field_means_the_default_on_create_and_no_change_on_update():
-    """`"  "` is a select that rendered nothing — the create's default, and the update leaving the row be.
+def test_a_blank_field_means_the_default_on_create_and_the_page_refuses_it_on_update():
+    """#757: blank takes the default on create; on update a blanked mandatory field is the page's refusal.
 
-    Pre-fix this pair was a 500 on *both* routes (whitespace survives `Form`, so it reached the bare
-    constructor). Silence is not a wrong value: it is the caller asking for whatever the field's own
-    default is, which on an existing row is what it already holds.
+    Pre-#757 a whitespace value was a 500 on *both* routes (whitespace survives `Form`, so it reached
+    the bare constructor). Then create kept its default and update left the row be — silence read as
+    "whatever the field's own default is". #755's sweep made the mandatory form fields refuse a blank
+    with the page's own sentence, and #757's ruling brought `strategy` on the update route into that
+    sweep: it is mandatory there — create applies its default, update refuses — so a cleared or
+    whitespace-only box answers `strategy: Field required` and writes nothing, as loud as #660 required
+    and in #745's shape. `share_scope` is *not* mandatory on this form; it has a default, so a blank
+    scope on update still leaves the column be — the no-quiet-narrowing half this test keeps.
     """
     created, held = f"blank-new-{uuid.uuid4().hex[:8]}", f"blank-held-{uuid.uuid4().hex[:8]}"
     pid = _seed_profile(held, ShareScope.all, _admin_id(), strategy=VirtualStrategy.best)
@@ -342,11 +347,19 @@ def test_a_blank_field_means_the_default_on_create_and_no_change_on_update():
             assert row.share_scope == ShareScope.owner, "blank on create takes the scope default"
 
             status, _loc, flashes = _post(client, f"/virtual/{pid}", {
-                "strategy": "  ", "entries": "", "share_scope": " "})
+                "strategy": "  ", "entries": "", "share_scope": ShareScope.all.value})
+            assert status == 303
+            assert _error_flash(flashes) == "strategy: Field required"
+            row = _row(held)
+            assert row.strategy == VirtualStrategy.best, "the refusal rewrote the strategy"
+            assert row.share_scope == ShareScope.all, "the refusal touched the sharing"
+
+            status, _loc, flashes = _post(client, f"/virtual/{pid}", {
+                "strategy": "fastest", "entries": "", "share_scope": " "})
             assert status == 303
             _success_flash(flashes)
             row = _row(held)
-            assert row.strategy == VirtualStrategy.best, "blank on update must not rewrite the strategy"
+            assert row.strategy == VirtualStrategy.fastest, "the named field was written"
             assert row.share_scope == ShareScope.all, "blank on update must not quietly narrow sharing"
         finally:
             _remove([created, held])

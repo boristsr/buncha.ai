@@ -5195,7 +5195,11 @@ async def virtual_create(
 async def virtual_update(
     request: Request,
     profile_id: RowId,
-    strategy: str = Form(...),
+    # #757: bound mandatory it was the framework's JSON 422 first — the page of JSON #745 removed
+    # from every other mandatory field. Bound optional, the blank is refused here with the page's own
+    # sentence, and the refusal stays as loud as #660 required: a 303 carrying the flash, not a quiet
+    # success, and not a page of JSON with the card gone.
+    strategy: str | None = Form(default=None),
     entries: str = Form(default=""),
     share_scope: str = Form(default="owner"),
     share_user_ids: list[int] = Form(default=[]),
@@ -5222,12 +5226,16 @@ async def virtual_update(
     # sharing change that had not happened (#660). A field the caller cannot see it is wrong is the last
     # place a silent fallback earns keep, so both fields are now refused naming the value and the set.
     #
-    # A field that only whitespaceed its way here says nothing, and leaves that column alone: `"  "` is a
-    # select that rendered nothing, not a caller that named a value the router refused to write. A field
-    # absent *entirely* is a different case and stays this route's `Form(...)` answer — create applies its
-    # default, update refuses — because trading a loud 422 for a quiet success would be the same mistake
-    # this ticket is fixing, in the other direction.
-    strategy_choice, error = _enum_choice(VirtualStrategy, strategy, "pool strategy")
+    # `strategy` is mandatory on this form: create applies its default, update refuses a blank. A
+    # cleared or whitespace-only box is the same refusal, #755's one sentence covering both shapes —
+    # it used to be the framework's 422 JSON (cleared) or a silent no-op (whitespace, which read as
+    # "leave the column alone" over an edit that had not happened); both are now the flash below,
+    # which is #757's ruling: #745's flash wins, and #660's loudness survives as the 303 + flash
+    # rather than the status code.
+    strategy_word, error = _form_word("strategy", strategy)
+    if error is not None:
+        return await _redirect(request, "/virtual", category="error", message=error)
+    strategy_choice, error = _enum_choice(VirtualStrategy, strategy_word, "pool strategy")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
