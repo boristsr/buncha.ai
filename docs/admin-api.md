@@ -3198,20 +3198,28 @@ that is not on a page is a figure nobody has.
   engines publish no cache counter would otherwise print `0.0 %`, which is a claim about caches made by
   engines that said nothing about caches. Such a window says `not measured - no engine published a cache
   count in this window` instead.
-- The classes do not blend: refusals (null-server rows, #133) are listed apart from engine errors
-  (server-attributed rows), route gaps stay out of fault counts (#234), a caller that hung up is counted
-  as departed rather than as a fault (#322), and the router's own pre-warm rows are in no figure at all
+- The classes do not blend: refusals (the router turned the caller away before choosing a machine, #133 —
+  #831's `_ADMISSION_ROWS`, see below) are listed apart from engine errors (server-attributed rows), route
+  gaps stay out of fault counts (#234), a caller that hung up is counted as departed rather than as a
+  fault (#322), and the router's own pre-warm rows are in no figure at all
   (#334). **`served` means an engine answered** — `status < 400` with no `error_class` (#614; before that
   one rule it was spelled four ways, and two of them counted a `status 0` attempt whose engine never
   answered as served, so the same row read as served *and* as a fault; #231's `200`-whose-body-was-an-error
   is out too, because that walk failed over and the caller never got that reply). §9's token-count estimate
   is the one `200` the router writes for itself and it now says so — `error_class = router_estimate`
   (#617) — so it is in this digest's request and wait counts and in none of its served figures, latency
-  means, or machine error columns; the row is still listed, because a caller really was answered. Whether
-  it should also sit under the digest's `refusals` heading, which is the null-server predicate rather than
-  a verdict about the caller, is open on #831. The wait histogram covers
-  **every** waiting row and splits each bucket into the ones an engine answered and the ones the router
-  refused without a server (#133): the ones the wait bought a **slot** for is `count − refused`, which is
+  means, or machine error columns. #831 (ruled 2026-12-14, option A) settles where it sits beside those:
+  every figure here that counts **callers turned away** (`totals.refusals`, the `refusals` /
+  `engine_errors` listing, `queue_bounds`, the wait block's `refused` figure and `per_model.refusals`) is
+  `_ADMISSION_ROWS` — null-server rows minus `ROUTER_ANSWER_CLASSES` — so a fleet that answers a lot of
+  token counts does not read as a fleet with a capacity problem. The row is still in `totals.failed` and
+  still listed by `errors_by_class` and on the Requests page (`GET /admin/api/v1/analytics/requests`)
+  under its own class name, because a caller really was answered; the digest itself no longer prints it,
+  which is what a caller-count heading asked for. The per-name capacity table
+  (`GET /admin/api/v1/analytics/refusals`) obeys the same rule. The wait histogram covers
+  **every** waiting row and splits each bucket into the ones an engine answered and the ones with **no
+  machine behind them** (`_NULL_SERVER_ROWS`, #133 — the raw null-server spelling, deliberately not the
+  refusal heading above): the ones the wait bought a **slot** for is `count − refused`, which is
   the split #393's increment 1 is sized against, and it includes the attempts that got in and then failed.
 - `queue_full` is **split by which depth bound spoke** (#642), under the REFUSALS block: `fleet depth` for
   refusals raised at `queue_global_depth`, `this key's share` for those raised at #342's

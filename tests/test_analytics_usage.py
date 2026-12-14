@@ -1438,16 +1438,24 @@ def test_a_router_estimate_row_is_not_served_and_not_a_fault():
     assert (dserver["requests"], dserver["served"], dserver["faults"]) == (1, 1, 0), (
         "the fleet half and the machine half now agree by nothing: that agreement was the finding")
 
-    # The estimate keeps its own bucket arithmetic honest rather than hidden: `refused` is this digest's
-    # word for "no server was involved", so `count - refused` is still the slotted population — one of
-    # these two rows entered a machine, the other never could have. Whether a 200 the caller won belongs
-    # under a heading that says Refusals is open on #831; these two assertions are the current reading,
-    # in both of the jobs one predicate does here.
+    # The estimate keeps its own bucket arithmetic honest rather than hidden: the histogram's `refused` is
+    # this digest's word for "no server was involved", so `count - refused` is still the slotted
+    # population — one of these two rows entered a machine, the other never could have. #831 (option A)
+    # ruled that reading stays for this column, and reversed it for every figure that counts callers.
     buckets = digest["queue_wait"]["buckets"]
     assert sum(b["count"] for b in buckets) == 2, buckets
     assert sum(b["served"] for b in buckets) == 1, buckets
     assert sum(b["count"] - b["refused"] for b in buckets) == 1, buckets
-    assert totals["refusals"] == 1, "#831: the row is a refusal by this predicate, and only by it"
+    assert totals["refusals"] == 0, (
+        "#831: nobody was turned away by a 200 the router wrote for itself, so the capacity heading does "
+        f"not count it: {totals['refusals']}")
+    assert digest["queue_wait"]["refused"]["rows"] == 0, (
+        "the refused-wait figure is the same capacity population, not the histogram's column")
+    dmodel = next(x for x in digest["per_model"] if x["model"] == info["model"])
+    assert dmodel["refusals"] == 0, dmodel
+    refusal_classes = [r["error_class"] for r in digest["refusals"]]
+    assert ROUTER_ESTIMATE not in refusal_classes, (
+        f"the REFUSALS block lists what refused a caller; this row answered one: {refusal_classes}")
 
     # The speed reader buckets rows in Python over served rows, so it is the reader that would have
     # rated a local character count as an engine's throughput.
@@ -1456,6 +1464,138 @@ def test_a_router_estimate_row_is_not_served_and_not_a_fault():
     assert group["samples"] == 1, "the estimate's 5 ms is not an engine round trip to rate"
 
     # And the row is still listed: the errors-by-class view shows it, with the status the caller got.
+    classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
+    est = next(x for x in classes if x["error_class"] == ROUTER_ESTIMATE)
+    assert est["count"] == 1 and str(est["statuses"]) == "200", est
+
+
+def _seed_refusal_split() -> dict:
+    """Five rows for one name: one served, one refused by each of three rules, and one estimate.
+
+    The shape #831 is about. `summary`'s headline, `refusals_by_model` and the digest's refusal figures all
+    answer "how many callers were turned away", and the digest's wait buckets answer "how many rows named
+    no machine" — the same `server_id IS NULL` column, two questions, and §9's estimate row is the only
+    row in the ledger where they part company. So the seed is one row of each kind a real refusal leaves
+    (`queue_full` at the fleet bound, `model_unavailable` for a name nothing advertises, and
+    `client_cancelled`, which is null-server and a departure at once), plus the served control and the
+    estimate. Three refusals, four null-server rows: the numbers that say which population is which.
+    """
+    tag = uuid.uuid4().hex[:10]
+    owner = f"split-{tag}"
+    model = f"split-{tag}"
+    info: dict = {}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            u = User(username=owner, password_hash=hash_password("passw0rd123"), is_admin=False)
+            session.add(u)
+            await session.commit()
+            await session.refresh(u)
+            srv = Server(owner_id=u.id, name=f"split-srv-{tag}", connect_mode=ConnectMode.tunnel,
+                         engine_url="http://127.0.0.1:1")
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            key = ClientKey(user_id=u.id, name=f"split-key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-sp")
+            session.add(key)
+            await session.commit()
+            await session.refresh(key)
+            base = {"ts": utcnow(), "model_requested": model, "model_resolved": model,
+                    "user_id": u.id, "key_id": key.id, "auth_source": "key"}
+            session.add_all([
+                RequestLog(**base, server_id=srv.id, status=200, latency_ms=500, ttft_ms=120,
+                           error_class=None, queue_wait_ms=10, warm_gate_ms=0, prompt_tokens=100,
+                           completion_tokens=20, model_status="ready", streamed=False),
+                # §9's estimate, exactly as `_record_estimate` writes it: a 200 the caller won, no machine,
+                # and a queue wait carried from the attempts that failed before it answered.
+                RequestLog(**base, server_id=None, status=200, latency_ms=5, ttft_ms=None,
+                           error_class=ROUTER_ESTIMATE, queue_wait_ms=12, warm_gate_ms=None,
+                           streamed=False),
+                RequestLog(**base, server_id=None, status=503, latency_ms=30, ttft_ms=None,
+                           error_class=QUEUE_FULL_CLASS, queue_bound=QUEUE_BOUND_FLEET,
+                           queue_wait_ms=0, streamed=True),
+                RequestLog(**base, server_id=None, status=503, latency_ms=8, ttft_ms=None,
+                           error_class="model_unavailable", queue_wait_ms=0, streamed=False),
+                # #322's departure is a null-server row too, so it is a refusal by both spellings and a
+                # fault by neither: it must not be dropped from the capacity count along with the estimate.
+                RequestLog(**base, server_id=None, status=499, latency_ms=4_000, ttft_ms=None,
+                           error_class=CLIENT_CANCELLED, queue_wait_ms=4_000, streamed=True),
+            ])
+            await session.commit()
+            info.update(owner_id=u.id, server_id=srv.id, model=model, key_id=key.id)
+
+    asyncio.run(_go())
+    return info
+
+
+def test_the_capacity_heading_and_the_null_server_column_are_two_predicates():
+    """#831, ruled 2026-12-14 (option A): two predicates, each counted against its own seed.
+
+    The old code had one expression — `server_id IS NULL` — answering both "was anyone turned away?" and
+    "was a machine involved?". #617 made the second question visible as a row: §9's estimate is a 200 with
+    no server, so the fleet's capacity figure counted a request the caller won, while the wait buckets
+    needed exactly that row to stay for `count - refused` to be the slotted population.
+
+    Three refusals and four null-server rows are the fingerprint. Everything named as a refusal counts
+    three; the histogram's `refused` column counts four; `errors_by_class` still shows the estimate,
+    because a caller really was answered and that listing is not a capacity figure.
+    """
+    info = _seed_refusal_split()
+    since = utcnow() - timedelta(hours=1)
+    uid = info["owner_id"]
+
+    # The two predicates, spelled once and read by everything else.
+    assert analytics._ADMISSION_ROWS is not analytics._NULL_SERVER_ROWS
+    admitted = str(and_(analytics._NULL_SERVER_ROWS,
+                        analytics._NOT_ROUTER_ANSWER).compile(
+                            compile_kwargs={"literal_binds": True}))
+    assert ROUTER_ESTIMATE in admitted, (
+        "the capacity predicate must name the class it drops, not drop a row by id")
+
+    summary = _run(lambda db: analytics.summary(db, since=since, user_id=uid))
+    assert summary["refusals"] == 3, (
+        f"a 200 the router wrote for itself is not a caller turned away: {summary['refusals']}")
+    assert summary["refusals_streamed"] == 2, "the SSE half of those three refusals"
+    assert summary["total"] == 5, summary
+    # #234's separation is untouched by this change, and is asserted so: of the four rows that were not
+    # served, two are faults, the departure is a departure, and the estimate is neither.
+    assert summary["errors"] == 2, summary
+
+    by_model = _run(lambda db: analytics.refusals_by_model(db, since=since, user_id=uid, limit=50))
+    assert sum(r["count"] for r in by_model) == 3, by_model
+    classes = {r["error_class"] for r in by_model}
+    assert classes == {QUEUE_FULL_CLASS, "model_unavailable", CLIENT_CANCELLED}, (
+        f"the per-name capacity table lists refusals, and this row is not one: {classes}")
+
+    digest = _run(lambda db: analytics.routing_digest(db, since=since, user_id=uid,
+                                                      server_limit=100, model_limit=100))
+    totals = digest["totals"]
+    assert (totals["requests"], totals["served"], totals["refusals"]) == (5, 1, 3), totals
+    # #322's departure keeps its double life: a departure and a refusal, since the row really is null-server
+    # and the caller really was not served.
+    assert totals["abandoned"] == 1, totals
+    assert ROUTER_ESTIMATE not in [r["error_class"] for r in digest["refusals"]], digest["refusals"]
+    assert digest["queue_bounds"]["fleet"] == 1, digest["queue_bounds"]
+    dmodel = next(x for x in digest["per_model"] if x["model"] == info["model"])
+    assert dmodel["refusals"] == 3, dmodel
+
+    # The arithmetic half: every null-server row is subtracted, estimate included, so `count - refused`
+    # stays the population of attempts that got a slot — here one, the served row.
+    buckets = digest["queue_wait"]["buckets"]
+    assert sum(b["count"] for b in buckets) == 5, buckets
+    assert sum(b["refused"] for b in buckets) == 4, buckets
+    assert sum(b["count"] - b["refused"] for b in buckets) == 1, buckets
+    # And the wait figure beside those buckets is the capacity population, so the estimate's 12 ms does
+    # not price a wait that bought a 200 as though it had bought a refusal.
+    assert digest["queue_wait"]["refused"]["rows"] == 3, digest["queue_wait"]["refused"]
+    assert digest["queue_wait"]["refused"]["max_ms"] == 4_000, digest["queue_wait"]["refused"]
+
+    # What the split must not lose: the row is still a failed attempt and still listed by name.
     classes = _run(lambda db: analytics.errors_by_class(db, since=since, user_id=uid))
     est = next(x for x in classes if x["error_class"] == ROUTER_ESTIMATE)
     assert est["count"] == 1 and str(est["statuses"]) == "200", est

@@ -370,9 +370,11 @@ def digest_text(
         lines.append("")
         return "\n".join(lines)
 
-    # --- refusals, by class. Split from the engine errors on purpose: a null-server row is the router
-    # deciding not to dispatch (#133), so its class is a statement about capacity or policy, and the
-    # count of models it touched says whether one name is starved or the fleet is short overall.
+    # --- refusals, by class. Split from the engine errors on purpose: an `_ADMISSION_ROWS` row is the
+    # router deciding not to dispatch (#133), so its class is a statement about capacity or policy, and
+    # the count of models it touched says whether one name is starved or the fleet is short overall. §9's
+    # estimate row is answered by the router too, but it is a 200 the caller won, so it is not in this
+    # block: the heading counts callers turned away, and #831 ruled that way.
     if digest["refusals"]:
         lines.append("")
         lines.append("REFUSALS - answered by the router, no engine chosen")

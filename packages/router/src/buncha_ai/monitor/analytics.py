@@ -414,6 +414,29 @@ _NOT_ROUTER_ANSWER = or_(
     RequestLog.error_class.is_(None), RequestLog.error_class.not_in(ROUTER_ANSWER_CLASSES)
 )
 
+# Two questions are read out of the one column "did this row name a machine?", and #831 (ruled
+# 2026-12-14, option A) splits them into two predicates, because the row #617 added pulls them opposite
+# ways. §9's token-count estimate is written with `server_id NULL` *and* `error_class router_estimate`:
+# the caller got a 200 the router wrote for itself, and no machine was ever asked.
+#
+# * **Was a caller turned away?** — the capacity word, and the one every heading says *Refusals*
+#   answers: `summary`'s headline with its `refusals_streamed` split, `refusals_by_model`, and
+#   `routing_digest`'s `totals.refusals`, its `refusals` / `engine_errors` listing, its `queue_bounds`
+#   and its refused-wait distribution. These are read as "the fleet has no room", and an estimate is not
+#   an admission decision: nobody was refused, so a fleet that answers a lot of character counts would
+#   read as a capacity problem it does not have. The capacity predicate drops `ROUTER_ANSWER_CLASSES`.
+# * **Was a machine involved?** — the arithmetic, and `docs/routing.md` §10 defines the wait histogram's
+#   `refused` column this way so `count - refused` is the **slotted population** #393 sizes its depth
+#   bounds against. The estimate never had a slot and never could have, so it belongs here; dropping it
+#   from this one would make the slotted count too high.
+#
+# The two populations differ by the router-answered rows and nothing else — today that is §9's estimate
+# alone, and every refusal class is kept — so no refusal a caller really got is anywhere near the seam.
+# The histogram's column keeps the name `refused`, because both §10's wording and #393's arithmetic are
+# written against that name; what moved is which rows answer the *heading*.
+_NULL_SERVER_ROWS = RequestLog.server_id.is_(None)
+_ADMISSION_ROWS = and_(_NULL_SERVER_ROWS, _NOT_ROUTER_ANSWER)
+
 
 def _is_router_owned(error_class: str | None) -> bool:
     """Python-side twin of `_NOT_ROUTER_OWNED` (#334)."""
@@ -565,6 +588,10 @@ async def summary(
     attempts), `unsupported` are the route gaps, and `error_rate` is faults over all rows — a
     chat-only server asked for a route it does not have moves `unsupported`, never the rate, and so
     does a caller that hung up mid-answer.
+
+    `refusals` counts **callers the router turned away** (`_ADMISSION_ROWS`), which since #831 is not the
+    same population as the digest wait buckets' `refused` column (`_NULL_SERVER_ROWS`): §9's token-count
+    estimate is a 200 with no machine behind it, so it is out of this figure and in that column.
     """
     conds = _window([], since, user_id, until)
     total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
@@ -581,13 +608,17 @@ async def summary(
         select(func.count()).select_from(RequestLog).where(*_unsupported(list(conds)))
     ) or 0
     # #133: the capacity-loss headline — refusals the router answered before selecting a
-    # server (null-server rows; see `_failed`). They are already inside `errors`; this
+    # server (`_ADMISSION_ROWS`; see `_failed`). They are already inside `errors`; this
     # count separates them, so an outage window reads as refusals rather than engine faults.
     # Refusals stay on `_failed` rather than `_faults`: a refusal is by definition not a route gap
     # (it has no server and no gap class), so the two predicates agree here (#234).
+    #
+    # #831: the null-server spelling is `_NULL_SERVER_ROWS`, and this figure is not it. §9's estimate row
+    # is a 200 the router answered itself, so it is out of a heading that says Refusals; it stays in
+    # `total` and in the listing, where a caller really was answered.
     refusals = await db.scalar(
         select(func.count()).select_from(RequestLog).where(
-            *_failed(list(conds)), RequestLog.server_id.is_(None),
+            *_failed(list(conds)), _ADMISSION_ROWS,
         )
     ) or 0
     # #215: refusals are now countable per transport. A 503 on the SSE path and a JSON refusal
@@ -595,7 +626,7 @@ async def summary(
     # a window whose refusals are all plain HTTP reads 0, which is a measurement, not a gap.
     refusals_streamed = await db.scalar(
         select(func.count()).select_from(RequestLog).where(
-            *_failed(list(conds)), RequestLog.server_id.is_(None), RequestLog.streamed.is_(True),
+            *_failed(list(conds)), _ADMISSION_ROWS, RequestLog.streamed.is_(True),
         )
     ) or 0
     avg_lat = await db.scalar(select(func.avg(RequestLog.latency_ms)).where(*conds))
@@ -1149,7 +1180,11 @@ async def refusals_by_model(
     a name refused three different ways now takes three rows, which is the point of the column.
     """
     conds = _failed(_window([], since, user_id, until))
-    conds.append(RequestLog.server_id.is_(None))  # #133 rows carry no server (see `_failed`)
+    # #133 rows carry no server (see `_failed`), and #831 (option A) keeps the capacity word: this table
+    # answers "which profile is capacity-starved?", so §9's estimate row — a 200 the caller won — is out,
+    # exactly as it is out of `summary`'s `refusals` above. The slotted-population reading of the same
+    # column (`_NULL_SERVER_ROWS`) is only ever the digest's wait buckets, which have no per-name half.
+    conds.append(_ADMISSION_ROWS)
     # #215: the transport half of each group, so a stream-only refusal family cannot hide inside a
     # blended count — `streamed` is how many of the group arrived on a streaming request.
     streamed = case((RequestLog.streamed.is_(True), 1), else_=0)
@@ -2330,17 +2365,10 @@ _FAULT_ROWS = and_(
     _FAILED_ROWS, _NOT_GAP, _NOT_CALLER_GONE, _NOT_ROUTER_OWNED, _NOT_ENGINE_PATIENCE,
     _NOT_ROUTER_ANSWER,
 )
-# A refusal named no server (#133): the router answered before choosing one, so the row with a NULL
-# server_id is the admission decision, and its wait is the wait the caller was made to pay for it.
-#
-# Read off the server rather than the answer, which #617 leaves as an open question (#831): §9's
-# estimate row also names no server, and it is a 200 the caller won. So `refusals` counts it here,
-# which is right for this predicate's second job — `docs/routing.md` §10 defines the wait buckets'
-# `refused` as the null-server rows so `count - refused` is the slotted population #393 sizes its depth
-# bounds against, and an estimate never had a slot — and questionable for the first. Whichever way that
-# is ruled, the two readings are what this line holds, so they are named here rather than left for the
-# next reader to discover one at a time.
-_REFUSAL_ROWS = RequestLog.server_id.is_(None)
+# The two null-server predicates are defined beside the class exclusions they read against
+# (`_NULL_SERVER_ROWS`, `_ADMISSION_ROWS` — #133, #617, #831). The histogram's `refused` column is the
+# first, which is what keeps `count - refused` the slotted population #393 sizes its depth bounds
+# against; every digest figure that answers *how many callers were turned away* is the second.
 # #322's callers who hung up, spelled as an expression. Under #393's wait ruling this becomes the
 # failure rate that matters: the router no longer ends a wait, the client does.
 _ABORTED_ROWS = RequestLog.error_class.in_(tuple(sorted(CALLER_GONE_CLASSES)))
@@ -2455,14 +2483,22 @@ async def _histogram(
 
     One row of sums, so a window with a hundred thousand refusals costs the same as a quiet one. Each
     bucket reports `count` (every row in the population), `served` (the ones an engine answered,
-    `_SERVED_ROWS` — #614 made that one word mean one thing here too) and `refused` (the ones the router
-    answered without a server, #133). A bucket's `count` is the number the queue's depth bounds are
-    sized against; the split inside it says whether deep waiting is paying for itself or only
+    `_SERVED_ROWS` — #614 made that one word mean one thing here too) and `refused` (the ones with no
+    machine behind them, `_NULL_SERVER_ROWS`, #133). A bucket's `count` is the number the queue's depth
+    bounds are sized against; the split inside it says whether deep waiting is paying for itself or only
     postponing a refusal, which is the whole question #393's increment 1 is built to answer.
 
     The population #393 actually sizes against — an attempt that got a slot, whether or not the engine
     then answered — is `count - refused`, not `served`: a `transport_error` row waited, got in, and
     failed. Saying it here is the reason there is no third name for it, which is what #614 is about.
+
+    This `refused` is the **arithmetic**, and it is the one place the null-server spelling is used raw.
+    #831 (option A) ruled that §9's estimate row stays in it: the column is subtracted from `count`, the
+    estimate never had a slot and never could have, and taking it out would inflate the slotted
+    population. Where a digest figure answers "how many callers were turned away" instead — its
+    `totals.refusals`, the `refusals` / `engine_errors` listing, `queue_bounds`, the refused-wait
+    distribution and the per-name refusal counts — that is `_ADMISSION_ROWS`, which drops the rows the
+    router answered in an engine's place. Two names, one for each question; `docs/routing.md` §10 says so.
 
     `split=False` drops the two share columns for a population that is already one class — the load
     buckets are served rows by construction, so a `served` column that always equals `count` would be
@@ -2478,7 +2514,8 @@ async def _histogram(
             for _, lo, hi in buckets
         ]
         selects += [
-            func.coalesce(func.sum(case((and_(_in_bucket(column, lo, hi), _REFUSAL_ROWS), 1), else_=0)), 0)
+            func.coalesce(func.sum(case((and_(_in_bucket(column, lo, hi), _NULL_SERVER_ROWS), 1),
+                                        else_=0)), 0)
             for _, lo, hi in buckets
         ]
     totals = (await db.exec(select(*selects).where(*where))).one()
@@ -2530,16 +2567,22 @@ async def routing_digest(
       totals, on the predicates every other view in this module already agrees on (#125, #234, #322).
       Under #393's wait ruling the caller ends a wait rather than the router, so `abandoned` is the
       failure rate that matters and `faults` is the one that used to be read as the whole story.
-    * `refusals` / `engine_errors` — the failure classes, split where they were answered: the
-      null-server rows are the router's admission decisions and say something about capacity, the
-      server-attributed ones are an engine's answers and say something about a machine.
-    * `queue_bounds` — #642, one step further into the same null-server rows: which depth bound answered
+    * `refusals` / `engine_errors` — the failure classes, split where they were answered: the rows the
+      router refused without choosing a machine are its admission decisions and say something about
+      capacity, the server-attributed ones are an engine's answers and say something about a machine.
+      Both lists are `_ADMISSION_ROWS` and `server_id IS NOT NULL`: §9's estimate row is neither, so it is
+      in `totals.failed` and in no class list here (#831).
+    * `queue_bounds` — #642, one step further into the same refusal rows: which depth bound answered
       the `queue_full` refusals, the fleet's line (`fleet`) or one credential's share of it (`per_key`),
       with `unrecorded` for rows a router wrote before it recorded the difference. `refusals` cannot say
       this, because #393 comment 13464 ruled both bounds to that one class — and "lift this key's
       `waiting_bound`" and "add capacity" are not the same instruction to an operator.
     * `queue_wait` / `load_windows` — the two windows the ledger already times (#211), as quantiles and
       policy-aligned buckets. These are #411's calibration input and #393's depth-bound input at once.
+      The wait block's `refused` figure and the buckets' `refused` column are **not** the same
+      population (#831): the figure counts the callers turned away and their waits, the column is every
+      row that named no machine, and `count - refused` is therefore the slotted population #393's depth
+      bounds are sized against. The estimate row is out of the first and in the second.
     * `verdicts` — the four shadows that write columns and are shown nowhere in aggregate today:
       #315's shared backlog (with #397's startability cross-tab, which is the evidence #397's acting
       commit waits for), #352's pin displacement, #344's eviction, and #165's residency shadow.
@@ -2584,7 +2627,10 @@ async def routing_digest(
                 _flag(_FAULT_ROWS),
                 _flag(_GAP_ROWS),
                 _flag(_ABORTED_ROWS),
-                _flag(_REFUSAL_ROWS),
+                # #831: the capacity figure, so the router-answered rows are out — a 200 the router wrote
+                # for itself turned no caller away. The subtracted-from-`count` half of the same column
+                # lives in `_histogram` and keeps them.
+                _flag(_ADMISSION_ROWS),
                 _flag(RequestLog.streamed.is_(True)),
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
@@ -2630,9 +2676,15 @@ async def routing_digest(
     # --- the failure classes, split by where they were answered. A null-server row is the router's own
     # admission decision (#133) and speaks about capacity; a server-attributed row is an engine's answer
     # and speaks about a machine. Blended into one list they speak about neither.
+    #
+    # #831 (option A) narrows the first list to rows a caller was actually turned away by
+    # (`_ADMISSION_ROWS`): §9's estimate row is answered by the router and chooses no engine, but it is a
+    # 200, so it belongs under neither heading. It is still in `totals.failed`, still in
+    # `errors_by_class`, and still on the Requests page under its own class name — the digest is the one
+    # surface that no longer lists it, which is what a caller-count heading asked for.
     async def _classes(*, refusals: bool) -> list[dict[str, Any]]:
         where = [*conds, _FAILED_ROWS]
-        where.append(_REFUSAL_ROWS if refusals else RequestLog.server_id.is_not(None))
+        where.append(_ADMISSION_ROWS if refusals else RequestLog.server_id.is_not(None))
         found = (
             await db.exec(
                 select(
@@ -2674,11 +2726,16 @@ async def routing_digest(
     # row written before this build recorded nothing, so the honest reading is "this window mixes a router
     # that could not say" (#66). A window with no depth refusals at all answers three zeros, which is a
     # measurement rather than a gap.
+    #
+    # The population is the capacity predicate (#831). It reads the same rows either spelling here —
+    # `queue_full` is never a router-answer class, so `_ADMISSION_ROWS` and `_NULL_SERVER_ROWS` cannot
+    # differ on a row this query selects — but this figure answers "how many callers did each bound turn
+    # away", so it names the predicate that means that.
     async def _depth_bounds() -> dict[str, int]:
         found = (
             await db.exec(
                 select(RequestLog.queue_bound, func.count())
-                .where(*conds, _REFUSAL_ROWS, RequestLog.error_class == QUEUE_FULL_CLASS)
+                .where(*conds, _ADMISSION_ROWS, RequestLog.error_class == QUEUE_FULL_CLASS)
                 .group_by(RequestLog.queue_bound)
             )
         ).all()
@@ -2703,8 +2760,12 @@ async def routing_digest(
                                    reader=reader),
         "served": await _distribution(db, RequestLog.queue_wait_ms, conds,
                                       extra=[_SERVED_ROWS], quantiles=quantiles, reader=reader),
+        # The wait paid *for a refusal*, so the capacity predicate (#831): §9's estimate carries the wait
+        # its failed attempts ran up, and averaging it into "how long is a refused wait" would price a
+        # wait that bought a 200 as though it had bought a refusal. The buckets below keep the raw
+        # null-server spelling, because their `refused` column is subtracted from `count`.
         "refused": await _distribution(db, RequestLog.queue_wait_ms, conds,
-                                       extra=[_REFUSAL_ROWS], quantiles=(), reader=reader),
+                                       extra=[_ADMISSION_ROWS], quantiles=(), reader=reader),
         "buckets": await _histogram(db, RequestLog.queue_wait_ms, _WAIT_BUCKETS, conds),
     }
     out["load_windows"] = {
@@ -2950,7 +3011,10 @@ async def routing_digest(
         await db.exec(
             select(
                 RequestLog.model_requested, func.count(),
-                _flag(_SERVED_ROWS), _flag(_FAULT_ROWS), _flag(_ABORTED_ROWS), _flag(_REFUSAL_ROWS),
+                _flag(_SERVED_ROWS), _flag(_FAULT_ROWS), _flag(_ABORTED_ROWS),
+                # The digest prints this as `refused` beside the name a client asked for, and #831 ruled
+                # that figure the capacity way: which name is starved, not which rows named no machine.
+                _flag(_ADMISSION_ROWS),
                 _flag(RequestLog.warm_gate_ms > 0),
                 func.avg(case((RequestLog.queue_wait_ms.is_not(None), RequestLog.queue_wait_ms))),
                 func.max(RequestLog.queue_wait_ms),

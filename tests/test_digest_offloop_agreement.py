@@ -160,7 +160,7 @@ def test_the_database_this_suite_reads_is_a_file() -> None:
      {"column": RequestLog.queue_wait_ms, "conds": _conds(), "extra": [analytics._SERVED_ROWS]}),
     ("queue wait, refusal rows only, no quantiles asked",
      {"column": RequestLog.queue_wait_ms, "conds": _conds(),
-      "extra": [analytics._REFUSAL_ROWS], "quantiles": ()}),
+      "extra": [analytics._ADMISSION_ROWS], "quantiles": ()}),
     ("warm gate, the rows that paid for a load",
      {"column": RequestLog.warm_gate_ms, "conds": _conds(),
       "extra": [analytics._SERVED_ROWS, RequestLog.warm_gate_ms > 0]}),

@@ -1333,8 +1333,18 @@ router-side answer as served and no machine's row ever could. A per-server row's
 partition its attempts: answered, its own faults, route gaps. Served is not the same as **got a slot**: an
 attempt that queued, entered, and then failed is slotted and not served, and the digest reports the slotted
 population as its wait histogram's `count − refused` rather than under a second name. That `refused` is the
-null-server predicate, not a verdict about the caller, so it also carries the estimate row — true for the
-arithmetic (an estimate never had a slot), questionable for the heading, and open on #831.
+**null-server predicate**, which is a fact about arithmetic rather than a verdict about the caller, so it
+also carries the estimate row: an estimate never had a slot and never could have, and taking it out would
+inflate the slotted count #393's depth bounds are sized against. #831 (ruled 2026-12-14, option A) settled
+the heading that sits beside it the other way: every figure that counts **callers turned away** — the
+digest's `totals.refusals`, its `refusals` / `engine_errors` listing, its `queue_bounds`, its refused-wait
+figure and its per-name refusal counts, `summary`'s `refusals` headline and its streamed split, and
+Analytics' "refusals by model" table — reads `_ADMISSION_ROWS` instead, which is the null-server rows minus
+`ROUTER_ANSWER_CLASSES`. The estimate row is therefore in the digest's request and wait counts and in none
+of its refusal figures, and it is listed by `errors_by_class` and on the Requests page under
+`router_estimate`, which is the only place it stays visible. Two predicates, one column: the histogram's
+`refused` answers "was a machine involved", every refusal heading answers "was anyone turned away", and
+the depth-bound sizing reads only the first.
 
 That predicate is also what the thrash report throws away before it decides anything (#614's follow-up
 commit). A row no engine answered still sits on the (server, model) pair between two turns of another
