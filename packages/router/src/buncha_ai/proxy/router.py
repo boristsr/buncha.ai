@@ -1158,10 +1158,12 @@ def _chain_fields(shadow: ChainShadow | None,
 
     Both recorders need the four shadow fields — the row a served sticky dispatch wrote, and the
     `sticky_target_unavailable` refusal that ended a chained turn before it reached an engine, which
-    is the row #355 is most read for. Defining the column names once keeps the two from drifting.
+    is the row #355 is most read for. Since #633 a third writer adds them: a served turn whose identity
+    came from its own prefix hash, through `_shadow_chain_for_conversation`. Defining the column names
+    once keeps the three from drifting.
 
-    No shadow is all four NULL when the switch was on: `chain_reconstructable` is answered from any
-    body `chain_shadow.inspect` could classify, and the alternate pair goes NULL only when the
+    No shadow is all four NULL when the switch was on: `chain_reconstructable` is answered from any body
+    either `chain_shadow` classifier could read, and the alternate pair goes NULL only when the
     machine holding the chain could take the turn itself, so nothing was being withheld (#66).
 
     The two re-home fields are the acting half: whichever recorder passes one, that chained turn had
@@ -2315,39 +2317,145 @@ async def _chain_alternates(db: AsyncSession, principal: KeyPrincipal, model: st
     return chain_shadow.best_state(states), len(cands)
 
 
+def _chain_shadow_body(payload: dict | None) -> chain_shadow.ChainBody | None:
+    """Classify one request body for SPEC-C1's shadow, in whichever envelope it arrived (#633).
+
+    `messages` first, then `input`: the same order `routing/conversation.chain_from_body` reads them
+    in, so the shadow describes the conversation the request's own identity was computed from rather
+    than whatever other field the body happens to carry. #633 option A is the reason both are read at
+    all — a declared chain is a Responses body, but a prefix-hash conversation on this fleet is a
+    `messages` body, and a shadow that read `input` alone reported nothing about it.
+    """
+    body = chain_shadow.inspect_chat(payload)
+    return body if body is not None else chain_shadow.inspect(payload)
+
+
+def _chain_shadow_of(body: chain_shadow.ChainBody, *, alt_startable: str | None,
+                     alt_count: int | None) -> ChainShadow:
+    """Assemble the three readable facts from a classified body and an alternate answer.
+
+    The price is taken here rather than by each caller so the two triggers quote one rate —
+    `conv_prefill_ms_per_kchar`, the same #165 number the residency and displacement shadows price
+    with — and pass `alt_startable`/`alt_count` NULL together when the holder could take the turn,
+    which is "nothing was being withheld" rather than a zero (#66).
+    """
+    return ChainShadow(
+        reconstructable=body.carries,
+        replay_cost_ms=chain_shadow.replay_cost_ms(body.carried_chars,
+                                                   get_settings().conv_prefill_ms_per_kchar),
+        alt_startable=alt_startable, alt_count=alt_count)
+
+
 async def _shadow_chain(db: AsyncSession, principal: KeyPrincipal, payload: dict | None,
                         model: str, protocol: str, *, server_id: int, startable_now: bool,
                         requirements: Requirements | None = None) -> ChainShadow | None:
-    """SPEC-C1's shadow half on one chained turn (#355 comment 13434), recorded and never acted on.
+    """SPEC-C1's shadow half on one **declared** chained turn (#355 comment 13434).
 
     Three of the ruling's four facts, from two reads: what the body in hand carries
     (`routing/chain_shadow`'s classification), what replaying it elsewhere would cost at #165's rate,
     and — **only when the machine holding the chain cannot take the turn this instant** — how able
     the rest of this key's fleet is to start the chain's model. The fourth fact, how long the turn
     waited on its pinned machine, is the row's own `queue_wait_ms`: a chained turn has exactly one
-    candidate, so there is one wait and the ledger says so once.
+    candidate, so there is one wait and the ledger says so once. (The widened trigger #633 adds does
+    not share that premise, and `routing/chain_shadow.ChainShadow` says what its waits do mean.)
+
+    `server_id` names the machine the turn would have gone to and `startable_now` whether that machine
+    could begin the turn this instant. This branch takes the holder a `previous_response_id` declared
+    and the refusal or hard route that followed it; the other trigger reads its own holder the same way
+    and is a separate reader (`_shadow_chain_for_conversation`), because its turn has candidates enough
+    to read the alternates off and this one does not.
 
     The switch off asks nothing and returns None, which leaves the four columns NULL — "not
-    evaluated", never "nowhere to go" (#66). A body `chain_shadow.inspect` cannot classify (no
-    `input`, or a shape that is not a turn) is the same silence.
+    evaluated", never "nowhere to go" (#66). A body neither classifier reads (no `input`, no
+    `messages`, or a shape that is neither) is the same silence.
     """
     if not get_settings().chain_shadow_enabled:
         return None
-    body = chain_shadow.inspect(payload)
+    body = _chain_shadow_body(payload)
     if body is None:
         return None
-    cost = chain_shadow.replay_cost_ms(body.carried_chars,
-                                       get_settings().conv_prefill_ms_per_kchar)
     if startable_now:
         # Nothing was being withheld: the holder can begin the turn, so the alternate question was
         # never in play and its columns stay NULL rather than showing a zero (#66).
-        return ChainShadow(reconstructable=body.carries, replay_cost_ms=cost,
-                           alt_startable=None, alt_count=None)
+        return _chain_shadow_of(body, alt_startable=None, alt_count=None)
     alt_startable, alt_count = await _chain_alternates(db, principal, model, protocol,
                                                        exclude_server_id=server_id,
                                                        requirements=requirements)
-    return ChainShadow(reconstructable=body.carries, replay_cost_ms=cost,
-                       alt_startable=alt_startable, alt_count=alt_count)
+    return _chain_shadow_of(body, alt_startable=alt_startable, alt_count=alt_count)
+
+
+def _shadow_chain_for_conversation(payload: dict | None, *, choices: list[Choice],
+                                   pinned_id: int | None) -> ChainShadow | None:
+    """#633 option A: SPEC-C1's shadow on a turn whose identity came from its own prefix hash.
+
+    Ruling 23078 widens #355's instrument to the conversation traffic this fleet actually has, because
+    armed on a declared `previous_response_id` alone it fired on none of it — the switch on, and every
+    one of 14,142 rows in the read window NULL across all four columns. What the widening costs is the
+    one thing the ruling names: the holder is no longer declared by a caller, it is inferred. So this
+    function's whole job is to say which machine that is, in the least inventive way available.
+
+    **The inferred holder is the machine this turn would have been offered first**: the server §6.4's
+    pin holds for this key and model when the key holds one, and the walk's first choice when it does
+    not. Those are one rule, not two — `_order_choices` moves a live, ready, unsaturated pin to the
+    front — and the pin is the router's own answer to "which machine did this key's last turn on this
+    model complete on", which is as close to "which machine holds this conversation's prefix" as this
+    router may read without storing a conversation (#355's privacy boundary is why it may not read
+    closer). A pin whose machine is not among the candidates at all — gone, or no longer eligible for
+    this request — is a holder that cannot take the turn, which is the same reading the sticky branch
+    brings to its own refusal, and the alternate question is then the one worth asking.
+
+    That order is read **before** §5's startability pass runs, and that is a choice. `_prefer_startable`
+    (#314) moves any machine that can start now ahead of one that can only queue, and it is not
+    pin-aware, so on a busy fleet "who the walk really tried first" and "who probably still holds this
+    prefix" come apart. Nothing about startability says where a conversation's KV lives, and guessing
+    that is this function's only job, so it guesses from the preference order and pays for it on the
+    row: when #314 sends the turn elsewhere, `server_id` names the machine that answered while
+    `chain_alt_*` were read against the guess beside them.
+
+    **The alternate answer comes from this request's own candidate list**, which is the one way the
+    widened trigger is cheaper than the declared one: a declared turn has a single candidate, so
+    `_chain_alternates` must go and ask eligibility what else serves the model, while this turn is
+    already standing in front of the full list eligibility produced for it. Same population, same
+    requirements, and no second query — deliberately, because this trigger runs on every conversation
+    turn the router serves. Nothing here touches the database or an engine either: `startability` and
+    `_can_start_now` read the counters and the projection the health cycles already wrote, which is
+    also why this reader is synchronous where the declared one awaits.
+
+    What it does cost is one canonical serialisation of the body, and that was measured rather than
+    assumed before a trigger this broad was accepted: 0.15 ms on a 47 KB agent turn with a 25-entry
+    `tools` array, against the 0.23 ms `routing/conversation` already spends fingerprinting the same
+    body two lines earlier. So the widened read adds about two thirds of a cost this path already pays
+    — the same order as the identity instrument it inherits scope from, which is the standard #633's
+    trigger had to meet, since the identity of every one of these turns was being computed anyway.
+
+    The figure then means what the ruling says it means: not "can a declared chain be replayed" but
+    "would a guessed one have been", which is why the two populations stay separable on the row
+    (`conv_parent_verdict` names the declared trigger and NULL is this one). Nothing acts on it:
+    `_chain_rehome_forced` still reads a declared body only, so #355's acting half — and with it
+    SPEC-C1's hard route — is untouched by this ticket.
+    """
+    if not choices:
+        return None
+    if not get_settings().chain_shadow_enabled:
+        return None
+    body = _chain_shadow_body(payload)
+    if body is None:
+        return None
+    holder_id = pinned_id if pinned_id is not None else choices[0].server.id
+    holder = next((ch for ch in choices if ch.server.id == holder_id), None)
+    # Each machine is asked in *its own* engine-side model id rather than the public name the client sent
+    # (a profile-fronted request names a profile, and the id behind it is what a machine holds), which is
+    # also what `Choice.model` carries per candidate and what the scheduler itself keys on.
+    if holder is not None and _can_start_now(holder.server, holder.sm, holder.model):
+        # Nothing was being withheld, exactly as the declared branch reads its own hard route.
+        return _chain_shadow_of(body, alt_startable=None, alt_count=None)
+    # Every candidate but the holder, in `startability`'s own words — the identical read
+    # `_chain_alternates` makes, from the list this request was already offered. A pin pointing off the
+    # list leaves the whole list in, which is right: nothing on it is the holder.
+    states = [scheduler_registry.startability(ch.server.id, ch.model).state
+              for ch in choices if ch.server.id != holder_id]
+    return _chain_shadow_of(body, alt_startable=chain_shadow.best_state(states),
+                            alt_count=len(states))
 
 
 def _chain_rehome_forced(payload: dict | None, exc: OpenAIAPIError,
@@ -3359,7 +3467,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             # #355: a turn that had already been re-homed off its holder is refused here
                             # for a fleet-wide reason, and the row has to say both halves — that it left
                             # a machine that could not serve it, and that nothing else could start the
-                            # model either. Both are NULL on a request that never named a parent.
+                            # model either. Both are NULL on a request that never named a parent, and
+                            # remain so on the widened #633 trigger: that read needs the ordered
+                            # candidate list before it can name a holder, so it runs after this row. A
+                            # fleet-wide refusal on a prefix-hash conversation is a row with no chain
+                            # figure, not one that measured nothing and said so with a zero (#66).
                             chain_shadow=chain_verdict, chain_rehome=chain_rehome,
                         )
                     raise
@@ -3381,6 +3493,30 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             choices, pinned_id = await _order_choices(
                 cands, profile, request_priority, principal, logged_model,
                 requirements, endpoint.protocol)
+
+    # #633 option A: the widened trigger. The ruling arms #355's instrument on the conversation traffic
+    # this fleet actually has, so a turn identified by its own prefix hash records the same three facts
+    # a declared chain does — see `_shadow_chain_for_conversation` for which machine counts as its
+    # holder, and `routing/chain_shadow.ChainShadow` for what changes in how these rows are read.
+    #
+    # Three conditions, and each one is the trigger rather than a preference. `chain_verdict is None`:
+    # a turn whose declared chain was already read keeps that answer, because one row carries one chain
+    # verdict and the declared one is about a chain its caller vouched for. `conv is not None`: this is
+    # the *identity* trigger, so it inherits the identity instrument's scope whole — keyless traffic
+    # (#208) and the single-shot speech and image routes (#690) stay out, which is why the widened
+    # population is "every keyed conversation turn", not "every request". `choices` non-empty: with no
+    # candidate there is no holder to name and no list to read alternates off, and the refusals that
+    # walk never reached already log their own reason.
+    #
+    # Synchronous, and asking nothing of the database or an engine: the reading is a body classification
+    # plus the same in-memory `startability` reads `_prefer_startable` makes unwrapped a few lines below,
+    # which is what lets it ride a path this busy with no second eligibility query — and why it needs no
+    # fault catch of its own. It adds no way this request can fail that the candidate walk does not
+    # already have, which is the discipline #783 exists for: a NULL must mean "not evaluated", and here
+    # it can only mean the switch is off or neither classifier reads this body (#66).
+    if chain_verdict is None and conv is not None and choices:
+        chain_verdict = _shadow_chain_for_conversation(payload, choices=choices,
+                                                       pinned_id=pinned_id)
 
     ctx = _Ctx(principal=principal, requested=logged_model, request_priority=request_priority,
                virtual_profile=logged_model if profile is not None else None, path=path,

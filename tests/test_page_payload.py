@@ -195,7 +195,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 278 * KB,  # #616 raised this 275 → 278 KB: the queueing card gained `request_timeout_s`,
+    "/settings": 279 * KB,  # #633 raised this 278 → 279 KB: the chain reconstructability shadow's help
+    # grew because the switch now writes two populations, and an operator who cannot tell them apart from
+    # the tooltip reads the ledger wrong — a row with no parent verdict names an *inferred* holder rather
+    # than a declared one, and its queue wait belongs to the caller rather than to the machine holding the
+    # prefix. Measured on this fixture: 284,982 bytes against the 284,672 this line carried (+310, the
+    # longer help rendering twice, #543). 279 KB = 285,696 leaves ~700 bytes, so this stays the tightest
+    # budget here. Nothing was shortened to fit.
+    # #616 raised this 275 → 278 KB: the queueing card gained `request_timeout_s`,
     # the ceiling over a request's whole life, whose help has to say what the knob bounds that
     # `queue_wait_timeout_s` does not — the sum of the queue wait and every engine attempt — and that it
     # is a backstop rather than a patience, because a client that sets a short one here is choosing to have

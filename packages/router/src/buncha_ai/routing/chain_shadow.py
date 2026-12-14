@@ -14,6 +14,18 @@
 # later. This module reads a body that is already in memory for the request, classifies it, and
 # throws it away. Nothing here is stored, and nothing here decides where the turn goes.
 #
+# Two triggers, one shape
+# -----------------------
+# #355 armed the shadow on the one branch that had a *declared* chain: a turn naming
+# `previous_response_id`. #633 then measured that on a fleet whose conversation identity comes from the
+# request-body prefix hash that trigger fires on nothing — `chain_shadow_enabled` on, and all 14,142
+# rows in the read window with the four columns NULL — and the maintainer ruled option A (comment
+# 23078): evaluate the same shape for prefix-hash identity too, and read the figure as what a **guessed**
+# chain would cost, not a declared one. So `inspect` below reads the envelope a declared chain arrives
+# in and `inspect_chat` the envelope the rest of the fleet arrives in. Which machine counts as the
+# holder on each trigger is the request path's question, not this module's: this file still classifies a
+# body, prices it, and answers nothing else.
+#
 # The caveat the shadow exists for
 # --------------------------------
 # The ruling's own honest caveat, quoted because it is the only way this can be subtly wrong:
@@ -172,6 +184,69 @@ def inspect(payload: object) -> ChainBody | None:
     )
 
 
+# Chat message roles that are *the engine's own calls coming back* rather than something a caller
+# typed: a tool result, and the legacy function-call output that `tools` replaced. Either one in a
+# history means a replay to another machine carries the trace, which is what separates
+# `messages+items` from `messages` here as `input`'s item types do in `inspect`.
+_CHAT_TRACE_ROLES = frozenset({"tool", "function"})
+
+
+def inspect_chat(payload: object) -> ChainBody | None:
+    """Classify what a `messages` turn in hand carries — #633 option A's other envelope.
+
+    `inspect` reads the Responses envelope because #355 was written about `previous_response_id`, and
+    a response id only travels in that envelope. #633 then measured that this fleet's conversation
+    traffic is Chat-Completions and `/v1/messages` bodies identified by their own prefix hash, so a
+    shadow that reads `input` alone answers about none of it: `chain_shadow_enabled` on, every
+    `chain_*` column NULL. This is the mirror of `inspect` for the envelope the fleet actually sends.
+
+    Read the same way as `inspect`, deliberately: `routing/conversation.chain_from_body` already
+    prefers `messages` over `input` on every route, so a body that carries both is classified from the
+    field its conversation identity was computed from, and the two classifiers never disagree about
+    which conversation they are describing.
+
+    Three differences, all of them the envelope's rather than choices:
+
+    * The newest message is the turn being asked for now and everything before it is history, exactly
+      as `input`'s newest message is. A first turn that carries a system prompt therefore reads
+      `messages`, not `turn-only`: that prompt is prior context a stranger machine would have to
+      re-prefill, and pricing it as absent would understate the replay.
+    * `referenced` is unreachable. A `tool_call_id` names a call inside this same body, never state
+      held on the server, so a `messages` body is self-contained by construction. Consequence for the
+      widened population: its `chain_reconstructable` is dominated by the two history shapes, and
+      `chain_replay_cost_ms` — not the shape — is the figure the re-home decision gets evidence from.
+    * The out-of-band prompt is `system` (Anthropic's shape; an OpenAI chat body keeps it inside
+      `messages`), the mirror of `instructions` above, and it is counted only where a history is
+      priced at all.
+
+    None keeps its meaning from `inspect`: no payload, or a `messages` field that is not a non-empty
+    list of objects. That is "not looked at", never "carries nothing" (#66).
+    """
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("messages")
+    if not isinstance(raw, list) or not raw:
+        return None
+    messages = [m for m in raw if isinstance(m, dict)]
+    if len(messages) != len(raw):
+        # A list with things that are not messages in it is not a conversation shape. Same silence as
+        # an absent `messages`, and the same reason `chain_from_body` refuses to read it.
+        return None
+    if len(messages) == 1:
+        # One message is the new turn and nothing else, whatever role it wears — including a lone tool
+        # result, which is a turn an engine expects its own machine to still have. The prefix worth
+        # pricing lives only on that machine and the router cannot see it, so there is no price.
+        return ChainBody(BODY_TURN_ONLY, None)
+    carries_trace = any(
+        m.get("role") in _CHAT_TRACE_ROLES or bool(m.get("tool_calls")) or bool(m.get("function_call"))
+        for m in messages
+    )
+    return ChainBody(
+        BODY_MESSAGES_WITH_ITEMS if carries_trace else BODY_MESSAGES,
+        _canonical_chars(raw) + _canonical_chars(payload.get("system") or ""),
+    )
+
+
 # How able another machine is to take this chain turn, best first. `resident` is the only state that
 # answers the ruling's question outright — *"could another machine have started this turn"* — so it
 # leads; the rest say how far away the ability is rather than that it is absent. `quiet` and `held`
@@ -206,6 +281,14 @@ class ChainShadow:
     The wait half is absent by design. A chained turn has exactly one candidate, so the row's own
     `queue_wait_ms` **is** the time it spent waiting on the machine holding its prefix; a fifth field
     repeating that would let two numbers describe one wait.
+
+    That premise belongs to the declared trigger, and #633's widened one does not share it: a turn
+    identified by its own prefix hash has a whole candidate list, and the holder is inferred from
+    §6.4's pin rather than named by the caller. On those rows `queue_wait_ms` is the wait the caller
+    spent, which is the holder's wait only while the pin held. Reading a widened population's waits as
+    holder waits is the one way to read this instrument wrong, so the two populations are separable
+    from the row itself: `conv_parent_verdict` is non-NULL on the declared trigger and NULL on the
+    widened one, because naming a parent is what puts a word in that column.
 
     `alt_count` NULL and `alt_count` 0 are different answers and deliberately so: NULL means the
     question was not asked, because the machine holding the chain could take the turn this instant

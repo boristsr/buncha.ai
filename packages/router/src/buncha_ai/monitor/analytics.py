@@ -3597,8 +3597,13 @@ def _request_row(
         # they are facts about the router's own decision, not an identity or a caller's routing map.
         # The wait the ruling asked about is not repeated here: a chained turn has exactly one
         # candidate, so `queue_wait_ms` on this same row **is** the wait on the machine holding the
-        # prefix. NULL where no question was asked (#66): the switch off, a request that never named a
-        # `previous_response_id`, and every row written before #355. `chain_alt_count` 0 is not a gap —
+        # prefix. Since #633 the same four columns also ride a turn identified by its own prefix hash,
+        # where the turn has a whole candidate list and the holder is inferred from the pin — on those
+        # rows the wait is simply the wait this caller spent, and `conv_parent_verdict` being NULL is
+        # what tells the two populations apart. NULL means no question was asked (#66): the switch off,
+        # a body neither classifier reads (no `input`, no `messages`), a request with no conversation
+        # identity at all — keyless traffic, or the single-shot speech and image routes — and every row
+        # written before #355. `chain_alt_count` 0 is not a gap —
         # it is the answer "asked, and no other server this key may use offers this model".
         "chain_reconstructable": log.chain_reconstructable,
         "chain_replay_cost_ms": log.chain_replay_cost_ms,

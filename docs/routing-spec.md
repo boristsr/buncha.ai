@@ -411,7 +411,10 @@ authored number by default.
 **Status:** partial — the reading half #355's ruling asks for is built and records nothing but a shape
 (2026-11-27), as is #476's identity half (#514, 2026-11-29), and the **forced** half of the move is now built
 (2026-11-29, maintainer-approved on #355); the priced half — moving a chain off a holder that is up but busy —
-is not, and stays gated on #414's measured hand-over price.
+is not, and stays gated on #414's measured hand-over price. The reading half's **trigger** was widened on
+2026-12-13 (#633, option A) to cover conversations the router identifies from the request body's own prefix
+hash, because armed on a declared parent alone it recorded nothing on this deployment; the ruling also rules
+these shadows **temporary** — each one earns its place by producing the measurement that retires it.
 **Today.** `previous_response_id` routes to the server that produced the response, and while that server can
 take the turn it is a hard route: one candidate machine, never a flip candidate. A holder that **cannot serve
 the turn at all** no longer refuses it: when `chain_rehome_enabled` is on and the request's own body carries
@@ -424,17 +427,29 @@ keeps the queue, because that is where the ruling's price question lives. A body
 keeps the hard route and `503 sticky_target_unavailable` regardless. `routing/displacement.py` still holds the
 chain out of flipping, which is a different question: no chain ever becomes someone else's flip candidate.
 Resumability is bounded by `conv_ttl_s` (1800 s), not by what the engine's cache can still answer.
-**What the ruling now makes readable.** `routing/chain_shadow.py` classifies a chained turn's body as
+**What the ruling now makes readable.** `routing/chain_shadow.py` classifies a conversation turn's body as
 `turn-only` / `messages` / `messages+items` / `referenced`, and `chain_shadow_enabled` (default on, on
 #352's pin-displacement card) records that shape on the row with three companions: what rebuilding the
 carried history on a stranger machine would cost at `conv_prefill_ms_per_kchar`, and — only when the
 holder cannot take the turn this instant — the best #397 startability among the other machines this key may
-use that offer the chain's model, beside how many such machines there are. `chain_alt_count` 0 is an
-answer ("asked, and nobody else hosts the model"); NULL is "not asked" (#66). Four columns rather than
-five: a chained turn has exactly one candidate, so the row's own `queue_wait_ms` **is** the wait on the
-machine holding the prefix. Nothing on the acting path read any of it when it was written, and **no
-conversation content is stored** — the columns describe a body the router read and immediately threw away,
-which is the privacy half of the ruling.
+use that offer the model, beside how many such machines there are. `chain_alt_count` 0 is an
+answer ("asked, and nobody else hosts the model"); NULL is "not asked" (#66). **Two triggers write them.**
+The narrow one is a turn whose caller named a `previous_response_id`, whose body is a Responses `input`;
+the widened one (#633, option A, ruled 2026-12-13) is any turn the router identifies a conversation on,
+which on this fleet means a `messages` body carrying its history whole — either classifier reads either
+envelope, `messages` before `input`, in the order the identity itself reads them. Four columns rather than
+five: on the declared trigger a chained turn has exactly one candidate, so the row's own `queue_wait_ms`
+**is** the wait on the machine holding the prefix. That premise does not survive the widening — a
+prefix-hash turn has a whole candidate list, and its `queue_wait_ms` is the wait this caller spent, not a
+holder's — which is one of two readings the widened population changes. The other is the holder itself: a
+declared chain's holder is a machine the caller named, a widened one's is **inferred** as the machine this
+turn would have been offered first (§6.4's pin for this key and model, else the walk's first choice), so
+the figure means *would a conversation this router guessed have been replayable*. `referenced` cannot occur
+on the widened population, since a `messages` body is self-contained and its `tool_call_id`s name calls
+inside that same body. The two populations are separable on the row without a fifth column:
+`conv_parent_verdict` is non-NULL exactly on the declared trigger's rows. Nothing on the acting path read
+any of it when it was written, and **no conversation content is stored** — the columns describe a body the
+router read and immediately threw away, which is the privacy half of the ruling.
 **The forced half of the move is built (#355, 2026-11-29).** `chain_rehome_enabled` (default on) acts on the
 body verdict in exactly one situation, the one the maintainer approved without waiting for a price: the holder
 cannot take the turn at all. `proxy/router.py` catches the holder-unavailable refusal, asks `chain_replayable`
@@ -446,7 +461,10 @@ turn left, and which of the three failures let it go. The same switch off restor
 its 503, and `chain_reconstructable` still reads the body shape on that refusal, so the instrument keeps
 reporting a chain an operator chose not to move. What is still not built is the priced move — holder up,
 busy, and another machine cheaper — which needs #414 to say what a hand-over costs before the router is
-allowed to prefer it over queueing behind a live prefix.
+allowed to prefer it over queueing behind a live prefix. **The acting half was deliberately not widened
+with the record's (#633)**: what may still be moved is only a chain its caller declared, so a conversation
+the router inferred moves for no reason at all, and the widened columns exist to decide whether that is
+worth changing.
 **Whether it stays a separate mechanism is ruled (#476, comment 15147, 2026-11-28): three records, one
 primitive.** The chain, the pin and a residency hold are three claims on a warm machine, keyed on three
 different objects — a response id the client named, a credential, and a conversation the router inferred —
@@ -473,9 +491,17 @@ re-prefill the move paid;
 gone box and a bare-string body is refused `503 sticky_target_unavailable`, which is the half of the ruling that
 stays refused and the proof the move is not a licence.
 The reading half: `tests/test_chain_shadow.py` — the four body shapes and the two pairs easy to confuse
-(`messages` against `messages+items`, a one-item list against a resent history), what may be priced and
-what must stay NULL, the ranking that aggregates another machine's ability, and turns through the real router
-that record a chained turn, move what the ruling says to move, leave the rest where it was, and show
+(`messages` against `messages+items`, a one-item list against a resent history), the same four read from the
+`messages` envelope #633's trigger brought in (`test_a_chat_history_is_replayable_and_priced_on_canonical_bytes`,
+`test_a_tool_thread_in_the_history_is_the_replay_that_keeps_its_trace`,
+`test_a_messages_body_never_points_at_state_the_router_cannot_see`), that the shadow reads the field the
+identity was computed from (`test_the_shadow_reads_the_field_the_identity_was_computed_from`), what may be
+priced and what must stay NULL, the ranking that aggregates another machine's ability, and turns through the
+real router that record a chained turn, record a prefix-hash conversation too and leave its routing alone
+(`test_a_prefix_hash_conversation_is_read_by_the_shadow_too` — the widened read, with
+`chain_rehome_reason` NULL on those rows because the acting half did not widen — and
+`test_the_widened_trigger_asks_the_alternate_question_when_its_holder_cannot_start`, which is `0` rather
+than NULL because the question ran), move what the ruling says to move, leave the rest where it was, and show
 `chain_rehome_enabled` off putting the hard route back while the shadow keeps reading the body.
 The identity half of #476's ruling (#514):
 `tests/test_design_parent_evidence.py::test_a_turn_carrying_only_its_new_turn_is_resolved_by_its_parent`
@@ -494,7 +520,10 @@ to ignore the check.
 **Measured:** **info** — 101 holds, median 63.8 s, max 300.0 s, 4,527 s of re-prefill bought back on 516
 conversations; **0 `sticky_target_unavailable` refusals** in that window; 646 turns returned after more than
 a minute, of which 1 paid a cold load window. Pins are holding: 4,277 turns served by their pinned server
-against 69 that moved.
+against 69 that moved. And nothing at all from the shadow: the read that opened #633 found **14,142 rows with
+all four `chain_*` columns NULL while `chain_shadow_enabled` read `true`**, which is why its trigger was
+widened and why the re-home decision this id still owes is, on this deployment, being made **without
+evidence** until a build with the widened read has been running long enough to read.
 
 ## The model residency rules
 

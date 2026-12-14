@@ -20,11 +20,22 @@ built the **acting** half for the one case the ruling approved without a price �
 serve the turn at all — and that half is what the last test here switches off, because the shadow's
 value is that it says what a switch would have moved.
 
+#633 then widened the **trigger**, and that is the second half of this file. Ruled option A (comment
+23078): the shadow is evaluated for a conversation the router identifies from the request body's own
+prefix hash, not only for a caller-named parent response, because armed on the declared trigger alone
+it fired on none of this fleet's traffic and the switch read `true` over 14,142 rows of NULL. Two
+things follow, and both are tested here: the four shapes have to be readable from a `messages` body as
+well as an `input` one, and the figure stops meaning "can a declared chain be replayed" and starts
+meaning "would a guessed one have been" — so its holder is inferred from §6.4's pin, and the two
+populations stay separable on the row by `conv_parent_verdict`. The acting half is not widened: what
+#355 ruled moveable is still only a chain its caller declared.
+
 Coverage, in the order the ledger needs it: the four body shapes and the two that are easy to confuse,
-what may be priced and what must stay NULL, the ordering that ranks another machine's ability, the
-NULL discipline on both the verdict and the schema, the two knobs, and four end-to-end turns through
-the real router that show the shadow reads a chained turn, moves what the ruling says to move, and
-leaves the rest where it was.
+the same four read from the `messages` envelope, what may be priced and what must stay NULL, the
+ordering that ranks another machine's ability, the NULL discipline on both the verdict and the schema,
+the two knobs, and seven end-to-end turns through the real router that show the shadow reads a chained
+turn, reads a prefix-hash conversation too, moves what the ruling says to move, and leaves the rest
+where it was.
 """
 from __future__ import annotations
 
@@ -36,8 +47,14 @@ from buncha_ai import settings_catalog
 from buncha_ai.config import get_settings
 from buncha_ai.models import RequestLog
 from buncha_ai.proxy.errors import ChainHolderUnavailable, OpenAIAPIError
-from buncha_ai.proxy.router import ChainRehome, _chain_fields, _chain_rehome_forced
+from buncha_ai.proxy.router import (
+    ChainRehome,
+    _chain_fields,
+    _chain_rehome_forced,
+    _chain_shadow_body,
+)
 from buncha_ai.routing import chain_shadow
+from buncha_ai.routing.conversation import chain_from_body
 from buncha_ai.routing.startability import (
     START_HELD,
     START_LOADING,
@@ -161,6 +178,161 @@ def test_nothing_carried_has_no_price_and_a_free_rate_is_no_price():
     assert chain_shadow.replay_cost_ms(5_000, 0) is None
     # 5 000 canonical chars at 250 ms/kchar is 1 250 ms — the same arithmetic as `_prefix_cost_ms`.
     assert chain_shadow.replay_cost_ms(5_000, 250) == 1_250
+
+
+# ------------------------------------------------------------ the same shapes in the `messages` envelope
+# #633's ruling (option A, comment 23078) widens the trigger to conversations the router identifies
+# from the request body's own prefix hash, and on this fleet those arrive as Chat-Completions and
+# `/v1/messages` bodies, not as `input`. So the four shapes have to be readable from that envelope too
+# or the widening would still report nothing. These are the same four rulings restated for the field
+# the fleet actually sends, plus the two envelope-specific facts a reader needs: a `messages` body has
+# no by-id shape, and its out-of-band prompt is a different field.
+def _chat_body(*messages: dict, **extra: object) -> dict:
+    return {"messages": list(messages), **extra}
+
+
+def test_a_chat_history_is_replayable_and_priced_on_canonical_bytes():
+    """The shape the widening exists to read: a client resending its conversation.
+
+    #355's caveat applies unchanged — this replay is lossy, since plain text carries no reasoning item
+    — so it is `messages` and not a yes. The size is canonical, like the identity fingerprint's, so
+    the same conversation reordered or re-spaced gets one replay price rather than two (#66).
+    """
+    history = [{"role": "user", "content": "q" * 60},
+               {"role": "assistant", "content": "a" * 60},
+               {"role": "user", "content": "and now?"}]
+    body = chain_shadow.inspect_chat(_chat_body(*history))
+    assert body is not None
+    assert body.carries == chain_shadow.BODY_MESSAGES
+    assert body.replayable
+    assert body.carried_chars is not None and body.carried_chars > 0
+
+    reordered = [{"content": "q" * 60, "role": "user"},
+                 {"content": "a" * 60, "role": "assistant"},
+                 {"content": "and now?", "role": "user"}]
+    again = chain_shadow.inspect_chat(_chat_body(*reordered))
+    assert again is not None and again.carried_chars == body.carried_chars
+    # A longer conversation costs more to rebuild elsewhere. Obvious, and the one property that makes
+    # the column worth reading as a price at all.
+    longer = chain_shadow.inspect_chat(_chat_body(*history, {"role": "assistant", "content": "b" * 400},
+                                                  _message("third")))
+    assert longer is not None and longer.carried_chars > body.carried_chars
+
+
+def test_a_lone_chat_message_carries_only_its_new_turn():
+    """One message is the turn and nothing else, so there is nothing to price (#66's NULL).
+
+    The lone message does not have to be something the caller typed: a tool result arriving on its own
+    is the same case wearing a different role, because the engine answering it expects its own machine
+    to still hold the call it answers.
+    """
+    body = chain_shadow.inspect_chat(_chat_body(_message("hello")))
+    assert body is not None
+    assert body.carries == chain_shadow.BODY_TURN_ONLY
+    assert body.carried_chars is None and not body.replayable
+
+    tool = chain_shadow.inspect_chat(_chat_body(
+        {"role": "tool", "tool_call_id": "c1", "content": "42"}))
+    assert tool is not None and tool.carries == chain_shadow.BODY_TURN_ONLY
+    assert tool.carried_chars is None
+
+
+def test_a_system_prompt_before_the_turn_is_history_and_not_a_new_turn():
+    """The newest message is the turn; everything before it is what a replay re-prefills.
+
+    Same rule `inspect` applies to `input`, and the same one the ruling's caveat is priced on. The
+    consequence is worth saying out loud: a first turn that brings a system prompt reads `messages`
+    here, not `turn-only`, and its price is that prompt — which is right, because a stranger machine
+    really does have to prefill it. A reader who wants turn-1 turns apart from resumed ones has
+    `conv_turn_no` on the same row.
+    """
+    body = chain_shadow.inspect_chat(_chat_body({"role": "system", "content": "be terse. " * 40},
+                                                _message("hello")))
+    assert body is not None
+    assert body.carries == chain_shadow.BODY_MESSAGES
+    assert body.carried_chars is not None and body.carried_chars > 0
+
+
+def test_a_tool_thread_in_the_history_is_the_replay_that_keeps_its_trace():
+    """`messages` and `messages+items` stay apart in this envelope exactly as they do under `input`.
+
+    A history whose assistant turns carry `tool_calls`, or whose `tool` results come back, is a replay
+    that carries the calls; a history of plain user/assistant text replays *looking* complete with them
+    gone. Collapsing the two is the mistake #355's ruling was written against, and on the widened
+    trigger it is the more likely mistake of all — an agent fleet's whole population is here.
+    """
+    plain = chain_shadow.inspect_chat(_chat_body(
+        _message("q"), {"role": "assistant", "content": "a"}, _message("next")))
+    traced = chain_shadow.inspect_chat(_chat_body(
+        _message("q"),
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": "c1", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "assistant", "content": "a"},
+        _message("next")))
+    assert plain is not None and plain.carries == chain_shadow.BODY_MESSAGES
+    assert traced is not None and traced.carries == chain_shadow.BODY_MESSAGES_WITH_ITEMS
+
+
+def test_a_messages_body_never_points_at_state_the_router_cannot_see():
+    """`referenced` is unreachable here, and that is a fact about the envelope, not an oversight.
+
+    A `tool_call_id` names a call inside this same body, never a server-side object, so a `messages`
+    body is self-contained by construction. Consequence for the widened population the ruling asks
+    for: its shape column is dominated by the two history shapes, and `chain_replay_cost_ms` — not the
+    shape — is the figure the re-home decision is chosen from.
+    """
+    body = chain_shadow.inspect_chat(_chat_body(
+        {"role": "assistant", "content": None,
+         "tool_calls": [{"id": "c1", "function": {"name": "lookup", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        _message("next")))
+    assert body is not None
+    assert body.carries == chain_shadow.BODY_MESSAGES_WITH_ITEMS
+    assert body.carries != chain_shadow.BODY_REFERENCED
+
+
+def test_a_messages_field_that_is_not_a_conversation_is_not_a_question():
+    """None stays "not looked at": the same silence as an absent `input`, never "carries nothing".
+
+    Including the mixed list. `chain_from_body` refuses to fingerprint a `messages` array with a
+    non-message in it, and a classifier that read one would price a conversation the identity column
+    says does not exist.
+    """
+    assert chain_shadow.inspect_chat(None) is None
+    assert chain_shadow.inspect_chat({"input": "the other envelope"}) is None
+    assert chain_shadow.inspect_chat({"messages": []}) is None
+    assert chain_shadow.inspect_chat({"messages": "not a list"}) is None
+    assert chain_shadow.inspect_chat({"messages": [_message("ok"), "not a message"]}) is None
+
+
+def test_the_out_of_band_prompt_is_priced_once_whichever_envelope_it_travels_in():
+    """`system` is `/v1/messages`' out-of-band prompt — the mirror of `inspect`'s `instructions`.
+
+    An OpenAI chat body keeps its prompt inside `messages`, so it has no such field and contributes
+    what a Responses body with no `instructions` contributes: the two characters of an empty string,
+    which is a constant and not a measurement.
+    """
+    history = (_message("q" * 40), {"role": "assistant", "content": "a" * 40}, _message("next"))
+    without = chain_shadow.inspect_chat(_chat_body(*history))
+    with_prompt = chain_shadow.inspect_chat(_chat_body(*history, system="answer in English"))
+    assert without is not None and with_prompt is not None
+    assert with_prompt.carried_chars > without.carried_chars
+
+
+def test_the_shadow_reads_the_field_the_identity_was_computed_from():
+    """A body carrying both fields is read from `messages`, because that is what #514 fingerprinted.
+
+    The two classifiers genuinely disagree about that body — `input` alone would read `turn-only` — and
+    a shadow that described the field the conversation identity ignored would put two readings of one
+    request on one row. `chain_from_body` prefers `messages` on every route; the shadow follows it.
+    """
+    both = {"messages": [_message("first"), _message("next")], "input": "only this"}
+    assert chain_from_body(both, conversation_surface=True) == both["messages"]
+    assert _chain_shadow_body(both).carries == chain_shadow.BODY_MESSAGES
+    # …and the field it did not read, named so a reader knows the order is a ruling and not an accident.
+    assert chain_shadow.inspect(both) is not None
+    assert chain_shadow.inspect(both).carries == chain_shadow.BODY_TURN_ONLY
 
 
 # --------------------------------------------------------------------------- the alternate machine
@@ -414,9 +586,17 @@ async def test_a_chained_turn_records_what_it_carried_and_goes_nowhere():
         assert chained.chain_reconstructable == chain_shadow.BODY_TURN_ONLY
         assert chained.chain_replay_cost_ms is None
         assert chained.chain_alt_startable is None and chained.chain_alt_count is None
-        # The turn that opened the chain named no `previous_response_id`, so it is not a chained turn
-        # and asks nothing (#66) — the absence is what makes the row above readable.
-        assert rows[0].chain_reconstructable is None
+        # The turn that opened the chain named no `previous_response_id`, so the declared trigger never
+        # saw it — and since #633 that is no longer silence. It has a conversation identity of its own
+        # (the prefix hash of the `input` it carried), so the widened trigger reads it as what it
+        # carries, which for a bare string is `turn-only` with nothing to price. #633's whole point is
+        # that this population exists; the row above and the row here differ by `conv_parent_verdict`,
+        # which is how a reader tells a declared chain's figure from a guessed conversation's.
+        assert rows[0].chain_reconstructable == chain_shadow.BODY_TURN_ONLY
+        assert rows[0].chain_replay_cost_ms is None
+        assert rows[0].conv_parent_verdict is None, (
+            "#355's trigger is a named parent; a turn that named none is #633's, and the row says so"
+        )
 
 
 async def test_a_body_that_carries_its_history_has_a_price():
@@ -481,6 +661,9 @@ async def test_the_switch_off_asks_nothing():
 
     The same turn shape, on a switch-off fleet, produces the same routing and no reading at all —
     which is what makes the on-run above a measurement rather than an artefact of the instrument.
+    Since #633 the switch also owes silence to the widened trigger, and a conversation turn is run
+    through here for the same reason: proof that the on-runs below are the instrument speaking and not
+    the router describing traffic it would have characterised anyway.
     """
     async with sim_fleet(**_two_box_fleet(chain_shadow_enabled=False)) as fleet:
         first = await fleet.response("agent", "m1", chain="shadow-off", turn=1)
@@ -489,12 +672,89 @@ async def test_the_switch_off_asks_nothing():
                                       previous_response_id=first.json()["id"])
         assert second.status_code == 200, second.text
         assert second.json()["served_by"] == first.json()["served_by"]
+        turn = await fleet.chat("agent", "m1", chain="shadow-off-chat", turn=2, history=True)
+        assert turn.status_code == 200, turn.text
 
-        rows = await fleet.wait_rows(2)
-        assert rows[-1].pin_state == "sticky"
+        rows = await fleet.wait_rows(3)
+        assert rows[1].pin_state == "sticky"
         for name in ("chain_reconstructable", "chain_replay_cost_ms", "chain_alt_startable",
                      "chain_alt_count"):
-            assert getattr(rows[-1], name) is None, name
+            assert getattr(rows[1], name) is None, name
+            # The chain-opening turn and the conversation turn are both #633's population: read on
+            # every other test here, and empty here, which is what makes their absence on this run
+            # mean "off" rather than "not that kind of request" (#66).
+            assert getattr(rows[0], name) is None, name
+            assert getattr(rows[2], name) is None, name
+
+
+async def test_a_prefix_hash_conversation_is_read_by_the_shadow_too():
+    """#633's whole complaint, and the row that answers it: a conversation with no response id.
+
+    Two Chat-Completions turns on a growing history — this fleet's real traffic, per the ticket's
+    read of 14,142 rows — with no `previous_response_id` anywhere in them. Before the widening both
+    rows were NULL across all four columns while the switch read `true`. Now the opening turn says
+    there was nothing to replay and the second prices the history it brought, and the two are told
+    apart from a declared chain's rows by `conv_parent_verdict`, which is NULL here because naming a
+    parent is what fills that column.
+
+    Routing is untouched, which is the other half of what this test is for: #355's ruling lets a
+    *declared* chain move, and a guessed conversation moves for no reason at all.
+    """
+    async with sim_fleet(**_two_box_fleet()) as fleet:
+        first = await fleet.chat("agent", "m1", chain="widened-1", turn=1, history=True)
+        assert first.status_code == 200, first.text
+        second = await fleet.chat("agent", "m1", chain="widened-1", turn=2, history=True)
+        assert second.status_code == 200, second.text
+
+        rows = await fleet.wait_rows(2)
+        opening, resumed = rows[0], rows[1]
+        assert opening.conv_parent_verdict is None
+        assert opening.chain_reconstructable == chain_shadow.BODY_TURN_ONLY
+        assert opening.chain_replay_cost_ms is None, "nothing was carried, so nothing is priced (#66)"
+
+        assert resumed.chain_reconstructable == chain_shadow.BODY_MESSAGES
+        assert resumed.chain_replay_cost_ms is not None and resumed.chain_replay_cost_ms > 0
+        assert resumed.conv_parent_verdict is None
+        assert resumed.chain_rehome_reason is None, (
+            "the widened shadow moved a turn: #355's acting half reads a declared body only"
+        )
+        if resumed.chain_alt_count is not None:
+            # Asked only because the holder could not begin this turn this instant, and on a two-box
+            # fleet the honest count of "elsewhere" is the other box — never this request's holder.
+            assert resumed.chain_alt_count == 1
+
+
+async def test_the_widened_trigger_asks_the_alternate_question_when_its_holder_cannot_start():
+    """The half the re-home decision is actually waiting for, on a turn that declared no chain.
+
+    One box, its only slot held by another turn: the inferred holder cannot begin this turn, so the
+    reading has to answer the ruling's question rather than decline it — and its honest answer on a
+    one-machine fleet is `0`. NULL there would let a reader believe the question never ran, which is
+    the distinction #66 exists to keep; `0` is the finding, and it is the finding the ruling says this
+    deployment has been making without evidence.
+    """
+    async with sim_fleet(**_one_busy_box_fleet()) as fleet:
+        first = await fleet.chat("agent", "m1", chain="widened-busy", turn=1, history=True)
+        assert first.status_code == 200, first.text
+
+        # A background turn on a different conversation, holding the box's only slot.
+        background = asyncio.create_task(
+            fleet.chat("agent", "m1", chain="widened-blocker", turn=1, history=True))
+        await wait_until(lambda: fleet.engine("solo").agent_turn_count() >= 2)
+
+        second = await fleet.chat("agent", "m1", chain="widened-busy", turn=2, history=True)
+        assert second.status_code == 200, second.text
+        await background
+
+        resumed = [r for r in await fleet.wait_rows(3)
+                   if r.chain_reconstructable == chain_shadow.BODY_MESSAGES][-1]
+        assert resumed.chain_alt_count == 0
+        assert resumed.chain_alt_startable is None, (
+            "no machine to ask about is not the same answer as a machine that cannot start"
+        )
+        assert resumed.queue_wait_ms and resumed.queue_wait_ms > 0, (
+            "the widened trigger is read before the walk, so the caller's wait is still its own clock"
+        )
 
 
 async def test_the_re_home_switch_off_puts_the_hard_route_back():
