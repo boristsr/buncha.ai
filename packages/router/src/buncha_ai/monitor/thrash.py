@@ -37,11 +37,12 @@ Methodology (all over served rows -- `analytics._is_served`, the one predicate #
   signature §3 names as the condition for windows to activate at all, and a server whose large
   prompts cache well is in the benign regime and would see zero benefit. Where no large band has
   rows to read — the engine reported no cached count on the door this traffic arrived on — the
-  router falls back to its own conversation telemetry: a residency-sized prefix that keeps growing
-  and keeps getting rebuilt. The answer is a state — `seen`, `not-seen`, `unmeasured` — and every
-  server names which path decided it, so an empty evidence set can no longer read as a measured
-  benign cache. TTFT per kilochars, split rebuild against continue, is printed beside it as a
-  supporting number and never as a trigger.
+  router falls back to its own conversation telemetry: residency-sized prefixes being re-paid for
+  after an interruption, on conversations that keep growing. A return counts as a rebuild whether or
+  not its chain grew — the set the report counts is the set it prices (#621). The answer is a state
+  — `seen`, `not-seen`, `unmeasured` — and every server names which path decided it, so an empty
+  evidence set can no longer read as a measured benign cache. TTFT per kilochars, split rebuild
+  against continue, is printed beside it as a supporting number and never as a trigger.
 - **Shadow replay** (Phase 2b): the `shadow_*` columns carry what the residency rule would
   have decided at each dispatch. Per server the report prices the holds it would have made
   (`saved_ms` of avoided re-prefill) against the *extra* delay they would have caused — the
@@ -291,39 +292,49 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     chain per turn (`conv_chain_chars`), so it can watch a conversation's own prefix get longer and
     know whether that turn had to *rebuild* it (the pair ran something else in between, so the KV
     prefix was almost certainly evicted) or merely *continued* it (nothing interrupted, so the prefix
-    was still there). Repeatedly rebuilding a growing prefix is the churn §3 calls the collapse
-    regime, and this measures it without any engine field at all.
+    was still there). Repeatedly rebuilding a residency-sized prefix on a set of conversations that
+    keeps growing is the churn §3 calls the collapse regime, and this measures it without any
+    engine field at all.
 
     Only residency-sized chains count, for the same reason `_calibrate` and the prefill rate do: a
     500-character turn's prefix is cheap to rebuild, and counting it would make every chat look like
     thrash. Turn counts are per conversation, so a single-turn blast contributes nothing — that is
     the absence of evidence, not evidence of calm.
 
-    A conversation that comes back after an interruption at the *same* chain size is the case the growth
+    A conversation that comes back after an interruption at the *same* chain size is the case a growth
     test cannot see: a client that trims history as it appends keeps its chain the same length turn after
-    turn, and re-pays for a prefix exactly as large as the one it left. It is priced here (its TTFT enters
-    the rebuild rate) and it is not a rebuilt turn under `chars > previous`, so both populations are
-    published — `interrupted_turns` beside `rebuilt_turns` (#437) — rather than leaving a reader to infer
-    one from the other. Which population decides the regime is #621's ruling, not this module's.
+    turn, and re-pays for a prefix exactly as large as the one it left. #621 ruled what this block calls a
+    rebuild, and ruled for the priced population: **a residency-sized return that had an interrupter is a
+    rebuilt prefix, grown or not**. So `rebuilt_turns` counts the same rows the TTFT rate below is drawn
+    from, which is what stops the report printing a 1,721— rebuild price beside "0 rebuilt" — the live
+    `lmstudio` single-model box's headline (#437's witness: 7 interrupted returns, every one of them at the
+    chain size it left). `interrupted_turns` is published as that same set because #437 shipped this name
+    as the rate's population, and `interrupted_same_size_turns` remains the part a growth test cannot see.
+
+    Growth did not lose its job. `grown_turns` and `growth_share` stay, and the gate still asks both of its
+    halves: the ruling moved *which rows* the rebuild half counts, not the test (#210 stands). A prefix
+    that grows with nothing interleaved still means the cache held, and a steady prefix nobody ever leaves
+    still means a chain the engine may well be reusing.
 
     The TTFT-per-kchar split is printed as a *supporting* number, never as a trigger (the maintainer's
     ordering): if a rebuilt prefix really costs more per character than a continued one, the two
-    medians diverge and the reader can see the rebuild was a cold prefill. Growth alone decides.
+    medians diverge and the reader can see the rebuild was a cold prefill.
     """
     last_chars: dict[str, int] = {}
     last_conv: str | None = None
     continuations = 0   # turns with a predecessor on the same conversation
     grown = 0           # of those, the ones whose chain got longer at residency size
-    rebuilt = 0         # of those, grown *and* interrupted: the bigger prefix was paid for again
+    # #621's ruling in one line: a residency-sized return that had an interrupter is a rebuilt prefix,
+    # whether or not its chain grew. Before it the count asked for growth *and* an interruption while the
+    # rate below priced every interrupted return, and the live `box-anon` read showed what two populations
+    # cost a reader — a 1,721x rebuild price printed beside `rebuilt_turns: 0`, on the one machine whose
+    # whole regime verdict rests on that count.
+    rebuilt = 0
+    # Canonical characters those returns re-paid for: their *whole* prefix, not their growth. An evicted
+    # chain is re-run in full, which is what the count is a count of, and is why #437's same-size returns
+    # were never free. What the window grew is still here, as `grown_turns` and `growth_share`.
     rebuilt_chars = 0
-    # #437: the two populations the block prints prices are not the two it counts. Every residency-sized
-    # return after an interruption enters the TTFT rate; only a *grown* one is a rebuilt turn. On the live
-    # `box-anon` read every such return came back at the same chain size, so the printed ratio was ~1,700x
-    # beside `rebuilt_turns: 0`. Publishing both counts is what lets a reader see that the price is measuring
-    # the cost of re-entering a conversation, not of re-running a bigger prefix. Which population the
-    # regime gate should price is #621's ruling.
-    interrupted_turns = 0     # residency-sized continuations that had an interrupter, grown or not
-    interrupted_same_size = 0  # of those, the ones that came back at the size they left
+    interrupted_same_size = 0  # of the rebuilds, the ones that came back at the size they left
     rebuild_per_kchar: list[float] = []
     continue_per_kchar: list[float] = []
     for r in rows:
@@ -340,14 +351,12 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
             # Residency-sized only: `previous` is what the prefix already cost, so a chain under the
             # floor cannot be the devastating-size traffic §3 reserves protection windows for.
             if chars >= _PREFIX_MIN_CHARS and interrupted:
-                interrupted_turns += 1
+                rebuilt += 1
+                rebuilt_chars += chars
                 if chars == previous:
                     interrupted_same_size += 1
             if chars > previous and chars >= _PREFIX_MIN_CHARS:
                 grown += 1
-                if interrupted:
-                    rebuilt += 1
-                    rebuilt_chars += chars - previous
             if chars >= _PREFIX_MIN_CHARS and r[_TTFT] is not None:
                 (rebuild_per_kchar if interrupted else continue_per_kchar).append(
                     r[_TTFT] * 1000.0 / chars
@@ -362,16 +371,19 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
         "continuations": continuations,
         "grown_turns": grown,
         "rebuilt_turns": rebuilt,
-        # What those rebuilds added to the prefix, in canonical characters: the byte count the engine
-        # re-ran without ever telling us it did.
+        # What those returns re-paid for, in canonical characters: the whole prefix the engine re-ran
+        # without ever telling us it did. The same rows as the count since #621, so whole chains — what
+        # the window *grew* is `grown_turns`, and that is what `growth_share` below is a share of.
         "rebuilt_chars": rebuilt_chars,
         "growth_share": round(grown / continuations, 3) if continuations else None,
-        # The population the TTFT rate below is drawn from, published beside the count the regime gate
-        # tests (`rebuilt_turns`): a residency-sized return after an interruption is priced whether or
-        # not its chain grew, and `interrupted_same_size_turns` is the part of it a growth test can never
+        # The population the TTFT rate below is drawn from. Since #621's ruling that is the same set as
+        # `rebuilt_turns`, and it stays published under both names because #437 shipped this one as the
+        # rate's population: a reader holding `rebuild_ttft_ms_per_kchar` should still be able to ask how
+        # many rows it rests on. `interrupted_same_size_turns` is the part of it a growth test can never
         # see -- a client that re-sends the same prompt after being interrupted re-paid for its prefix at
-        # the size it already had. #210's gate stays as it is: growth alone decides, these are counts.
-        "interrupted_turns": interrupted_turns,
+        # the size it already had. #210's gate keeps both of its halves: repeated rebuilds *and* a
+        # majority of continuations growing.
+        "interrupted_turns": rebuilt,
         "interrupted_same_size_turns": interrupted_same_size,
         # Supporting numbers only: what a residency-sized turn cost per 1k characters when something
         # had interrupted it, against one that had not. NULL on either side means no rows of that
@@ -398,9 +410,12 @@ def _regime_state(bands: list[dict], prefix: dict) -> tuple[str, str | None]:
     conversation telemetry decides instead, and the report says which of the two produced the verdict
     so a reader can tell an engine-reported fact from a router-derived one.
 
-    Under the fallback, collapse needs *both* halves: a prefix that grows without interruption means
-    the cache held, and an interruption on a steady prefix is a prefix the engine may well be
-    reusing. Neither half alone is the churn §3 describes, so neither alone triggers.
+    Under the fallback, collapse needs *both* halves. #621 moved which rows the first half counts, not
+    the test: a rebuild is a residency-sized return that had an interrupter, grown or not, because a
+    return that came back at the size it left re-pays for its whole prefix. The second half is unchanged
+    — most continuations still have to be growing. A prefix that grows without interruption means the
+    cache held, and interruptions on a prefix nobody grows are a chain the engine may well be reusing.
+    Neither half alone is the churn §3 describes, so neither alone triggers.
     """
     measured = [b for b in bands[_REGIME_BAND_START:]
                 if b["rows"] >= _REGIME_MIN_ROWS and b["uncached_share"] is not None]

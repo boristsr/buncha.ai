@@ -2820,23 +2820,27 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   (`avoided_ms`, split as `reprefill_ms` / `swap_ms`) against the hold wait it would add; every server
   entry carries its prompt-size cached-ratio bands, `prefix_growth`, `engine_type` and
   `thrash_regime` — `seen` (§3's collapse signature: a large-prompt band that stayed mostly uncached,
-  or a residency-sized prefix that kept growing and kept being rebuilt), `not-seen` (the evidence was
+  or residency-sized prefixes repeatedly re-paid for after an interruption on conversations that keep
+  growing), `not-seen` (the evidence was
   read and the cache held) or `unmeasured` (neither path had anything to read — an evidence gap, not a
   healthy cache, #210) — and `thrash_regime_evidence` names **which** path decided it, `cached-ratio`
   (engine-reported, and it outranks the other) or `prefix-growth` (derived from the router's own
   conversation telemetry where the engine reports no cached count). `prefix_growth` reports
-  `continuations` (turns that continued a conversation), `grown_turns` and `growth_share` at residency
-  size, `rebuilt_turns` and `rebuilt_chars` (a grown prefix that arrived after something else had run,
-  so the engine re-ran it), `interrupted_turns` and `interrupted_same_size_turns` (#437: residency-sized
-  returns that had an interrupter, grown or not, and the ones that came back at the size they left — what
-  a client trimming history as it appends produces), and `rebuild_ttft_ms_per_kchar` /
-  `continue_ttft_ms_per_kchar` with their ratio — those last three are **supporting numbers only and never
-  a trigger** (#210). Read the populations, not just the numbers: the rebuild ratio is drawn from
-  `interrupted_turns`, **not** from `rebuilt_turns`, so the two disagree without either being wrong — on a
-  live `lmstudio` single-model box, 7 days to 2026-12-09, every band was empty (that server reports no
-  cached count on any row), `rebuilt_turns` read 0, and the ratio read 1,721×, because every interrupted
-  residency-sized return there re-entered at the chain size it left. Which population should decide the
-  regime is #621's ruling; nothing on these paths enforces anything. `engine_type`
+  `continuations` (turns that continued a conversation), `grown_turns` and `growth_share` (the share of
+  continuations whose chain got longer at residency size — the gate's **second** half), `rebuilt_turns`
+  (a residency-sized return that had an interrupter, **grown or not**: its prefix was evicted and this
+  turn paid for it again — #621's ruling), `rebuilt_chars` (the canonical characters those returns
+  re-paid for — whole prefixes, since an evicted chain is re-run in full, not the growth),
+  `interrupted_turns` (the same set as `rebuilt_turns`, kept because #437 published that name as the
+  population the rate below rests on) and `interrupted_same_size_turns` (the rebuilds that came back at
+  the size they left — what a client trimming history as it appends produces), and
+  `rebuild_ttft_ms_per_kchar` / `continue_ttft_ms_per_kchar` with their ratio — those last three are
+  **supporting numbers only and never a trigger** (#210). Count and rate are deliberately one population
+  now; they used to be two, and on a live `lmstudio` single-model box in the 7 days to 2026-12-09 that
+  cost a reader: every band was empty (that server reports no cached count on any row), `rebuilt_turns`
+  read 0, and the ratio read 1,721×, because every interrupted residency-sized return there re-entered at
+  the chain size it left — the disagreement #621 closed by ruling that the priced set **is** the counted
+  set. Nothing on these paths enforces anything. `engine_type`
   is a label rather than a grouping: the verdict stays per server, as Phase 3 intends,
   plus `single_model_mode`, the load seconds the server
   paid overall (`gate_ms`, of
