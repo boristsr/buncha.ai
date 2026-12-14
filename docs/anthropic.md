@@ -133,7 +133,9 @@ message text carries the detail. Any router 503 (`model_unavailable`, `model_war
 `model_load_failed` #312 and `model_swap_cooldown` #333: capacity the caller should wait on,
 `Retry-After` in the envelope's
 headers) reads as 529 `overloaded_error` with `Retry-After` preserved; other
-router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_error`.
+router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_error`. The header
+survives the collapse, because #312's rule is about the header and not the status — which is what
+carries #805's queue hint onto this wire.
 
 | Router condition (OpenAI-wire today) | Anthropic rendering |
 |---|---|
@@ -141,6 +143,7 @@ router 5xx collapse to 500 `api_error`, unmapped 4xx to 400 `invalid_request_err
 | 403 `ip_not_allowed` (§11 allow list) | 403 `permission_error` |
 | 404 `model_not_found` — genuinely unknown model **or cross-protocol request** (#192: protocol mismatch is invisible candidacy; the #32 unknown-vs-unavailable classification is reused) | 404 `not_found_error` |
 | 503 `model_unavailable` + `Retry-After` (#32: model lives only on a currently unavailable server) | 529 `overloaded_error`, `Retry-After` preserved |
+| 504 `queue_timeout` + `Retry-After` (#805: the fleet line's drain at the end of `queue_wait_timeout_s`, and no header where nothing was measured to project from) | 500 `api_error`, `Retry-After` preserved — this wire's error vocabulary has no 504 slot, so any router 504 collapses here, including `upstream_timeout` (#432), which carries no header |
 | 413 body cap | 413 `request_too_large` |
 | 502 `response_too_large` — the engine's answer is over `max_response_body_bytes`, so the router refuses it rather than holding it (#266) | 500 `api_error` with the same message: this wire's error vocabulary has no 502 slot, so any router 5xx outside the overload mapping collapses to `api_error` |
 | 400 malformed JSON / missing required key (§2) | 400 `invalid_request_error` |
