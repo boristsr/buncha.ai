@@ -306,10 +306,11 @@ def offered_levels(rows: list[ServerModel]) -> tuple[list[str], bool]:
     #502 stores a menu per model row, but a client's id is not always one row: a bare id hosted on
     several servers, or a virtual profile's pool, spreads it over machines whose templates answer
     differently. The client cannot choose which machine its request lands on — routing does not ask
-    it — so the only menu it is safe to offer is the one every host accepts. `advertised_view`'s
-    any-true rule is the opposite of this and cannot be reused: offering `#medium` because *one* host
-    takes it is a variant the other host refuses, the exact half-fact #502 exists to stop, except
-    this time advertised by the picker itself.
+    it — so the only menu it is safe to offer is the one every host accepts. Offering `#medium` because
+    *one* host takes it is a variant the other host refuses, the exact half-fact #502 exists to stop,
+    except this time advertised by the picker itself. `advertised_view`'s capability rule used to be
+    the opposite of this and could not be reused; #800 moved that rule to this same intersection, but
+    a menu is a list with an off-spelling rather than a boolean, so this helper stays separate.
 
     A host that has said nothing withdraws the menu rather than being skipped, for #64's reason:
     absence is unknown, not agreement, and skipping unknown rows would promise a level on behalf of a

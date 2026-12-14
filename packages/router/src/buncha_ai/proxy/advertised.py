@@ -17,7 +17,10 @@ The rules here are the router's own decisions restated, not new ones:
 * a tombstoned row is not presented (#88) and a model its server's availability mode hides is not
   presented (#99) — neither is routable, so neither may be offered as a copyable id;
 * virtual profiles appear on the OpenAI door only: they are router constructs, not engine models,
-  and the Messages listing deliberately omits them (#163, ``docs/anthropic.md`` §11).
+  and the Messages listing deliberately omits them (#163, ``docs/anthropic.md`` §11);
+* the modality facts an id may present are the engine's own ``architecture`` object for a concrete id,
+  and for an id several machines answer for, only the modalities every one of them published
+  (``advertised_architecture``, #800) — so the listing never promises a feature some member lacks.
 
 Listing order is preserved — concrete rows in catalog order, then profiles — so the OpenAI shape
 keeps the entry order clients have always seen. A concrete public id and a profile public id cannot
@@ -25,6 +28,7 @@ collide: server names and usernames share one uniqueness namespace (#207).
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -67,9 +71,9 @@ def advertised_view(rows: list[ServerModel], protocol: str) -> tuple[dict[str, b
     """What one advertised id may claim on ``protocol``: its capabilities and its context window.
 
     A single row answers for itself. Several — a bare id hosted on more than one server, or a
-    virtual profile's pool — answer the way the router would actually behave for that id: a
-    capability counts as available when any host claims it (a request needing it reaches that host)
-    and as unavailable only when every host denies it (the router refuses), while the window is the
+    virtual profile's pool — answer as what every host agrees to: a capability is claimed only when
+    every host that answered claims it, denied when any host denies it, and absent while one host has
+    not answered (`capabilities.merge_views`, intersection since #800), while the window is the
     smallest across hosts, because routing does not narrow by context and anything larger is a lie
     (#64 comment 5018). An unknown window is ``None`` rather than ``0``, or one engine that
     publishes nothing would drag every bare id's advertised minimum to zero; an unanswered
@@ -79,6 +83,71 @@ def advertised_view(rows: list[ServerModel], protocol: str) -> tuple[dict[str, b
     caps = merge_views(views) if len(rows) > 1 else (views[0] if views else {})
     windows = [sm.context_length for sm in rows if sm.context_length is not None]
     return caps, min(windows) if windows else None
+
+
+# The part of an engine's `architecture` object this router repeats. The rest of what an engine
+# publishes there is engine-specific (a tokenizer's key, a rotary setting) and stays in the raw entry
+# retrieve passes through: the router only vouches for the two lists a client asks a modality question
+# with, and only in the spelling vLLM and Ollama clients read (#800).
+MODALITY_KEYS: tuple[str, ...] = ("input_modalities", "output_modalities")
+
+
+def _engine_architecture(row: ServerModel) -> dict[str, object] | None:
+    """The engine's own ``architecture`` object for one row, or None when it published none.
+
+    Read out of the raw listing entry kept at discovery (`meta_json`), which is what the retrieve route
+    already merges — so this is not a second fact about the model, it is the same one, now also on the
+    listing entry where clients look before they ask (#800). A value that is not an object is treated as
+    no value: a string in that slot is an engine this router does not understand, not an empty answer.
+    """
+    try:
+        meta = json.loads(row.meta_json or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return None
+    arch = meta.get("architecture") if isinstance(meta, dict) else None
+    return arch if isinstance(arch, dict) else None
+
+
+def advertised_architecture(rows: list[ServerModel]) -> dict[str, object] | None:
+    """The modality facts one advertised id may present, in the engine's own spelling (#800).
+
+    **One row answers for itself, unchanged.** The listing then says exactly what retrieve says for the
+    same concrete id — the asymmetry that opened this ticket was an engine's modality list arriving on
+    one of three reads and never on the other two.
+
+    **Several rows answer with what every one of them offers.** A pool spans machines whose engines
+    disagree, and the maintainer's rule for that is the intersection: *"if a member does not offer a
+    feature, it shouldn't be advertised"*. Each of `MODALITY_KEYS` is therefore reported only when every
+    row published a list under it, and then only for the modalities all of them listed; the order of the
+    first publisher is kept, since a client reading ``["text", "image"]`` is reading a preference order
+    and re-sorting it is a change nobody asked for.
+
+    The two answers this deliberately keeps apart are the two the router keeps apart everywhere (#66).
+    An **absent** key means nobody in that set said — including the case where one member said and
+    another said nothing, because a machine that was never asked is not a machine that agreed. An
+    **empty list** means they did speak and share nothing, which is an answer a client can act on: the
+    pool as a whole takes no modality in common, whatever any single member can do.
+
+    Returns None when no row published an architecture object at all, so a caller that has nothing to
+    say can omit the key rather than invent one.
+    """
+    published = [arch for arch in (_engine_architecture(sm) for sm in rows) if arch is not None]
+    if not published:
+        return None
+    if len(rows) == 1:
+        return published[0]
+    merged: dict[str, object] = {}
+    for key in MODALITY_KEYS:
+        lists = [arch.get(key) for arch in published]
+        if len(lists) < len(rows) or not all(isinstance(v, list) for v in lists):
+            # Fewer lists than rows means a member published no value for this key; a non-list is an
+            # engine this router cannot read. Either way the set has not answered the question.
+            continue
+        shared = lists[0]
+        for other in lists[1:]:
+            shared = [item for item in shared if item in other]
+        merged[key] = shared
+    return merged or None
 
 
 def servers_at_door(servers: list[Server], protocol: str) -> list[Server]:

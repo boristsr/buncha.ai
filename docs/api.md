@@ -27,8 +27,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) — §4. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
-| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) and the engine's own `architecture` modality lists (#800); a profile's entry says what every member offers — §4, §10. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
+| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. Engine-reported fields ride through; `capabilities`, `context_length` and `architecture` are written by the same read the listing uses, so the two never disagree (#800). |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
 | `POST /v1/images/edits` | multipart | File part forwarded byte-for-byte. |
@@ -302,7 +302,10 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   state, so a chain whose server denies the capability is refused rather than sent a request that
   server will reject (§6.8). Nothing is inferred from a model's *name*: `qwen3.5-2b` naming a
   tool-capable architecture says nothing about how this server was launched, which is exactly what the
-  overlay exists to record.
+  overlay exists to record. What a client reads *before* it asks is deliberately a stricter claim than
+  this rule when several machines answer one id: that entry promises only what every machine behind it
+  offers, so a request the entry under-promises is served by the one that can take it (#800 — the
+  listing's rule is §10, and `docs/anthropic.md` §11).
 - **Server model availability control (#99):** a server can blocklist, allowlist, or fully disable
   models without unregistering anything (server side: `docs/admin-api.md` §4.4a). A model that its
   server currently blocks is treated as if it did not exist *on that server*: it is absent from
@@ -585,7 +588,9 @@ its own body carries the conversation; see the last bullet below (#355).
 Retrieving a model (`GET /v1/models/{model}`) is answered from the router's own catalog,
 which is what discovery read from the engine's `/v1/models`. It works for every advertised
 model even when the engine implements no retrieve route, and it costs no queue slot or
-upstream round-trip.
+upstream round-trip. The three advertised keys — `capabilities`, `context_length`,
+`architecture` — are the listing's own values, computed by the same helpers, so asking about
+one id on either read gives one answer (#800).
 
 ---
 
@@ -1015,13 +1020,21 @@ candidacy, so a model hosted only on OpenAI-only engines is not retrievable here
 404 `not_found_error`, exactly as it is invisible in the listing — and a virtual profile, which this
 listing deliberately omits, is not retrievable on this door at all.
 
-Every entry in **both** shapes carries `capabilities` and `context_length`, read for the door being
-served (#64): the operator's declared tag over that door's probe observation over the engine's floor.
-A qualified id reports its own server's values; a bare id, or a profile's pooled entry, reports the
-agreement routing would actually behave as — a capability is claimed if any host claims it (a request
-needing it reaches that host), denied only if every host denies it (the router refuses), and the
-window is the **smallest** across hosts, because routing does not narrow by context and advertising a
-larger one is a lie. `{}` and `null` mean "nobody has said", never "cannot". On this door a
+Every entry in **both** shapes carries `capabilities`, `context_length` and `architecture`, read for the
+door being served (#64, #800): the operator's declared tag over that door's probe observation over the
+engine's floor. `architecture` is the engine's own modality object (`input_modalities` /
+`output_modalities`) repeated from the engine's catalog entry, so the listing answers the modality
+question retrieve has always answered. A qualified id reports its own server's values; a profile's
+pooled entry, or a bare id asked of retrieve, reports what **every** host offers: a capability is claimed
+only when every host that answered claims it and denied when any host denies it, a modality is listed
+only when every member published it (`[]` when they share none), and the window is the **smallest**
+across hosts, because routing does not narrow by context and advertising a larger one is a lie. #64
+shipped those first two as a union — "whatever routing would do" — and #800 reversed it on the principle
+that a shared id must not advertise a feature some of its machines lack; the window was always the
+smallest, which is the pattern the reversal follows. The listing is therefore stricter than the hot
+path, which still reads candidates one at a time: an image sent to a pool whose entry does not list
+`image` is routed to the member that can read it, and what the entry no longer claims is that outcome.
+`{}` and `null` mean "nobody has said", never "cannot". On this door a
 fingerprinted server answers `embedding: false` however its engine's own floor claims — a wire rule,
 because the Messages API has no embeddings endpoint — so an Anthropic client is not promised an
 embedding it could not get; an operator's `declared` tag still outranks it (declared > door > floor)

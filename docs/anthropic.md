@@ -255,7 +255,8 @@ every request; OpenAI clients never do — the OpenAI listing is byte-identical 
 {"data": [{"type": "model", "id": "<namespaced public id, `server/model`>",
            "display_name": "<engine-side model id>",
            "created_at": "<ISO-8601, when the router last saw the model>",
-           "capabilities": {"tools": true, "vision": false}, "context_length": 131072}],
+           "capabilities": {"tools": true, "vision": false}, "context_length": 131072,
+           "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}}],
  "has_more": false, "first_id": "<first id>", "last_id": "<last id>"}
 ```
 
@@ -264,14 +265,24 @@ contains `anthropic`) — the same visibility rule as routing, so a server not r
 appears in the listing. Empty listing → `{"data": [], "has_more": false, "first_id": null, "last_id":
 null}`. No pagination in v1 (`has_more` always false).
 
-`capabilities` and `context_length` ride on every entry of **both** shapes (#64 step 4), read for the
-door being served — the operator's declared tag over that door's probe observation over the engine's
-floor (#85). Both keys are present even when nobody has said anything: `{}` and `null` mean "not
-advertised", never "cannot". A qualified id reports its own server's values; a bare id reports the
-agreement routing behaves as — a capability is claimed if any host claims it (a request needing it
-reaches that host), denied only when every host denies it (the router refuses), and the window is the
-**smallest** across hosts because routing does not narrow by context (#64 comment 5018). See §11a for
-what this door can and cannot claim.
+`capabilities`, `context_length` and `architecture` ride on every entry of **both** shapes (#64 step 4,
+#800). The first two are read for the door being served — the operator's declared tag over that door's
+probe observation over the engine's floor (#85). `architecture` is the engine's own modality object —
+`input_modalities` / `output_modalities` in the spelling vLLM and Ollama clients read — repeated so this
+listing answers the modality question `GET /v1/models/{id}` has always answered (#800).
+
+A qualified id reports its own server's values. An id several machines answer for — a profile's pooled
+entry on the OpenAI door, a bare id asked of retrieve — reports what **every** one of them offers: a
+capability is `true` only when every host that answered claims it and `false` when any host denies it,
+a modality is listed only when every member published it (`[]` when they share none, which is an answer
+rather than silence), and the window is the **smallest** across hosts because routing does not narrow by
+context (#64 comment 5018, the pattern #800 extends to the other two). So `{}` and `null` still mean
+"nobody has said", never "cannot", and a promise the entry does make is one no answering machine breaks.
+
+That makes the entry deliberately stricter than the hot path, which reads each candidate on its own
+(#64 comment 5206): an image sent to a pool whose entry does not list `image` is still routed to the
+member that can read it. What the entry stops doing is promising that outcome, because a caller cannot
+see which member will answer (#800). See §11a for what this door can and cannot claim.
 
 `GET /v1/models/{id}` retrieve honours the same header as **shape and filter** (#192 comment 5017's gap
 1 *and* 2, closed by #64): a model hosted only on OpenAI-only engines answers 404 here exactly as it is

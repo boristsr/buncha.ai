@@ -3,7 +3,8 @@
 Step 4 of ticket #64 puts the capability view and the context window on **both** listing shapes and
 on retrieve, and closes #192 comment 5017's retrieve gap on the way: the header decided the list's
 shape and filter but not the candidacy, so an OpenAI-only model retrieved successfully on the
-Messages door.
+Messages door. #800 adds the engine's modality object to those same reads, and settles what a shared
+id may promise: what every machine behind it offers, not what the best of them does.
 
 The rules pinned here, and why each is that way:
 
@@ -11,14 +12,23 @@ The rules pinned here, and why each is that way:
   observation > the engine's floor, so an Anthropic client is told what the Messages wire can do.
   The Messages door answers `embedding: false` however the engine's floor reports the capability,
   because that wire has no embeddings endpoint at all;
-* a qualified id reports its own server's numbers. A **bare** id, which may be served by any of its
-  hosts, reports what a request to it would actually get: a capability is `true` when *any* host
-  claims it (a request needing it is routed to that host) and `false` only when every host denies it
-  — which is exactly when commit 3's routing refuses the request. Listing and behaviour are the same
-  policy (comment 5206's decision 2), so an entry cannot promise what the router would then refuse;
+* a qualified id reports its own server's numbers. An **id several machines answer for** — a bare id,
+  or a profile's pooled entry — reports what every one of them offers: a capability is `true` only when
+  every host that answered claims it, `false` when any host denies it, and absent while one host has
+  not answered; the window is the smallest; the modality lists keep only what every host published.
+  #64 shipped the capability half as a union ("what routing would do", comment 5206's decision 2) and
+  #800 reversed it: a shared id must not advertise a feature some of its machines lack. The entry is
+  therefore stricter than the hot path on purpose — routing still reads candidates one at a time, so a
+  request the entry under-promises is served by the member that can take it. What the entry stops
+  doing is naming which member will answer;
 * context is aggregated the other way — the **smallest** window across hosts, because routing does
   not narrow by context, so anything larger would be a lie (comment 5018). An unknown window is
   `null`, never `0`, or one engine that publishes nothing would drag every bare id's minimum down;
+* `architecture` — the engine's own `input_modalities` / `output_modalities` object — reaches a client
+  on every read, not only on the OpenAI-door retrieve that already passed it through (#800): both
+  listing shapes, and the Anthropic-door retrieve and the pool retrieve. For a shared id it follows the
+  same intersection rule, with `[]` ("they spoke and share nothing") kept distinct from an absent key
+  ("nobody in that set answered");
 * a virtual profile's entry describes its dispatchable pool, and profiles stay off the Anthropic
   listing — so they are not retrievable there either.
 """
@@ -237,8 +247,9 @@ def _chat(model: str, *, tools: bool = False) -> dict:
 
 # --------------------------------------------------------------------------- the listing
 def test_a_listed_model_reports_its_own_view_and_window():
-    """Both keys are present on every entry: the row's own facts for the door being served. A model
-    whose engine publishes nothing gets `{}` and `null` — not advertised, which is not "cannot"."""
+    """All three keys are present on every entry: the row's own facts for the door being served. A
+    model whose engine publishes nothing gets `{}`, `null` and `null` — not advertised, which is not
+    "cannot"."""
     model, quiet = f"surf-{uuid.uuid4().hex[:8]}", f"quiet-{uuid.uuid4().hex[:8]}"
     name_a, name_b = f"sfcA-{model}", f"sfcB-{quiet}"
 
@@ -253,8 +264,10 @@ def test_a_listed_model_reports_its_own_view_and_window():
     ], _body))
     assert out["full"]["capabilities"] == {"tools": True, "vision": True}
     assert out["full"]["context_length"] == 4096
+    assert out["full"]["architecture"] is None, "an engine that publishes no modality list says so"
     assert out["quiet"]["capabilities"] == {}
     assert out["quiet"]["context_length"] is None, "an unknown window must not read as 0"
+    assert out["quiet"]["architecture"] is None
 
 
 def test_the_anthropic_listing_describes_the_messages_wire():
@@ -293,6 +306,38 @@ def test_the_anthropic_listing_describes_the_messages_wire():
     assert out["anth_ids"] == [public_id(name, model)]
 
 
+# ------------------------------------------------------------------ the engine's modality object
+def test_the_modality_lists_arrive_on_every_read():
+    """One model, four reads, one answer (#800).
+
+    The engine publishes its modalities under `architecture`, in the spelling vLLM and Ollama clients
+    read. Only the OpenAI-door retrieve carried it, because that read merges the raw engine entry and
+    the other three build their own shape — so "can this model take an image?" had three answers
+    depending on which route a client thought to ask, and none at all for a pool. Every read now
+    repeats the engine's own object, including keys this router does not interpret.
+    """
+    model = f"arch-{uuid.uuid4().hex[:8]}"
+    name = f"sfh-{model}"
+    published = {"input_modalities": ["text", "image"], "output_modalities": ["text"],
+                 "modality": "Multimodal-Limited-Models"}
+
+    async def _body(c: httpx.AsyncClient) -> dict:
+        qualified = public_id(name, model)
+        return {
+            "openai_list": _entry((await c.get("/v1/models")).json()["data"], qualified),
+            "anth_list": _entry((await c.get("/v1/models", headers=ANTHROPI)).json()["data"],
+                                qualified),
+            "openai_get": (await c.get(f"/v1/models/{qualified}")).json(),
+            "anth_get": (await c.get(f"/v1/models/{qualified}", headers=ANTHROPI)).json(),
+        }
+
+    out = asyncio.run(_fleet([
+        (name, "A", {model: {"architecture": published, "context_length": 4096}}, True),
+    ], _body))
+    for read in ("openai_list", "anth_list", "openai_get", "anth_get"):
+        assert out[read]["architecture"] == published, f"{read} must say what the engine said"
+
+
 # --------------------------------------------------------------------------- several hosts, one id
 def test_a_bare_id_advertises_the_window_its_request_may_get():
     """The qualified entry shows its own server's window; a bare id shows the smallest across hosts,
@@ -316,9 +361,15 @@ def test_a_bare_id_advertises_the_window_its_request_may_get():
     assert out["bare_id"] == public_id(small, model), "owned_by names the server it would reach first"
 
 
-def test_a_capability_is_advertised_when_any_host_can_serve_it():
-    """A bare id whose hosts disagree about a capability promises it: the router routes a request
-    needing it to the host that claims it, and the request really is served."""
+def test_a_capability_one_host_has_not_answered_is_not_advertised():
+    """A bare id whose hosts disagree about a capability promises nothing (#800).
+
+    #64 advertised `true` here on the reasoning that a request needing the flag reaches the host that
+    claims it, and the request below really is served by A. #800 reversed the advertisement: the caller
+    cannot see which member will answer, and a pool or shared id that says `tools: true` is a promise
+    about B as much as about A. Silence from one host is therefore not a silent `false` either — the
+    key goes absent, which is the third answer the router keeps apart everywhere (#66).
+    """
     model = f"mix-{uuid.uuid4().hex[:8]}"
     able, silent = f"sfaA-{model}", f"sfaB-{model}"
 
@@ -334,16 +385,18 @@ def test_a_capability_is_advertised_when_any_host_can_serve_it():
         (able, "A", {model: {"capabilities": ["tools"]}}, False),
         (silent, "B", {model: {}}, False),
     ], _body))
-    assert out["able"]["capabilities"] == {"tools": True}
+    assert out["able"]["capabilities"] == {"tools": True}, "a qualified id still speaks for its host"
     assert out["silent"]["capabilities"] == {}
-    assert out["bare"] == {"tools": True}, "unknown hosts neither add nor cancel the promise"
-    assert out["served"] == (200, "A")
+    assert out["bare"] == {}, "an unasked question is not an assurance, and not a denial either"
+    assert out["served"] == (200, "A"), \
+        "routing still reads candidates one at a time, so the under-promise costs nothing"
 
 
-def test_a_capability_is_false_only_when_every_host_denies_it():
-    """The listing's `false` is the router's own refusal, in the same sentence: an id is said not to
-    do a capability exactly when a request needing it gets `capability_not_supported` — and one host
-    that denies it while another is able still promises, and still serves."""
+def test_a_capability_is_false_when_any_host_denies_it():
+    """The intersection's `false`: one host that denies a capability is enough for the shared id not
+    to promise it, even while a twin offers it — and, because routing reads candidates one at a time,
+    that is where the difference stops. Only the universal denial is the router's own refusal.
+    """
     both = f"deny-{uuid.uuid4().hex[:8]}"
     one = f"half-{uuid.uuid4().hex[:8]}"
     deny_a, deny_b = f"sfxA-{both}", f"sfxB-{both}"
@@ -362,6 +415,8 @@ def test_a_capability_is_false_only_when_every_host_denies_it():
             "qualified": _entry((await c.get("/v1/models")).json()["data"],
                                 public_id(deny_a, both))["capabilities"],
             "half": (await c.get(f"/v1/models/{one}")).json()["capabilities"],
+            "half_able_entry": _entry((await c.get("/v1/models")).json()["data"],
+                                      public_id(able_d, one))["capabilities"],
             "denied": (denied.status_code, denied.json()["error"].get("code")),
             "partial": (partial.status_code, partial.json().get("served_by")),
         }
@@ -374,9 +429,11 @@ def test_a_capability_is_false_only_when_every_host_denies_it():
     ], _body, prepare=_prepare))
     assert out["bare"] == {"tools": False}
     assert out["qualified"] == {"tools": False}, "the operator's word outranks the engine's floor"
-    assert out["half"] == {"tools": True}, "one able host is enough to keep the promise"
+    assert out["half"] == {"tools": False}, "one denying host is enough to withdraw the promise"
+    assert out["half_able_entry"] == {"tools": True}, \
+        "and D, which offers it, still says so about its own copy"
     assert out["denied"] == (400, "capability_not_supported")
-    assert out["partial"] == (200, "D")
+    assert out["partial"] == (200, "D"), "the withdrawn promise is still served by the able twin"
 
 
 # --------------------------------------------------------------------------- the retrieve route
@@ -411,8 +468,9 @@ def test_the_retrieve_route_honours_the_door():
 
 
 def test_a_profile_entry_describes_its_pool():
-    """A pool promises what any member can deliver and the smallest window any member has, and it is
-    an OpenAI-door construct: retrieving it on the Messages door is as unavailable as listing it."""
+    """A pool promises what **every** member can deliver and the smallest window any member has, and
+    it is an OpenAI-door construct: retrieving it on the Messages door is as unavailable as listing it.
+    """
     able = f"poolA-{uuid.uuid4().hex[:8]}"
     quiet = f"poolB-{uuid.uuid4().hex[:8]}"
     name_a, name_b = f"sfpA-{able}", f"sfpB-{quiet}"
@@ -436,9 +494,78 @@ def test_a_profile_entry_describes_its_pool():
         (name_a, "A", {able: {"capabilities": ["tools"], "context_length": 4096}}, False),
         (name_b, "B", {quiet: {"context_length": 32768}}, False),
     ], _body, prepare=_prepare))
-    assert out["entry"]["capabilities"] == {"tools": True}
+    assert out["entry"]["capabilities"] == {}, \
+        "A claims tools and B has never been asked, so the pool promises nothing (#800)"
     assert out["entry"]["context_length"] == 4096, "the pool's smallest window is the honest one"
-    assert out["got"]["capabilities"] == {"tools": True}
+    assert out["entry"]["architecture"] is None, "neither member publishes a modality list"
+    assert out["got"]["capabilities"] == out["entry"]["capabilities"], \
+        "listing and retrieve are the same read, on a pool as on a concrete id"
     assert out["got"]["context_length"] == 4096
     assert out["listed_on_anthropic"] is False, "profiles are router constructs, not engine models"
     assert out["cross"] == (404, "not_found_error"), "and the door cannot reach what it never lists"
+
+
+def test_a_pool_advertises_only_the_modalities_every_member_offers():
+    """Three pools, three answers, and the two "no" are not the same word (#800).
+
+    The maintainer's rule for a shared id is that a feature some member lacks is not advertised. For
+    modality lists that means the intersection, and this test is mostly about keeping its two failure
+    shapes apart: **absent** when a member never answered (a machine that was not asked is not a
+    machine that agreed, and not one that refused either), and **`[]`** when members did speak and
+    share nothing — an answer a client can act on, in the spelling `[]` that already means "empty
+    list" rather than "unknown" on this wire. The order of the first publisher survives, because a
+    client reading `["text", "image"]` is reading a list, not a set.
+    """
+    shared_a = f"modA-{uuid.uuid4().hex[:8]}"
+    shared_b = f"modB-{uuid.uuid4().hex[:8]}"
+    apart_a = f"modC-{uuid.uuid4().hex[:8]}"
+    apart_b = f"modD-{uuid.uuid4().hex[:8]}"
+    told = f"modE-{uuid.uuid4().hex[:8]}"
+    untold = f"modF-{uuid.uuid4().hex[:8]}"
+    name_m, name_n = f"sfmM-{uuid.uuid4().hex[:8]}", f"sfmN-{uuid.uuid4().hex[:8]}"
+    pooled, apart, half_silent = (f"sfm1-{uuid.uuid4().hex[:8]}", f"sfm2-{uuid.uuid4().hex[:8]}",
+                                  f"sfm3-{uuid.uuid4().hex[:8]}")
+
+    async def _prepare(_sids: dict[str, int]) -> None:
+        owner = await _admin_id()
+        # A pool contributes one model per server (pool order picks it), so a two-member pool has to
+        # span two machines to be a two-member pool for any of these reads.
+        await _profile(owner, pooled, [public_id(name_m, shared_a), public_id(name_n, shared_b)])
+        await _profile(owner, apart, [public_id(name_m, apart_a), public_id(name_n, apart_b)])
+        await _profile(owner, half_silent, [public_id(name_m, told), public_id(name_n, untold)])
+
+    async def _body(c: httpx.AsyncClient) -> dict:
+        listed = {e["id"]: e for e in (await c.get("/v1/models")).json()["data"]}
+        return {
+            "listed": {p: listed[public_id(ADMIN_USER, p)]["architecture"]
+                       for p in (pooled, apart, half_silent)},
+            "got": {p: (await c.get(f"/v1/models/{public_id(ADMIN_USER, p)}")).json()["architecture"]
+                    for p in (pooled, apart, half_silent)},
+        }
+
+    out = asyncio.run(_fleet([
+        (name_m, "M", {
+            shared_a: {"architecture": {"input_modalities": ["text", "image"],
+                                        "output_modalities": ["text"]}},
+            apart_a: {"architecture": {"input_modalities": ["image"],
+                                       "output_modalities": ["text"]}},
+            told: {"architecture": {"input_modalities": ["text", "image"],
+                                    "output_modalities": ["text"]}},
+        }, False),
+        (name_n, "N", {
+            shared_b: {"architecture": {"input_modalities": ["image", "text"],
+                                        "output_modalities": ["text"]}},
+            apart_b: {"architecture": {"input_modalities": ["text"],
+                                       "output_modalities": ["text"]}},
+            untold: {},
+        }, False),
+    ], _body, prepare=_prepare))
+
+    assert out["listed"][pooled] == {"input_modalities": ["text", "image"],
+                                     "output_modalities": ["text"]}, \
+        "both members offer both, so the pool keeps the first member's order"
+    assert out["listed"][apart] == {"input_modalities": [], "output_modalities": ["text"]}, \
+        "an image-only member and a text-only member share no input — that is an answer, not a shrug"
+    assert out["listed"][half_silent] is None, \
+        "the member that published nothing has not agreed, so the set has not answered at all"
+    assert out["got"] == out["listed"], "retrieve says the same as the listing for all three pools"

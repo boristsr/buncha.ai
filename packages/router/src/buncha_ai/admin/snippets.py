@@ -394,8 +394,10 @@ async def catalog_models(db: AsyncSession, principal: KeyPrincipal) -> list[Clie
         # describe a member model rather than the pool, so a profile keeps its own name (#350).
         name = _engine_name(entry.rows) if entry.model_id else None
         # #502's menus are per row, and an id a client pastes can span rows, so the menu comes from
-        # the intersection rule rather than from `advertised_view` — which merges a capability the
-        # other way on purpose. The same `entry.rows` the flags and the window are read from.
+        # `offered_levels` rather than from `advertised_view`, which answers the flags and the window.
+        # Since #800 the two agree in direction — what every row offers — so the picker's card and the
+        # wire listing cannot tell a client two stories about one id; the menu keeps its own helper
+        # because a menu is a list with an off-spelling, not a boolean. Same `entry.rows` either way.
         levels, levels_off = offered_levels(entry.rows)
         models.append(
             ClientModel(

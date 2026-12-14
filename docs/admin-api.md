@@ -1640,8 +1640,9 @@ answers `restore_skipped` — see §6a)
   evidenced, and `supported: false` stands **alone** where this router would itself refuse the
   thinking request — a request carrying `reasoning_effort` requires the `reasoning` capability, so a
   menu beside a `false` would advertise a variant the router turns away, and that shape forbids the
-  siblings besides. The menu is the **intersection** across the hosts serving an id, not the any-true
-  merge the capability flags use: a client cannot choose which host its request lands on, so a level
+  siblings besides. The menu is the **intersection** across the hosts serving an id — the same rule
+  #800 gave the capability flags and the modality lists, so one id tells one story across a card and
+  the listing: a client cannot choose which host its request lands on, so a level
   only one host takes is a variant the other refuses, and a host that reported no menu withdraws it
   rather than agreeing silently. OpenCode's `reasoning` shape has no field for a *default* level and
   no token bounds, so neither is emitted; and v1's shape carries `reasoning` as a plain boolean with

@@ -133,7 +133,12 @@ from .admission import (
     WARMING,
     AdmissionTrace,
 )
-from .advertised import advertised_entries, advertised_view, servers_at_door
+from .advertised import (
+    advertised_architecture,
+    advertised_entries,
+    advertised_view,
+    servers_at_door,
+)
 from .body_limit import ANSWER_TOO_LARGE, answer_too_large, read_answer
 from .eligibility import (
     authorized_servers,
@@ -4995,17 +5000,20 @@ async def list_models(
     concrete engine models only — virtual profiles are router constructs with namespacing
     semantics, not models an engine hosts (alias recipe: docs/anthropic.md §10).
 
-    Every entry in either shape carries ``capabilities`` and ``context_length`` (#64 step 4): the
-    row's own effective view **for the door being served** (declared > that door's observation >
-    the engine's floor), so an Anthropic client sees what the Messages wire can do rather than what
-    the OpenAI body claims. On a server a fingerprint cycle has probed, the Messages door answers
-    ``embedding: false`` because that wire has no embeddings endpoint — unless the operator declares
-    the opposite in ``declared``, which outranks the door's observation, and a door the probe never
-    detected inherits the engine's floor instead of answering false. A virtual profile's entry
-    describes its pool — see ``advertised.advertised_view``. Both keys are present even when nothing
-    is known: ``{}`` and ``null`` mean "not advertised", never "cannot". Neither shape lists a row the
-    router would not route: a tombstoned model (#88) and one blocked by its server's availability
-    mode (#99) are absent from both.
+    Every entry in either shape carries ``capabilities``, ``context_length`` and ``architecture``
+    (#64 step 4, #800). The first two are the row's own effective view **for the door being served**
+    (declared > that door's observation > the engine's floor), so an Anthropic client sees what the
+    Messages wire can do rather than what the OpenAI body claims. On a server a fingerprint cycle has
+    probed, the Messages door answers ``embedding: false`` because that wire has no embeddings
+    endpoint — unless the operator declares the opposite in ``declared``, which outranks the door's
+    observation, and a door the probe never detected inherits the engine's floor instead of answering
+    false. ``architecture`` is the engine's own modality object, passed through so the listing answers
+    the question retrieve already answered, and for an id several machines answer for it keeps only
+    the modalities every one of them published (``advertised.advertised_architecture``). A virtual
+    profile's entry describes its pool — see ``advertised.advertised_view``. All three keys are
+    present even when nothing is known: ``{}`` and ``null`` mean "not advertised", never "cannot".
+    Neither shape lists a row the router would not route: a tombstoned model (#88) and one blocked by
+    its server's availability mode (#99) are absent from both.
 
     The read itself lives in ``proxy/advertised.py``, shared with the admin Model Browser (#238): the
     page's "Requestable now" list is this listing, so an id copied off that page routes here.
@@ -5018,20 +5026,26 @@ async def list_models(
     data: list[dict] = []
     for entry in entries:
         caps, ctx = advertised_view(entry.rows, protocol)
+        # The engine's own modality object (#800): what retrieve already said, now on the listing entry
+        # too, and for an id several machines answer for, only what every one of them published. `None`
+        # is the honest "nobody has said", and the key is still present with it, exactly as
+        # `context_length` does, so a client never has to tell "this model takes no image" apart from
+        # "this engine publishes no modality list".
+        arch = advertised_architecture(entry.rows)
         if protocol == ANTHROPIC:
             if entry.is_profile or entry.updated_at is None:
                 continue  # the Messages door lists engine models only (#163)
             items.append({
                 "type": "model", "id": entry.public_id, "display_name": entry.model_id,
                 "created_at": entry.updated_at.isoformat(),
-                "capabilities": caps, "context_length": ctx,
+                "capabilities": caps, "context_length": ctx, "architecture": arch,
             })
         else:
             data.append({
                 "id": entry.public_id, "object": "model", "owned_by": entry.owner,
                 # A pool has no engine-side revision of its own, so it reports epoch 0, as before.
                 "created": int(entry.updated_at.timestamp()) if entry.updated_at else 0,
-                "capabilities": caps, "context_length": ctx,
+                "capabilities": caps, "context_length": ctx, "architecture": arch,
             })
     if protocol == ANTHROPIC:
         # Sorted by id so first_id/last_id are stable across calls (no pagination in v1).
@@ -5057,13 +5071,17 @@ async def retrieve_model(
     Served locally rather than proxied: the catalog is what discovery read from the engine's
     `/v1/models`, so retrieving any advertised model works even when the engine implements no
     retrieve route at all — and it costs no queue slot or upstream round-trip. Engine-reported
-    fields are carried through; the router's namespaced public id is what `id` reports.
+    fields are carried through; the router's namespaced public id is what `id` reports. The one
+    engine field the router overwrites is `architecture`, because that is the key it advertises and
+    it must mean the same thing on this read as on the listing (#800).
 
     The ``anthropic-version`` header decides both the shape and the candidacy (#192 comment 5017):
     a model only an OpenAI-only engine hosts is not retrievable on the Messages door, exactly as it
     is not listed there, and a virtual profile — which the Anthropic listing deliberately omits — is
-    not retrievable there either. ``capabilities``/``context_length`` follow the listing's rule: a
-    qualified id reports its own server's values, a bare id the agreement across its hosts.
+    not retrievable there either. ``capabilities``/``context_length``/``architecture`` come from the
+    same helpers the listing uses, so neither read can say something the other does not: a qualified
+    id reports its own server's values, and an id several machines answer for reports what every one
+    of them offers.
     ``owned_by`` names the first candidate under eligibility's ordering — a server that answers the
     request's capabilities, then a warm model, then the lowest server id — which is not the server a
     request would be dispatched to: dispatch scores live throughput, latency, error rate and
@@ -5084,15 +5102,19 @@ async def retrieve_model(
             "object": "model", "created": 0,
             "owned_by": owner.username if owner else "virtual",
             "capabilities": caps, "context_length": ctx,
+            # The pool's shared modalities (#800): the third read this ticket found with no way to
+            # ask the question at all, since a pool has no single engine entry to pass through.
+            "architecture": advertised_architecture([sm for _, sm in cands]),
         }
     server, sm = cands[0]
     caps, ctx = advertised_view([sm for _, sm in cands], protocol)
+    arch = advertised_architecture([sm for _, sm in cands])
     public = public_id(server.name, sm.model_id)
     if protocol == ANTHROPIC:
         return {
             "type": "model", "id": public, "display_name": sm.model_id,
             "created_at": sm.updated_at.isoformat(),
-            "capabilities": caps, "context_length": ctx,
+            "capabilities": caps, "context_length": ctx, "architecture": arch,
         }
     try:
         meta = json.loads(sm.meta_json or "{}")
@@ -5105,6 +5127,9 @@ async def retrieve_model(
         "created": int(sm.updated_at.timestamp()),
         "owned_by": server.name,
         "capabilities": caps,
+        # Written, not spread: this is the router's advertised key, and for a bare id the spread would
+        # be one arbitrary host's answer where the listing says what every host offers (#800).
+        "architecture": arch,
     }
     if ctx is None and len(cands) == 1 and isinstance(meta.get("context_length"), int):
         ctx = meta["context_length"]  # an engine entry value the discovery sniff left unset

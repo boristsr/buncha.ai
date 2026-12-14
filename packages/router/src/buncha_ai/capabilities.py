@@ -237,23 +237,36 @@ def stored_capabilities(row: ServerModel, protocol: str | None = None) -> dict[s
 
 
 def merge_views(views: list[dict[str, bool]]) -> dict[str, bool]:
-    """What a request to one advertised id actually gets, across the hosts it may reach (#64 step 4).
+    """What every host of one advertised id agrees it can do (#64 step 4, intersection since #800).
 
     An id that several servers host is served by whichever of them can answer, and a virtual profile
-    dispatches across its pool — so the honest entry describes that behaviour, which is the policy
-    the hot path already applies (comment 5206's decision 2): a capability is ``true`` when *any*
-    host claims it, because a request needing it is routed to that host; ``false`` only when every
-    host denies it, which is precisely when the router refuses the request with
-    `capability_not_supported`; and absent when nobody has answered, because the router tries
-    anyway and the engine's own answer is the client's. Context is aggregated the other way (the
-    ``min`` in `advertised.advertised_view`), because routing does not narrow by window — there the
-    smallest number is the only one that is never a lie (#64 comment 5018).
+    dispatches across its pool, so what the entry may *claim* is a fact about all of those machines and
+    not about the best of them. A capability is ``true`` only when every host that answered claims it,
+    ``false`` when any host denies it, and absent when at least one host has not answered — the three
+    answers the router's own vocabulary keeps apart, and the last of them is not a silent ``false``
+    (#66). #64 shipped this as a union, on the reasoning that the listing should describe what routing
+    would do; #800 reversed that on the maintainer's principle that a shared id must not advertise a
+    feature some of its machines lack — *"if a member does not offer a feature, it shouldn't be
+    advertised"* — and the same sentence the pool's context window already follows, the ``min`` in
+    `advertised.advertised_view` (comment 5018).
+
+    The change is to the **advertisement**, and it is deliberately stricter than the hot path: routing
+    still reads each candidate row on its own (`eligibility.capability_gap`, an explicit ``false`` only),
+    so a caller that sends an image to a pool whose listing does not promise vision is still routed to
+    the member that can take it. What the entry no longer does is promise that outcome, because a client
+    cannot see which member will answer and the pool said nothing about the rest of them.
     """
     out: dict[str, bool] = {}
     for flag in CAP_KEYS:
         values = [view[flag] for view in views if flag in view]
-        if values:
-            out[flag] = any(values)
+        if not values:
+            continue
+        if not all(values):
+            out[flag] = False
+        elif len(values) == len(views):
+            # Every host claimed it. A host that answered nothing has not claimed it either, and an
+            # unasked question is not an assurance: the key stays absent.
+            out[flag] = True
     return out
 
 
