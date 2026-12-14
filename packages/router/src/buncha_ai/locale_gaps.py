@@ -110,7 +110,8 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
         Gap("capability probe hint", ("span.tag", "p.hint"), 110,
             "the probe-never-ran explanation is assembled in `admin/web.py` (#543)"),
         Gap("name field hint", ("input[title]", "small.hint"), 45,
-            "`names.SLUG_HINT` is a Python string shown in both the field's tooltip and its hint line (#543)"),
+            "`names.SLUG_HINT` is a Python string shown in the field's tooltip (#543; #814 moved it "
+            "out of the hint line — the line is one sentence under the one-line ruling)"),
     ),
     "virtual.html": (
         Gap("name field hint", ("input[title]", "small.hint"), 30,

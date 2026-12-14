@@ -63,9 +63,14 @@
       <label for="register-server-name">{% trans %}Name{% endtrans %}
         {# #207: pre-filled with a generated `<Verb>-<Creature>` name and optional — leaving it
            blank registers with a generated name (a fresh one if this suggestion got taken). #}
+        {# #814: the hint is one line under the ruling of 2026-12-14 — a hint is one line, anything
+           longer moves to a tooltip or the docs. The rename consequence, the part an operator must
+           not learn after the fact, sits in the box's tooltip beside the slug rule; the slug rule
+           itself stays in the tooltip only, so the hint line is the one sentence it owes. #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
-               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
-        <small class="hint">{{ SLUG_HINT }} {% trans name=suggested_name %}Leave it blank to register with a generated name. This name is the server's <strong>public-id prefix</strong>: every model it serves is advertised as <code>{{ name }}/&lt;model&gt;</code>, so it appears in client configs and in request-log rows. You may rename it later — on this form, or with <em>Regenerate name</em> on the server's card, which rolls a fresh generated name at any time — but that prefix is what clients address, so renaming changes every model id they already point at here.{% endtrans %}</small>
+               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+"
+               title="{{ SLUG_HINT }} {{ _('Renaming it later changes every model id clients already point at here; Regenerate name on the server\'s card rolls a fresh generated name.') }}">
+        <small class="hint">{% trans name=suggested_name %}Leave it blank to register with a generated name; this box is the server's <strong>public-id prefix</strong>, advertised as <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
       </label>
       {# #220: the dice re-rolls the pre-filled suggestion before anything is committed. It starts
          `hidden` because it is a JavaScript control: without JS this box already has the #207
@@ -82,8 +87,9 @@
            its own regenerate button — before this the generator existed only for the slug box, so the label an operator
            actually reads had no generator and the generator it did show was a hostname. #}
         <input id="register-display-name" name="display_name" value=""
-               placeholder="{{ suggested_label }}" maxlength="120">
-        <small class="hint">{% trans name=suggested_name %}A human-readable label, e.g. <code>Studio Mac</code>: spaces are fine, uniqueness is not required. Roll a generated one with <em>Regenerate label</em> below, or type your own — the suggestion is space-joined for exactly this box. It is <strong>not</strong> the name clients address — models stay <code>{{ name }}/&lt;model&gt;</code>, and request-log rows key on the server row rather than on this text — so relabelling never breaks a client config.{% endtrans %}</small>
+               placeholder="{{ suggested_label }}" maxlength="120"
+               title="{{ _('Spaces are fine and uniqueness is not required; Regenerate label rolls a space-joined suggestion into this box. This text is not an id: models keep the server\'s name prefix, and request-log rows key on the server row rather than on it.') }}">
+        <small class="hint">{% trans %}A human-readable label, e.g. <code>Studio Mac</code> — <strong>not</strong> the name clients address, so relabelling never breaks a client config.{% endtrans %}</small>
       </label>
       {# #346: the label dice. No `data-warning`: changing a label moves no public id, so there is
          nothing to warn about and no confirm to raise (`ui.js` only asks for one when the box carries
@@ -102,11 +108,13 @@
         </select>
       </label>
       <label>{% trans %}Engine API key (optional){% endtrans %}
-        <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…">
-        <small class="hint">{% trans %}Stored encrypted in the router and decrypted per request, then sent to the engine as <code>Authorization: Bearer …</code>; an Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it — rotate the key here without redeploying the agent.{% endtrans %}</small>
+        <input type="password" name="upstream_api_key" autocomplete="off" placeholder="sk-…"
+               title="{{ _('An Anthropic-style engine gets the same key in the header that API expects too. Direct mode: the router sends it itself. Tunnel mode: it travels with the request and the agent relays it, so the agent never stores it.') }}">
+        <small class="hint">{% trans %}Stored encrypted and sent to the engine as an <code>Authorization: Bearer</code> token; rotate it here without redeploying the agent.{% endtrans %}</small>
       </label>
-      <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"> {% trans %}Allow nested router{% endtrans %}
-        <small class="hint">{% trans %}Accept an engine URL that is another Buncha.AI. Off by default, and that is the safe side: discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.{% endtrans %}</small>
+      <label class="checkbox"><input type="checkbox" name="allow_nested_router" value="true"
+             title="{{ _('Discovery recognises the nesting and refuses the server — no advertised models, no traffic — until the URL points at a real engine, and each failed check pushes the next one further back.') }}"> {% trans %}Allow nested router{% endtrans %}
+        <small class="hint">{% trans %}Accept an engine URL that is another Buncha.AI — off by default, and that is the safe side.{% endtrans %}</small>
       </label>
       <button type="submit">{% trans %}Register{% endtrans %}</button>
     </form>
@@ -410,10 +418,10 @@
             {% if admin_edit.source %} {{ admin_edit.source_label }}{% endif %}
             <time class="ts" datetime="{{ admin_edit.at | iso_utc }}">{{ admin_edit.at.strftime('%Y-%m-%d %H:%M') }}</time>:
             {{ admin_edit.changes | join('; ') }}.
-            {% if mine %}{% trans %}You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token.{% endtrans %}{% endif %}
-            {# #285: the card shows one row, so it has to point at the rest. The owner's own trail is
-               theirs to read in the panel, without a script or an administrator to ask. #}
-            <a href="/servers/{{ s.id }}/edits">{% trans %}Full edit history{% endtrans %}</a>.
+            {# #814: the undo sentence moved into the link's tooltip under the one-line ruling —
+               the card keeps the fact (who, when, what) and the trail carries the rest, so the
+               owner still finds out without asking an administrator (#243 D). #}
+            <a href="/servers/{{ s.id }}/edits"{% if mine %} title="{{ _('You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token.') }}"{% endif %}>{% trans %}Full edit history{% endtrans %}</a>.
           </p>
         {% endif %}
         <details class="server-settings">
@@ -455,7 +463,7 @@
                 <p class="hint span-all roll-name-warning" id="server-name-warning-{{ s.id }}" hidden>
                   {% trans name=s.name %}This box is the server's <strong>public-id prefix</strong>. Renaming it changes every model id clients already have: <code>{{ name }}/&lt;model&gt;</code> becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>. Request-log history keeps the id each request was made with. Save to apply it.{% endtrans %}
                 </p>
-                <small class="hint span-all">{% trans name=s.name %}Type any slug you like, or roll a generated name with <em>Regenerate name</em> above and save it. Either way this box is the public-id prefix — <code>{{ name }}/&lt;model&gt;</code> is what clients address — so saving a new name changes every model id that points here, while the request log keeps the id each request was made with.{% endtrans %}</small>
+                <small class="hint span-all">{% trans name=s.name %}Type any slug you like, or roll a generated name with <em>Regenerate name</em> above — this box is the server's public-id prefix, <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
                 {# #207: the label is decoration, so it is editable without the slug rule and
                    without a uniqueness check — and changing it never re-numbers a public id. #346:
                    this box now has its own regenerate button. It used to have none, which left the name clients
@@ -465,8 +473,9 @@
                    public id. #}
                 <label for="server-display-name-{{ s.id }}">{% trans %}Display name{% endtrans %}
                   <input id="server-display-name-{{ s.id }}" name="display_name" value="{{ s.display_name or '' }}"
-                         maxlength="120" placeholder="{{ s.name }}">
-                  <small class="hint">{% trans name=s.name %}Shown beside the name in this UI. Clients still address this server as <code>{{ name }}/&lt;model&gt;</code>; blank shows the name alone. Roll a generated label with <em>Regenerate label</em> below, or type anything — spaces are fine and this text is not an id.{% endtrans %}</small>
+                         maxlength="120" placeholder="{{ s.name }}"
+                         title="{{ _('Blank shows the name alone; Regenerate label rolls a generated one, or type anything — spaces are fine and this text is not an id.') }}">
+                  <small class="hint">{% trans name=s.name %}Shown beside the name in this UI; clients still address <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
                 </label>
                 <button type="button" class="btn-secondary roll-name" hidden
                         data-roll-name data-target="server-display-name-{{ s.id }}"
@@ -534,8 +543,8 @@
                      informs rather than refuses. #671: this now reads on a foreign card too — an
                      admin who cannot re-point the engine still needs to know it is plain HTTP. #}
                   {% if s.insecure_transport %}
-                    <small class="hint"><span class="tag tag-warn">{% trans %}insecure transport{% endtrans %}</span>
-                      {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it. The URL should be <code>https://</code>, or the server should be registered in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer travel unencrypted to it. The URL should be <code>https://</code>, or the server should be registered in tunnel mode so its agent dials the engine locally. An engine on <code>localhost</code> or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.{% endtrans %}{% endif %}</small>
+                    <small class="hint"><span class="tag tag-warn" title="{{ _('The URL should be https://, or the server should be registered in tunnel mode so its agent dials the engine locally. An engine on localhost or your LAN is never warned about — this router terminates TLS for its own clients, and nothing here is refused.') }}">{% trans %}insecure transport{% endtrans %}</span>
+                      {% if s.engine_api_key_enc %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt, the answer and this server's engine API key travel unencrypted to it — https:// or tunnel mode is the fix.{% endtrans %}{% else %}{% trans %}This engine URL is plain HTTP to a public address, so the prompt and the answer travel unencrypted to it — https:// or tunnel mode is the fix.{% endtrans %}{% endif %}</small>
                   {% endif %}
                   <label>{% trans %}Max concurrent{% endtrans %}
                     <input type="number" name="max_concurrent" min="0"
@@ -726,7 +735,10 @@
                      unknown. Discovery's fingerprint cycle is the only writer now, so a server says
                      what its engine was actually observed to answer, and an engine nobody has asked
                      yet says *not probed* rather than implying it cannot speak the Anthropic door. #}
-                  <p class="hint">{% if protocols_map.get(s.id) %}{% trans labels=protocols_map.get(s.id, []) | map('protocol_label') | join(', ') %}Wire protocols: <strong>{{ labels }}</strong> — what the engine's own probe answered the last time it ran; 'Refresh models' asks it again. Nothing pins this.{% endtrans %}{% else %}{% trans %}Wire protocols: <strong>not probed yet</strong> — the protocol probe has never run on this engine, so nothing is known about what it speaks. Routing still sends it OpenAI /v1 traffic — that floor is an assumption, not a finding — and 'Refresh models' is what asks the engine, inference-free, whether it also answers /v1/messages.{% endtrans %}{% endif %}</p>
+                  {# #814: one line per branch under the ruling of 2026-12-14 — a hint is one line.
+                     The probed branch keeps every fact in one sentence, so it moves nothing; the
+                     unprobed branch's "why nothing is known" half goes to the paragraph's tooltip. #}
+                  <p class="hint"{% if not protocols_map.get(s.id) %} title="{{ _('The protocol probe has never run on this engine, so nothing is known about what it speaks — the OpenAI /v1 floor is an assumption, not a finding.') }}"{% endif %}>{% if protocols_map.get(s.id) %}{% trans labels=protocols_map.get(s.id, []) | map('protocol_label') | join(', ') %}Wire protocols: <strong>{{ labels }}</strong> — what the engine's own probe last answered; 'Refresh models' asks it again, and nothing pins this.{% endtrans %}{% else %}{% trans %}Wire protocols: <strong>not probed yet</strong> — routing still sends it OpenAI /v1 traffic; 'Refresh models' asks the engine, inference-free, whether it also answers /v1/messages.{% endtrans %}{% endif %}</p>
                   {# #197: the route matrix, one dimension wider than the line above it and under the same
                      no-pin rule: discovery's probe is the only writer, so this paragraph reports an answer
                      and offers no control. It carries the counts, the probe stamp and whether the battery

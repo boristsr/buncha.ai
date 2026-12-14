@@ -387,7 +387,8 @@ def test_the_registration_form_offers_a_label_dice_and_a_spaced_placeholder():
 
     Before this the only regenerate button on the page wrote into the slug box, so the label an operator actually
     reads had no generator, and the placeholder shown in it was `Galloping-Goliath` — a hostname in a
-    box whose own hint says spaces are fine.
+    box whose own hint says spaces are fine. #814's one-line ruling moved that sentence from the hint
+    line into the box's tooltip; the fact still has to reach the form, so this pins it there.
     """
     _ensure_admin()
     with TestClient(app) as c:
@@ -402,7 +403,10 @@ def test_the_registration_form_offers_a_label_dice_and_a_spaced_placeholder():
         ).group(1)
         verb, creature = placeholder.split(" ")
         assert verb in VERBS and creature in CREATURES, placeholder
-        assert "spaces are fine" in form
+        # #814: the fact moved from the one-line hint into the box's tooltip — it still has to
+        # reach the form, and the tooltip is where the ruling sent it.
+        title = re.search(r'<input id="register-display-name"[^>]*title="([^"]*)"', form).group(1)
+        assert "Spaces are fine" in title
 
 
 def test_each_server_card_offers_a_label_dice_beside_the_name_dice():
