@@ -209,7 +209,7 @@ Pick the mode by the question being asked, not by how hard you want to push:
   catalog of them, and an entry nobody has translated renders the English id rather than a blank.
   **Which word to translate to is decided in [`docs/terminology.md`](docs/terminology.md), not per task** —
   and when you are working from target-language text rather than writing it, the same table answers the
-  inverse question so the English you write names what the code names (item 12).
+  inverse question so the English you write names what the code names (item 13).
 - **Log first, investigate after.** When the user asks to *log* an investigation ticket,
   create it in Gitea and **stop** — no reproduction, analysis, or code changes yet.
   Investigate and work the ticket only when the user explicitly asks to **work on** it (#158).
