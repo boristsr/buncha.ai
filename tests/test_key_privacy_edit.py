@@ -13,6 +13,11 @@ What is pinned here, in the order the risk sits:
 * **The reversal is real, not half-done.** `PATCH /admin/api/v1/keys/{id}` writes `privacy_mode`, and
   the page writes it too. A field the schema advertises but no door writes is the failure this file
   exists to catch, because the docstring now claims a property the code would not have.
+* **The door is the owner's.** The 2026-12-14 revision (#748's second ruling, in the maintainer's
+  words: *"Admins may not edit another persons key … is owner only"*) made the confinement owner-only:
+  the owner changes their own key in both directions, and an administrator may not change another
+  account's key. The waiting bound next to it did not move — it stays admin-only (#710), and opening
+  the route to owners must not leak it.
 * **The warning is the guard, and it is on the widening direction.** The ruling named it as the second
   step and nothing more: no re-auth, no cooling-off, no notification. So the test asserts the *shape*
   of the control — a confirm that fires when a private key becomes shared — rather than a behaviour the
@@ -257,14 +262,16 @@ def test_the_confinement_takes_effect_on_the_keys_next_call_not_after_the_cache_
         "private keeps reaching shared servers for up to 60 seconds after the save")
 
 
-def test_only_an_admin_may_change_a_confinement_even_on_its_own_key():
-    """A confinement an account can lift for itself confines nobody, so the door is admin-only.
+def test_the_owner_may_change_the_confinement_on_their_own_key():
+    """#748's revised ruling (2026-12-14): the confinement is owner-only, so the owner's door is open.
 
-    The refusal is 403 at the door rather than a silent no-op: an account that tried should hear that
-    it did not happen. The page's own gate answers the same way (#660's rule against a quiet success).
+    The account that holds the key changes its own confinement in both directions — the cost the ruling
+    set out to remove was the owner's, so the owner is the account that pays it. And the refusal that
+    used to land here is now the *other* caller's: the waiting bound stays admin-only (#710), so
+    opening the route to owners must not leak it — the owner's post for it is still 403.
     """
     uid = _uid()
-    owner = f"privacy-deny-{uid}"
+    owner = f"privacy-owner-{uid}"
     _create_user(owner)
     with _as_user(owner) as user:
         mine = user.post("/admin/api/v1/keys", json={"name": f"own-{uid}", "privacy_mode": True})
@@ -273,9 +280,61 @@ def test_only_an_admin_may_change_a_confinement_even_on_its_own_key():
         assert mine.json()["privacy_mode"] is True
 
         widened = user.patch(f"/admin/api/v1/keys/{key_id}", json={"privacy_mode": False})
-        assert widened.status_code == 403, (widened.status_code, widened.text)
-        assert _column(key_id, "privacy_mode") is True, (
-            "a non-admin widened its own key's confinement, so the confinement protects nobody")
+        assert widened.status_code == 200, (widened.status_code, widened.text)
+        assert _column(key_id, "privacy_mode") is False, (
+            "the owner could not widen their own key, so the remint cost #748 removed is still paid")
+
+        narrowed = user.patch(f"/admin/api/v1/keys/{key_id}", json={"privacy_mode": True})
+        assert narrowed.status_code == 200, (narrowed.status_code, narrowed.text)
+        assert _column(key_id, "privacy_mode") is True
+
+        # #710 unchanged: the bound is not the owner's to lift, on their own key or any other.
+        bound = user.patch(f"/admin/api/v1/keys/{key_id}", json={"waiting_bound": 3})
+        assert bound.status_code == 403, (bound.status_code, bound.text)
+
+
+def test_an_admin_may_not_change_another_accounts_confinement():
+    """#748's revised ruling, the half that removes reach: the admin's door does not open here.
+
+    The admin sees the foreign row (#821), may still revoke it and set its waiting bound, but the
+    confinement is the owner's to change — a confinement edited by anyone but its owner is edited by
+    someone the setting does not bind. REST answers 403 with the sentence; the page refuses with a
+    flash and renders no box on the foreign table at all.
+    """
+    uid = _uid()
+    owner = f"privacy-foreign-{uid}"
+    _create_user(owner)
+    with _as_user(owner) as user:
+        theirs = user.post("/admin/api/v1/keys",
+                           json={"name": f"theirs-{uid}", "privacy_mode": False}).json()
+        key_id = theirs["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        refused = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"privacy_mode": True})
+        assert refused.status_code == 403, (refused.status_code, refused.text)
+        assert _column(key_id, "privacy_mode") is False, (
+            "an admin changed another account's key's confinement")
+
+        # The refusal is per-field: the bound is still the admin's to write on a foreign row (#710).
+        assert admin.patch(f"/admin/api/v1/keys/{key_id}",
+                           json={"waiting_bound": 2}).status_code == 200
+
+        # The page: the foreign table shows the state, not the box, and a direct post is refused.
+        page = admin.get("/keys").text
+        foreign_part = page.split("Other accounts' keys", 1)[1]
+        assert f'/keys/{key_id}/privacy' not in foreign_part, (
+            "the foreign table still offers the confinement box the door refuses")
+        admin.get("/keys")
+        landed = _landed_page(admin, admin.post(f"/keys/{key_id}/privacy",
+                                                data={"privacy_mode": "on",
+                                                      "csrf_token": admin.cookies.get("lr_csrf")},
+                                                follow_redirects=False))
+        assert "flash-error" in landed, (
+            "an admin changed another account's key's confinement from the page")
+        assert "owner" in landed.lower(), (
+            "the page refused the admin with something other than the sentence naming the open door")
+        assert _column(key_id, "privacy_mode") is False
 
 
 # --------------------------------------------------------------------------- the page
@@ -287,8 +346,9 @@ def _admin_page_with_csrf(client: TestClient) -> str:
 def test_the_page_offers_the_confinement_box_and_warns_on_the_widening_direction():
     """#748's second step: the warning, and it is on private→shared only.
 
-    Three things, and the third is the one a reviewer would call a bug and is not. The box exists on an
-    administrator's view of the row. The confirm names what the widening does — whose machine may
+    Three things, and the third is the one a reviewer would call a bug and is not. The box exists on the
+    owner's view of the row — every row of the admin's *own* table is the admin's, and a plain account
+    sees its own rows the same way. The confirm names what the widening does — whose machine may
     answer, and that the key value does not change — because that is the fact the reader cannot get
     from the row. And the confirm is **absent on the narrowing direction**: a dialog that fires on every
     save is one the reader learns to dismiss, which spends the warning on the act that needed it.
@@ -302,7 +362,7 @@ def test_the_page_offers_the_confinement_box_and_warns_on_the_widening_direction
         page = admin.get("/keys").text
 
         assert f'action="/keys/{shared["id"]}/privacy"' in page, (
-            "an administrator's view of a shared row offers no way to change its confinement")
+            "the owner's view of a shared row offers no way to change its confinement")
         assert f'action="/keys/{private["id"]}/privacy"' in page
 
         # The shared row's form carries the confirm; the private row's does not.
@@ -405,32 +465,39 @@ def test_the_page_refuses_to_change_a_revoked_keys_confinement():
         assert _column(key_id, "privacy_mode") is False, "the refused post moved the revoked row"
 
 
-def test_a_plain_account_is_not_offered_the_box_and_is_refused_by_the_page():
-    """The page does not widen what the door refuses: no control, and the role sentence if posted.
+def test_a_plain_account_is_offered_the_box_on_its_own_key_and_the_page_writes_it():
+    """The owner's door on the page: the box renders on the account's own row, and the post lands.
 
-    Offering a plain account a control its own post would refuse is the shape #660 refused — the
-    operator sees a box, fills it, and is told afterwards that it was never theirs.
+    This test pinned the opposite under #748's first ruling — the door was admin-only then, so a plain
+    account was offered no control and its post was refused. The 2026-12-14 revision made the
+    confinement **owner-only**, and a plain account is the owner of the key it minted: the page is
+    its door, the box renders on its own rows, and the save writes. The other half of the ruling —
+    the administrator's door closing on another account's key — is pinned in
+    `test_an_admin_may_not_change_another_accounts_confinement`.
     """
     uid = _uid()
-    owner = f"privacy-owner-{uid}"
+    owner = f"privacy-plain-{uid}"
     _create_user(owner)
     with _as_user(owner) as user:
+        # Minted private, so the unchecked save below is the widening direction — the same shape the
+        # admin's own-table test writes, from the account the ruling actually opened the door to.
         mine = user.post("/admin/api/v1/keys",
                          json={"name": f"own-{uid}", "privacy_mode": True}).json()
         page = user.get("/keys").text
-        assert f'/keys/{mine["id"]}/privacy' not in page, (
-            "a plain account was offered the confinement box on its own key")
+        assert f'action="/keys/{mine["id"]}/privacy"' in page, (
+            "the owner's own row offers no confinement box, so the door #748's revision opened exists "
+            "only on the REST surface")
 
         user.get("/keys")
         landed = _landed_page(user, user.post(f"/keys/{mine['id']}/privacy",
-                                              data={"privacy_mode": "on",
-                                                    "csrf_token": user.cookies.get("lr_csrf")},
+                                              data={"csrf_token": user.cookies.get("lr_csrf")},
                                               follow_redirects=False))
-        assert "flash-error" in landed
-        assert "admin access" in landed.lower(), (
-            "the page refused its own account with something other than the role sentence")
-        assert _column(mine["id"], "privacy_mode") is True, (
-            "a non-admin changed its own key's confinement")
+        assert "flash-error" not in landed, (
+            "the page refused the owner's own save, which is the quiet door #660 refuses")
+        assert "shared now" in landed, (
+            "the owner's widening save does not name the direction, so it reads like any other save")
+        assert _column(mine["id"], "privacy_mode") is False, (
+            "the owner's page save did not land on their own key")
 
 
 # --------------------------------------------------------------------------- the copy moved with the code

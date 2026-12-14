@@ -4190,7 +4190,7 @@ async def keys_privacy(
     key_id: RowId,
     # #748: replace semantics like every other checkbox on this router (#98, #139) — checked sends
     # "on"/"true", unchecked sends nothing, and the box that renders always renders, so an absent field
-    # is the admin *clearing* confinement rather than a field that never arrived.
+    # is the owner *clearing* confinement rather than a field that never arrived.
     privacy_mode: str | None = Form(default=None),
     csrf_token: str = Form(...),
     user: User | None = Depends(get_current_user),
@@ -4212,20 +4212,29 @@ async def keys_privacy(
     Both directions are writable. An owner tightening a shared key back to private is the safer move and
     refusing only the widening half would leave no way back from a mistake in the other one.
 
-    **Admin-only**, through the page's own role gate and for the reason `require_admin` gives on the REST
-    door: a confinement an account can lift for its own keys confines nobody. A revoked key is refused
-    rather than flashed "updated" — it authenticates nothing, so there is no routing this box could
-    change, and #660's rule is that a quiet success reads to the operator as a save that happened. The
-    key's own cached principal is dropped after the write: the confinement is read from it, so a change
-    that waited out the 60 s lookup TTL would look like it had not worked (#342, and #449's rule that
-    only this key's entry goes).
+    **Owner-only** (#748's revised ruling, 2026-12-14): the key's owner changes the confinement from
+    the owner's own table, and an administrator may not change another account's key — a confinement
+    edited by anyone but its owner is edited by someone the setting does not bind. The foreign table
+    (#821) shows the state and no box, and an admin posting directly to another account's key is
+    refused with the sentence that says why. A revoked key is refused rather than flashed "updated" —
+    it authenticates nothing, so there is no routing this box could change, and #660's rule is that a
+    quiet success reads to the operator as a save that happened. The key's own cached principal is
+    dropped after the write: the confinement is read from it, so a change that waited out the 60 s
+    lookup TTL would look like it had not worked (#342, and #449's rule that only this key's entry
+    goes).
     """
-    if (resp := await _require_admin_page(request, user)) is not None:
-        return resp
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     record = await db.get(ClientKey, key_id)
-    if record is None:
+    if record is None or (record.user_id != user.id and not user.is_admin):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
+    if record.user_id != user.id:
+        # An admin on another account's key: #821's table shows the row, and the admin may still
+        # revoke it and set its waiting bound, but the confinement is the owner's to change (#748's
+        # revised ruling). The refusal names the door that is open — the owner's own table.
+        return await _redirect(request, "/keys", category="error",
+                               message="Only the key's owner may change its privacy confinement.")
     if record.revoked_at is not None:
         return await _redirect(request, "/keys", category="error",
                                message="That key is revoked, so its privacy mode routes nothing.")

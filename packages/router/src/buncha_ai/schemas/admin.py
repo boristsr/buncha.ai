@@ -702,6 +702,11 @@ class KeyUpdate(BaseModel):
     names what it does before it happens. There is no re-auth, no cooling-off and no notification to
     existing clients: that is what the ruling decided was sufficient, not an oversight.
 
+    The 2026-12-14 revision fixed **who** may make the change: the confinement is **owner-only** — the
+    key's owner writes it in both directions, and an administrator may not change another account's
+    key. A confinement edited by anyone but its owner is edited by someone the setting does not bind.
+    The waiting bound next to it did not move: it stays admin-only (#710).
+
     The queue tier is still fixed at minting — nothing in this schema writes it — and so is the
     available-models allowlist, which the maintainer parked as a future idea (#748, point 3) rather than
     rejected. An absent field changes nothing; an explicit `waiting_bound: null` clears the exception so

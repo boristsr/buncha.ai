@@ -1512,15 +1512,18 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
-`PATCH /admin/api/v1/keys/{key_id}` (two writable fields: `waiting_bound` — #342's exception to
-`queue_per_key_depth`, admin-only, `null` clears it back to inheriting the router-wide number — and
-`privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting; an absent field changes
-nothing, so one PATCH writes one field without clearing the other. The queue tier stays fixed at
-minting, and the available-models allowlist is parked as a future idea, so neither is writable). The
-**Keys** page prints the bound as `inherits` / `unbounded` / a number and an administrator can set or
-clear it there (`POST /keys/{key_id}/bound`, #710); it carries the confinement as a checkbox with the
-same two routes' worth of effect (`POST /keys/{key_id}/privacy`, #748), warned on the private→shared
-direction because that is the act that widens. Both drop the key's cached principal, so a change answers
+`PATCH /admin/api/v1/keys/{key_id}` (two writable fields, each with its own door: `waiting_bound` —
+#342's exception to `queue_per_key_depth`, admin-only (#710), `null` clears it back to inheriting the
+router-wide number — and `privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting
+and the 2026-12-14 revision made **owner-only**: the key's owner writes it in both directions, an
+administrator may not write another account's key, and `waiting_bound` stays admin-only; an absent
+field changes nothing, so one PATCH writes one field without clearing the other. The queue tier stays
+fixed at minting, and the available-models allowlist is parked as a future idea, so neither is
+writable). The **Keys** page prints the bound as `inherits` / `unbounded` / a number and an
+administrator can set or clear it there (`POST /keys/{key_id}/bound`, #710); the confinement rides on
+the owner's own rows as a checkbox (`POST /keys/{key_id}/privacy`, #748), warned on the
+private→shared direction because that is the act that widens, and an administrator sees another
+account's confinement as state with no box. Both drop the key's cached principal, so a change answers
 on the key's next call rather than after the lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list)

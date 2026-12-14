@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_active_account, require_admin, require_user
+from ..auth.deps import require_active_account, require_user
 from ..auth.keys import evict_client_key
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
@@ -134,30 +134,32 @@ async def create_key(
 async def update_key(
     key_id: RowId,
     payload: KeyUpdate,
-    user: User = Depends(require_admin),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> KeyOut:
     """Change what may change on a key: its waiting-bound exception, and its privacy confinement.
 
-    Admin-only for both fields, and for the reason each has.
+    Each field has its own door, and the doors differ on purpose (#748's revised ruling, 2026-12-14).
 
     `waiting_bound` is `queue_per_key_depth`'s exception (#342): a key that legitimately needs more than
     the router-wide number — a heavy client the operator knows and wants served — gets it here rather
     than the bound being switched off for everybody, which is the way a bound gets worked around.
-    `waiting_bound: 0` un-bounds that one key; `waiting_bound: null` puts it back under the router-wide
-    number.
+    **Admin-only** (#710): a bound an account lifts for itself protects nobody. `waiting_bound: 0`
+    un-bounds that one key; `waiting_bound: null` puts it back under the router-wide number.
 
     `privacy_mode` is the field #748's ruling made editable (#342 had it fixed at minting). It decides
-    which servers the key may reach, so it is the field the page warns about on a private→shared change,
-    and the warning is the ruling's compensating control. The route takes it whether the change widens
-    or narrows: an owner tightening a shared key back to private is the safer direction, and refusing
-    only the widening half would leave no way back from a mistake in the other one.
+    which servers the key may reach. **Owner-only**: the key's owner changes it in both directions, and
+    an administrator may not change another account's key — a confinement edited by anyone but its
+    owner is edited by someone the setting does not bind, and the owner is the only account whose
+    interest the confinement serves. The page's warning on the private→shared direction is the
+    compensating control for the one direction that widens. The route takes the field whether the
+    change widens or narrows: an owner tightening a shared key back to private is the safer direction,
+    and refusing only the widening half would leave no way back from a mistake in the other one.
 
-    An admin acting on another account's key may write either field — this is the same act as the page's
-    own controls on the admin's view, and #141's narrowing-only rule governs *sharing*, not a credential
-    an admin already administers. A non-admin never reaches the body: `require_admin` answers 403 first,
-    which is the honest answer — the field is not theirs to ask for, even on their own key, because a
-    confinement an account can lift for itself confines nobody.
+    A caller who neither owns the key nor administers never reaches the field gates — the lookup above
+    answers 404, which is the honest answer for a credential that is not theirs. An admin reaches the
+    body, because the waiting bound is the admin's to write on any key, and is refused 403 on another
+    account's confinement.
 
     The key's own cache entry is dropped after any write, so a change takes effect on the key's next
     call instead of after the 60 s lookup cache ages out — the bound and the confinement are both read
@@ -172,20 +174,39 @@ async def update_key(
     fields = payload.model_fields_set & {"waiting_bound", "privacy_mode"}
     if not fields:
         return _to_out(record)
-    # #748: unlike `waiting_bound`, whose `null` is a value (clear the exception, inherit again), the
-    # confinement has no cleared state — a key is private or it is shared — so an explicit
-    # `privacy_mode: null` names nothing the row can hold. Refuse it with the sentence instead of
-    # writing NULL into a NOT NULL column: #745's rule is one validation source and a refused post
-    # that says why, and a 500 from a NULL write would say neither.
-    if "privacy_mode" in fields and payload.privacy_mode is None:
+    # #710, unchanged by #748: the waiting-bound exception is admin-only — a bound an account lifts for
+    # itself protects nobody. Opening the route to owners must not leak this field, and the refusal is
+    # the create route's own sentence rather than a new one.
+    if "waiting_bound" in fields and not user.is_admin:
         raise HTTPException(
-            status_code=422,
-            detail="`privacy_mode` has no cleared state: a key is private or it is shared. Omit the "
-                   "field to leave the confinement unchanged.",
+            status_code=403,
+            detail="A key's waiting-bound exception is admin-only. Omit `waiting_bound` to inherit the "
+                   "router-wide queue_per_key_depth.",
+        )
+    # #748's revised ruling (2026-12-14): the confinement is owner-only. An admin may not edit another
+    # person's key; the owner is the only account whose interest the setting serves.
+    if "privacy_mode" in fields and record.user_id != user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the key's owner may change its privacy confinement.",
         )
     if "waiting_bound" in fields:
         record.waiting_bound = payload.waiting_bound
     if "privacy_mode" in fields:
+        # #748: unlike `waiting_bound`, whose `null` is a value (clear the exception, inherit again), the
+        # confinement has no cleared state — a key is private or it is shared — so an explicit
+        # `privacy_mode: null` names nothing the row can hold. Refuse it with the sentence instead of
+        # writing NULL into a NOT NULL column: #745's rule is one validation source and a refused post
+        # that says why, and a 500 from a NULL write would say neither. The check sits inside the field
+        # block — keyed on `"privacy_mode" in fields` alone it does not narrow the value, and the
+        # assignment below would see `bool | None` (the review's mypy error) — so the refusal and the
+        # narrowing live in the same block.
+        if payload.privacy_mode is None:
+            raise HTTPException(
+                status_code=422,
+                detail="`privacy_mode` has no cleared state: a key is private or it is shared. Omit the "
+                       "field to leave the confinement unchanged.",
+            )
         record.privacy_mode = payload.privacy_mode
     db.add(record)
     await db.commit()
