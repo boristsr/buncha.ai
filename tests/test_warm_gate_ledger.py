@@ -271,13 +271,19 @@ RELAY_TARGET_REVISION_FILE = "f3b6d8a2c4e1_relay_target_ledger_column.py"
 # mechanism on or off for every server registered before this column existed.
 STREAM_LEVER_REVISION = "b4e7d2a9c6f1"
 STREAM_LEVER_REVISION_FILE = "b4e7d2a9c6f1_server_stream_to_upstream.py"
+# #839's `cacheepoch`: the one-row generation that bounds how long a second worker may answer admission
+# from #630's cached read-set. A table rather than a `Setting` row for the same reason as `sessionepoch`
+# beside it — `reset_runtime_settings()` deletes every setting — and the first migration whose payload is
+# a row it has to seed, since a generation nobody can read is worse than no mechanism.
+CACHE_EPOCH_REVISION = "e5c9a7b3d6f2"
+CACHE_EPOCH_REVISION_FILE = "e5c9a7b3d6f2_admission_cache_epoch.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last. #691's blacklist was written off
 # `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on devnext, so the merge re-parents it
 # onto the stream lever — the fork this pin exists to catch, resolved by moving the branch's revision
 # rather than by forking the chain.
-HEAD_REVISION = BLACKLIST_REVISION
+HEAD_REVISION = CACHE_EPOCH_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -463,6 +469,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
     assert revisions[BLACKLIST_REVISION] == STREAM_LEVER_REVISION, \
         "#691's routing blacklist did not extend #434's revision (re-parented onto the stream lever " \
         "by the devnext merge; it was written off #642's)"
+    assert revisions[CACHE_EPOCH_REVISION] == BLACKLIST_REVISION, \
+        "#839's shared admission epoch did not extend #691's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

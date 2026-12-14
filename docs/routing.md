@@ -174,7 +174,10 @@ being true (§11). The rows handed to the rest of the request are detached copie
 mutate the cache or write a cached row back. What sets the warm-up rate is the periodic writers, not the
 request rate: discovery and the health beat change a row at most once per interval per machine, and a beat
 that finds the state it already recorded writes nothing and invalidates nothing. Routing settings are not
-part of this read-set; revoking a key stops the caller at the key cache (#449), not here.
+part of this read-set; revoking a key stops the caller at the key cache (#449), not here. Before any of it
+is used, one indexed read of the shared `cacheepoch` row says whether a *different* worker has written a
+watched table since these entries were filled; a mismatch drops all of them, which is what bounds an
+admission in a second worker as tightly as one in the worker that wrote (§11, #839).
 
 ## 5. Ordering — who is tried first
 
@@ -1633,11 +1636,16 @@ this section are the tie-breakers those rules trade between.
   rather than on a list of eligibility's columns, because the same cached rows are what the door reads
   `max_concurrent` and `backoff_until` from, and a forgotten column with no clock to correct it is the bug
   this rule exists to prevent. That makes the periodic writers the warm-up rate — one refill per health
-  beat, none per request. What the rule does **not** bound is another worker's copy: a write invalidates
-  the process that ran it, there is no shared state to tell the others, and with no clock a second worker
-  keeps its read-set until it runs such a write or restarts. That is weaker than the ≤60 s lookup TTL the
-  key and parked-owner caches accept (#168 gap 4), and closing it is the maintainer's decision, not this
-  module's — it is recorded on #630.
+  beat, none per request. **A second worker's copy is bounded by a shared generation, and still never by a
+  clock (#839, ruled by the maintainer 2026-12-14).** A write to a watched table bumps a single-row
+  `cacheepoch` **inside its own transaction**, so the bump is published at the instant the write is and
+  never before, and a rollback takes it back; every admission reads that row before it may use a cached
+  entry, and a value it does not remember means every entry — fleet, grants, opt-outs, model rows — is
+  dropped and re-read. Staleness is bounded to one admission, event-driven, and the read is one indexed
+  row per admission whatever the worker count. The worker that wrote adopts the value at its own commit,
+  which keeps the invalidation above as narrow as it was: a mismatch means *another* worker wrote. An
+  absent row is read as "trust nothing" — every admission re-reads, because the alternative is an answer
+  no invalidation can reach.
 * **A conversation under a live residency claim is not evictable, and a taken identity may be resumed
   (#629, ruled by the maintainer 2026-12-13).** The conversation registry's two shrinkage rules — the
   `conv_ttl_s` idle window and its defensive ceiling — spare whatever the residency planner is still

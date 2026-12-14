@@ -51,7 +51,7 @@ from .notify.restart import snapshot_fleet_at_start
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.admission_cache import clear as clear_admission_cache
-from .proxy.admission_cache import register_write_hooks
+from .proxy.admission_cache import ensure_shared_epoch_row, register_write_hooks
 from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
@@ -162,6 +162,11 @@ async def lifespan(app: FastAPI):
     # secret rotation that a still-accepted old secret would otherwise leave alive.
     async with get_session_factory()() as session:
         await ensure_session_epoch(session, get_settings().session_epoch or None)
+        # #839: the singleton row that bounds how long another worker may answer admission from
+        # #630's read-set. Created here (and by its migration) because a database built by
+        # `create_all` has the table and no row, and an absent row is read as "trust nothing",
+        # which is correct but misses every admission cache for the life of the instance.
+        await ensure_shared_epoch_row(session)
 
     # Gotify provider (#111, #325): always on the bus, deciding per send whether it has a URL and a
     # token to use — so setting either on the Settings page takes effect on the next event instead of

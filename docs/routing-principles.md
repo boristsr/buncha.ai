@@ -333,8 +333,9 @@ none: they are guarded by their own implementation tests.
   a credential. — #523
 - **Admission answers from the current truth and never from a clock**: every write that changes what
   eligibility may answer invalidates the cached read-set before the next request is admitted, routing
-  settings are ruled out of that read-set rather than assumed out, and the multi-worker bound is left as a
-  decision instead of being invented in code. — #630
+  settings are ruled out of that read-set rather than assumed out, and another worker's copy is bounded by
+  a shared generation that a watched write bumps inside its own transaction and that every admission reads
+  before it uses a cached entry — a decision taken, not one invented in code. — #630, #839
 - **A warm claim outranks the instrument's memory**: the conversation registry spares a conversation a
   residency claim is defending from both its idle window and its ceiling, and a chain whose identity a
   ceiling took resumes at its own turn rather than restarting at turn 1 — while a mutation, a fork, and an

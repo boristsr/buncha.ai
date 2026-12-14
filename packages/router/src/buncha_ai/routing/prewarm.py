@@ -65,6 +65,7 @@ from ..db import get_session_factory
 from ..logging_config import get_logger
 from ..models import PREWARM_LOAD, ModelStatus, Server, utcnow
 from ..monitor.analytics import median_warm_gate_ms, most_used_models
+from ..proxy import admission_cache
 from ..proxy.eligibility import (
     candidates_for_model,
     inactive_owner_ids,
@@ -334,6 +335,12 @@ async def prewarm_once() -> int:
         if not servers:
             log.debug("prewarm_skipped", reason="no_idle_machine", machines=len(demand))
             return 0
+        # #839: this loop reaches the admission cache's model rows through `candidates_for_model` with a
+        # server list it loaded itself, so unlike a client request it never passes `_fleet_rows`, which is
+        # where every admission checks the shared generation. One check per pass is what keeps a write in
+        # another worker — a model tombstoned (#88), an availability-mode flip (#99) — from leaving the
+        # pre-warm loading a machine that stopped being a candidate.
+        await admission_cache.verify_shared_epoch(db)
         waiting = _models_with_waiters()
         # The models this pass itself wants. A machine holding one of them is not holding an unused
         # model: the fleet keeps asking for it, so pushing it out to warm a less-used model would

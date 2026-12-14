@@ -55,23 +55,41 @@ event loop at once. The tests `test_a_write_that_commits_mid_read_cannot_be_repl
 `test_a_read_stamped_while_a_write_is_uncommitted_is_not_stored` in
 `tests/test_admission_cache_invalidation.py` hold both halves.
 
-**Multi-worker deployments.** This cache is per-process, as every other in-process structure here is
-(`docs/routing.md` §13, and `docs/security.md` on the key cache). A write invalidates the worker that
-performed it; other workers are not told, and with no clock they keep their cached read-set until they
-run such a write themselves or restart. That is a weaker cross-worker property than the ≤60 s lookup
-TTL the principal and parked-owner caches accept (#168 gap 4), and closing it needs shared state, which
-#530 §13 rules out for the per-process guards. A cross-worker bound is a decision, not something this
-module should choose silently — recorded on #630.
+**Multi-worker deployments (#839).** The write hooks below are per-process, as every other in-process
+structure here is (`docs/routing.md` §13, and `docs/security.md` on the key cache), so on their own they
+bound only the worker that ran the write; a second worker kept its read-set until it ran such a write
+itself or restarted, which is weaker than the ≤60 s lookup TTL the principal and parked-owner caches
+accept (#168 gap 4). The maintainer's ruling of 2026-12-14 (option B, split off #630 as #839) closes
+that with shared state rather than a clock: a single-row `cacheepoch` whose value a watched write bumps
+**inside its own transaction**, and which every admission reads before it uses a cached entry. A
+mismatch means some other worker changed a fact these rows answer from, so everything is dropped and
+re-read. Staleness is therefore bounded to one admission, event-driven, no clock anywhere — and the
+extra read is one indexed row per admission, flat in worker count rather than a notification each
+worker sends to every other. The in-process invalidation above stays exactly as it was: the epoch is the
+cross-worker bound *on top of* it, because a write in this process must not wait for a round trip
+through the database to stop answering from a row it just changed. The value it writes is read back in
+the same transaction and adopted at the commit that publishes it, so this worker's own write costs only
+the entries the hooks above already dropped — #630's invalidation stays as narrow as it was, and a
+mismatch always means some *other* worker wrote.
+
+One read site: :func:`buncha_ai.proxy.eligibility._fleet_rows`, which every admission consults before
+anything else here, and a mismatch drops **all four** caches, not just the fleet. The one consumer that
+does not read the fleet first is the pre-warm loop, and it verifies once per pass.
 """
 from __future__ import annotations
 
 from typing import Any
 
+import sqlalchemy as sa
 from sqlalchemy import event
 from sqlalchemy.orm import Session as SyncSession
 from sqlalchemy.orm.attributes import get_history
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Server, ServerModel
+from ..logging_config import get_logger
+from ..models import CacheEpoch, Server, ServerModel
+
+log = get_logger("admission_cache")
 
 # The tables whose rows admission answers from. A write to any of them invalidates the entries that
 # depend on it.
@@ -114,6 +132,20 @@ _WATCHED = frozenset({"server", "servermodel", "serveruser", "userblacklist"})
 _generation = 0
 _in_flight = 0
 _WRITE_NOTED = "admission_cache_write"
+# What the shared row will hold once this transaction commits (see `_bump_shared_epoch`): staged on the
+# session, because the value is only true at the commit that publishes it and must vanish on a rollback.
+_EPOCH_VALUE = "admission_cache_epoch_value"
+
+# The one-row `cacheepoch` table's primary key, and what this process believes that row says.
+# `_shared_epoch` is the stamp #839's ruling asks for: the entries below were filled under it, and an
+# admission that reads a different value from the row drops them all before using one. `None` means
+# "never checked", which drops on the first check rather than trusting an entry nobody verified.
+_SINGLETON_ID = 1
+_shared_epoch: int | None = None
+_epoch_reads = 0
+# True when the row was absent, so the epoch cannot answer anything: the safe reading is that every
+# entry is suspect, forever, until the row comes back (the router's next boot creates it).
+_epoch_row_missing = False
 
 _fleet: list[Server] | None = None
 _grants: dict[int, frozenset[int]] = {}
@@ -235,13 +267,16 @@ def invalidate_models(model_id: str | None = None) -> None:
 
 def clear() -> None:
     """Empty every entry and reset the generations: test isolation (#148), and the safe default."""
-    global _fleet, _generation, _in_flight
+    global _fleet, _generation, _in_flight, _shared_epoch, _epoch_reads, _epoch_row_missing
     _fleet = None
     _grants.clear()
     _blacklists.clear()
     _models.clear()
     _generation = 0
     _in_flight = 0
+    _shared_epoch = None
+    _epoch_reads = 0
+    _epoch_row_missing = False
 
 
 def stats() -> dict[str, Any]:
@@ -251,7 +286,14 @@ def stats() -> dict[str, Any]:
         "writes_in_flight": _in_flight,
         "fleet_rows": -1 if _fleet is None else len(_fleet),
         "grant_accounts": len(_grants),
+        "blacklist_accounts": len(_blacklists),
         "model_keys": len(_models),
+        # #839: what this process believes the shared row says, how many admissions have asked it, and
+        # whether the row was there to be asked. `shared_epoch: None` with `epoch_row_missing: True` is
+        # the degraded reading — every admission re-reads, and nothing is served from a stale row.
+        "shared_epoch": _shared_epoch,
+        "epoch_reads": _epoch_reads,
+        "epoch_row_missing": _epoch_row_missing,
     }
 
 
@@ -268,6 +310,78 @@ def _drop(tables: set[str]) -> None:
         invalidate_models()
     if "userblacklist" in tables:
         invalidate_blacklist()
+
+
+def _drop_all() -> None:
+    """Throw away everything, and refuse any read already in flight to put it back.
+
+    The generation bump is the point of doing this rather than calling the four invalidators: a read
+    that queried before another worker's commit and stores after it would otherwise re-install exactly
+    the rows that commit made false. Nothing here decides whether an entry is current; it makes sure a
+    refusal to store costs one extra query and never a permanently wrong one.
+    """
+    global _generation
+    _generation += 1
+    invalidate_fleet()
+    invalidate_grants()
+    invalidate_blacklist()
+    invalidate_models()
+
+
+# --------------------------------------------------------------------- the shared generation (#839)
+async def verify_shared_epoch(db: AsyncSession) -> None:
+    """Drop everything this cache holds if another worker has written since we last looked.
+
+    One indexed read of a one-row table, made by :func:`buncha_ai.proxy.eligibility._fleet_rows`
+    before it consults any entry — which is every admission, and the only site that needs it: a
+    mismatch clears the grants, blacklist and model entries as well, and nothing else reads them
+    without having read the fleet first in the same request (the pre-warm loop is the one consumer
+    that does not, and it verifies once per pass).
+
+    The comparison is with `_shared_epoch`, the value these entries were filled under, so a worker that
+    does no writing still notices another's: that is the whole property #630's in-process hooks could
+    not give. No clock is involved — an idle fleet keeps its cache indefinitely, and a fleet with no
+    writes costs one read per admission that buys nothing but pays for the case where it does.
+
+    A missing row is treated as "everything is stale", not as epoch 0. Answering 0 for an absent row
+    would make every worker agree on a value that no write has ever advanced, which is precisely the
+    silent staleness this read exists to prevent; re-reading every admission is slow and correct.
+    """
+    global _shared_epoch, _epoch_reads, _epoch_row_missing
+    _epoch_reads += 1
+    row = await db.get(CacheEpoch, _SINGLETON_ID)
+    if row is None:
+        if not _epoch_row_missing:
+            log.warning(
+                "cache_epoch_row_missing",
+                note="admission will not trust its cached read-set until the row exists; "
+                     "run alembic upgrade head or restart the router",
+            )
+        _epoch_row_missing = True
+        _shared_epoch = None
+        _drop_all()
+        return
+    _epoch_row_missing = False
+    if row.epoch == _shared_epoch:
+        return
+    _shared_epoch = row.epoch
+    _drop_all()
+
+
+async def ensure_shared_epoch_row(db: AsyncSession) -> int:
+    """Create the singleton row if it is not there: startup (#839), and the migration seeds it too.
+
+    Cheap and unconditional, like `ensure_session_epoch` beside it. A database that came from
+    `create_all` (a first boot on an empty file, and every test world) has the table and no row; the
+    alternative is the degraded reading above, which is correct but pays a cache miss on every admission
+    for the life of the instance.
+    """
+    row = await db.get(CacheEpoch, _SINGLETON_ID)
+    if row is None:
+        row = CacheEpoch(id=_SINGLETON_ID, epoch=0)
+        db.add(row)
+        await db.commit()
+    return row.epoch
 
 
 # --------------------------------------------------------------------------- the write hooks
@@ -334,10 +448,18 @@ def _after_commit(session: SyncSession) -> None:
     while this transaction was flushed-but-uncommitted saw the old rows, and its stamp would otherwise
     still be current when it stores. Committing makes that stamp stale.
     """
-    global _generation, _in_flight
+    global _generation, _in_flight, _shared_epoch, _epoch_row_missing
     if session.info.pop(_WRITE_NOTED, False):
         _generation += 1
         _in_flight = max(0, _in_flight - 1)
+    # This transaction published a bump, so the row now holds the value read at the bump: adopt it, and
+    # this process's own write costs only the entries the local hooks already dropped. Without the
+    # adoption every admin write would also mismatch on the next admission and refill all four caches —
+    # correct, and a widening of #630's narrow invalidation for no gain.
+    published = session.info.pop(_EPOCH_VALUE, None)
+    if published is not None:
+        _shared_epoch = int(published)
+        _epoch_row_missing = False
 
 
 def _after_rollback(session: SyncSession) -> None:
@@ -351,6 +473,10 @@ def _after_rollback(session: SyncSession) -> None:
     global _in_flight
     if session.info.pop(_WRITE_NOTED, False):
         _in_flight = max(0, _in_flight - 1)
+    # Nothing was published, so the bump this transaction had queued was never made: the value read at
+    # the UPDATE belonged to a row state that no longer exists, and adopting it would move this process's
+    # belief to a number the row does not hold.
+    session.info.pop(_EPOCH_VALUE, None)
 
 
 def _note_write(session: SyncSession, tables: set[str]) -> None:
@@ -366,7 +492,57 @@ def _note_write(session: SyncSession, tables: set[str]) -> None:
     if not session.info.get(_WRITE_NOTED):
         session.info[_WRITE_NOTED] = True
         _in_flight += 1
+        _bump_shared_epoch(session)
     _drop(tables)
+
+
+def _bump_shared_epoch(session: SyncSession) -> None:
+    """Tell the other workers about this write, inside this same transaction (#839).
+
+    Once per transaction, because the reader compares values rather than counting writes: a share edit
+    that flushes three times still only has to move the number off what the other worker remembers.
+
+    Done as one `UPDATE` on the session's own connection rather than as an ORM object, for two reasons
+    that are the whole design. Atomicity: in this transaction, the bump becomes visible exactly when the
+    write does and never before — a bump issued after the commit would leave a window where another
+    worker reads an unchanged epoch and answers from rows that have just become false, and a crash in
+    that window makes the staleness permanent, which is the failure #839 exists to remove. And re-entry:
+    this runs inside `after_flush`, where adding or loading objects is the thing the flush machinery is
+    most likely to mishandle, while one statement on the connection cannot touch the identity map,
+    cannot autoflush, and cannot reorder the write it is announcing.
+
+    No extra lock is taken and no second writer slot is used: this transaction already holds the write
+    lock for the row it is changing, which is why a read-set invalidation costs a rare admin write and
+    never a request.
+
+    A row that has vanished is reported and remembered, not inserted from here: an exception raised in a
+    flush hook would fail an admin's perfectly good write, and `verify_shared_epoch` reads a missing row
+    as "trust nothing", which is slow and correct until the next boot recreates it.
+    """
+    global _epoch_row_missing
+    conn = session.connection()
+    result = conn.execute(
+        sa.text("UPDATE cacheepoch SET epoch = epoch + 1, updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = :singleton"),
+        {"singleton": _SINGLETON_ID},
+    )
+    if result.rowcount == 0:
+        if not _epoch_row_missing:
+            log.warning(
+                "cache_epoch_row_missing",
+                note="this write cannot be seen by another worker's admission; every admission will "
+                     "re-read until the row exists again — run alembic upgrade head or restart",
+            )
+        _epoch_row_missing = True
+        return
+    # Read the value back inside the same transaction — this session reads its own write — and hand it to
+    # `after_commit`, which is where it becomes the truth for every connection. Reading it here rather
+    # than recomputing it later is what lets this process adopt its own bump on commit: SQLite has one
+    # writer, so nothing can move the row between this UPDATE and that commit.
+    session.info[_EPOCH_VALUE] = conn.execute(
+        sa.text("SELECT epoch FROM cacheepoch WHERE id = :singleton"),
+        {"singleton": _SINGLETON_ID},
+    ).scalar_one()
 
 
 def _do_orm_execute(state: Any) -> None:

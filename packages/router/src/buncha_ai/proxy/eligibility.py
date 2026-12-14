@@ -279,7 +279,16 @@ async def _fleet_rows(db: AsyncSession) -> list[Server]:
     copies come back rather than the caller's ORM rows: the list outlives the request's session in the
     cache, and a consumer must not be able to flush a cached row or mutate one. The rule logic that
     *uses* these rows stays in :func:`authorized_servers`, untouched.
+
+    This is also where #839's cross-worker bound is read: one indexed row of `cacheepoch` before any
+    cached entry is consulted, and a value this process does not remember means another worker wrote a
+    fact admission answers from, so all four caches are dropped and this read fetches the truth. It
+    lives here rather than at each of the four consults because every admission comes through this
+    function first — `authorized_servers` starts with it, and the grant, blacklist and model reads
+    follow — so one read per admission covers them all. The one consumer that reaches a cached entry
+    without this one is the pre-warm loop, and it verifies once per pass.
     """
+    await admission_cache.verify_shared_epoch(db)
     stamp = admission_cache.begin_read()
     cached = admission_cache.cached_fleet()
     if cached is not None:
@@ -296,6 +305,9 @@ async def _granted_server_ids(db: AsyncSession, user_id: int) -> set[int]:
     #395 replaced one query per candidate with this one query per request; the cache removes the query
     for every request after the first, and the grant write paths — a share edit, a cascade, a server
     tombstone — are exactly what invalidates it.
+
+    Cross-worker staleness (#839) is bounded by the `cacheepoch` read in `_fleet_rows`, which every
+    `authorized_servers` call makes before it reaches here, and which drops this entry too on a mismatch.
     """
     cached = admission_cache.cached_grants(user_id)
     if cached is not None:
@@ -495,6 +507,11 @@ async def _model_rows(db: AsyncSession, server_ids: list[int], model: str) -> li
     ruling's discovery case: eligibility's `ready` tier does not inherit #227's one-beat staleness. A
     cycle that rewrites `meta_json` invalidates too — the invalidation is on any column a row changes, not
     on the ones read here, and the beat costs one re-read rather than one per request.
+
+    Cross-worker staleness (#839) is bounded the same way as the grants entry above: by the `cacheepoch`
+    read in `_fleet_rows`, which the request path makes before it gets here, and which drops this entry
+    too on a mismatch. The pre-warm loop calls `candidates_for_model` with servers it loaded itself, so
+    it verifies the epoch once per pass instead.
     """
     wanted = frozenset(server_ids)
     stamp = admission_cache.begin_read()

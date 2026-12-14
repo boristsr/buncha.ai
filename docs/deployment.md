@@ -1029,6 +1029,16 @@ for some time. Starting the router with more than one process — `uvicorn --wor
 `gunicorn` pre-fork setup — is therefore not a way to raise the admin panel's throughput safely: it
 divides the guard state as well as SQLite's single writer slot across those processes.
 
+**Admission's read-set is the one cache that no longer depends on that shape (#839).** #630's cached
+fleet, grants, opt-outs and model rows are still per process, but until #839 a second worker kept answering
+from its own copy with no bound at all: a machine disabled, shared away, blocked or tombstoned in one
+process was still routable in another until that worker ran such a write itself or restarted. A write to
+one of those tables now bumps a single-row `cacheepoch` inside the same transaction, and every admission
+reads that row before it uses a cached entry, so staleness is bounded to one admission with no clock. Its
+migration creates the table and seeds epoch 0; startup creates the row too, for a database built by
+`create_all`. The guards above are unchanged by this and remain the reason one replica is the supported
+shape.
+
 **Upgrading onto the split secrets (#247)** changes no data: every stored upstream key written
 before the split reports the session-secret-derived key id and keeps reading under it, and the new
 `sessionepoch` table starts empty (epoch 0), so browsers are signed out once by the upgrade. Then

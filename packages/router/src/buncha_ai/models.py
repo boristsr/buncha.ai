@@ -1694,6 +1694,31 @@ class SessionEpoch(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class CacheEpoch(SQLModel, table=True):
+    """How many times a write has changed what admission answers (#839). One row, always.
+
+    #630's read-set cache is invalidated by the write hook in `proxy/admission_cache.py`, and that hook
+    can only see the process it runs in: a second worker kept its cached fleet until it ran such a
+    write itself or restarted, because there was no shared state to tell it otherwise and #630 ruled no
+    clock. This row is that shared state. A write to a watched table bumps it **inside its own
+    transaction**, so the bump becomes visible to every other worker at the same instant the write does
+    and never before — and a transaction that rolls back takes its bump with it.
+
+    A single integer rather than one entry per watched table: the reader only asks "has anything I
+    cached stopped being true", and the answer is the same for all four caches. It is also why the bound
+    is flat in worker count — N workers read one row, they do not notify each other.
+
+    Not a `Setting` row, for the same reason #247's epoch beside it is not: `reset_runtime_settings()`
+    deletes every `Setting` row, and an accidental reset must not silently restore a cache nobody has
+    invalidated since.
+    """
+
+    __tablename__ = "cacheepoch"
+    id: int = Field(default=1, primary_key=True)
+    epoch: int = 0
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class PendingSignup(SQLModel, table=True):
     """Signup without an invite code (§10.4): a request an admin approves on the Users page."""
 
