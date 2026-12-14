@@ -182,6 +182,95 @@ async def test_update_server_changes_max_concurrent():
         assert again["max_concurrent"] == 8
 
 
+async def test_share_windows_round_trip_through_the_tool_surface():
+    """#882: the schedule an agent writes through the tool is the schedule the door enforces.
+
+    The write parameter, the stored blob and the read-back are one chain: a create that names
+    windows, a `get_server` that returns them in the same shape, an update that replaces them, an
+    update that names other fields and leaves them alone (#787's absent-field rule), and `[]` — the
+    statement "no schedule", which is a real write and not the same as omitting the field. The tool
+    layer is exercised through `call_tool` rather than the client alone, because the parameter has
+    to survive the tool's own signature: a route that accepts a field the tool never forwards is
+    the exact gap this ticket names.
+    """
+    windows = [{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00"}]
+    async with admin_client() as rc:
+        mcp = build_server(rc)
+
+        async def _call(name: str, args: dict) -> dict:
+            result = await mcp.call_tool(name, args)
+            assert not result.is_error, result.content[0].text
+            return json.loads(result.content[0].text)
+
+        created = await _call("create_server", {
+            "name": f"mcp-win-{uuid.uuid4().hex[:8]}", "connect_mode": "tunnel",
+            "share_windows": windows,
+        })
+        sid = created["id"]
+        assert created["share_windows"] == windows
+        assert isinstance(created["share_windows_now"], bool)
+
+        read_back = await _call("get_server", {"server_id": sid})
+        assert read_back["share_windows"] == windows
+
+        # An update that names other fields leaves the schedule alone.
+        await _call("update_server", {"server_id": sid, "max_concurrent": 3})
+        read_back = await _call("get_server", {"server_id": sid})
+        assert read_back["share_windows"] == windows, "an absent field is not an edit"
+        assert read_back["max_concurrent"] == 3
+
+        # A replacement is a whole-schedule write; `[]` is "no schedule", not "unchanged".
+        nights = [{"days": [5, 6], "start": "22:00", "end": "02:00"}]
+        await _call("update_server", {"server_id": sid, "share_windows": nights})
+        read_back = await _call("get_server", {"server_id": sid})
+        assert read_back["share_windows"] == nights
+
+        await _call("update_server", {"server_id": sid, "share_windows": []})
+        read_back = await _call("get_server", {"server_id": sid})
+        assert read_back["share_windows"] == []
+        assert read_back["share_windows_now"] is True, \
+            "no schedule is shared whenever the scope allows"
+
+
+async def test_a_non_owner_admin_may_narrow_but_not_widen_a_foreign_schedule():
+    """#882: #141's gate travels with the schedule, at minute level, with no new code to re-implement.
+
+    The schedule reaches the same route as `share_scope`, where ruling 24662 ¶2 already answers: an
+    administrator may cut minutes out of a foreign schedule and may not add any, and clearing one —
+    which shares every minute the deleted windows held shut — is a widening. The refusal sentence is
+    the same one `share_scope` gets, because it is the same rule; an agent that reads only "403"
+    tries harder, so the tool description carries it and the refusal is asserted here to be that
+    sentence and not a bare status.
+    """
+    from buncha_ai.admin.sharing import WIDEN_DETAIL
+    from buncha_ai.share_windows import json_from_payload
+
+    weekdays = [{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00"}]
+    async with admin_client() as rc:
+        owner_id = await _add_foreign_owner(f"mcp-win-owner-{uuid.uuid4().hex[:8]}")
+        foreign = await _add_foreign_server(
+            owner_id, share_windows_json=json_from_payload(weekdays),
+        )
+
+        # Narrowing is allowed: the new schedule shares a subset of the minutes already shared.
+        narrowed = [{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "12:00"}]
+        updated = await rc.update_server(foreign.id, share_windows=narrowed)
+        assert updated["share_windows"] == narrowed
+
+        # Widening is refused, in both directions: adding minutes, and clearing the schedule.
+        for attempt in (
+            rc.update_server(foreign.id, share_windows=weekdays),
+            rc.update_server(foreign.id, share_windows=[]),
+        ):
+            with pytest.raises(RouterAPIError) as caught:
+                await attempt
+            assert caught.value.status_code == 403
+            assert WIDEN_DETAIL in str(caught.value.detail)
+
+        after = await rc.get_server(foreign.id)
+        assert after["share_windows"] == narrowed, "a refused schedule is not a partially applied one"
+
+
 async def test_revoke_server_drops_token_and_connection():
     async with admin_client() as rc:
         created = await rc.create_server(name="mcp-revoke", connect_mode="tunnel")
@@ -1645,12 +1734,14 @@ async def _add_foreign_owner(username: str) -> int:
         return user.id
 
 
-async def _add_foreign_server(owner_id: int) -> Server:
+async def _add_foreign_server(owner_id: int, share_windows_json: str = "[]") -> Server:
     """Somebody else's server, capped low and priced, the way an ordinary import cannot move it.
 
     Mirrors `test_config_restore.py`'s fixture rather than importing it: that file's helpers call
     `asyncio.run`, so they cannot run inside an async test, and the point here is the whole flow
-    through the real route rather than a second copy of #286's refusal matrix.
+    through the real route rather than a second copy of #286's refusal matrix. `share_windows_json`
+    (#882) carries a stored schedule blob — built by the production parser, never hand-written — so
+    the #141 minute-level rule has a schedule to judge.
     """
     async with get_session_factory()() as s:
         srv = Server(
@@ -1659,6 +1750,7 @@ async def _add_foreign_server(owner_id: int) -> Server:
             max_concurrent=2, node_type=NodeType.slow,
             model_access_mode=ModelAccessMode.blocklist, model_selection_json=json.dumps(["alpha"]),
             allow_nested_router=False, share_scope=ShareScope.owner,
+            share_windows_json=share_windows_json,
         )
         s.add(srv)
         await s.commit()

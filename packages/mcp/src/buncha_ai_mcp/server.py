@@ -95,6 +95,12 @@ def build_server(client: RouterClient) -> MCPServer:
         max_concurrent: int = 1,
         node_type: str = "auto",
         share_scope: str = "owner",
+        # #693: the weekly schedule that decides WHEN share_scope is in force. Omit it for no
+        # schedule — shared whenever the scope allows, which is what every server written before
+        # the field existed answers. Each window is {"days": [0-6], "start": "HH:MM",
+        # "end": "HH:MM"} in UTC, Monday = 0, start inclusive and end exclusive; end <= start
+        # wraps past midnight and start == end is twenty-four hours.
+        share_windows: list[dict[str, Any]] | None = None,
         enabled: bool = True,
         # #255: None means "let the router decide" — the field is left out of the create payload
         # so discovery infers it once at the first fingerprint. Passing either value is a human
@@ -133,6 +139,13 @@ def build_server(client: RouterClient) -> MCPServer:
         while the fleet-wide `conv_residency_enabled` is on too. Worth it on an engine that keeps a
         warm prefix and loses it under contention; on one that retains no prefix it only adds
         waiting, which is why the switch is per-server.
+        share_windows (#693) is the weekly schedule that decides WHEN share_scope is in force: a list
+        of {"days": [0–6], "start": "HH:MM", "end": "HH:MM"}, days being weekdays with 0 = Monday,
+        start inclusive and end exclusive, both whole minutes of a UTC day; end <= start wraps past
+        UTC midnight, and start == end is twenty-four hours, which is how "all day" is written
+        (00:00–00:00). Omit it for no schedule — shared whenever the scope allows — and get_server
+        reads the schedule back, with share_windows_now answering "shared this instant" so the window
+        arithmetic stays in one place.
         stream_to_upstream (#434) decides what this engine is asked when a caller wants one complete
         answer: "off" (the behaviour today) asks for one body, "on" asks for a stream the router puts
         back together, and "default" — the default — leaves it to the engine family's statement, which
@@ -162,6 +175,10 @@ def build_server(client: RouterClient) -> MCPServer:
         # names the field tells the router "you may decide this once".
         if single_model_mode is not None:
             fields["single_model_mode"] = single_model_mode
+        # #693: same omission rule. A create that names no windows carries no `share_windows` key,
+        # and the route stores no schedule — shared whenever the scope allows.
+        if share_windows is not None:
+            fields["share_windows"] = share_windows
         return await client.create_server(**fields)
 
     @mcp.tool()
@@ -173,6 +190,11 @@ def build_server(client: RouterClient) -> MCPServer:
         max_concurrent: int | None = None,
         node_type: str | None = None,
         share_scope: str | None = None,
+        # #693: replaces the weekly schedule that decides WHEN share_scope is in force. Omit it to
+        # leave the schedule alone; [] is the statement "no schedule" and a real write. On a server
+        # you do not own the #141 gate judges the new schedule at minute level and answers a
+        # widening with 403 — the same rule `share_scope` follows, one step finer.
+        share_windows: list[dict[str, Any]] | None = None,
         enabled: bool | None = None,
         model_access_mode: str | None = None,
         model_selection: list[str] | None = None,
@@ -210,6 +232,16 @@ def build_server(client: RouterClient) -> MCPServer:
         Nested router (#139): allow_nested_router=true lets the server route even though its
         engine_url is another Buncha.AI; false (the default) makes discovery refuse it.
         A flip takes effect on the next discovery pass.
+
+        Sharing hours (#693): share_windows replaces the weekly schedule that decides WHEN share_scope
+        is in force, in the same {"days": [0–6], "start": "HH:MM", "end": "HH:MM"} UTC shape create_server
+        takes — Monday = 0, start inclusive, end exclusive, end <= start wraps past midnight, and
+        start == end is twenty-four hours ("all day" is 00:00–00:00). [] writes "no schedule": shared
+        whenever the scope allows. Omit the field to leave the schedule alone. On a server you do not
+        own the #141 gate judges it at minute level: an administrator may cut minutes out of a foreign
+        schedule and may not add any, so clearing it — which shares every minute the deleted windows
+        held shut — is a widening and answers 403 "Admins may not widen sharing on a server they do
+        not own (they may narrow it)."
 
         Conversation residency (#439): residency_enabled=true lets a long conversation keep this
         machine's model pair for its protection horizon, so a request from another conversation
@@ -258,6 +290,7 @@ def build_server(client: RouterClient) -> MCPServer:
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,
             residency_enabled=residency_enabled, stream_to_upstream=stream_value,
+            share_windows=share_windows,
         )
 
     @mcp.tool()
