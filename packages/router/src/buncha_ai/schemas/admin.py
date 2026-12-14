@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -205,6 +205,13 @@ class ServerCreate(BaseModel):
     # here — residency is a decision about what this fleet is willing to make a caller wait for,
     # and #438 measured that the answer differs by machine rather than by engine family.
     residency_enabled: bool = False
+    # Stream-and-reassemble lever (#434, rulings 23210 / 23215) at creation: omit it and the engine
+    # family's statement decides — on for a family a probe has measured that its streamed answer
+    # reassembles into the body a non-streaming caller asked for, off for a family nobody has measured.
+    # Naming either boolean here is the operator's override in that direction whatever the family says,
+    # and nothing is inferred later, so there is no ownership stamp to set (#255's stamp exists because
+    # `single_model_mode` has an inference to retire).
+    stream_to_upstream: bool | None = None
     # Nested-router override (#139) at creation: default False. When discovery fingerprints this
     # server's engine_url as *another LLM router*, the server is refused (models tombstoned,
     # status held degraded, health backoff growing); True is the explicit opt-in that makes the
@@ -331,6 +338,14 @@ class ServerOut(BaseModel):
     # True while the fleet-wide handbrake keeps every hold off. Per-server because the economics are
     # per-machine and measured so (#438): one engine retains no prefix, so a hold defends nothing.
     residency_enabled: bool = False
+    # Stream-and-reassemble lever (#434): the operator's override, or None when they have set none and
+    # the engine family's statement decides. `stream_to_upstream_effective` is what the router will
+    # actually do for a non-streamed request here — the override when there is one, otherwise the family's
+    # default — and `stream_to_upstream_reason` says whose verdict that was, because a lever whose default
+    # comes from a probe nobody can see reads like a bug (#255's rule, applied to a three-valued flag).
+    stream_to_upstream: bool | None = None
+    stream_to_upstream_effective: bool = False
+    stream_to_upstream_reason: str | None = None
     # Nested-router override (#139): engine_type == "llm_router" with this flag False means
     # discovery is *refusing* the server (model_count 0, status held degraded); True is the
     # explicit opt-in, and the nested ids are recorded and routed exactly as advertised.
@@ -416,6 +431,12 @@ class ServerUpdate(BaseModel):
     # round trips that echo the current value are not edits, exactly as #243 established for
     # `single_model_mode`, so a UI save that changes nothing changes nothing.
     residency_enabled: bool | None = None
+    # Stream-and-reassemble lever (#434, rulings 23210 / 23215): absent leaves it unchanged, `true`/`false`
+    # sets the operator's override, and `"default"` hands the decision back to the engine family's
+    # statement — the third state the column holds, which two booleans cannot express. The lever makes a
+    # non-streamed caller's request go upstream as `stream: true` and come back reassembled, so it changes
+    # what the engine is asked to do; a non-owner may turn it off and not on (`reduction_refusal`).
+    stream_to_upstream: bool | Literal["default"] | None = None
     # Nested-router override (#139): None leaves it unchanged, True/False sets it. Flipping it
     # re-runs a direct-mode discovery cycle with a forced re-probe in either direction: True
     # makes an explicitly-nested server routable immediately, False reinstates the refusal
@@ -852,6 +873,35 @@ class PinsCleared(BaseModel):
     cleared_live: int
     cleared_pending: int
     deleted_rows: int
+
+
+# --------------------------------------------------------------------------- build identity (#464)
+class BuildInfo(BaseModel):
+    """Which build is answering — for an administrator only, because a version string is a target.
+
+    Every field except `product_version`, `source` and `commit_display` is optional **because the
+    builder may not have known it**, not because the answer is unimportant: a source run has no image,
+    and an image built outside the publish job has no tag. `None` is that honest gap. `commit_display`
+    is the one field that is always a string, and it says `unknown git` where a sha is not known — the
+    shape a card or a Change Request line renders without inventing a value (#464's stated default).
+
+    `built_at` is text rather than a timestamp on purpose: it is what the builder wrote, and a stamp in
+    an unexpected hand-written format should display rather than fail the route.
+    """
+
+    product_version: str  # the release number, coarse on purpose — it is not the revision
+    source: str  # "baked" | "runtime-git" | "unknown" — which source this answer came from
+    git_commit: str | None
+    git_commit_short: str | None
+    git_branch: str | None  # legitimately absent: a publish checkout is detached
+    image_version: str | None  # the tag the builder published, e.g. `dev-<sha>`
+    image_ref: str | None  # full `registry/repo:tag` as the builder named it
+    image_digest: str | None  # only where the builder knew it; a digest is not knowable in-container
+    build_url: str | None  # the Actions run that produced this image
+    built_at: str | None
+    dirty: bool | None  # None = nothing checked it (a checkout cannot tell at runtime), not "clean"
+    db_revision: str | None  # the Alembic revision the database is stamped at
+    commit_display: str
 
 
 # --------------------------------------------------------------------------- users (§10.1)

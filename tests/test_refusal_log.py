@@ -666,6 +666,14 @@ async def test_a_chain_read_that_cannot_reach_its_engine_logs_a_refusal_row():
     assert row.queue_wait_ms is None and row.latency_ms is not None  # no queue, but the caller waited
     assert row.conversation_id is not None  # the conversation that lost its machine is named
     assert row.conversation_id == (await _log_rows(model))[0].conversation_id
+    # #752: the row still names no machine in `server_id`, and names it in `relay_server_id` — the
+    # channel the ruling opened so this failure reaches the machine's own row without becoming one of
+    # its attempts. The served row of the same chain names none: an engine that answered left nothing
+    # to say about reachability (#66).
+    assert row.server_id is None and row.relay_server_id == server_id
+    assert (await _log_rows(model))[0].relay_server_id is None
+    async with get_session_factory()() as session:
+        assert (await analytics.relay_failures_by_server(session, since=started)).get(server_id) == 1
 
     # The two halves of #670 in one read: the ledger sees the failure (#338's arithmetic now
     # includes this door), and it does not land on the machine's own error rate (#133).
@@ -708,6 +716,9 @@ async def test_a_chain_whose_machine_is_offline_logs_a_refusal_row():
     rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
     assert _shape(rows) == [(503, "sticky_target_unavailable", False)], _shape(rows)
     assert rows[0].model_resolved == model and rows[0].pin_state == "sticky"
+    # #752: an offline machine is named on the row that refused it, so the machine's row can say how
+    # many chain reads it lost while its answered-attempt rate stays what #133 promises.
+    assert rows[0].server_id is None and rows[0].relay_server_id == server_id
 
 
 async def test_an_unknown_response_id_still_logs_nothing():

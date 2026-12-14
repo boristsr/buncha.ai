@@ -101,12 +101,12 @@ def test_ip_allowlist_gates_v1_requests():
     key = _ensure_admin_and_key()
     clear_key_cache()
     settings = get_settings()
-    original = (list(settings.ip_allowlist), settings.trust_forwarded_for)
+    original = (list(settings.ip_allowlist), list(settings.trusted_proxy_cidrs))
     try:
         with TestClient(app) as c:
             # Set after lifespan so a persisted override (if any) cannot shadow these.
             settings.ip_allowlist = parse_allowlist("10.0.0.0/8")
-            settings.trust_forwarded_for = False
+            settings.trusted_proxy_cidrs = []
             body = {"model": "any-model", "messages": [{"role": "user", "content": "hi"}]}
             auth = {"Authorization": f"Bearer {key}"}
 
@@ -115,25 +115,22 @@ def test_ip_allowlist_gates_v1_requests():
             assert blocked.status_code == 403
             assert blocked.json()["error"]["code"] == "ip_not_allowed"
 
-            # Behind a proxy: a leftmost X-Forwarded-For inside the range is allowed
-            # (reaches routing, which 404s because no server hosts the model).
-            settings.trust_forwarded_for = True
-            allowed = c.post(
-                "/v1/chat/completions", json=body,
-                headers={**auth, "X-Forwarded-For": "10.5.5.5, 203.0.113.9"},
-            )
-            assert allowed.status_code == 404
-            assert allowed.json()["error"]["code"] == "model_not_found"
+            # And an `X-Forwarded-For` naming an address inside the range does not open the door
+            # (#443): nothing is listed as a proxy, so the header is not read at all and the
+            # un-forgeable peer still decides. Before #443 this request was admitted on the
+            # caller's own word.
+            for forwarded in ("10.5.5.5, 203.0.113.9", "10.5.5.5"):
+                spoofed = c.post(
+                    "/v1/chat/completions", json=body,
+                    headers={**auth, "X-Forwarded-For": forwarded},
+                )
+                assert spoofed.status_code == 403, forwarded
+                assert spoofed.json()["error"]["code"] == "ip_not_allowed", forwarded
 
-            # An X-Forwarded-For address outside the range is still blocked.
-            denied = c.post(
-                "/v1/chat/completions", json=body,
-                headers={**auth, "X-Forwarded-For": "9.9.9.9"},
-            )
-            assert denied.status_code == 403
-            assert denied.json()["error"]["code"] == "ip_not_allowed"
+            # The listed-proxy path — where the chain *is* read, from the right — is proven in
+            # tests/test_trusted_proxies.py, which rewrites the TCP peer to an address it lists.
     finally:
-        settings.ip_allowlist, settings.trust_forwarded_for = original
+        settings.ip_allowlist, settings.trusted_proxy_cidrs = original
         clear_key_cache()
 
 
@@ -167,12 +164,15 @@ def test_ip_allowlist_runtime_settings_rest_and_ssr():
             # REST: a list of addresses / CIDRs is normalized and applied live.
             updated = c.put(
                 "/admin/api/v1/settings",
-                json={"ip_allowlist": ["10.0.0.0/8", "203.0.113.7"], "trust_forwarded_for": True},
+                json={"ip_allowlist": ["10.0.0.0/8", "203.0.113.7"],
+                      "trusted_proxy_cidrs": ["10.0.0.1", "127.0.0.0/8"]},
             )
             assert updated.status_code == 200
             assert updated.json()["overrides"]["ip_allowlist"] == ["10.0.0.0/8", "203.0.113.7/32"]
             assert get_settings().ip_allowlist == ["10.0.0.0/8", "203.0.113.7/32"]
-            assert get_settings().trust_forwarded_for is True
+            # #443's list is normalized the same way an allow list is: a bare address is a host.
+            assert updated.json()["overrides"]["trusted_proxy_cidrs"] == ["10.0.0.1/32", "127.0.0.0/8"]
+            assert get_settings().trusted_proxy_cidrs == ["10.0.0.1/32", "127.0.0.0/8"]
 
             # Invalid entry rejected with 422.
             bad = c.put("/admin/api/v1/settings", json={"ip_allowlist": ["not-an-ip"]})

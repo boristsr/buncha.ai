@@ -50,6 +50,8 @@ from .notify.restart import reset as reset_restart_state
 from .notify.restart import snapshot_fleet_at_start
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
+from .proxy.admission_cache import clear as clear_admission_cache
+from .proxy.admission_cache import register_write_hooks
 from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
@@ -131,6 +133,13 @@ async def lifespan(app: FastAPI):
         log.warning("cors_origins_enabled", origins=settings.cors_allow_origins)
 
     engine = get_engine()
+    # #630: admission reads the fleet/grant/model read-set from an in-process cache that only a write
+    # invalidates. The hooks are class-level, so they must be on before any session in this process can
+    # write — otherwise a write in the window before startup finished would leave the cache holding the
+    # rows it just changed, with no clock to age them out. `clear()` is the same reason in the other
+    # direction: nothing here may serve a read-set from before this process began.
+    register_write_hooks()
+    clear_admission_cache()
     # Schema lifecycle (#257): startup creates the schema only on an empty database and otherwise
     # verifies what is there, refusing to boot against a schema behind this build. The old
     # unconditional `create_all` could half-apply a release — its tables yes, its columns no — and

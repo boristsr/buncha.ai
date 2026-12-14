@@ -137,14 +137,18 @@ over.
 
 Coolify terminates TLS with its own Traefik, so the router's TCP peer is Traefik and every request row,
 dashboard address, allow-list decision and per-address sign-in cap is keyed on that one address. Traefik
-writes `X-Forwarded-For` on its own, so the fix is one switch on the Settings page — Security posture,
-**"Trust X-Forwarded-For"** (`trust_forwarded_for`) — and after it the request log names the real caller.
+writes `X-Forwarded-For` on its own, so the fix is one setting on the Settings page — Security posture,
+**"Trusted proxies"** (`trusted_proxy_cidrs`) — naming Traefik, after which the request log names the real
+caller (#443).
 
-Turn it on only while the container's port is unreachable except through Traefik: a client that reaches
-the port directly is not behind the proxy, and its own `X-Forwarded-For` becomes the address every
-address-based control believes. #443 is still open on which entry of a forwarded chain should be
-believed, so that deployment shape is the protection, not the header. Full text, including the nginx
-case: [`deployment.md` § The client address your front proxy hides](deployment.md).
+Under Coolify that address is Traefik's address on the Docker network the two containers share: `docker
+inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' coolify-proxy` prints it, and the
+network's own range (e.g. `172.18.0.0/16`) is the wider of the two answers. Seeding
+`BUNCHA_AI_TRUSTED_PROXY_CIDRS` on the service's Environment Variables page sets the same field before
+boot. A client that reaches the container's port directly is not believed: an unlisted peer keeps its TCP
+address whatever it puts in the header, which is what #443 changed from the old switch, and the chain is
+read from the right so a client's own entry is never the one returned. Full text, including Caddy and
+nginx: [`deployment.md` § The client address your front proxy hides](deployment.md).
 
 ## 4. Environment variables
 
@@ -360,15 +364,33 @@ curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admi
 The same rule applies to a key you mint for the check: mint it, name it, and revoke it when the deploy is
 signed off, so the next deploy's census is not compared against a key nobody can account for.
 
-Which build the *container* is, independent of what it claims about itself, is Coolify's image field plus the
-digest — and note what that field cannot say when you pointed the box at `:dev`: it shows the tag you typed,
-which never changes, while the tag itself moves. A `:dev` box therefore answers `0.1.1` at `/openapi.json`
-whatever commit it is running, because that string comes from the tree and every dev build since the `0.1.1`
-release carries it. The answer is in the image metadata instead. `docker image inspect` on the Coolify host
-shows `org.opencontainers.image.revision` (the commit it was built from), `org.opencontainers.image.version`
-(`dev-<sha>` on a branch build), `org.opencontainers.image.created` (when it was built) and a link to the
-Actions run that produced it. The registry names the same build under the branch's own family: `dev-<sha>` and
-`dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and `prevstable-<UTC stamp>` for `dev-prevstable`.
+Which build the *container* is has one answer that needs no shell on anything: **`GET
+/admin/api/v1/build`** with an admin token (#464). It names the commit, the tag the image was published
+under, the Actions run that built it, the build time, and the Alembic revision the database is stamped
+at, and its `source` field says whether the answer was written by the image build (`baked`) — the only
+kind worth checking a deploy against. Read it once at the start of a deploy and quote `image_version`
+in the change note, because Coolify's own image field cannot tell you this: when you pointed the box at
+`:dev` it shows the tag you typed, which never changes, while the tag itself moves. A `:dev` box
+therefore answers `0.1.1` at `/openapi.json` whatever commit it is running, because that string comes
+from the tree and every dev build since the `0.1.1` release carries it. The revision is not on that
+surface, or on `/healthz`, on purpose: an anonymous caller is not owed a version (#464 rules the build
+string admin-only), which is exactly why this authenticated read is the recipe here.
+
+```bash
+curl -s -H "Authorization: Bearer <admin token>" https://router.example.com/admin/api/v1/build \
+  | python3 -c "import json,sys; d = json.load(sys.stdin); \
+print(d['source'], d['commit_display'], d['image_version'], 'schema', d['db_revision'])"
+```
+
+Two other reads agree with it, and neither replaces it. `docker image inspect` on the host that pulled
+the image shows `org.opencontainers.image.revision` (the commit it was built from),
+`org.opencontainers.image.version` (`dev-<sha>` on a branch build), `org.opencontainers.image.created`
+(when it was built) and a link to the Actions run that produced it — the same values read from the image
+rather than from the process, which is the half to reach for when the process will not answer or is
+crash-looping and so never serves that route. This deployment path does not give you a shell by
+default, which is the reason the recipe leads with the HTTP read. And the registry names the same build
+under the branch's own family: `dev-<sha>` and `dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and
+`prevstable-<UTC stamp>` for `dev-prevstable`.
 
 ## 8. Redeploying
 

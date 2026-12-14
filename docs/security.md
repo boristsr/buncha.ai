@@ -281,17 +281,20 @@ a copy of personal data with no end date is the thing this table must not become
 
 ### Disabling is a routing control, not an access revocation (#245)
 
-`enabled = False` — set per server (#33) — removes routing eligibility and drains in-flight and queued
-work (#124). It does **not** revoke anything: the server's tunnel agent keeps its connection, keeps
+`enabled = False` — set per server (#33) — removes routing eligibility and **cuts** what was already
+heading here (#406, reversing #124): parked callers are released (awarded another server where one can
+serve them, ended with `503 server_offline` where none is) and the machine's conversation residency ends,
+while the one request already running keeps its slot and finishes untouched. It does **not** revoke
+anything: the server's tunnel agent keeps its connection, keeps
 reporting health, and keeps refreshing its model rows, so its status still reads online while disabled
 and re-enabling needs no agent restart or forced re-probe. Because the status stays put, the admin UI
 says the stop separately: a second badge beside it reads `disabled`, `guard off` (#277) or
 `address off` (#289), on the Servers card and on the Dashboard, Servers and Analytics stats tables
 (#348), and the dashboard's live poll refreshes it rather than painting the row back to online
 (#120). A scripted caller reads the same fact from `enabled` on the server row and the analytics rows.
-That is the adopted answer, deliberately
-consistent with the drain semantics: a server turned off for an hour should come back with an accurate
-model list.
+That is the adopted answer, deliberately consistent
+with the switch being about routing rather than about the socket: a server turned off for an hour should
+come back with an accurate model list, not a re-learn from scratch.
 
 A deactivated **account** is a different control, and since #292 it is not this one applied en masse:
 it used to cascade `enabled = False` onto every live server of the account (#142), which meant a
@@ -340,12 +343,14 @@ socket, and "deleted" would come to mean two things. What that cascade does:
   entries from the process-local key cache (`evict_user_keys`), so the keys stop on the worker that
   performed the erasure at once without discarding any other account's cached principal (#449); other
   workers of a multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
-- **What happens to work in progress is the tombstone's semantics, not #124's drain.** Tombstoning is a
-  *disappearance* event: a tunnel server's running and queued requests end with its socket, because the
-  endpoint fails them on disconnect (`fail_all`, then `fail_server`). A direct server's in-flight request is
-  not cancelled by anything here and completes normally — the erasure removes the account's *ability to
-  start* work, not a request already on its way to an engine. The Profile page states this rather than
-  promising that everything drains.
+- **What happens to work in progress is the tombstone's semantics, and they are harsher than the
+  switch's.** Tombstoning is a *disappearance* event: a tunnel server's running **and** queued requests
+  end with its socket, because the endpoint fails them on disconnect (`fail_all`, then `fail_server`) —
+  including the queued ones another server could have served, which is precisely what #406's cut keeps
+  alive when a row is merely switched off. A direct server's in-flight request is not cancelled by
+  anything here and completes normally — the erasure removes the account's *ability to start* work, not a
+  request already on its way to an engine. The Profile page states this rather than promising a graceful
+  finish the tunnel path does not have.
 - **Nothing is purged.** There is no permanent-purge path in v1: the account row, its metrics and its
   request rows outlive it, because analytics history is not the account's identity. Request rows store
   usage as token counts, not prompts, so what erasure has to remove is identity and address, not traffic.
@@ -671,6 +676,35 @@ fails if an `{id}` route exists that the sweep does not drive, or if the sweep d
 gone or has become admin-only. That is the completeness rule, so a new handler cannot arrive without
 its ownership check being tested.
 
+### A build string is an operator-only fact (#464)
+
+Which commit a router was built from is a **specific** fact about a running service, and a specific fact is
+what a targeted exploit is selected with. So the identity of the build is served to an administrator and
+kept off every anonymous surface — the maintainer's ruling on 2026-12-13: *I want the router version on
+admin only endpoint. I don't want it too obvious to an attack what version is running.*
+
+What that rule holds in place, and what the tests keep in place:
+
+- `GET /admin/api/v1/build` (admin-only) is the only route that names the commit, the image tag, the Actions
+  run, or the build time. `GET /healthz` and `GET /readyz` answer a status word and nothing else, and
+  `/openapi.json` keeps the coarse product version, which is a schema version rather than a revision.
+- A build string stays out of error bodies. §9's envelope and #312's refusal text name what a caller needs
+  to retry with, never which build refused them: the same reasoning that keeps a refusal from naming another
+  tenant's machine state covers a version number, because both are facts about the service rather than about
+  the request.
+- The identity is **written by the builder**, not claimed at runtime: the publish job passes its own checkout
+  SHA and tag to the image build, which bakes them into a file the app reads. That is what makes it worth
+  checking a deploy against. A value a process guesses at startup — from a product version, or from a
+  previous build's digest — is not an identity, so the absence is reported instead: `source: "unknown"` with
+  the literal `unknown git` in the display field.
+- Because the disclosure is deliberate, `tests/test_build_identity.py` asserts the anonymous silence as well
+  as the authenticated answer. A future change that puts a version or a sha on `/healthz` — reasonable-
+  looking, and the obvious thing to reach for when a deployment is hard to identify — has to delete an
+  assertion that says why not first.
+
+`docs/deployment.md` § *Build identity* is the operator's version of the same page: the three
+surfaces, what each may say, and how to stamp a build this project did not publish.
+
 ### What suspending an account stops, and what it does not (#292)
 
 An administrator deactivating somebody's account (`PATCH /admin/api/v1/users/{id}` with
@@ -858,9 +892,10 @@ usernames, where the per-username delay would never engage. A **successful** sig
 token, so an office behind one NAT or one proxy exit is never punished; only failures cost. Excess is
 answered `429` with `Retry-After`.
 
-Both halves read the address through `net.client_ip`, so they follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on, and a forged header buys no fresh
-bucket. An address the router cannot work out shares one bucket rather than getting a free one. State
+Both halves read the address through `net.client_ip`, so they follow the same trust rule (#443):
+`X-Forwarded-For` is read only when the connection came from an address in `trusted_proxy_cidrs`, and
+then from the right end of the chain, so a forged header buys no fresh bucket. An address the router
+cannot work out shares one bucket rather than getting a free one. State
 is process-local and bounded (LRU cap plus idle pruning), so a run across many usernames or addresses
 cannot grow the guard itself.
 
@@ -907,13 +942,17 @@ username with failures in the current window, its count, what the next attempt w
 it, because a guard that reports which usernames it hit is an enumeration oracle.
 
 **What is not covered.** Username enumeration through sign-up: the form still answers differently for a
-name that already exists, and #290 records that as an open question rather than assuming it away —
-making the answer identical costs a genuine applicant a vaguer message when they typo their own name.
+name that already exists. That answer is ruled rather than open (#452): the message an applicant needs
+is worth more than the enumeration risk, because on a deployment that approves accounts by hand — the
+default, per #451 — a stranger cannot reach "active account" with it, and where registration is open it
+is a name-existence oracle and nothing more. What the ticket changed is the **reach** of that oracle:
+the throttle in front of it is the control, and the deployment-wide budget in the section below is the
+half of it a run cannot move by changing source address.
 The admin REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password`
 verifies the current password, but only for a request that already holds a session, so it is not an
 unauthenticated guessing surface.
 
-### Sign-up submissions are capped per address (#290)
+### Sign-up submissions are throttled twice (#290, #452)
 
 Sign-up is the router's other unauthenticated surface, and unlike sign-in it is a **write** path: with
 `allow_public_signup` on, an accepted submission creates an account row immediately, and with it off it
@@ -926,6 +965,8 @@ fill the Users page with approval requests or, with `signup_auto_approve`, the u
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `signup_ip_limit_per_min` | `6` | Sign-up submissions per minute from one source address. `0` turns the cap off — and with it the `signup_storm` event below. |
+| `signup_global_limit_per_min` | `30` | Sign-up submissions per minute across the whole router, from every address together. `0` turns this half off — and with it the `signup_global_storm` event below — leaving the per-address cap in place. |
+| `signup_backoff_max_s` | `60` | The ceiling on the wait an over-budget submission is told to wait for. `0` keeps the refusals and stops them growing. |
 
 The bound is on the **address**, not the username, because no identity exists yet to count against. It
 reuses the sign-in guard's token bucket (`admin/login_guard.py`) rather than being a second limiter, with
@@ -942,8 +983,9 @@ only refusals cost. A mistyped form is a refusal and does cost, which is why the
 **A wait, never a lockout** (#244's rule): the bucket refills continuously, so a real applicant is delayed
 by at most one token's refill rather than refused for the session, and nothing about the address is
 remembered once its buckets are pruned as idle. The address is resolved through `net.client_ip`, so a
-forged `X-Forwarded-For` buys no fresh bucket unless `trust_forwarded_for` is on, and an address the
-router cannot read shares one bucket instead of getting a free one. Store state is process-local, so the
+forged `X-Forwarded-For` buys no fresh bucket unless the connection came from a proxy in
+`trusted_proxy_cidrs` (#443), and an address the router cannot read shares one bucket instead of
+getting a free one. Store state is process-local, so the
 single-process note above covers this cap too.
 
 **A refused address is reported, without what it submitted.** Past the cap the router logs
@@ -954,6 +996,46 @@ details. Unlike `login_storm` it has **no per-event switch** — `signup_ip_limi
 off, so a guard that is refusing traffic cannot be made to stop saying so. It is deliberately absent from
 the Users page: sign-in failures are listed per username because an admin can clear them, while refusing
 to say which addresses were turned away keeps the panel from becoming a map of who got through.
+
+### The second line is the whole router's (#452)
+
+A per-address figure is the right shape for an office and the wrong shape for a run. Whoever is asking
+the form "does this username exist?" does not need one address: with `X-Forwarded-For` believed they get
+a fresh bucket per header value, and without that, source address per socket — either way, a cap of 6
+per address is worth 6 per second and more. So the same guard carries a second bound keyed on nothing:
+`signup_global_limit_per_min` submissions accepted per minute **across the deployment**, whatever address
+they arrive from, and past it every submission is refused with `429` whose `Retry-After` **doubles** per
+over-budget attempt — one second, two, four, up to `signup_backoff_max_s` — and then ages out as the
+budget refills. Rotating addresses buys nothing here because nothing is rotating: that is the whole
+reason this half exists beside the first, and why #443's header rule and this budget are one plan
+rather than two tickets.
+
+Three properties of how it is built are worth naming, because each is a choice an operator may want to
+reason about:
+
+- **The wait is announced, never served.** #244's per-username backoff holds the request open, which is
+  right for a guess against one username and wrong here: a deployment-wide hold applies to every
+  over-budget submission, so a flood at the form becomes a flood of open connections at the router. The
+  brake is therefore the budget itself — the answers per minute stop rising — and `Retry-After` is the
+  politeness for clients that have it. The per-address cap above already answered `429` for the same
+  reason.
+- **Every submission costs, including the accepted one** — and that is where this half deliberately
+  differs from the per-address rule above. An address gets its token back on success so a genuine office
+  is never squeezed for its own applicants' successes; the deployment gets nothing back, because an
+  accepted submission is the *expensive* kind (an argon2 hash, a row, a notification), and a run built
+  only of valid forms — the shape that fills the Users page with approval requests — would then never
+  spend the brake at all. So onboarding a dozen people in a minute costs twelve of the budget, and the
+  figure is set where a real onboarding run fits comfortably inside a minute's worth.
+- **It is the same guard's state**, so it is process-local like everything else here: N workers means N
+  budgets, and the single-process note above is what makes the figure real.
+
+**A spent budget is reported, without who spent it.** The router logs `signup_global_capped` with the
+budget and the over-budget count, naming the address that happened to notice it, and emits
+`signup_global_storm` on the notification bus once per ten minutes — its own event rather than
+`signup_storm`, because the finding is the opposite: an address being refused says *this caller*, while
+this says *the form is being harvested from somewhere*, and the run that trips it is expected to be
+spread over addresses. Neither event carries a submitted field: no username, no email, no invite code.
+Like `signup_storm` it has no per-event switch; `signup_global_limit_per_min=0` is the only off.
 
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
@@ -1146,7 +1228,43 @@ invite-codes — so loosening it is an admin action, recorded like any other set
 something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on
 the SSR page, and is skipped (with a warning) during config import.
 
+### What the `true` default assumes: who may register (#451, ruled 2026-12-13)
+
+The switch is on by default and stays on, for the deployment this product is written for: a home-lab box
+dialing its own engines should not need a flag set to reach its own LAN. What that leaves is a question
+about **accounts** rather than addresses — server create is open to any active account, not only to an
+admin — so an open registration beside a private-address dial gives an account the operator did not
+create a port-and-service oracle on the network the router sits in: register a `direct` server, let
+discovery ask it `/v1/models` and run the fingerprint battery, then read the health verdict and any
+advertised model ids back on that server's model list.
+
+The control under this ruling is **registration itself**, and it is the locked-down default on both
+halves: `allow_public_signup` is what lets a stranger submit an account, and `signup_auto_approve`
+(default off) decides whether that account is active the moment it is created or waits for an admin on
+the Users page. Invite codes pre-approve, but a code exists only because an operator issued one, so a
+deployment with public signup closed has no stranger in this chain.
+
 > Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false` if untrusted users can register servers.
+
+The product says this in the operator's face rather than only here. When public signup is on while this
+switch is on, the **Account signup** card on the Settings page carries a warning naming the combination,
+and it says which half of the control is left — that each new account waits for approval, or that
+auto-approve has removed that last human check. It sits on the card rather than only in the flash a save
+produces, because the flash is gone on the next page load while the setting stays open. Nothing is
+refused and no value is rewritten: opening registration is the operator's decision about their own box,
+and this is the product stating what that decision also opens.
+
+Two properties of the `true` default are documented rather than fixed:
+
+* **A URL is checked at save; the dial resolves again on its own.** A public hostname that rebinds to a
+  private address is dialable until the health cycle's re-check above catches it, and that re-check runs
+  every `health_check_interval_s`, not per request. Under this ruling that stays a known property of the
+  default on a deployment where registration is the control, rather than a build target: the warning is
+  what stands in front of it.
+* **Multi-tenant deployments are out of scope for the default.** An operator running accounts from
+  outside their own trust sets sets this flag to `false` (item 2 of §12's checklist), or keeps signup
+  closed and hands out invite codes. Either way the always-blocked tier is untouched: it refuses cloud
+  metadata addresses, multicast and the reserved bands regardless of the switch.
 
 **Plain HTTP to a public engine is badged, not refused (#284).** The guard's own address
 classification decides a second thing at save time: a `direct` row whose scheme is not `https` and
@@ -1243,8 +1361,9 @@ The authenticated bucket is opt-in because one source address is often a whole o
 NAT or one proxy exit, and everyone there shares the bucket. While it is off, an address using
 many keys is limited by each key's own bucket and nothing else.
 
-Both address buckets key on what `client_ip()` resolves, so they follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. Their state is bounded — an
+Both address buckets key on what `client_ip()` resolves, so they follow the same trust rule (#443):
+`X-Forwarded-For` is read only when the connection came from an address in `trusted_proxy_cidrs`, and
+then from the right end of the chain. Their state is bounded — an
 LRU cap plus pruning of buckets idle beyond one refill window — so the limiter cannot itself
 become a memory-exhaustion surface. Rejections are logged (`ip_rate_limited`) but not written to
 the request ledger: auth-surface refusals never reach the router's refusal-row path, which needs
@@ -1373,12 +1492,19 @@ gets a `403` with the OpenAI error envelope and code `ip_not_allowed`. Matching 
 once a list is configured, a request whose address cannot be determined is rejected rather than
 waved through.
 
-`trust_forwarded_for` decides where the client address is read from:
+`trusted_proxy_cidrs` decides when a forwarded header counts as the client address at all (#443):
 
-* `false` (default) — the direct TCP peer (`request.client`), which a client cannot forge.
-* `true` — the leftmost `X-Forwarded-For` entry, the correct choice when the router sits
-  behind a reverse proxy. Leave it `false` when the router is reachable directly, because a
-  client can forge that header.
+* **empty** (default) — the direct TCP peer (`request.client`), which a client cannot forge. No
+  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here.
+* **a list of addresses or CIDR ranges** — a connection from one of them has its chain read from the
+  **right**: the first entry that is not itself a listed proxy is the client address. Everything else
+  keeps the TCP peer. Behind a proxy you list the proxy, because an entry is what makes its header
+  worth more than the peer, and the address it yields is what this allow list and the sign-in and
+  sign-up caps then key on.
+
+There is deliberately no "trust the last N hops" knob: a count is wrong the moment somebody adds a CDN,
+and it fails open. The worked Caddy example, the Docker-address detail and the two-request check are in
+[`deployment.md` § The client address your front proxy hides](deployment.md).
 
 Entries belong to one family each. `["::1/128"]` admits a caller on the IPv6 loopback and refuses the
 one on `127.0.0.1`; `["127.0.0.1/32"]` admits that one and refuses the v6 caller (both measured on a
@@ -1393,9 +1519,9 @@ list lock an operator out of the very page used to fix it. Restrict admin reacha
 network / proxy layer if you need it.
 
 ```bash
-# Boot-time default (a JSON list); or edit it live on the Settings page.
+# Boot-time defaults (JSON lists); or edit them live on the Settings page.
 BUNCHA_AI_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
-BUNCHA_AI_TRUST_FORWARDED_FOR=true
+BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'   # only when a proxy on this host fronts the router
 ```
 
 ---
@@ -1527,7 +1653,10 @@ For a hostile-admin or multi-tenant deployment:
 
 1. Set a stable `BUNCHA_AI_SESSION_SECRET` **and** a separate `BUNCHA_AI_ENGINE_SECRET` (#247):
    two secrets, one job each, so a rotation of either is one incident with one remedy.
-2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`.
+2. Set `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`, **and** close public signup
+   (`BUNCHA_AI_ALLOW_PUBLIC_SIGNUP=false`) or keep `BUNCHA_AI_SIGNUP_AUTO_APPROVE` off (#451). Either
+   half is the control on its own — an account that cannot exist cannot register a server — and the
+   Settings page's **Account signup** card warns while both are open.
 3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS — **and add
    `Strict-Transport-Security` at that TLS endpoint** (#444): the router does not send it, nothing here
    sends it by default, and without it a first visit or a typed `http://` still lands in the clear with
@@ -1541,9 +1670,10 @@ For a hostile-admin or multi-tenant deployment:
 7. Leave the failed-sign-in guard on (`BUNCHA_AI_LOGIN_FAIL_THRESHOLD`, `_WINDOW_S`,
    `_BACKOFF_MAX_S`, `_IP_LIMIT_PER_MIN`, #244) and read the Users page's **Failed sign-ins** panel
    after any restart or deploy — it is where a run against the panel shows up.
-8. Configure `ip_allowlist` to restrict `/v1` to known client ranges (and set
-   `trust_forwarded_for=true` when behind a reverse proxy — believing a header the caller controls is
-   the lax direction, so doing it through a config document needs the acknowledgement in item 12).
+8. Configure `ip_allowlist` to restrict `/v1` to known client ranges, and when a reverse proxy fronts
+   the router name that proxy in `trusted_proxy_cidrs` so the address-based controls read the caller
+   instead of the proxy (#443). Naming a peer is the lax direction — it decides whose forwarded chain
+   this router believes — so doing it through a config document needs the acknowledgement in item 12.
 9. Run the router as the non-root container user (uid/gid `10001`) with a dedicated data volume.
 10. Probe the live deployment for a served env file with the load tool's security mode —
    `uv run python -m scripts.loadtest secprobe --base-url "$BASE" --json-out secprobe.jsonl` — which
@@ -1559,7 +1689,7 @@ For a hostile-admin or multi-tenant deployment:
     bind. Without the first the process refuses to start, which is the point: its tools mint tunnel
     tokens.
 12. Do not let a config document decide this box's posture (#279). `GET /config` exports
-    `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for` with the rest of the
+    `cookie_secure`, `allow_private_engine_urls` and `trusted_proxy_cidrs` with the rest of the
     runtime settings, so replaying someone's export onto a hardened instance would take its
     protections off in a call that answers 200. A row that moves one of those three the **lax** way is
     refused — skipped, counted as `posture_skipped`, logged as `config_posture_skipped` naming both
@@ -1708,12 +1838,14 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `bootstrap_admin_password` | `unset` | boot | The first admin account's password. Unset, one is generated at first boot and printed once to the console — never into the structured logs. Seed it instead for a headless deploy. | §3 |
 | `bootstrap_print_password` | `true` | boot | Whether that generated password is printed. Suppressing it leaves the account seeded but its password known only to whoever can reset it. | §3 |
 | `cookie_secure` | `false` | live | Whether session/CSRF cookies carry the `Secure` flag. `true` is correct for a TLS-served panel — and the router sends no HSTS itself (#444). | §10 |
-| `trust_forwarded_for` | `false` | live | Whether `X-Forwarded-For`'s leftmost entry is believed as the client address. Believing a header the caller controls is the lax direction, so a config document may not loosen it unacknowledged (#279). | §4, §7 |
-| `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. | §6 |
+| `trusted_proxy_cidrs` | `[]` | live | Which front proxies may name the client address: a connection from one of them has `X-Forwarded-For` read from the right, and any other connection keeps its unforgeable TCP peer (#443). Empty believes no forwarded header at all, which is the hardened value; adding an entry is the lax direction, so a config document may not do it unacknowledged (#279). | §4, §7 |
+| `allow_private_engine_urls` | `true` | live | Whether a direct-mode engine URL may aim at a private or loopback address. Turning it off is a **revocation**: stored servers that aim there leave routing at once and cannot be re-enabled by hand while it is off. On by purpose, and what keeps that safe is registration below (#451). | §6 |
 | `ip_allowlist` | `[]` | live | Which source addresses may call `/v1` at all. Empty means every address, which is the ordinary deployment and not a hardening choice. | §8 |
-| `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. | §4 |
-| `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. | §4 |
-| `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has. `0` turns it off. | §4 |
+| `allow_public_signup` | `true` | live | Whether anyone may create an account. Off leaves accounts to an administrator. Beside `allow_private_engine_urls` on, it is also what lets a stranger ask the router what answers inside the private network, and the Settings page says so on the card while both are open (#451). | §4, §6 |
+| `signup_auto_approve` | `false` | live | Whether a new account may sign in immediately or waits for approval. Off is the approval the private-address default leans on (#451), so turning it on removes the last human check on who may register a server. | §4, §6 |
+| `signup_ip_limit_per_min` | `6` | live | Sign-up submissions per minute from one address — the only identity a signup has, and the reason it is not enough on its own. `0` turns it off. | §4 |
+| `signup_global_limit_per_min` | `30` | live | Sign-up submissions per minute across the whole router, from every address together. The half a run cannot widen by changing source address, and therefore the bound on how often the form can be asked which names exist. `0` turns it off. | §4 |
+| `signup_backoff_max_s` | `60` | live | The longest wait an over-budget sign-up submission is told to wait for, once per attempt and doubling. `0` keeps the refusals and stops them growing. | §4 |
 | `login_fail_threshold` | `3` | live | Failed sign-ins against one username, inside the window below, that start slowing further attempts. A correct sign-in clears the count. | §4 |
 | `login_fail_window_s` | `900` | live | How far back failed sign-ins are counted, so a penalty ages out instead of becoming a lockout. | §4 |
 | `login_backoff_max_s` | `60` | live | The longest one sign-in attempt is held. `0` turns the delay off; the address cap below still applies. | §4 |

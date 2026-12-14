@@ -193,6 +193,16 @@ list on its health cycle (`health_check_interval_s`, 60 s by default) and that p
 because the probe is `GET /v1/models` through the tunnel. Under a minute is normal; several minutes is
 not, and §6 is where to look.
 
+Once the tunnel is up the card also carries an **`agent <build>`** tag (#626). That is your container's
+own account of itself: the agent reads the build stamp its image was baked with and puts it in its connect
+frame, so the tag answers "did this host actually restart onto the new image" — the question that has no
+other answer from a machine you have no shell on. Two things about it are worth knowing before you trust
+it. It is **reported, not verified**: whoever runs the container controls that string, so nothing about
+routing reads it, and the tag is there for you to see rather than for the router to act on. And it appears
+only while the tunnel is up: an agent that stopped connecting shows no tag, rather than the build it
+reported last. A tag reading `agent unknown` means the image carries no build stamp, which is what a plain
+`docker build -f Dockerfile.agent .` gives you — the published images always carry one (§8).
+
 To use it: mint a client key on the **Keys** page, then list what your key can see —
 
 ```bash
@@ -228,16 +238,21 @@ Worth reading before you point a machine at somebody else's router.
   anything reachable from your host at that URL becomes reachable *through your machine* to the router's
   traffic. Point it at the inference endpoint. If `ENGINE_URL` names an admin console, a model store, or
   a host with other services on it, those are now in scope for whoever the router serves.
-* **Cancelled work is really cancelled.** When a client goes away, the router sends `cancel` and the
-  agent aborts the in-flight request to your engine, so your GPU stops generating for a caller who is
-  gone.
+* **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
+  image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
+  measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow
+  reports `unknown` rather than guessing. If you would rather that line not be published, build an image
+  that bakes no stamp — the tag disappears, and nothing else about the tunnel changes.
 
 ---
 
 ## 8. Living with it
 
-* **Pin the tag.** `latest` makes "which build is this host running" unanswerable from the outside, and
-  you have no shell on the router to ask. Name a version in the command.
+* **Pin the tag, and check the card.** `latest` makes "which build is this host running" unanswerable
+  from the router's side, and you have no shell on the router to ask. Name a version in the command, then
+  read the **`agent <build>`** tag after the restart (§5). It is the one read that separates a host that
+  restarted onto the new image from one still running the old container — which is the failure an upgrade
+  on a machine you do not administer actually has.
 * **One server row, one machine.** The token *is* the credential for a row; re-running the same command
   on a second machine does not add a second server.
 * **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,

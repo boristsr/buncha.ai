@@ -259,9 +259,24 @@ QUEUE_BOUND_REVISION_FILE = "e6a2b4c8d173_queue_bound_ledger_column.py"
 # one owner's whole fleet, present and future servers alike.
 BLACKLIST_REVISION = "d4f8a2c6e913"
 BLACKLIST_REVISION_FILE = "d4f8a2c6e913_user_blacklist.py"
+# #752's `requestlog.relay_server_id`: the machine a Responses-API state-door refusal was about, on a
+# row that is deliberately null-server under #133. The column is what lets a per-server view show a
+# route-level failure without charging it to the machine's error rate, which is the half option 2 would
+# have reversed.
+RELAY_TARGET_REVISION = "f3b6d8a2c4e1"
+RELAY_TARGET_REVISION_FILE = "f3b6d8a2c4e1_relay_target_ledger_column.py"
+# #434's `server.stream_to_upstream`: the per-server lever that asks an engine to stream an answer its
+# caller asked for in one piece. Nullable with no server default, because NULL is a real state — it means
+# the engine family's statement decides — and backfilling existing rows to either boolean would turn the
+# mechanism on or off for every server registered before this column existed.
+STREAM_LEVER_REVISION = "b4e7d2a9c6f1"
+STREAM_LEVER_REVISION_FILE = "b4e7d2a9c6f1_server_stream_to_upstream.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
-# head rather than from whichever ticket happened to add it last.
+# head rather than from whichever ticket happened to add it last. #691's blacklist was written off
+# `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on devnext, so the merge re-parents it
+# onto the stream lever — the fork this pin exists to catch, resolved by moving the branch's revision
+# rather than by forking the chain.
 HEAD_REVISION = BLACKLIST_REVISION
 
 
@@ -441,8 +456,13 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#765's caller-ownership column did not extend #645's revision"
     assert revisions[QUEUE_BOUND_REVISION] == DAY_SUMMARY_REVISION, \
         "#642's refusal-bound column did not extend #716's revision"
-    assert revisions[BLACKLIST_REVISION] == QUEUE_BOUND_REVISION, \
-        "#691's routing blacklist did not extend #642's revision"
+    assert revisions[RELAY_TARGET_REVISION] == QUEUE_BOUND_REVISION, \
+        "#752's route-level target column did not extend #642's revision"
+    assert revisions[STREAM_LEVER_REVISION] == RELAY_TARGET_REVISION, \
+        "#434's per-server stream lever did not extend #752's revision"
+    assert revisions[BLACKLIST_REVISION] == STREAM_LEVER_REVISION, \
+        "#691's routing blacklist did not extend #434's revision (re-parented onto the stream lever " \
+        "by the devnext merge; it was written off #642's)"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

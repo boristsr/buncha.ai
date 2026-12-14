@@ -210,9 +210,9 @@ def test_allowlist_entries_are_per_family_in_both_directions() -> None:
 def test_mapped_ipv6_matches_only_its_own_ipv4_range() -> None:
     """`net._matchable`'s reason for existing, both ways: admitted by its own range, refused by others.
 
-    Measured on a live router with `trust_forwarded_for` on and `ip_allowlist` `["127.0.0.1/32"]`:
-    a forwarded `::ffff:127.0.0.1` was admitted and a forwarded `::ffff:8.8.8.8` refused, so the
-    mapped form is matched by value rather than waved through because it parses.
+    Measured on a live router with its front proxy listed in `trusted_proxy_cidrs` and `ip_allowlist`
+    `["127.0.0.1/32"]`: a forwarded `::ffff:127.0.0.1` was admitted and a forwarded `::ffff:8.8.8.8`
+    refused, so the mapped form is matched by value rather than waved through because it parses.
     """
     allow = parse_allowlist("127.0.0.1/32 203.0.113.7")
     assert ip_in_allowlist("::ffff:127.0.0.1", allow)
@@ -240,18 +240,19 @@ def test_a_v6_address_and_a_v4_one_are_distinct_principals() -> None:
     v6, v4 = _Req(), _Req()
     v6.client = _Peer("::1")
     v4.client = _Peer("127.0.0.1")
-    assert client_ip(v6, trust_forwarded_for=False) == "::1"  # type: ignore[arg-type]
-    assert client_ip(v4, trust_forwarded_for=False) == "127.0.0.1"  # type: ignore[arg-type]
+    assert client_ip(v6, trusted_proxies=[]) == "::1"  # type: ignore[arg-type]
+    assert client_ip(v4, trusted_proxies=[]) == "127.0.0.1"  # type: ignore[arg-type]
 
-    # Behind a proxy the forwarded spelling is what counts, and a v6 address survives it untouched;
-    # untrusted, the same request reports its peer instead of the forged value.
+    # Behind a listed proxy the forwarded spelling is what counts, and a v6 address survives it
+    # untouched; from a peer that is not listed the same request reports its peer instead of the
+    # header, and with a list that names this peer the chain is read from the right (#443).
     class _Forwarded(_Req):
         headers = {"x-forwarded-for": "2001:db8::5, 10.0.0.1"}
 
     forwarded = _Forwarded()
     forwarded.client = _Peer("127.0.0.1")
-    assert client_ip(forwarded, trust_forwarded_for=True) == "2001:db8::5"  # type: ignore[arg-type]
-    assert client_ip(forwarded, trust_forwarded_for=False) == "127.0.0.1"  # type: ignore[arg-type]
+    assert client_ip(forwarded, trusted_proxies=["127.0.0.1/32", "10.0.0.1/32"]) == "2001:db8::5"  # type: ignore[arg-type]
+    assert client_ip(forwarded, trusted_proxies=[]) == "127.0.0.1"  # type: ignore[arg-type]
 
 
 # --------------------------------------------------------------------------- the guide's promise
@@ -288,7 +289,9 @@ def test_the_guide_tells_the_proxy_and_the_agent_story_it_measured() -> None:
         "the guide lost the measured result of a published container port over IPv6"
     )
     assert "ROUTER_URL" in body, "the guide lost that a tunnel agent dials by hostname"
-    assert "trust_forwarded_for" in body, "the guide lost where the IPv4-mapped address comes from"
+    assert "trusted proxy" in body, (
+        "the guide lost where the IPv4-mapped address comes from (#443 renamed the mechanism)"
+    )
     assert "docs/security.md" in body, "the guide no longer points at the address tiers"
     assert "::1" in body and "allow_private_engine_urls" in body, (
         "the guide lost #302's IPv6-loopback engine carve-out"

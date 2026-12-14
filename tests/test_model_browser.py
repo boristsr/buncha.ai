@@ -300,7 +300,7 @@ def test_a_tombstoned_model_is_not_offerable_and_says_so_in_the_inventory():
 
         fleet = c.get("/models?view=all").text
         gone = _fleet_row(fleet, f"mb-tomb-{tag}/gone-{tag}")
-        assert "the engine no longer advertises it (#88)" in gone
+        assert "the engine no longer advertises it" in gone
         assert "not here" in gone
         assert f'data-copy="mb-tomb-{tag}/gone-{tag}"' not in fleet
         assert "the engine no longer advertises it" not in _fleet_row(
@@ -323,7 +323,7 @@ def test_a_model_hidden_by_the_access_control_is_labelled_not_dropped():
         assert f"mb-avail-{tag}/blocked-{tag}" not in c.get("/models").text
 
         fleet = c.get("/models?view=all").text
-        assert "hidden by the model access control on this server (#99)" in _fleet_row(
+        assert "hidden by the model access control on this server" in _fleet_row(
             fleet, f"mb-avail-{tag}/blocked-{tag}")
         assert f'data-copy="mb-avail-{tag}/blocked-{tag}"' not in fleet
 
@@ -373,7 +373,7 @@ def test_the_inventory_keeps_an_unreachable_server_and_names_the_refusal():
         assert "mb-off-" not in c.get("/models").text
 
         fleet = c.get("/models?view=all").text
-        assert "switched off by its operator (#33)" in _fleet_row(fleet, f"mb-off-{tag}/dark-{tag}")
+        assert "switched off by its operator" in _fleet_row(fleet, f"mb-off-{tag}/dark-{tag}")
         assert "offline right now, so there is no route to it" in _fleet_row(
             fleet, f"mb-degraded-{tag}/sick-{tag}")
 

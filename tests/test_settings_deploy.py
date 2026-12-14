@@ -167,11 +167,11 @@ def test_routing_settings_have_tooltips_and_help():
     assert "[data-tip]" in script
     # Each setting renders a ? badge labelled by its display name and carrying its key.
     for key in ("queue_global_depth", "upstream_read_timeout", "tunnel_head_timeout_s",
-                "score_w_tps", "trust_forwarded_for", "slow_response_log_ms"):
+                "score_w_tps", "trusted_proxy_cidrs", "slow_response_log_ms"):
         assert f'aria-label="More about {SETTING_LABELS[key]} ({key})"' in html
     # The help text itself is rendered (representative phrases from distinct settings).
     assert "rejected with 413" in html
-    assert "leftmost X-Forwarded-For" in html
+    assert "X-Forwarded-For" in html  # #443: the trusted-proxy list, read from the right
     # #236: the one key that used to render with no prose now describes what turning it does.
     assert "takes at least this many milliseconds" in html
     # One ? badge per registered runtime setting.

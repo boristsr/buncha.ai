@@ -53,7 +53,9 @@ from ..proxy.route_matrix import (
     stored_matrix,
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.stream_upstream import stream_to_upstream_state
 from ..routing import benchmark
+from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
     BenchmarkOut,
     BenchmarkRequest,
@@ -128,6 +130,9 @@ def _to_out(
     routable = bool(
         owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
     )
+    # #434: the lever's stored value, what it means in effect, and whose verdict that was — computed once
+    # here so the API, the page and the proxy cannot disagree about a row.
+    stream_effective, stream_reason = stream_to_upstream_state(server)
     return ServerOut(
         id=server.id,
         name=server.name,
@@ -167,6 +172,13 @@ def _to_out(
         # fields: unlike #255's inferred flag, nothing here is ever inferred, so the value is the
         # whole story and a reader does not need to be told who set it.
         residency_enabled=server.residency_enabled,
+        # #434: the lever, its effect, and where the effect came from. `stream_to_upstream` is the row's
+        # own value and `None` is a real answer — nobody has overridden it, so the engine family decides —
+        # which is why the reader is also given `effective` (what the next non-streamed request will get)
+        # and the sentence naming whose verdict it was.
+        stream_to_upstream=server.stream_to_upstream,
+        stream_to_upstream_effective=stream_effective,
+        stream_to_upstream_reason=stream_reason,
         # #255: the flag's provenance. `single_model_inferred` is the readable form of "nobody
         # owns this value yet" — a human stamp outranks an inference forever, so the marker, not
         # the timestamp, decides which is true. The evidence sentence is reported whenever a cycle
@@ -372,6 +384,11 @@ async def create_server(
         # interleaving). No ownership stamp: nothing is inferred here, so there is no value an
         # inference could later overwrite.
         residency_enabled=payload.residency_enabled,
+        # #434: the stream-to-upstream lever. An omitted field is the column's third state — the engine
+        # family's statement decides, which is off until a probe turns that family on — and naming a
+        # boolean is the operator's override in that direction. The column has no default of its own
+        # precisely so "nobody said anything" stays distinguishable from "somebody said off".
+        stream_to_upstream=payload.stream_to_upstream,
         # #255: who owns that flag. Naming the field in the create payload — either value — is a
         # human decision, so it is stamped and inference never runs here. Omitting it leaves the
         # marker NULL, which is the opposite answer: "the router may decide once, at the first
@@ -657,7 +674,9 @@ async def update_server(
     server = await _get_owned(server_id, user, db)
     # #243: everything an admin may not do to someone else's server is refused BEFORE any column is
     # touched, so a partly-valid payload writes nothing at all. Sharing is checked separately below
-    # (#141 owns that rule and its wording).
+    # (#141 owns that rule and its wording). The #434 lever needs no pre-resolution here: `ServerChanges`
+    # carries its three states as they are, and the authority gate resolves `"default"` against this
+    # server's engine family before judging it.
     changes = ServerChanges(
         name=payload.name.strip() if payload.name is not None else None,
         display_name=payload.display_name,
@@ -666,6 +685,7 @@ async def update_server(
         node_type=payload.node_type,
         single_model_mode=payload.single_model_mode,
         residency_enabled=payload.residency_enabled,
+        stream_to_upstream=payload.stream_to_upstream,
         allow_nested_router=payload.allow_nested_router,
         model_access_mode=payload.model_access_mode,
         model_selection=payload.model_selection,
@@ -749,6 +769,15 @@ async def update_server(
         # unlike #255's flag nothing here is ever inferred. It takes effect on the next dispatch:
         # residency is consulted per request, so no cache or background cycle has to notice.
         server.residency_enabled = payload.residency_enabled
+    if payload.stream_to_upstream is not None:
+        # #434: written after the gate above, like every other field. `"default"` writes NULL — the
+        # column's third state, and the only spelling that reaches it, because two booleans cannot say
+        # "the engine family decides". No ownership stamp is needed: unlike #255's inferred flag there is
+        # no later inference here that a save could retire, and the lever is read per request, so the next
+        # dispatch is the only thing that has to notice.
+        server.stream_to_upstream = (
+            None if payload.stream_to_upstream == "default" else payload.stream_to_upstream
+        )
     # #192/#239: there is no protocol write here any more. `protocols` is refused by the request
     # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
     # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.
@@ -757,6 +786,7 @@ async def update_server(
     # joins the field set (#328) whose change re-runs the probe in either direction.
     if payload.allow_nested_router is not None and payload.allow_nested_router != server.allow_nested_router:
         server.allow_nested_router = payload.allow_nested_router
+    enabled_flip = False
     if payload.enabled is not None:
         # Manual on/off toggle (#33), guarded on the flip rather than on the field, so an admin doing
         # a read-modify-write round trip of an already-enabled server (which echoes `enabled: true`
@@ -784,6 +814,7 @@ async def update_server(
             refusal = await enable_refusal(db, server)
             if refusal is not None:
                 raise HTTPException(status_code=409, detail=refusal)
+        enabled_flip = server.enabled != payload.enabled
         server.enabled = payload.enabled
         if payload.enabled:
             cleared_on_enable(server)
@@ -800,6 +831,17 @@ async def update_server(
     # read afterwards too — the same request may have just set or cleared the engine key.
     if url_verdict is not None:
         note_insecure_transport(server.name, url_verdict, carries_key=bool(server.engine_api_key_enc))
+
+    if enabled_flip:
+        # #406: the PATCH `enabled` field is the third surface of the same switch, so it cuts the same
+        # way. Done after the commit for the reason #284 states beside the line above — a later refusal
+        # in this handler must not leave an action recorded for an edit that never landed.
+        if server.enabled:
+            return_to_service(server_id)
+        else:
+            take_out_of_service(
+                server_id,
+                reason="operator switch" if server.owner_id == user.id else "administrator")
 
     if payload.share_user_ids is not None:
         await db.exec(delete(ServerUser).where(ServerUser.server_id == server_id))
@@ -938,13 +980,17 @@ def _enable_needs_owner(server: Server, user: User) -> None:
             status_code=403,
             detail="Only the server's owner can enable it. An admin may disable or un-share a "
                    "server the router should not use, but re-enabling spends its owner's "
-                   "resources (#194).",
+                   "resources.",
         )
 
 
 async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bool) -> ServerOut:
-    """Flip the manual on/off switch (#33). Disabling gates routing via eligibility without
-    dropping the tunnel socket, so in-flight streams finish; re-enabling restores candidacy.
+    """Flip the manual on/off switch (#33), which **cuts** rather than drains (#406).
+
+    Disabling gates routing via eligibility, ends the machine's hold on its parked waiters, and ends its
+    conversation residency; the request already running keeps its slot and finishes untouched. It does not
+    drop the tunnel socket (#245), and re-enabling restores candidacy without re-admitting anything — the
+    waiters the cut released each got their answer at the instant of the switch.
     Only the owner may re-enable (#194 — an admin may disable a foreign server, never enable
     it), and enabling is refused while the server's owner account is inactive (#142's "no user,
     no server" kept as a guard after #292 removed the cascade write: whoever suspended an account
@@ -977,6 +1023,16 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     db.add(server)
     await db.commit()
     await db.refresh(server)
+    # #406: the switch is now a cut, not a gate. A real 1→0 ends this machine's hold on everybody —
+    # its parked waiters are released and its conversation residency ends — while the request already
+    # running on it finishes untouched. A real 0→1 reverses the flag only: the waiters the cut released
+    # got their answer at the instant of the switch, so nothing is re-admitted here.
+    if not enabled and was_enabled:
+        take_out_of_service(
+            server.id,
+            reason="operator switch" if server.owner_id == user.id else "administrator")
+    elif enabled and not was_enabled:
+        return_to_service(server.id)
     # #328: an enable is a save, so it re-asks the engine the questions *Refresh models* asks. A row
     # that sat disabled got no fresh answer while it was off — its models, context lengths and route
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
@@ -993,7 +1049,7 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # A repeated disable of an already-disabled server changed nothing, so it announces nothing.
     if not enabled and was_enabled:
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_REST, action="took it out of rotation: only its owner can put it back"
         )
     return _to_out(
         server,
@@ -1017,7 +1073,8 @@ async def enable_server(
     consent. Also refused 409 while the owner's account is inactive (#142: deactivation cascades to their
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
-    in-flight work. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
+    in-flight work, and without re-admitting anything: #406's cut released this machine's waiters, so the
+    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
     also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
     the response therefore carries the answers this call just re-asked rather than the stale ones.
     """
@@ -1032,9 +1089,12 @@ async def disable_server(
 ) -> ServerOut:
     """Take the server out of routing — owner or administrator (#194), and it is not a connection cut.
 
-    Disabling flips the manual switch (#33) and gates eligibility: no new request is routed to the server,
-    while streams already running finish and a tunnel agent stays connected (#245 — the switch is about
-    routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
+    Disabling flips the manual switch (#33), gates eligibility, and **cuts** what was already heading
+    here (#406, reversing #124): no new request is routed, callers parked in this machine's queue are
+    released — awarded another server where one can serve them, refused with `503 server_offline` where
+    none can — and its conversation residency ends. The one thing preserved is the request already
+    running: it keeps its slot and finishes without an error. A tunnel agent stays connected (#245 — the
+    switch is about routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
     do not own and cannot re-enable it, and the change is recorded as a server edit so the owner can read
     who did it and when (#243 D). Repeated disables of an already-disabled server change and announce
     nothing. Owner-or-admin to reach the row at all, 410 on a tombstone.
@@ -1091,7 +1151,7 @@ async def refresh_server(
         raise HTTPException(
             status_code=403,
             detail="The account that owns this server is deactivated, so the router does not probe "
-                   "its engine. An administrator has to reactivate the account first (#292).",
+                   "its engine. An administrator has to reactivate the account first.",
         )
     if not await discover_server(server_id, force_reprobe=True):
         raise HTTPException(status_code=502, detail="Engine unreachable; refresh failed")
@@ -1100,7 +1160,7 @@ async def refresh_server(
     # capabilities, tombstoned models, the observed protocol set — so it is recorded even though no
     # operator setting was edited.
     await record_edit(
-        db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+        db, server, user, [], source=EDIT_SOURCE_REST, action="forced a model re-probe: the engine's answers rewrote its model rows"
     )
     return _to_out(
         server,
@@ -1164,7 +1224,7 @@ async def benchmark_server_model(
         raise HTTPException(
             status_code=403,
             detail="The account that owns this server is deactivated, so the router does not ask its "
-                   "engine anything. An administrator has to reactivate the account first (#292).",
+                   "engine anything. An administrator has to reactivate the account first.",
         )
     try:
         row = await benchmark.run_benchmark(db, server, body.model, user_id=user.id)
@@ -1211,5 +1271,5 @@ async def delete_server(
     # #243 D: deletion is an admin lever an owner cannot undo and cannot see coming, so it is the
     # most important foreign action to record. The row survives the tombstone (analytics keeps the
     # server), and `/edits` stays readable with `include_deleted`, so this is findable afterwards.
-    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_REST, action="deleted the server (tombstone)")
     return Response(status_code=204)

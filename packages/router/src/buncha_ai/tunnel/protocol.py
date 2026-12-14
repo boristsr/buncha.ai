@@ -5,6 +5,13 @@ cancel / error. Binary payloads are base64-encoded inside JSON, and a body of an
 travels as a run of `req_data` / `res_data` frames with `fin` set on the last one.
 A binary-framing upgrade path is reserved via the protocol version field.
 
+The `hello` frame carries `agent_version` and, since #626, `agent_build` (`source`, `commit`,
+`image_version`) — what the tunnel host says it is running. Nothing is version-gated on the frame, so
+each field is optional on read in both directions: a router older than the field ignores it, an agent
+older than the field sends no `agent_build` at all, and neither is an error. See
+:func:`parse_agent_build` for what the router keeps of it and for the rule that the value is telemetry
+rather than evidence.
+
 An `error` frame is about one request: it carries the `id` of the request it refers to, and the
 router fails only that request (#263). A frame with no id, or an id this connection never issued,
 fails nothing — it is logged as `tunnel_error_frame_unattributed` and the connection carries on,
@@ -20,12 +27,17 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import dataclass
 from typing import Any
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024  # 16 MB cap (§4)
 HEARTBEAT_INTERVAL_S = 15.0
 OFFLINE_TIMEOUT_S = 45.0  # mark offline after this much silence (§4)
+
+#: How much of a self-reported build string is kept. The frame is capped at 16 MB and this value is
+#: rendered into a page, so the reader of the frame does not decide how wide the card gets (#626).
+AGENT_BUILD_FIELD_MAX = 80
 
 # Request bodies travel as a run of `req_data` frames, each carrying at most this many
 # raw bytes. Base64 inflates a body to 4/3 its size inside a JSON frame, so a single
@@ -56,6 +68,68 @@ def decode(raw: str | bytes) -> Any:
     if isinstance(raw, (bytes, bytearray)):
         raw = raw.decode("utf-8")
     return json.loads(raw)
+
+
+@dataclass(frozen=True)
+class AgentBuild:
+    """What a tunnel agent said it is running, as the router remembers it (#626).
+
+    **Reported, not verified.** The tunnel host writes this frame about itself, so the value is evidence
+    of what that machine *claims* — the maintainer's ruling names the distinction: the router's own build
+    stamp is written by the builder and may decide something, this one may decide nothing. It is kept on
+    the connection for an operator's server card and is read by nothing in routing or admission; the
+    field is `None` on a connection whose agent pre-dates the field, which is a different fact from an
+    agent that reported `unknown`.
+    """
+
+    source: str = "unknown"
+    version: str | None = None
+    commit: str | None = None
+    image_version: str | None = None
+
+    @property
+    def display(self) -> str:
+        """The most specific thing the agent named: its published tag, else its commit."""
+        return self.image_version or self.commit or "unknown"
+
+    def as_log(self) -> str:
+        """Compact form for the `tunnel_connected` record, so a deploy can be grepped by build."""
+        return f"{self.source}:{self.display}"
+
+
+def _reported(value: object) -> str | None:
+    """One reported build field kept as text or dropped: trimmed, and bounded in length.
+
+    A peer decides what arrives (#265's rule for every frame), and this particular value is rendered
+    into a page — so a non-string is dropped rather than `str()`ed into something that looks like a
+    commit, and anything longer than a build string can be is not a build string.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text[:AGENT_BUILD_FIELD_MAX] if text else None
+
+
+def parse_agent_build(hello: dict[str, Any]) -> AgentBuild:
+    """The build an agent reported in its `hello`, or an honest `unknown` for a frame that says nothing.
+
+    Never raises, and never fails a connection: a stale agent that sends no `agent_build`, a frame whose
+    payload is a string instead of an object, and an agent reporting a shape this router has not seen all
+    arrive as the same thing — the card shows `unknown`, the tunnel works. That tolerance is the point:
+    the field is an addition to an unversioned frame, so the read has to be optional in both directions
+    (#626).
+    """
+    reported = hello.get("agent_build")
+    payload = reported if isinstance(reported, dict) else {}
+    return AgentBuild(
+        # An unrecognised source is kept rather than folded into `unknown`: a newer agent naming a new
+        # source is telling the operator something true about itself, and "not a source this router
+        # knows" is not the same claim as "nothing knows".
+        source=_reported(payload.get("source")) or "unknown",
+        version=_reported(hello.get("agent_version")),
+        commit=_reported(payload.get("commit")),
+        image_version=_reported(payload.get("image_version")),
+    )
 
 
 def b64e(data: bytes) -> str:

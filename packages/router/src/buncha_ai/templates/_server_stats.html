@@ -74,7 +74,7 @@
    legend names both markers so the page cannot disagree with itself. #}
 {% macro withheld() %}<span class="muted" title="{% trans %}Not shown to you: this figure is part of how someone else's engine is running, so the router does not send it to you. It is withheld, not zero, and not a rate the window failed to measure.{% endtrans %}">*</span>{% endmacro %}
 
-{# #219: the five figures a tablet reader reaches by expanding a row, and the five visible columns
+{# #219: the six figures a tablet reader reaches by expanding a row, and the seven visible columns
    beside them are not. Each label and each explanation is written **once**, here: the column header
    quotes it as its `title` and the expansion quotes the same macro as the `title` of that figure's
    name in the definition list, so a reader who never sees the header gets the identical wording a
@@ -89,11 +89,20 @@
 {% macro label_ewma_timing() %}{% trans %}TTFT / Latency (ms){% endtrans %}{% endmacro %}
 {% macro label_ewma_speed() %}{% trans %}Tok/s (live){% endtrans %}{% endmacro %}
 {% macro label_pin_warm() %}{% trans %}Pin · Warm{% endtrans %}{% endmacro %}
+{% macro label_relay_failures() %}{% trans %}Failed chain reads{% endtrans %}{% endmacro %}
 {% macro help_tokens(window_hours, period='') %}{% if period %}{% trans bounds=period %}Prompt and completion tokens served in {{ bounds }}. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% else %}{% trans hours=window_hours %}Prompt and completion tokens served in the last {{ hours }} h. A zero means no engine reported usage for these attempts, not that the prompt was empty; an em dash means the value was never collected.{% endtrans %}{% endif %}{% endmacro %}
 {% macro help_latency_avg() %}{% trans %}Averaged over served requests only, so a failed attempt cannot pull the numbers down with its partial latency. Written queue wait / TTFT (time to first token) / total latency, in milliseconds.{% endtrans %}{% endmacro %}
 {% macro help_ewma_timing() %}{% trans %}Not the windowed average beside it: a live exponentially weighted estimate (EWMA) over the last few requests, so recent traffic counts for more and the figure moves as the machine does. Written TTFT / total latency, in milliseconds.{% endtrans %}{% endmacro %}
 {% macro help_ewma_speed() %}{% trans %}A live exponentially weighted estimate (EWMA) from the last few requests rather than a windowed average — this is the number the `fastest` strategy ranks a server on, so it stays separate from the windowed column beside it.{% endtrans %}{% endmacro %}
 {% macro help_pin_warm() %}{% trans %}Pin hit rate — of the served requests that already had a pin, how many went back to that same server (a first request has none to hit) · warm-ready rate — of the served requests that recorded a model state, how many found the model already loaded.{% endtrans %}{% endmacro %}
+{# #752: the route-level column, and the reason it is not folded into Errors.
+
+   `analytics._failed`'s reading of #133 is that a machine's fault count is the attempts *it answered*;
+   a chain read the router could not carry reached nothing, so it cannot be that machine's fault. That
+   is right for the rate and left the failure invisible per-machine — the census grew, every server row
+   stayed clean. The wording has to say both halves, because the two numbers beside each other are the
+   confusion this column invites. #}
+{% macro help_relay_failures() %}{% trans %}Refusals about this machine on a route that never routed: a chain read on the Responses API (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) the router could not carry to the engine that produced the chain. These rows are not attempts, so they are not in the Errors column beside it and not in the percentage under it — that pair counts what this machine answered, and a read that never reached it answered nothing. The column exists because the two can disagree: an engine can pass every probe and still fail this path, on a reachable wrong port, a response store that is gone, or a tunnel agent whose upstream is dead.{% endtrans %}{% endmacro %}
 
 {# The values, also rendered once: the cell and the expansion call the same macro, so an expanded row
    can never show a number its own hidden column does not. `detail` is #206's ownership flag — a
@@ -104,6 +113,7 @@
 {% macro ewma_timing_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_ttfb_ms | nsep }} / {{ s.ewma_latency_ms | nsep }}{% endif %}{% endmacro %}
 {% macro ewma_speed_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.ewma_tps | nsep }}{% endif %}{% endmacro %}
 {% macro pin_warm_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ '%.0f%%' % (s.pin_hit_rate * 100) if s.pin_hit_rate is not none else '—' }} / {{ '%.0f%%' % (s.warm_ready_rate * 100) if s.warm_ready_rate is not none else '—' }}{% endif %}{% endmacro %}
+{% macro relay_failures_value(s, detail) %}{% if not detail %}{{ withheld() }}{% else %}{{ s.relay_failures | nsep }}{% endif %}{% endmacro %}
 
 {# #348: the badge that says a server is out of rotation, rendered here and by the Servers cards, so
    the Dashboard, Analytics and the config page cannot disagree about the same machine (#204). The
@@ -112,9 +122,9 @@
    returns only when its owner re-points the engine URL and enables it again, because nothing puts it
    back by itself; a hand-stopped one only when its owner switches it back — so the label names which
    of the three left the row off (#277, #289) instead of folding them into one `disabled`, and the
-   tooltip says what being out of rotation does (it drains, it does not cut: #114, #124) and who can
-   end it (#194). Both strings come from `admin/engine_policy`, the module that owns those markers,
-   for one reason: the live poll (#120) reads the same two values out of its payload, and a second
+   tooltip says what being out of rotation does (it releases the queue, it does not cut the
+   connection: #406, #245) and who can end it (#194). Both strings come from `admin/engine_policy`,
+   the module that owns those markers, for one reason: the live poll (#120) reads the same two values out of its payload, and a second
    copy of a sentence is exactly how two pages start reading one server two ways. The guard's reason
    is read from the row's own record rather than re-resolved, because #284's rule is that a render
    pays no DNS. `keep` renders the span for an enabled server too, hidden — the poll needs something
@@ -160,10 +170,17 @@
               count — is kept by printing `faults / gaps` rather than a sum, and by leaving the
               percentage underneath measuring faults only. -#}
           <th class="num" title="{% trans %}Written faults / route gaps over the same period. Faults are the attempts that are this server's fault: an engine's own 4xx or 5xx, a transport failure where the engine never answered, or a failed warm-up probe. Route gaps are the attempts it answered &#8220;no such route&#8221; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router fails over to a server that can answer and does not mark this one degraded for a gap. The percentage under the pair is faults over requests, so a chat-only host asked for speech moves the second count and keeps a clean rate. Both counts sit inside the Requests total; neither is added to the other.{% endtrans %}">{% trans %}Errors / Unsupported{% endtrans %}</th>
-          {#- #219: from here down are the five columns the tablet band hides, reached through each row's
+          {#- #752: the route-level column sits beside the fault column rather than inside it, because
+              the ruling's whole point is that these two facts are not one. It is a tablet-hide column
+              like the five below it: a reader on a tablet reaches it through the row's expansion, which
+              quotes the same help macro this header does. -#}
+          <th class="num tablet-hide" title="{{ help_relay_failures() }}">{{ label_relay_failures() }}</th>
+          {#- #219: from here down are five of the six columns the tablet band hides — #752's route-level
+              column is the sixth and sits above this comment, beside the fault column it must not be
+              added to. All six are reached through each row's
               expand control below. `tablet-hide` is a stylesheet rule, not a template switch: the markup
               is identical at every width, so nothing is withheld at tablet width that desktop shows, and
-              the phone band's scrolling table keeps all twelve columns. Each header's prose is the
+              the phone band's scrolling table keeps all thirteen columns. Each header's prose is the
               macro the expansion quotes as its definition, so the two cannot drift apart. -#}
           <th class="num tablet-hide" title="{{ help_tokens(window_hours, period) }}">{{ label_tokens() }}</th>
           <th class="num tablet-hide" title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</th>
@@ -255,6 +272,11 @@
                 {% if not detail %}{{ withheld() }}{% else %}{{ s.errors | nsep }} / {{ s.unsupported | nsep }}
                 <span class="muted">{{ '%.1f%%' % (s.error_rate * 100) if s.error_rate is not none else '—' }}</span>{% endif %}
               </td>
+              {#- #752: the machine's route-level count, from `relay_server_id`. A 0 is a measured
+                  window that found none of these, and `*` (#230) is a grantee's withheld reading —
+                  which is the right direction here, because whose chain failed is part of how someone
+                  else's engine is being used. -#}
+              <td class="num tablet-hide">{{ relay_failures_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ tokens_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ latency_avg_value(s, detail) }}</td>
               {#- #216: the triple names its missing gate instead of printing three dashes; the
@@ -264,7 +286,7 @@
               <td class="num tablet-hide">{{ ewma_speed_value(s, detail) }}</td>
               <td class="num tablet-hide">{{ pin_warm_value(s, detail) }}</td>
             </tr>
-            {#- #219: the tablet band above hides those five columns, and this row is what makes them
+            {#- #219: the tablet band above hides those six columns, and this row is what makes them
                 reachable rather than merely absent — an explicit control on every row, not a hidden
                 detail. The figures come from the same macros the hidden cells call, so an expanded row
                 cannot state a number its own column does not. A definition list rather than a second
@@ -280,9 +302,10 @@
             <tr class="tablet-more">
               <td colspan="7">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
-                  <summary title="{% trans %}Five figures this row does not show at tablet width: tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
+                  <summary title="{% trans %}Six figures this row does not show at tablet width: the chain reads that failed here, tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
                   <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
                   <dl>
+                    <div><dt title="{{ help_relay_failures() }}">{{ label_relay_failures() }}</dt><dd>{{ relay_failures_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_tokens(window_hours, period) }}">{{ label_tokens() }}</dt><dd>{{ tokens_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_latency_avg() }}">{{ label_latency_avg() }}</dt><dd>{{ latency_avg_value(s, detail) }}</dd></div>
                     <div><dt title="{{ help_ewma_timing() }}">{{ label_ewma_timing() }}</dt><dd>{{ ewma_timing_value(s, detail) }}</dd></div>
@@ -312,9 +335,10 @@
     {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
     <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
     switch, <strong>address off</strong> the engine-address guard. Nothing new is routed
-    there while its running and queued work finishes on its own, and the health status
-    beside it still means only what it says — a disabled engine keeps reading <em>online</em>, because
-    disabling is not a connection cut.{% endtrans %}
+    there: anything still waiting for it goes to another server that can serve it, and only the
+    request already running finishes on its own. The health status beside it still means only what it
+    says — a disabled engine keeps reading <em>online</em>, because disabling is not a connection
+    cut.{% endtrans %}
     {% if period %}
       {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
       <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
@@ -353,10 +377,15 @@
     . They are printed as a pair and never added, and the percentage under them is faults over
     requests alone — so a chat-only host asked for speech moves the second number only, and the figure
     routing is judged by stays a statement about failures. Both counts sit inside the Requests
-    column. At tablet width (641–1100 px) five of these columns are hidden and every row gains a
-    <strong>More figures</strong> control holding them — tokens, the timing average, the two live
-    columns and the pin and warm rates — each with the definition the header above it carries. The
-    numbers are the same there, only the reading order differs; the phone band shows all twelve
-    columns in a table that scrolls.{% endtrans %}
+    column. <strong>Failed chain reads</strong> is a third thing and sits beside that cell, not inside
+    it: refusals about this machine on the Responses API routes that read a chain's stored state
+    (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) when the router could not carry the read
+    to the engine that produced it. Those reads never reached an engine, so they are in neither count
+    above and never in the percentage — they are the machine's route-level failure, which is how a host
+    that passes every probe can still be losing someone's conversation. At tablet width (641–1100 px)
+    six of these columns are hidden and every row gains a <strong>More figures</strong> control holding
+    them — the failed chain reads, tokens, the timing average, the two live columns and the pin and warm
+    rates — each with the definition the header above it carries. The numbers are the same there, only
+    the reading order differs; the phone band shows all thirteen columns in a table that scrolls.{% endtrans %}
   </p>
 {% endmacro %}

@@ -317,6 +317,16 @@ class EngineAdapter:
     # `tests/test_route_knowledge.py` fails an adapter that leaves it unset. A family that knows nothing
     # says so with `RouteKnowledge(reason=...)`.
     route_knowledge: ClassVar[RouteKnowledge | None] = None
+    # Whether this family's streamed answer may be handed to a caller that asked for a non-streamed one
+    # (#434, ruling 23215): True only where a probe has measured that the family's `stream: true` answer
+    # reassembles into the body the engine would have sent, carrying the same `usage` numbers the ledger
+    # prices from. False is the **unprobed** statement and the default — a family nobody has measured must
+    # not reach the mechanism by default, which is where the ruling expects its edge cases to live. A
+    # family that turns it on states the machine, version and date that earned it in
+    # `stream_to_upstream_evidence`, the same discipline `route_knowledge` holds its bands to (#329): a
+    # shipped verdict that cannot be audited is folklore, and the gate here is a measurement, not a guess.
+    stream_to_upstream_default: ClassVar[bool] = False
+    stream_to_upstream_evidence: ClassVar[str | None] = None
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         """Claim the endpoint with this family's native probes; None defers to the next adapter."""

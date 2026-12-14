@@ -732,17 +732,21 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
     rule, and where this machine cannot *start* the model both decline it for the same reason (#315
     keeps capability in both queues).
 
-    That is why a window showing either verdict is read as **old rows** and never as a live gap — and
-    #606 is the reason there are two cut-offs instead of one. The pops held back a waiter paying a
-    residency hold on the machine being asked (`_stand_owed`) and the counterfactual never asked, so on
-    every build between #497 and #606 a slot this machine deliberately declined to hold for longer than
-    one turn (#473's price bound) booked `idle_fill` on the row of the caller it was waiting for, and a
-    rival that won that turn booked `cross_server` on its own. `router.example` measured 343 of 990 evaluated
-    awards as `idle_fill` in 24 h, 342 naming a model resident on the very machine: the residency pair,
-    not capacity that went unused. So the count is read as "this window reaches back past #497, or past
-    #606" — and without build provenance on the row (#605) the ledger cannot say which. The
-    `locality_with_residency_wait` figure is the tie-breaker this window can still take on its own: a
-    locality row that also carries a residency wait is the #606 explanation, one that carries none is
+    That is why a window showing either verdict needs the two cut-offs said out loud, and why #526's ruling
+    is that the **report** does not say which one it is. The summary states the share and what the rows
+    carry; the hint carries the history and tells the operator to narrow the window. An unconditional
+    "this window reaches back past #497" was measured doing harm: a 1-hour window written entirely by the
+    #497 build still got it, on a fleet where 6 of 17 awards were the deployed dispatcher disagreeing with
+    the single-queue model — a `gap` verdict read as an excuse, and the operator moves on. #606 is the
+    second cut-off because the pops held back a waiter paying a residency hold on the machine being asked
+    (`_stand_owed`) and the counterfactual never asked, so on every build between #497 and #606 a slot this
+    machine deliberately declined to hold for longer than one turn (#473's price bound) booked `idle_fill`
+    on the row of the caller it was waiting for, and a rival that won that turn booked `cross_server` on its
+    own. `router.example` measured 343 of 990 evaluated awards as `idle_fill` in 24 h, 342 naming a model resident on
+    the very machine: the residency pair, not capacity that went unused. Without build provenance on the row
+    (#605) the ledger cannot say which cut-off a row fell on, and a guard that guesses is the clause this
+    ticket removed. The `locality_with_residency_wait` figure is the tie-breaker a window can take on its
+    own: a locality row that also carries a residency wait is the #606 shape, one that carries none is
     pre-#497 history.
 
     What the shadow still measures is the other kind of disagreement, the one the design *keeps*:
@@ -892,8 +896,7 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
         verdict=GAP if locality else MATCH,
         summary=(f"{locality} of {len(evaluated)} evaluated awards ({_share(locality, len(evaluated))}) "
                  f"carry a queue-shape verdict (`cross_server`/`idle_fill`) this dispatcher is not meant "
-                 f"to write: the window reaches back past #497 or past #606, and "
-                 f"{locality_with_hold} of those rows carry a residency wait"
+                 f"to write, and {locality_with_hold} of those rows carry a residency wait"
                  if locality else
                  f"all {len(evaluated)} evaluated awards are of a shape #497 can produce: "
                  f"{counts.get('same', 0)} `same`, {sum(order.values())} order disagreement(s)"),

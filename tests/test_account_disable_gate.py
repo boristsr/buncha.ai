@@ -538,7 +538,7 @@ def test_a_suspended_account_cannot_create_anything_and_every_surface_says_why()
         ):
             r = c.post(route, json=body)
             assert r.status_code == 403, f"{route} answered {r.status_code}: {r.text}"
-            assert "deactivated" in r.json()["detail"] and "#292" in r.json()["detail"]
+            assert "deactivated" in r.json()["detail"]
         # A fresh tunnel credential is a mint, so it refuses too — and the agent's old token still
         # works (#245), which is exactly why a parked account must not be able to replace it.
         reg = c.post(f"/admin/api/v1/servers/{tunnel_sid}/regenerate-token")
@@ -1092,8 +1092,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # behaviour an operator has to ask for — deleting has always been the job, and this is the half of it
     # that was missing — but it does move something an operator can watch, so it is a field and not a
     # shadow. `0` means the router never rewrites the file itself.
-    # #292 itself still adds nothing configurable.
-    assert (fields, runtime) == (140, 116)
+    # #452's sign-up budget takes it to (142, 118): two runtime fields on the sign-in card, the
+    # submission budget for the whole router and the cap on the wait it announces. #292 itself still
+    # adds nothing configurable.
+    assert (fields, runtime) == (142, 118)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
@@ -1102,11 +1104,15 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     assert "account_disabled" not in _EVENT_FLAGS and "account_enabled" not in _EVENT_FLAGS
 
 
-def test_the_refusal_sentences_name_the_ticket_and_the_recourse():
+def test_the_refusal_sentences_name_the_state_and_the_recourse():
     """One sentence, both surfaces, and it has to answer three questions at once (#292): what state the
-    account is in, what that state stops, and who can change it."""
+    account is in, what that state stops, and who can change it.
+
+    The sentences carry no ticket number: #496's sweep took them off the page-adjacent copy, so the
+    check is the recourse, not a pointer.
+    """
     for sentence in (DISABLED_ACCOUNT_REFUSAL, DISABLED_ADMIN_REFUSAL):
-        assert "#292" in sentence
+        assert "deactivated" in sentence
     assert "edit, hide, disable, revoke and delete" in DISABLED_ACCOUNT_REFUSAL
     assert "admin API tokens" in DISABLED_ACCOUNT_REFUSAL, \
         "#356: the sentence has to name this mint too, or an account reading it still believes one door is open"

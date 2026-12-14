@@ -1,4 +1,4 @@
-# Run the three cheap gates on every push to a branch that ships (#599).
+# Run the three cheap gates on every push to a branch that ships, on the toolchain `uv.lock` names (#599).
 #
 # Why a workflow at all: `make lint`, `make typecheck` and `make tycheck` existed only on a developer
 # machine, so a change ruff would have caught reached `devnext` silently. #422 is the cost measured — four
@@ -9,7 +9,9 @@
 # demonstrably runs — `images.yml` is the thing that produced the image the live instance is deployed from.
 # The Gitea primary reports no workflow and no run for this repository, and nothing readable through its
 # Actions API says whether the instance has a runner at all, so a workflow written for Gitea today would be
-# a file that never executes. That is #599's open half, not this file's.
+# a file that never executes. #599's ruling (comment 23348) leaves the host to the build rather than to
+# the ruling, so the file states the choice it makes: here, where a run is measured to happen. If a Gitea
+# runner ever appears, moving this file is a move, not a new decision.
 #
 # The consequence of the mirror, stated because it is silent: this run happens when the ref reaches
 # **GitHub**. `git push origin devnext` alone reaches Gitea only, so a gate here is a gate on what the
@@ -50,15 +52,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The lockfile is the pin (#599's recommendation, and the reason no version number appears in this
-      # file). `--frozen` refuses to re-resolve: a new ruff or mypy rule reaches CI only through a commit
-      # that updates `uv.lock`, which is a change someone made on purpose. A CI job that resolved fresh
-      # would start failing on an upstream release for reasons nothing in this repo chose — and a gate that
-      # fails for reasons nobody chose is a gate that gets switched off.
-      - name: Install the locked toolchain
+      # uv itself, with no toolchain version anywhere in this file (#599's ruling, comment 23348): the
+      # lockfile is the pin, so an update is a commit that changes `uv.lock` and nothing else.
+      - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
           enable-caching: true
+
+      # Two commands, doing two different jobs — and the second one does not do the first one's work.
+      # Both were measured here before this step was written, because the obvious one-liner is not the
+      # gate it looks like:
+      #
+      # * `uv sync --frozen` installs exactly what `uv.lock` records and never re-resolves. That is the
+      #   pin, and it is the flag the images build with (`Dockerfile.router` runs
+      #   `uv sync --frozen --no-dev --no-editable`), so the lock is authoritative in both places. What it
+      #   does **not** do is notice a manifest that has moved away from the lock: widening the ruff floor
+      #   with no relock printed `Checked 78 packages`, installed the locked ruff, and exited 0.
+      # * `uv lock --check` is what fails on that disagreement — "The lockfile at `uv.lock` needs to be
+      #   updated, but `--check` was provided" — in 1 ms, with no network. It has to come **first**,
+      #   because the three gates below are `uv run …`, and a bare `uv run` re-resolves a stale lock and
+      #   rewrites the file in the checkout (measured: `uv.lock` showed up modified after one
+      #   `uv run ruff --version` on that same widened floor). A workflow that only ever synced frozen
+      #   would still let a gate step run whatever the ranges allowed that day.
+      #
+      # So the pair is #599's ruling: the lockfile is the pin, a new rule reaches CI through a commit that
+      # updates `uv.lock` and nothing else, and a commit that widens a floor without relocking gets a red
+      # run that names the lockfile as the reason. No tool version appears in this file either way.
+      - name: Install the locked toolchain
+        run: |
+          uv lock --check
+          uv sync --frozen
 
       # The Makefile targets, not re-typed commands: the file and the local gate cannot drift, and a flag
       # added to `make lint` is the same flag CI runs the next time.
@@ -78,7 +101,8 @@ jobs:
         if: always() && !cancelled()
         run: make tycheck
 
-      # The suite is not here, and that is a cost decision rather than an oversight: `make test-quick` is
-      # 2,429 tests in ~7 minutes on this machine, and part of that is housekeeping (#354's unmarked slow
-      # tests are still in the quick set). The three gates above are seconds each. Whether the suite belongs
-      # in CI, and in which host, stays on #599.
+      # The suite is not here, and #599's ruling (comment 23348) is what keeps it out: the three gates
+      # above are seconds each, and the suite is a run-budget question of its own — `make test-quick`
+      # measured 2,429 tests in 423 s at #599's triage, and part of that is housekeeping (#354's unmarked
+      # slow tests are still in the quick set). Folding it in because a workflow already exists would be
+      # the decision made by default rather than the one made on purpose, so it waits for a budget.

@@ -79,6 +79,35 @@ development guide: [`docs/development.md`](docs/development.md).
    code, a model id or a credential, and never invent target-language wording for an English issue: English
    is the source of truth (#353). `python -m scripts.locale.terminology --print zh-Hans` prints the table.
 
+## Intent, and where it lives
+
+Two documents in the repo root hold the **original design** rather than the current state:
+`ProjectRequirements.md` and `TechnicalPlan.md`. Both were last revised by the rename passes (#576,
+#577), and both are worth reading for *why* the router is shaped as it is — but not for what it does
+now. Read them as intent, and check anything they claim about behaviour against the documents that
+describe the present.
+
+* **`ProjectRequirements.md`** — the goal (a specialised reverse proxy, not a cluster), the routing and
+  priority rules, the tech stack, and the *Future Requirements* that were designed for and not built
+  (model pairing, complexity-based routing). Dated in places: it calls the Anthropic door a *future*
+  goal (it shipped), describes priorities as low/medium/high (the ladder has a fourth, keyless rung,
+  #208), and predates the leaderboard, Analytics, the routing blacklist and cost reporting.
+* **`TechnicalPlan.md`** — the original architecture in numbered sections. Its tunnel, proxy and data
+  model sections still read true; its routing sections predate the **fleet-wide queue** (#393),
+  **conversation residency** (#439) and **queue displacement** (#513) — it does not mention any of the
+  three, and those are now most of what routing is.
+
+The **state** lives in `README.md` (the product surface), `docs/routing.md` (what routing does today, in
+request order), `docs/routing-principles.md` with `docs/routing-spec.md` (the ruled wording, and each
+rule's status and evidence), `docs/security.md`, `docs/settings.md` and `docs/api.md`. Where a root
+document and a state document disagree about what happens, the state document wins; where a ruling on a
+ticket supersedes a principle, the ruling wins over both — #309 is where that history is logged.
+
+Use the root documents for two questions only: **was this capability designed for?** (their *Future
+Requirements* and `TechnicalPlan.md` §15) and **does it slot into the abstraction the plan put there?**
+A change that works around one of those layers is a reversal worth naming in review, not an
+implementation detail.
+
 ## Two different APIs — do not confuse them
 
 | Surface | Path | Auth | Purpose |

@@ -93,12 +93,11 @@ msgstr "只有其所有者可以将其重新投入运行：管理员可以将服
 #: packages/router/src/buncha_ai/admin/engine_policy.py
 #, python-format
 msgid ""
-"disabled by its owner: nothing new is routed here, while requests already "
-"running or already waiting in this server's queue finish on their own — "
-"disabling drains it rather than cutting it off%(owner)s"
-msgstr ""
-"已被所有者禁用：在此期间不再向此处路由新请求，直到此服务器队列中正在运行或正在排队的请求自行结束 —— 禁用操作是排空队列而非直接切断 "
-"%(owner)s"
+"disabled by its owner: nothing new is routed here, anything still waiting "
+"for this server goes to another server that can serve it, or is refused "
+"where none can, and only the request already running finishes on its "
+"own%(owner)s"
+msgstr "被所有者禁用：此处不再路由新请求，任何仍在等待此服务器的请求都会转至其他可服务的服务器，若无可用服务器则会被拒绝，只有正在运行的请求会自行运行完毕%(owner)s"
 
 #: packages/router/src/buncha_ai/admin/web.py
 msgid "ready"
@@ -222,6 +221,10 @@ msgid "Pin · Warm"
 msgstr "固定 · 预热"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+msgid "Failed chain reads"
+msgstr "失败的链式读取"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Prompt and completion tokens served in %(bounds)s. A zero means no engine "
@@ -272,6 +275,24 @@ msgid ""
 msgstr ""
 "固定命中率 —— 在已有固定的已服务请求中，有多少返回到了同一台服务器（首次请求没有可命中的对象） · 预热就绪率 —— "
 "在记录了模型状态的已服务请求中，有多少找到了已加载的模型。"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
+msgid ""
+"Refusals about this machine on a route that never routed: a chain read on "
+"the Responses API (`GET` or `DELETE /v1/responses/{id}`, or `POST "
+"…/cancel`) the router could not carry to the engine that produced the "
+"chain. These rows are not attempts, so they are not in the Errors column "
+"beside it and not in the percentage under it — that pair counts what this "
+"machine answered, and a read that never reached it answered nothing. The "
+"column exists because the two can disagree: an engine can pass every probe "
+"and still fail this path, on a reachable wrong port, a response store that "
+"is gone, or a tunnel agent whose upstream is dead."
+msgstr ""
+"在从未路由的路径上关于此机器的拒绝：指路由器无法将 Responses API（`GET` 或 `DELETE "
+"/v1/responses/{id}`，或 `POST "
+"…/cancel`）上的链式读取传递给生成该链的引擎。这些行不是尝试，因此它们不在旁边的「错误」列中，也不在下方的百分比中 —— "
+"这两项组合统计的是此机器作出的回答，而从未到达它的读取则不代表作出了任何回答。设置该列是因为两者可能不一致：即使引擎通过了所有探测，仍可能因端口错误、响应存储已失效或上游已死掉的代理而导致此路径失败。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -531,10 +552,13 @@ msgstr "不向你展示：他人引擎当前正在进行批处理的模型，以
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid ""
-"Five figures this row does not show at tablet width: tokens, the windowed "
-"timing average, the two live-estimate columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
-msgstr "在平板电脑宽度下，此行不显示以下五个数值：令牌数、按窗口计时的平均值、两个实时估算列以及固定和预热速率。其数值与桌面版列所持有的值相同，定义也一致。"
+"Six figures this row does not show at tablet width: the chain reads that "
+"failed here, tokens, the windowed timing average, the two live-estimate "
+"columns and the pin and warm rates. The same values the desktop columns "
+"hold, with the same definitions."
+msgstr ""
+"此行在平板宽度下不显示的 6 "
+"个数值：此处失败的链式读取、令牌数、按窗口计算的平均时间、两个实时估计列，以及固定率和预热率。其数值与桌面端列的内容及定义完全一致。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid "More figures for this server"
@@ -551,15 +575,16 @@ msgid ""
 "A second badge on the Status column says an engine is out of rotation and "
 "who stopped it: <strong>disabled</strong> is its owner's switch, "
 "<strong>guard off</strong> the private-engine URL switch, <strong>address "
-"off</strong> the engine-address guard. Nothing new is routed there while "
-"its running and queued work finishes on its own, and the health status "
+"off</strong> the engine-address guard. Nothing new is routed there: "
+"anything still waiting for it goes to another server that can serve it, and"
+" only the request already running finishes on its own. The health status "
 "beside it still means only what it says — a disabled engine keeps reading "
 "<em>online</em>, because disabling is not a connection cut."
 msgstr ""
-"「状态」列中的第二个状态标签说明了引擎已退出轮转以及停止它的原因：<strong>已禁用</strong> "
-"是其所有者的开关，<strong>开关停用</strong> 是私有引擎 URL 开关，<strong>地址受限</strong> "
-"是引擎地址保护。在其运行且队列中的工作自动完成后，不会有新请求被路由至该引擎，其旁的健康状态仍仅表示其字面含义 —— 一个已禁用的引擎仍显示为 "
-"<em>在线</em>，因为禁用并不等同于断开连接。 (, , , , , , , )"
+"状态列上的第二个状态标签表示引擎已停止轮转并显示停止原因：<strong>禁用</strong>是其所有者的开关，<strong>「开关停用」</strong>是私有引擎"
+" URL "
+"开关，<strong>「地址受限」</strong>是引擎地址保护。此处不再路由新请求：任何仍在等待它的请求都会转至其他可服务的服务器，只有正在运行的请求会自行运行完毕。旁边的健康状态仍仅表示其字面含义"
+" —— 一个被禁用的引擎仍显示为 <em>在线</em>，因为禁用并不等同于断开连接。 (, , , , , , , )"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -615,6 +640,7 @@ msgstr ""
 "你正在路由到哪台机器是你的权限，但其负载情况则不然。破折号表示仅指另一项 —— 窗口内无测量数据，或无加载内容 —— 因此这两项陈述不能混为一谈。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
 msgid ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -623,21 +649,32 @@ msgid ""
 " as a pair and never added, and the percentage under them is faults over "
 "requests alone — so a chat-only host asked for speech moves the second "
 "number only, and the figure routing is judged by stays a statement about "
-"failures. Both counts sit inside the Requests column. At tablet width "
-"(641–1100 px) five of these columns are hidden and every row gains a "
-"<strong>More figures</strong> control holding them — tokens, the timing "
-"average, the two live columns and the pin and warm rates — each with the "
-"definition the header above it carries. The numbers are the same there, "
-"only the reading order differs; the phone band shows all twelve columns in "
-"a table that scrolls."
+"failures. Both counts sit inside the Requests column. <strong>Failed chain "
+"reads</strong> is a third thing and sits beside that cell, not inside it: "
+"refusals about this machine on the Responses API routes that read a chain's"
+" stored state (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) "
+"when the router could not carry the read to the engine that produced it. "
+"Those reads never reached an engine, so they are in neither count above and"
+" never in the percentage — they are the machine's route-level failure, "
+"which is how a host that passes every probe can still be losing someone's "
+"conversation. At tablet width (641–1100 px) six of these columns are hidden"
+" and every row gains a <strong>More figures</strong> control holding them —"
+" the failed chain reads, tokens, the timing average, the two live columns "
+"and the pin and warm rates — each with the definition the header above it "
+"carries. The numbers are the same there, only the reading order differs; "
+"the phone band shows all thirteen columns in a table that scrolls."
 msgstr ""
-"「<strong>错误 / 不支持</strong>」是一个包含两项计数的单元格：属于引擎或代理故障的次数（引擎自身的 4xx 或 "
-"5xx、引擎未响应的传输失败、预热探测失败），以及引擎响应为「没有此类路由」的尝试次数。这两项数值成对打印，但不会进行累加，其下方的百分比仅表示故障占请求的比例"
+"<strong>「错误 / 不支持」</strong> 是一个包含两个计数项的单元格：引擎或路由产生的故障（引擎自身的 4xx 或 "
+"5xx、未响应的传输故障、失败的预热探测），以及引擎回答「无此路由」的尝试次数。它们以成对形式显示且不进行求和，下方的百分比仅表示故障数占请求数的比例"
 " —— "
-"因此，若仅对仅限聊天的宿主发起语音请求，只会变动第二个数字，而用于衡量路由情况的数值则始终是关于失败的陈述。两项计数均位于「请求」列中。在平板电脑宽度（641–1100"
-" px）下，其中 5 列会被隐藏，每行会新增一个包含这些列的 <strong>更多数据</strong>控制项 —— "
-"包括令牌、时间平均值、两个实时列以及固定和预热率 —— "
-"每项均遵循其上方标题定义的含义。那里的数字与此处相同，仅阅读顺序不同；手机端则在可滚动的表格中显示全部 12 列。"
+"因此，一个仅限聊天的宿主被请求进行语音处理时，只会改变第二个数字，而用于判断路由情况的数值始终是关于失败的陈述。这两个计数都位于「请求」列中。<strong>「失败的链式读取」</strong>"
+" 是第三种情况，它位于该单元格旁边而非其中：当路由无法将读取请求转发至生成该链的引擎时，Responses API "
+"路由中针对此机器关于读取链存储状态（`GET` 或 `DELETE /v1/responses/{id}`，或 `POST "
+"…/cancel`）的拒绝。这些读取从未到达引擎，因此不属于上述任何一种计数，也不计入百分比 —— "
+"它们是机器路由层级的失败，这解释了为什么一个通过了所有探测的宿主仍可能丢失某人的会话。在平板宽度（641–1100 px）下，其中 6 "
+"列会被隐藏，每行会增加一个包含这些列的 <strong>更多数据</strong> 控制项 —— "
+"包括失败的链式读取、令牌数、时间平均值、两个实时列以及固定率和预热率 —— "
+"每项均带有其上方表头所定义的含义。那里的数字是相同的，只是阅读顺序不同；手机端则在可滚动的表格中显示全部 13 列。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/base.html
@@ -881,6 +918,16 @@ msgstr "模型"
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Logged attempts in the window, failures included."
 msgstr "该窗口内的已记录尝试次数，包含失败次数。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The money this group's rows cost, from the stored per-model prices and the "
+"token counts the engines reported, by the same three-way rule the Cost "
+"(USD) stat above sums: cached input at the cached price when one is stored,"
+" the rest of the prompt at the base input price, completion at the output "
+"price. A model with no stored price contributes nothing, and so does a "
+"refusal the join cannot price."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "No data."
@@ -2150,7 +2197,7 @@ msgstr "24 小时总计 Tokens"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Last hour"
-msgstr ""
+msgstr "最近 1 小时"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid ""
@@ -2236,6 +2283,15 @@ msgstr "延迟"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Streamed"
 msgstr "流式输出"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The client asked for a virtual model profile, not an engine's model id. The"
+" colour and the mark keep the row recognisable in monochrome and to a "
+"colour-blind reader; the name after the arrow is the real model that served"
+" this request."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -4567,14 +4623,15 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The address the router recorded for the request. `X-Forwarded-For` is "
-"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
-"with it off this is the proxy's own address. It stays visible on a masked "
-"row, because it is what an owner diagnoses an outage or an allow-list "
-"against."
+"The address the router recorded for the request. `X-Forwarded-For` is read "
+"only when the connection came from an address listed in "
+"`trusted_proxy_cidrs`, and then from the right end of the chain — behind a "
+"proxy that is not listed there, this is the proxy's own address. It stays "
+"visible on a masked row, because it is what an owner diagnoses an outage or"
+" an allow-list against."
 msgstr ""
-"路由器为该请求记录的地址。仅当 `trust_forwarded_for` 开启时，`X-Forwarded-For` "
-"才会被信任；因此在关闭该项的场景下，若处于反向代理之后，此处显示的将是反向代理自身的地址。该地址在脱敏行中依然可见，因为所有者会根据此地址来诊断故障或配置允许列表。"
+"路由器为该请求记录的地址。仅当连接来自 `trusted_proxy_cidrs` 中列出的地址时，路由器才会读取 `X-Forwarded-"
+"For`，并且从转发链的右端开始读取——如果反向代理没有被列在其中，这里显示的就是该反向代理自身的地址。该地址在脱敏行中依然可见，因为所有者会根据它来诊断故障或核对允许列表。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -5206,6 +5263,18 @@ msgstr "单模型模式：此服务器仅运行单个模型的并发请求；对
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "streams upstream"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Shared with all: every account on this router can route to this server's "
 "models. Only the owner can narrow it."
 msgstr ""
@@ -5291,6 +5360,24 @@ msgid "key set"
 msgstr "密钥集"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"Reported by the agent container itself when its tunnel connected — build "
+"%(src)s, agent version %(ver)s. The host writes this about itself, so the "
+"router can show it but cannot prove it, and nothing in routing or admission"
+" uses it. When the tag cannot name a build, the image carries no build "
+"stamp: that is what an image built outside this project's own publish "
+"workflow looks like."
+msgstr ""
+"由代理容器在隧道连接时自行上报 —— 构建 "
+"%(src)s，代理版本%(ver)s。这是该主机对自己的描述，路由器可以显示但无法证实，路由与准入决策都不会使用它。标签说不出构建时，说明该镜像没有构建戳：未经本项目发布流程构建的镜像就是这种情况。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "agent %(build)s"
+msgstr "代理 %(build)s"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "not measured"
 msgstr "未测量"
 
@@ -5339,11 +5426,13 @@ msgstr "由 %(name)s 所有，并与你共享。你可以将其路由至此；�
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Disable: no new requests are admitted; requests already running finish, and"
-" queued ones keep their place and drain. Its tunnel agent stays connected "
-"and keeps refreshing the model list, so this card still reads online while "
-"disabled. Disconnecting or deleting the server is what cuts them."
-msgstr "禁用：不再接收新请求；正在运行的请求将执行完毕，排队中的请求将保持原有位置并排空。其隧道代理将保持连接并持续刷新模型列表，因此即便在禁用状态下，此卡片仍显示为在线。断开连接或删除服务器才会终止这些操作。"
+"Disable: no new requests are admitted. Anything still waiting for this "
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected and keeps refreshing the model list, so this card "
+"still reads online while disabled. Disconnecting or deleting the server is "
+"what ends that."
+msgstr "禁用：不再接收新请求。任何仍在等待此服务器的请求都会转至其他可服务的服务器，若无可用服务器则会被拒绝，只有正在运行的请求会自行运行完毕。其代理进程保持连接并持续刷新模型列表，因此在禁用状态下，此卡片仍显示为在线。断开连接或删除服务器将终止此状态。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -5635,6 +5724,57 @@ msgstr "会话保持：<strong>开启</strong> —— 其所有者的设置。 (
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "会话保持：<strong>关闭</strong> —— 其所有者的设置。 (, )"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Stream upstream for non-streamed calls"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Engine family's default"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "On"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Off"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "On — %(reason)s."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "Off — %(reason)s."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>on</strong> — its owner's setting."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>off</strong> — its owner's setting."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -6352,11 +6492,11 @@ msgid ""
 "A key whose current value is not the protected one is tagged <em>protection"
 " off</em>. Defaults differ per key on purpose: private engine addresses are"
 " allowed out of the box because this router exists to dial your own "
-"engines, while cookies are not marked Secure until you serve over HTTPS."
+"engines, while cookies are not marked Secure until you serve over HTTPS, "
+"and no front proxy is believed until you name it."
 msgstr ""
-"若密钥当前值并非受保护值，则会被标记为 "
-"「<em>关闭防护</em>」。各密钥的默认值会有意不同：私有引擎地址默认允许外呼，因为此代理的存在目的就是调用你自己的引擎；而 cookie 在通过"
-" HTTPS 提供服务前不会被标记为 「安全」。"
+"若某一项的当前值并非受保护值，它会被标记为「<em>关闭防护</em>」。各项的默认值是有意不同的：私有引擎地址默认允许，因为这台路由器就是为了调用你自己的引擎而存在；cookie"
+" 在你以 HTTPS 提供服务之前不会被标记为「安全」；而在你指明之前，任何前端反向代理都不会被信任。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"
@@ -6558,6 +6698,36 @@ msgstr "立即退出所有浏览器"
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Account signup"
 msgstr "账号注册"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Opening signup opens this router's dialing as well."
+msgstr "注册也会同时开启此路由器的拨号。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+msgstr ""
+"任何有效账户都可以注册服务器，且此代理默认拨号私有和回环引擎地址，因此你未创建的账户可以要求它拨号你私有网络内的机器，并读取返回的信息 —— "
+"包括哪些端口有服务在监听，以及目标地址声明其提供的服务。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+msgstr "自动批准已开启，因此访问者可以立即获得权限。若要限制访问，请关闭公开注册，或关闭自动批准，以便每个新账户都在「用户」页面等待你的处理；或者，请在上方「安全态势」卡片中停止此代理拨号私有地址。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
+msgstr "自动批准已关闭，因此每个新账户都会在「用户」页面等待你的审核 —— 审核是这里的控制手段，开启自动批准则会移除最后一道人工检查。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Notifications"
@@ -7951,4 +8121,36 @@ msgstr "· 所有者已删除的用户"
 #~ "was ruled out, or the row is "
 #~ "older than this record."
 #~ msgstr ""
+
+#~ msgid ""
+#~ "<strong>Auto-approve is on</strong>, so "
+#~ "nothing stands between a visitor and "
+#~ "that. Close public signup, turn auto-"
+#~ "approve off so each new account "
+#~ "waits for you on the Users page, "
+#~ "or set <code>allow_private_engine_urls</code> to "
+#~ "false on the Security posture card "
+#~ "above."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Auto-approve is on, so nothing "
+#~ "stands between a visitor and that. "
+#~ "Close public signup, turn auto-approve "
+#~ "off so each new account waits for"
+#~ " you on the Users page, or set"
+#~ " <code>allow_private_engine_urls</code> to false on"
+#~ " the Security posture card above."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "disabled by its owner: nothing new "
+#~ "is routed here, while requests already "
+#~ "running or already waiting in this "
+#~ "server's queue finish on their own —"
+#~ " disabling drains it rather than "
+#~ "cutting it off%(owner)s"
+#~ msgstr ""
+#~ "已被所有者禁用：在此期间不再向此处路由新请求，直到此服务器队列中正在运行或正在排队的请求自行结束 —— "
+#~ "禁用操作是排空队列而非直接切断 %(owner)s"
 

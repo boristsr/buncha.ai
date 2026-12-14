@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 140 settings fields, 116 are runtime-editable — settable on the Settings page or through
+Of the 142 settings fields, 118 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -82,12 +82,12 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 116 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 118 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence
 and the database compact interval (#716),
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 116 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 118 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -139,8 +139,8 @@ Key variables:
 | `BUNCHA_AI_APP_NAME` | `buncha-ai` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
 | `BUNCHA_AI_SECURITY_CONTACT` | unset | **Runtime-editable** (#281). Where people report a vulnerability to you: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Set, the router serves `GET /.well-known/security.txt` with a `Contact:` line and an `Expires:` one year out, recomputed on every response so the file cannot go quietly stale; unset, that path is a 404 exactly like any other unknown path, so a deployment with no stated contact publishes nothing. Anything else is refused — including `http://`, because a disclosure report usually carries a working proof of an unpatched flaw and plain HTTP sends it unencrypted. The path is public and unauthenticated, so whatever you set here is public. On the Settings page it is the **Vulnerability disclosure** card, at the bottom — below the operational cards and just above **Advanced** (#371), because it is filled once and only revisited to retire a contact. |
 | `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS` | `true` | Direct-mode SSRF guard (§11, `docs/security.md`). **Runtime-editable**, and the Settings page carries it. Since #277 it is a **revocation switch**, not only a rule about what may be saved: setting it `false` takes every stored direct-mode server whose engine URL resolves to a private or loopback address out of routing — logged, notified, badged `guard off` on its card — and none of those can be enabled by hand while it is off. Setting it back `true` puts back exactly the servers this switch stopped; anything a person had switched off stays off (#194). The same rule is enforced at startup, so a restart with `false` in the environment does not leave rows stored while it said `true` dialable. Link-local, cloud-metadata, multicast and unspecified ranges are blocked regardless. Since #289 the address a stored host resolves to is also re-asked on every health cycle, whatever this switch says: a direct server whose host moves into a forbidden range leaves routing badged `address off`, with `disabled_by_guard = engine_address` and the address in `guard_reason`, and **turning this switch back on does not bring it back** — re-point its engine URL, then its owner enables it. A host that stops resolving is not a policy failure; that stays the health monitor's availability story (`degraded`). |
-| `BUNCHA_AI_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. |
-| `BUNCHA_AI_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. |
+| `BUNCHA_AI_ALLOW_PUBLIC_SIGNUP` | `true` | Runtime-editable. `true` lets visitors submit a signup with no invite code; `false` gates every account behind an invite code. Beside `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS` on, this is also what lets an account you did not create ask the router what answers inside your private network: the Settings page's **Account signup** card says so while both are open, and `docs/security.md` §6 carries the rule (#451). |
+| `BUNCHA_AI_SIGNUP_AUTO_APPROVE` | `false` | Runtime-editable (#39). `true` makes a codeless signup an active account immediately instead of a pending request an admin approves. Invite codes always pre-approve either way. Off is the approval the private-engine default leans on, so turning it on removes the last human check on who may register a server (#451). |
 | `BUNCHA_AI_ALLOW_ANONYMOUS_ACCESS` | `false` | Runtime-editable (#208). Serving `/v1` without a client key. Refused while `BUNCHA_AI_RATE_LIMIT_PER_IP_UNAUTH_PER_MIN` is `0`, in both directions, and the read path re-checks the pair per request so an uncapped keyless surface cannot survive a config import or a direct database edit. `docs/security.md` §7 states what a keyless caller may reach. |
 | `BUNCHA_AI_EMAIL_CHECK_DELIVERABILITY` | `true` | Boot-only. A signup email's domain must resolve (MX, or an A/AAAA per RFC 5321 §5); fails *open* on a transient DNS error so a resolver outage never blocks a genuine signup. `false` validates syntax only — the right setting for an offline deploy with no DNS. |
 | `BUNCHA_AI_CORS_ALLOW_ORIGINS` | unset | Boot-only (#118): the middleware is built at startup, so the Settings page cannot change it. Empty mounts no CORS middleware at all. See `docs/api.md` §9 for what a non-empty list grants, and `.env.example` for the JSON shape. |
@@ -153,6 +153,8 @@ Key variables:
 | `BUNCHA_AI_LAST_USED_MODEL_TTL_S` | `300` | Boot-only: how long a "last used model" preference for a key survives (#34). |
 | `BUNCHA_AI_LOGIN_FAIL_THRESHOLD` / `_WINDOW_S` / `_BACKOFF_MAX_S` / `_IP_LIMIT_PER_MIN` | `3` / `900` / `60` / `60` | Failed-sign-in guard on the admin panel (#244), all runtime-editable. Failures against one username inside the window make further attempts wait, one second **doubling** per extra failure up to the cap; the last figure caps attempts per minute from one source address. Never a lockout — the delay ages out, a correct sign-in clears it, and an admin clears a username on the Users page. `0` disables the delay or the address cap. Details in `docs/security.md` §4. |
 | `BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SIGNUP_GLOBAL_LIMIT_PER_MIN` | `30` | Sign-up submissions accepted per minute **across the whole router**, whichever address they arrive from (#452), runtime-editable. The per-address figure above is the first line of the sign-up throttle; this is the second, and the one a run cannot move by changing source address, because nothing about it is keyed on an address. Past it every submission is refused with `429`, and the `Retry-After` it is told **doubles** per refused attempt up to the cap below, so a name-harvesting run pays the ceiling every time. `0` turns this half off and leaves the per-address cap in place. Details in `docs/security.md` §4. |
+| `BUNCHA_AI_SIGNUP_BACKOFF_MAX_S` | `60` | The ceiling on that doubling wait (#452), runtime-editable. `0` keeps the refusals and stops them growing: over-budget attempts are still refused, with the wait a full budget already implies. |
 
 ### Which families the listener answers on (#349)
 
@@ -181,9 +183,9 @@ Two things in that table are the opposite of what you would expect:
   wildcard, not a typo.
 * **A peer address is never the IPv4-mapped form.** Because each family is its own socket, a v4 caller
   on a dual-stack bind is logged as `127.0.0.1`, not `::ffff:127.0.0.1`. `net.py` still matches that
-  mapped shape, because `trust_forwarded_for` can bring it in from a front proxy: measured with
-  `trust_forwarded_for` on and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1`
-  was admitted and a forwarded `::ffff:8.8.8.8` refused.
+  mapped shape, because a trusted proxy's `X-Forwarded-For` can bring it in (#443): measured with the
+  proxy listed and the allow list on `["127.0.0.1/32"]`, a forwarded `::ffff:127.0.0.1` was admitted and
+  a forwarded `::ffff:8.8.8.8` refused.
 
 **The default is the empty bind: IPv6 answers out of the box (#365).** It shipped as `0.0.0.0`, which
 answered IPv4 only, and the case for widening it was weighed on 2026-11-07 and decided by the
@@ -371,7 +373,7 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
+Four `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
 launch ignores them:
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
@@ -379,6 +381,14 @@ launch ignores them:
   so `uv run buncha-ai` does not consult it at all — see §9 for why a bare restart must migrate by hand.
 - `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` — inputs to the nginx and certbot templates in the
   `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
+- `BUNCHA_AI_BUILD_INFO` — the path of the build-identity stamp this build wrote (§ *Build identity*
+  below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
+  for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
+  setting: nothing about routing changes with it, and the Settings page does not show it.
+- `BUNCHA_AI_AGENT_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
+  `Dockerfile.agent` bakes it at the same default path and `buncha_ai_agent/buildinfo.py` reads it; nothing
+  on the router consults this name, and the router's name above does not point at the agent's file. It is
+  likewise a path, and it changes nothing about routing.
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
@@ -526,7 +536,7 @@ serve files only under a prefix you chose.
 being found by a scanner first: each blank answer is a finding, and the run's `server:` / `via:` tally names
 which component wrote each response. See `scripts/loadtest/README.md` § Security probe.
 
-### The client address your front proxy hides (#680)
+### The client address your front proxy hides (#680, #443)
 
 The router records the peer it accepted the connection from, and behind a front proxy that peer is the
 proxy. One address decides all of it, because every address-based thing reads the same resolved value
@@ -536,32 +546,89 @@ unauthenticated rate limiter, and the realtime (#100) upgrade. So the first thin
 after putting a proxy in front is that the request log names one address for every caller — which is the
 report #680 came from, and not a fault: it is what an untrusted header looks like.
 
-`trust_forwarded_for` — Settings → Security posture, **"Trust X-Forwarded-For"**, off by default — moves
-the read to the **leftmost** `X-Forwarded-For` entry. Off is the default because that header is something
-a client can write, and the address it yields is what the caps and the allow list then key on. Two
-conditions both have to hold before turning it on:
+`trusted_proxy_cidrs` — Settings → Security posture, **"Trusted proxies"**, empty by default — is the
+list of front proxies whose `X-Forwarded-For` this router will read. Two rules decide the address, and
+both are needed:
 
-- **your proxy writes the header.** Caddy's `reverse_proxy` and Traefik do it without being told. nginx
-  has to be, and the shipped `tls` profile already is:
-  `deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
-  $proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
-  `X-Real-IP`.
-- **nothing else can reach the container's port.** `docker-compose.yml` publishes `:8000`, so a client
-  that goes to the port directly is not behind your proxy, and whatever it puts in `X-Forwarded-For` is
-  believed — including the address a sign-in cap or an allow-list refusal is then aimed at. Note what
-  `$proxy_add_x_forwarded_for` does: it **appends** the real peer to whatever the client sent, so a
-  forged entry stays leftmost and appending does not clean it. Choosing which entry of a chain to
-  believe is #443's open question; until that lands, the safety here is the deployment shape — publish
-  the port only to the proxy, or bind the router to a network the proxy alone can reach.
+- **The peer has to be on the list.** A connection from any other address has the header ignored
+  entirely, and its address is the TCP peer — which a caller cannot forge. An empty list therefore
+  trusts no header at all, which is why empty is the default: a router reachable directly must not
+  believe anything its callers type.
+- **The chain is then read from the right.** Proxies *append* what they see, so the entry your own
+  proxy accepted the connection from is the rightmost one, and anything a client typed sits to its
+  left. Walking right-to-left and returning the first address that is not itself a listed proxy is
+  what makes a forged leftmost entry unreachable. This is also what `$proxy_add_x_forwarded_for`
+  leaves behind: it appends the real peer to whatever the client sent, so the client's invention is
+  still there, and the only safe read is the one that starts at the end. There is deliberately no
+  "trust the last N hops" knob — a count is wrong the moment somebody adds a CDN, and it fails open.
 
-Measured on the live instance on 2026-12-13 with the switch on: the last 500 request rows carry **four
-distinct client addresses** — three hosts on one LAN/Tailscale subnet and one public address — while the
-responses carry `via: 1.1 Caddy`. Real callers are visible once it is on, and are not before.
+Entries are one address or CIDR range per line, the same shape as the client IP allow list, and the
+same write-time validation: a typo is refused rather than silently matching nothing.
 
-To check your own deployment, send one request through the proxy and read what the router kept:
-`GET /admin/api/v1/analytics/requests?limit=1` returns `client_ip`, and the request log's Client IP
-column shows the same value. Every row from different networks naming one address means the header is
-not arriving; every row naming your proxy's own address means the switch is off.
+**A worked Caddy example.** Caddy's `reverse_proxy` writes `X-Forwarded-For` without being told to, so
+the whole configuration is the one line that names Caddy to the router:
+
+```caddyfile
+# Caddyfile
+router.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+```bash
+# The router, on the same machine: Caddy is the only peer worth believing.
+# The value is a JSON list, exactly as `BUNCHA_AI_IP_ALLOWLIST` takes one; the Settings page
+# asks for the same entries one per line and stores the same normalized list.
+BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'
+```
+
+Caddy in another container is the same edit with Caddy's own address instead of loopback — inside a
+compose network that is its container address, which `docker inspect -f
+'{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' caddy` prints; a range like the network's
+`172.18.0.0/16` works too and is the wider of the two. Two proxies in a row (a CDN in front of Caddy)
+means listing both, because the walk stops at the first address it cannot name: unlisted Caddy in front
+of a listed CDN yields Caddy's address, not the caller's.
+
+**What listing an entry buys, and what it costs.** Every address-based control now keys on the value
+the header supplied, so a range that strangers sit inside is a range where they can choose the address
+your sign-in cap, allow list and request log use. List the proxy, not the planet: `127.0.0.1/32` or one
+container address, not `0.0.0.0/0`. The list is security posture (#279, #443) for that reason, which is
+also why a config document that *adds* an entry is refused by `POST /admin/api/v1/config` without an
+acknowledgement, while one that clears it applies.
+
+**Check it in two requests.** Send one call through the proxy, then read what the router kept:
+
+```bash
+curl -sS https://router.example.com/v1/models -H "Authorization: Bearer $LR_KEY" -o /dev/null
+curl -sS -H "Authorization: Bearer $ADMIN_TOKEN" \
+  "$BASE/admin/api/v1/analytics/requests?limit=1" | jq '.items[0].client_ip'
+```
+
+Then send a forged chain through the same proxy and confirm it changed nothing:
+
+```bash
+curl -sS https://router.example.com/v1/models -H "Authorization: Bearer $LR_KEY" \
+  -H 'X-Forwarded-For: 8.8.8.8, 1.2.3.4' -o /dev/null
+```
+
+The row that call logs still names your real address. If instead it reads `8.8.8.8`, the entry being
+believed is one the client wrote, and the entry to fix is on this page. Every row from different
+networks naming one address means the proxy is not listed, or the header never arrived — Caddy and
+Traefik write it, nginx has to be told, and the shipped `tls` profile already is:
+`deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
+$proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
+`X-Real-IP`.
+
+One deployment shape still matters even with the list correctly filled in: `docker-compose.yml`
+publishes `:8000`, so a client that reaches the port directly is not behind your proxy. It is no longer
+believed — that is what #443 changed — but it is still a second path to the engine tier, and the
+cleaner deployment publishes the port only to the proxy, or binds the router to a network the proxy
+alone can reach.
+
+Measured on the live instance on 2026-12-13 with the front proxy listed: the last 500 request rows carry
+**four distinct client addresses** — three hosts on one LAN/Tailscale subnet and one public address —
+while the responses carry `via: 1.1 Caddy`. Real callers are visible once the proxy is named, and are
+not before.
 
 ### Optional standalone TLS (`tls` profile)
 
@@ -760,14 +827,17 @@ A branch build deliberately does not take `latest`. If `latest` moved on every b
 `latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
 be handed without a qualification attached to it.
 
-What `:dev` does **not** buy is a version number *in the running app*. The version stamped into the package is
+What `:dev` does **not** buy is a version number *in the running app*'s public surface. The version stamped into the package is
 whatever the tree carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers
-`0.1.1` at `/openapi.json` while running newer code. The image's own metadata does say what it is: a branch
-build sets `org.opencontainers.image.version` to `dev-<sha>`, carries `org.opencontainers.image.revision` with
+`0.1.1` at `/openapi.json` while running newer code. That is deliberate (§ *Build identity* below: the product
+version is a coarse release number, not a revision, and the revision is not for an anonymous caller). The
+revision is in the image twice over now. The image's own metadata carries it — a branch build sets
+`org.opencontainers.image.version` to `dev-<sha>`, carries `org.opencontainers.image.revision` with
 the commit, `org.opencontainers.image.created` with the build time, and a link to the Actions run that produced
 it — so `docker image inspect` on the host that pulled it names the commit, the dev version and the build log.
-The number `/openapi.json` answers with is still the one in the tree; closing that half means injecting the
-version at build time, which is a change to the package rather than to the workflow.
+And the container itself knows, because the same build baked it into a file the app reads: **`GET
+/admin/api/v1/build`** names the commit from an administrator's credential, which is the half `docker image
+inspect` could not reach — a Coolify deployment has no shell to run it in (#464).
 
 The published tags are `vX.Y.Z`, `vX.Y` and `latest` from the release after #423, and **`v`-less before it**.
 That is worth knowing before you name a tag, because it has already cost a deploy: `v0.1.0` and `v0.1.1` were
@@ -1026,7 +1096,7 @@ and a deploy that reads as a bad image rather than as a schema step you skipped.
 | The database | the online backup in §8, run against the running container — or `python -m scripts.backup_sqlite` from a host that can read the volume, which verifies the copy instead of trusting it (#604) | it is the only way back from a stamp you did not mean, and it is safe to take while traffic flows |
 | The configuration | `GET /admin/api/v1/config` saved to a file | the differential restore (§8) needs it, and it is the cheap diff that shows what the rollback changed |
 | `BUNCHA_AI_SESSION_SECRET`, `BUNCHA_AI_ENGINE_SECRET` (and `_PREVIOUS` if set) | Coolify → the service's Environment Variables | they are **not in the volume**. A rollback that recreates the resource, or moves host, without them makes every stored upstream key unreadable (§8) |
-| Which build is running now | `docker image inspect` for `org.opencontainers.image.revision` | so that "back" has a starting point to be compared against afterwards |
+| Which build is running now | `GET /admin/api/v1/build` with an admin token (#464) — `docker image inspect` for `org.opencontainers.image.revision` where you have a shell on the host | so that "back" has a starting point to be compared against afterwards. The HTTP read is the one that works when the platform gives you no shell, which is the case on this deployment path |
 
 ```bash
 # the database, online, from inside the running container (§8)
@@ -1038,7 +1108,9 @@ Coolify has no compose file on the host to run `docker compose exec` against; Co
 the resource's own containers page, so `docker exec <that container> …` is the same command.
 
 **2. Read the revision, before you change anything.** This is the one answer you cannot reconstruct
-afterwards:
+afterwards. `GET /admin/api/v1/build`'s `db_revision` is the same value (#464), and it needs no shell —
+the query below is the version of the read for a host you can exec into, or for a container that will
+not answer HTTP:
 
 ```bash
 docker compose exec buncha python -c \
@@ -1065,8 +1137,10 @@ successful login, which is a refused pull, not a credential problem (§5).
 
 **5. Read the outcome, in the logs and not only in the UI.** Expect one `schema_ahead_of_code` warning naming
 the extra columns, and no `SchemaSkewError`. Then `/healthz`, the dashboard, a server detail page, and one
-proxied request per engine. The Settings page shows fewer fields than it did — that is the older build's own
-knob set, not a lost configuration.
+proxied request per engine. Then `GET /admin/api/v1/build` (#464): its `commit_display` is the commit that is
+serving now, so the rollback is confirmed as a build and not only as a page that loads, and its `db_revision`
+is the revision you stamped in step 3 rather than the one the newer build stamped forward. The Settings page
+shows fewer fields than it did — that is the older build's own knob set, not a lost configuration.
 
 **What the older build does with state the newer build wrote:**
 
@@ -1109,9 +1183,10 @@ Which brings one caveat that would otherwise bite, because it is the exact judge
 support. The stamp is the **built commit's** time, and the commit Actions built on `dev-prevstable` was made the
 day the branch was cut — so `prevstable-2026-11-29-…Z` is Nov-24 code, and it sorts *newer* than a
 `dev-2026-11-26-…Z` that really is newer code. The stamp orders builds, not what is in them. For a rollback,
-name the `<sha>` tag, and settle "what is actually in this image" with
-`docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'`, which answers
-the commit whose tree the venv was built from.
+name the `<sha>` tag, and settle "what is actually in this image" against the commit — `GET
+/admin/api/v1/build` for the build that is serving, `docker image inspect --format '{{index .Config.Labels
+"org.opencontainers.image.revision"}}'` for one that is not, which is the only read of the two that works on
+an image nobody has started (#464). Either answers the commit whose tree the venv was built from.
 
 **A rollback taken before that family exists has a better handle, and it is the tag of the build already
 running.** The live instance's container reads `org.opencontainers.image.revision = 4dd15d8`, and the run that
@@ -1132,12 +1207,83 @@ created so that a rollback *could* be named had never published the name. That i
 Actions expression that "evaluates to an empty string" instead of erroring, and the reason the guard checks the
 tags the metadata step actually produced rather than trusting the template.
 
+### Build identity (#464)
+
+Three surfaces answer "which build is this", and only one of them is allowed to be specific:
+
+| Surface | What it says | Why |
+|---|---|---|
+| `GET /healthz`, `GET /readyz` | `{"status":"ok"}` / `{"status":"ready"}` — nothing else | an unauthenticated caller learns the router is up and nothing about what is running |
+| `/openapi.json` → `info.version` | the **product** release number (`0.1.1`) | coarse on purpose: it is a schema version, not a revision, and it does not become one |
+| `GET /admin/api/v1/build` | the commit, the image tag it was built from, the Actions run, the build time, and the database's Alembic revision | admin credential required |
+
+The split is a ruling, not an accident: a public build string names the exact known-vulnerable build an
+attacker is talking to before they hold any credential, while an operator auditing a deployment needs the
+revision from outside the host. So the specific answer moved behind an admin credential rather than onto the
+probe everyone can reach. `docs/admin-api.md` § *Build identity* documents the fields; this section is about
+where the values come from, because that determines what they are worth.
+
+The identity is written **at build time**, which is what makes it a fact rather than a claim:
+
+- The publish job passes its own checkout SHA, the tag it is publishing, the run URL, and the build clock to
+  the image build (`GIT_COMMIT`, `GIT_BRANCH`, `IMAGE_VERSION`, `IMAGE_REF`, `BUILD_URL`, `BUILD_TIME`,
+  `GIT_DIRTY`).
+- `Dockerfile.router` bakes them into `/app/build-info.json`, and `Dockerfile.agent` bakes the same values
+  at the same path in its own image (#626 — each container has its own `/app`, so one name is not an
+  ambiguity). A build that was given no `GIT_COMMIT` — a plain local `docker build .` — bakes **nothing**,
+  so neither process reports an identity with an empty commit in it.
+- `buncha_ai/buildinfo.py` reads that file, and `GET /admin/api/v1/build` serves it with `source: "baked"`.
+
+Two other sources, each honest about being weaker:
+
+- **`source: "runtime-git"`** — running the repository directly (`uv run buncha-ai`). There is no build step,
+  so the commit is read out of the checkout's own `HEAD`, following a linked worktree's `gitdir:` pointer
+  because an agent working in a worktree is asking about the same repository. What a checkout cannot know at
+  runtime is whether the tree had uncommitted edits, so `dirty` is `null` there rather than `false`.
+- **`source: "unknown"`** — nothing baked, no checkout. The endpoint answers with `null` in every typed field
+  and the literal **`unknown git`** in `commit_display`, the string a panel or a Change Request line prints.
+  An honest "we do not know" is the required answer; guessing a value from the product version, or reporting
+  the previous build's digest, would be worse than saying nothing. #255 and #296 rule the same way about
+  `single_model_inferred` and `nested_router`.
+
+To stamp a package this project did not build, write the JSON where the router will find it and point
+`BUNCHA_AI_BUILD_INFO` at it (default `/app/build-info.json`):
+
+```bash
+printf '{"git_commit":"%s","git_branch":"%s","built_at":"%s","dirty":false}\n' \
+  "$(git rev-parse HEAD)" "$(git rev-parse --abbrev-ref HEAD)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  > /var/lib/buncha-ai/build-info.json
+```
+
+Unknown keys in that file are ignored and a file that does not parse is discarded with a
+`build_info_malformed` log line — a half-read stamp would be a fabricated one. Whatever arrives, `source`
+says which of the three it was, so a reader can weigh it: `baked` is what the builder wrote, `runtime-git`
+is what a tree says about itself, `unknown` is nobody knowing.
+
+A Change Request's "version the box answers now" line quotes `commit_display`, or `image_version` when the
+build was published: the tag the platform was told to pull is what was *asked* for, and the stamp is what is
+serving. `image_digest` is `null` on a published image — a digest exists only after the push, and the stamp is
+written during the build — so compare the digest in your platform against `image_ref` when the question is
+"same tag, different bytes".
+
+**The tunnel agent's build is a different kind of fact (#626).** `Dockerfile.agent` bakes the same stamp,
+and the agent reads it at start and puts it in its `hello` frame, so the router's server card shows
+**`agent <build>`** for a connected server — the read that tells an operator which of their hosts restarted
+onto the new image and which has been running the same container for a week. That value is **telemetry, not
+attestation**: it was written by the machine it describes, and anyone running the container controls it.
+The distinction is what decides what may use it. The router's own stamp came from the builder, so it may
+settle a question; an agent's report may settle nothing, and no routing decision, admission refusal, or
+gate consults it — `tests/test_agent_build_report.py` fails the suite if a routing or admission module
+starts importing it. An agent whose image carries no stamp reports `unknown` on purpose, and a connection
+whose agent predates the field shows no tag at all rather than an empty one.
+
 ---
 
 ## 7. Health, readiness, and graceful shutdown
 
 - `GET /healthz` — liveness: `200` whenever the process is up (stays `200` while draining).
-  Used by the Docker `HEALTHCHECK` and Coolify health checks.
+  Used by the Docker `HEALTHCHECK` and Coolify health checks. It carries **no** build or version
+  information, deliberately — § *Build identity* above is where that rule is stated.
 - `GET /readyz` — readiness: `503` once shutdown has begun, so front proxies stop sending
   new traffic while the app drains.
 - On `SIGTERM`/`SIGINT` the lifespan sets a draining flag, stops the background loops started at

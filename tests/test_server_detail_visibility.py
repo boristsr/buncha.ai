@@ -36,7 +36,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from buncha_ai import models
+from buncha_ai import i18n, models
 from buncha_ai.admin.web import _iso_utc
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
@@ -60,6 +60,8 @@ from buncha_ai.routing.metrics import metrics_registry
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.routing.startability import START_LOADABLE, START_RESIDENT
 from buncha_ai.security import hash_password
+from buncha_ai.tunnel.protocol import AgentBuild
+from buncha_ai.tunnel.registry import registry
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -79,6 +81,9 @@ OWNER_ONLY = (
 WINDOWED = (
     "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
     "completion_tokens",
+    # #752: whose chain reads failed here is a statement about the machine's traffic like every other
+    # windowed count, so it is withheld with them — `*`, never a 0 claiming nobody asked.
+    "relay_failures",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     # #216: the sample counts behind each rate are an aggregate of the owner's traffic too, so
@@ -328,9 +333,10 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_or_model():
     assert cells[3] == "not shown to you"            # nor which model it is batching
     # #230: the withheld windowed cells read `*`, not the em dash that means "nothing in the window
     # to measure". One glyph carrying both statements was the complaint this closes. #489 merged the
-    # two failure columns, so the withheld run is eight cells wide and still runs to the row's last
-    # column: a grantee neither loses a windowed figure nor gains one.
-    assert cells[4:12] == ["*"] * 8
+    # two failure columns and #752 added the route-level one beside them, so the withheld run is nine
+    # cells wide and still runs to the row's last column: a grantee neither loses a windowed figure
+    # nor gains one.
+    assert cells[4:13] == ["*"] * 9
     assert "—" not in "".join(cells)                 # nothing on this row is left reading two ways
     assert SECRET_MODEL not in html
     # #489 reversed #206's clause about the name: a grantee may know whose machine they route to.
@@ -389,9 +395,10 @@ def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():
     with TestClient(app) as c:
         _login_viewer(c, info, "grant")
         html = c.get("/analytics?window=24").text
-    # #230: withheld, and never a dash. #489 merged the two failure columns, so the run of withheld
-    # cells is eight wide; it still reaches the row's last column, which is the point.
-    assert _stats_row(html, info["sid"])[4:12] == ["*"] * 8
+    # #230: withheld, and never a dash. #489 merged the two failure columns and #752 added the
+    # route-level column; the run of withheld cells is nine wide, and it still reaches the row's last
+    # column, which is the point.
+    assert _stats_row(html, info["sid"])[4:13] == ["*"] * 9
 
     with TestClient(app) as c:
         _login_viewer(c, info, "peer")
@@ -505,6 +512,89 @@ def test_the_owner_keeps_the_full_model_table_and_error_log():
         admin_html = c.get("/servers").text
     admin_card = _card(admin_html, info["sid"])
     assert "Recent errors (24h)" in admin_card and CTX in admin_card
+
+
+# --------------------------------------------------------------------------- the agent's own report (#626)
+class _ReportedConn:
+    """The two attributes `registry.agent_build` reads, with no websocket or agent behind them.
+
+    Deliberately not a `TunnelConnection`: the point of the read is that it is a plain per-connection
+    value, so a stub that is only those attributes is the honest fixture, and it cannot accidentally
+    inherit behaviour a real connection has.
+    """
+
+    def __init__(self, server_id: int, build: AgentBuild) -> None:
+        self.server_id = server_id
+        self.closed = False
+        self.agent_build = build
+
+
+REPORTED = AgentBuild(source="baked", version="0.2.0", commit="1c85d6b", image_version="dev-1c85d6b")
+
+
+def test_an_agents_reported_build_is_the_owners_to_see_and_nobody_elses() -> None:
+    """#626: which build the agent container runs is host-side detail, so it follows #194's rule.
+
+    A grantee spends somebody else's machine and is told the machine exists, is online, and whose it is.
+    What is running on it — the same class as its connect mode, its routes and its per-model capabilities —
+    describes how the owner runs their host, and a build string is a useful map of that for anyone who is
+    already there. The owner and the fleet administrator both keep the tag, and the tag's tooltip is what
+    tells them what it is worth: the host wrote it, the router cannot prove it.
+
+    The tag is also rendered in the two authored catalogs, because those entries were written by hand: a
+    `%(build)s` placeholder that went missing or mistyped turns the tag into an empty string or a
+    ValueError, and an English-only assertion would sail past both. One client throughout, re-logged-in per
+    view — each fresh `TestClient` runs the app's lifespan, and this suite has no reason to pay for it
+    four times (#354).
+    """
+    info = _seed(uuid.uuid4().hex[:8])
+    conn = _ReportedConn(info["sid"], REPORTED)
+    asyncio.run(registry.register(conn))
+    try:
+        with TestClient(app) as c:
+            _login_viewer(c, info, "peer")
+            owner_card = _card(c.get("/servers").text, info["sid"])
+            assert "agent dev-1c85d6b" in owner_card
+            assert "cannot prove it" in owner_card, "the tag no longer says the value is the host's own claim"
+
+            for locale, rendered in (("pir", "her agent be runnin' dev-1c85d6b"),
+                                     ("zh-Hans", "代理 dev-1c85d6b")):
+                c.cookies.set(i18n.LOCALE_COOKIE, locale)
+                card = _card(c.get("/servers").text, info["sid"])
+                assert rendered in card, f"{locale}: {card[:120]!r}"
+            c.cookies.clear()
+
+            _login_viewer(c, info, "grant")
+            grantee_card = _card(c.get("/servers").text, info["sid"])
+            assert "dev-1c85d6b" not in grantee_card, "a build string about somebody else's host leaked"
+            assert "agent version" not in grantee_card
+
+            _login_as(c, ADMIN_USER, ADMIN_PASS)
+            assert "agent dev-1c85d6b" in _card(c.get("/servers").text, info["sid"])
+    finally:
+        registry.unregister(info["sid"], conn)
+
+
+def test_a_build_that_stopped_being_connected_is_not_shown_as_running() -> None:
+    """No tunnel, no report: the card goes silent rather than displaying the build from last hour.
+
+    This is the difference between the agent's build and a stored column, and it is the property that
+    makes the tag trustworthy during a fleet upgrade — the exact moment it gets read. A value that
+    outlived its connection would say "this host is on the new image" about a host whose agent has been
+    down since before the upgrade, which is a worse answer than no answer.
+    """
+    info = _seed(uuid.uuid4().hex[:8])
+    conn = _ReportedConn(info["sid"], REPORTED)
+    asyncio.run(registry.register(conn))
+    try:
+        with TestClient(app) as c:
+            _login_viewer(c, info, "peer")
+            assert "agent dev-1c85d6b" in _card(c.get("/servers").text, info["sid"])
+            conn.closed = True
+            assert "dev-1c85d6b" not in _card(c.get("/servers").text, info["sid"])
+    finally:
+        conn.closed = False
+        registry.unregister(info["sid"], conn)
 
 
 # --------------------------------------------------------------------------- the retry schedule

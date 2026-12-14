@@ -35,6 +35,51 @@ RUN groupadd --system --gid 10001 agentgroup \
 
 COPY --from=builder /app/.venv /app/.venv
 
+# --- Build identity (#626) -------------------------------------------------------------------
+# The same stamp `Dockerfile.router` bakes, from the same build args the publish job already passes to
+# both image legs, at the same path — each image has its own `/app`, so one name is not an ambiguity.
+# `buncha_ai_agent/buildinfo.py` reads it and the agent reports it in its `hello`, which is how an
+# operator with twelve tunnel hosts and no shell on any of them finds out which of them restarted onto
+# the new image (#626).
+#
+# An empty `GIT_COMMIT` bakes nothing, so a plain `docker build .` reports `unknown` rather than a build
+# identity with a blank commit — the router's rule, carried over because the honest gap is the useful
+# answer. Nothing here is trusted as evidence: the value is the host's own account of itself, shown on
+# the server card and used by no decision.
+ARG GIT_COMMIT=
+ARG GIT_BRANCH=
+ARG IMAGE_VERSION=
+ARG IMAGE_REF=
+ARG BUILD_URL=
+ARG BUILD_TIME=
+ARG GIT_DIRTY=
+RUN python3 - <<'PY'
+import json, os
+
+commit = (os.environ.get("GIT_COMMIT") or "").strip()
+if not commit:
+    print("no build identity baked: GIT_COMMIT is empty, so the agent will report `unknown`")
+else:
+    def text(name):
+        value = (os.environ.get(name) or "").strip()
+        return value or None
+
+    dirty = (os.environ.get("GIT_DIRTY") or "").strip().lower()
+    stamp = {
+        "git_commit": commit,
+        "git_branch": text("GIT_BRANCH"),
+        "image_version": text("IMAGE_VERSION"),
+        "image_ref": text("IMAGE_REF"),
+        "build_url": text("BUILD_URL"),
+        "built_at": text("BUILD_TIME"),
+        "dirty": None if not dirty else dirty in ("1", "true", "yes"),
+    }
+    with open("/app/build-info.json", "w", encoding="utf-8") as fh:
+        json.dump(stamp, fh, sort_keys=True)
+        fh.write("\n")
+    print(f"baked agent build identity for {stamp['image_version'] or commit}")
+PY
+
 USER agent
 
 # `run` is the single CLI subcommand; it reads ROUTER_URL / TUNNEL_TOKEN / ENGINE_URL

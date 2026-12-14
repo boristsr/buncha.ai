@@ -70,7 +70,10 @@ Token-bucket rate limits are counted where the credential is authenticated: per 
 credentials (`rate_limit_per_ip_unauth_per_min`, `60` — charged *before* the database lookup a bad
 credential triggers, #290's shape), and optionally per address after authentication
 (`rate_limit_per_ip_per_min`, off). A capped caller gets `429` + `Retry-After`. Counts are per router
-process.
+process. "Source address" is the one value `net.client_ip` resolves: the TCP peer, unless that peer is a
+proxy listed in `trusted_proxy_cidrs`, in which case the forwarded chain is read from the right (#443) —
+so an operator who names no proxy is counting the proxy's address for every caller behind it, and a
+caller who forges the header is still charged to its own peer.
 
 The wire decides the door: `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
 `/v1/messages` (including `/v1/messages/count_tokens`), `/v1/embeddings`, images, audio, realtime. A
@@ -119,6 +122,10 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
    order matters for the refusal: a parked owner's host
    produces `owner_disabled` (403, no `Retry-After`, only an administrator can change it), not a
    retryable `model_unavailable`. A model with at least one genuinely retryable host still answers 503.
+   The tunnel gate is the **connection** alone: what an agent reports about its own build never decides
+   anything here (#626) — the host writes that value about itself, so it is shown on the server card and
+   read by no routing or admission code, and a machine running a build nobody has seen routes exactly
+   like one running the newest. The guard is `tests/test_agent_build_report.py`.
 3. **A row for that model id exists** on the server.
 4. **Availability mode** (#99): `disabled` makes a server advertise nothing; allow-list and
    block-list filter ids. A blocked id is `404`, not `503`.
@@ -157,6 +164,17 @@ Servers taken out of rotation by a policy guard are invisible at step 2 as disab
 which disables a host under its own guard cause and leaves it until a person re-enables it — a failed
 lookup is an outage, not a violation). Nested routers are refused unless `allow_nested_router`
 (#139, #296). Tombstoned servers and models (#168, #88) are excluded by the queries that find them.
+
+**Where these rows come from since #630.** The live `Server` rows, the caller's `ServerUser` grants, and
+the `ServerModel` rows for the id being asked for are read once and kept in-process
+(`proxy/admission_cache.py`) instead of being queried on every request — #530's F3 measured that read at
+7.0 % + 4.3 % of GIL samples. The cache has **no clock**: a write to any of those tables throws away what
+depends on it before the next request is admitted, so an admission cannot answer from a fact that stopped
+being true (§11). The rows handed to the rest of the request are detached copies, so a consumer cannot
+mutate the cache or write a cached row back. What sets the warm-up rate is the periodic writers, not the
+request rate: discovery and the health beat change a row at most once per interval per machine, and a beat
+that finds the state it already recorded writes nothing and invalidates nothing. Routing settings are not
+part of this read-set; revoking a key stops the caller at the key cache (#449), not here.
 
 ## 5. Ordering — who is tried first
 
@@ -433,6 +451,25 @@ Queue bounds and drain order:
   served (chat vs embeddings), because those engines reload per alternation. The bound is
   `family_affinity_max_wait_s` (`30`): once the best-ranked cross-family waiter has waited that long,
   plain global order wins again, so a family can be preferred and never monopolised.
+* **A machine that stops serving releases the callers parked on it (#406).** Two events reach the same
+  line, and they are the only two: the health cycle finding an engine that will not answer, and a person
+  taking a machine out of rotation. `ServerScheduler.not_serving` is the predicate both are read through —
+  `closed` (the machine is gone: a tunnel socket closed, a revoke) or `out_of_service` (a machine is live
+  and must not be used: the operator switch, an administrator's disable, #277's private-address guard,
+  #289's address guard). A machine behind it dispatches nothing at all, **including the slot its own
+  in-flight request frees when it finishes** — which is the reversal that matters, because #124 had ruled
+  the opposite and a disabled engine kept handing its freed capacity to its own queue. What the switch
+  protects is one request deep: the caller already on the machine keeps its slot, its stream is not
+  cancelled, and it is not refused on the way out.
+  `SchedulerRegistry._release_parked` then decides the waiters, with the same #497 distinction as always:
+  a waiter whose `allowed` set still names a live machine stays in the fleet's line and is awarded there
+  (a machine that is out of service does **not** count as somebody's elsewhere), and a waiter whose last
+  allowed machine this is stops waiting at the instant of the event with `503 server_offline` rather than
+  paying `queue_wait_timeout_s` for an answer the router already gave. `out_of_service` is reversible and
+  `closed` is not: an enable clears the flag and re-admits nothing, because each released waiter was
+  answered when the switch moved. `fail_server`, the tunnel-close path, keeps failing **every** waiter it
+  held — gone is a harder event than switched off, and re-routing a mid-wait caller is still §12's open
+  half.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
 * **A stateless request pays no residency hold (#690).** The speech and image routes — image
@@ -525,6 +562,7 @@ connections is queue depth, not this timeout.
 | Queue at the cap, **and another candidate exists** | nothing — the walk moves to the next server | #314: a full queue is a hop, not an answer. Nothing was spent (no slot, no wait), so the caller never hears it unless *every* candidate was full. Since #609 the served row names the machine it hopped past (`queue_full_skipped_ids`), so the hop is countable from the ledger instead of only from the router's log. |
 | Queue at the cap on **every** candidate | `503 queue_full` + `Retry-After` **when the fleet bound spoke**, none when only the per-key bound did | One null-server refusal row (#133) with `queue_wait_ms` 0 and `queue_bound` naming which rule answered (#642). The hint is #362's drain estimate — waiters ahead × that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]`. A server that has served nothing yet answers the floor of `1`, which is not guessed (#66). Since #642 a walk that met only #342's per-credential bound publishes **no hint at all**: the caller is not behind a drain, and #338's clients obey hints, so a number here trained them to wait on a clock that was never blocking them. |
 | Waited `queue_wait_timeout_s` (`600`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. |
+| The server was **switched off** while waiting | `503 server_offline`, terminal, for the waiters with no other live machine; the others stay in the line and are awarded elsewhere | #406's cut: a disable releases the callers parked on that machine at the instant of the switch, by the same rule and with the same refusal as a machine that stopped answering — see the bullet in §6 and §12 |
 | The server died while waiting | `503 server_offline`, terminal | Only the tunnel path noticed a machine dying until #406: the health loop's `degraded` flip now ends the waits of the parked callers with no other live machine in their `allowed` set, while a waiter that has a live alternative keeps waiting for #497's award. |
 | The client hung up **while queued** | `499 client_cancelled` | #169: the waiter is cancelled out of the queue immediately, so queue capacity and warm-up effort go to callers still present. No engine attempt, no pin or last-used side effect. |
 
@@ -1055,6 +1093,38 @@ failures mark a server degraded and exclude it until it recovers (#121). Each re
 either direction, from whichever mechanism wrote it — also records itself as one `server_health_changed`
 log line naming its cause (#739; `docs/deployment.md` §7 carries the vocabulary).
 
+**A non-streamed caller can be served from a streamed engine answer** (#434). A server's
+`stream_to_upstream` lever — read in one place by `proxy/stream_upstream.py`, where NULL means the engine
+family's statement decides and `True`/`False` are the owner's override either way — sends a
+`stream: false` request upstream as `stream: true` on the two doors whose chunks map back onto a body
+(`/v1/chat/completions`, `/v1/completions`), and `proxy/reassemble.py` puts those chunks back into the one
+JSON body the caller asked for. What this changes is the **wait**, not the bytes: an engine that is still
+thinking has already sent its headers once it streams, so the caller's wait stops depending on whether that
+engine begins its non-streamed response before its answer exists — #432 measured the same 18 s of engine
+work as either 0.9 ms or 18.2 s of silence, decided by that one flag. It adds no window of its own: the
+reassembly span rides §8's existing patience, as #616's ruling requires, and on a tunneled server with the
+lever on `tunnel_head_timeout_s` stops being the ceiling an answer has to fit inside.
+
+Nothing of the exchange reaches the caller (#159's invisibility): the response is one
+`application/json` body with the model re-rendered as on every other answer, the row says
+`streamed=False` because the caller asked for one body and got one whatever the engine was asked to do, and
+the row's token columns are the engine's own `usage` read out of the reassembled body. That last part is
+the gate the mechanism is judged by — a body that quietly lost a clause prices an answer that never
+happened — so a stream this router cannot put back together is **refused, not shortened**:
+`502 stream_not_reassemblable`, terminal for the request on #266's reasoning (the generation is already
+paid for, so walking on buys a second full answer for an outcome nobody can predict), attributed to the
+machine that sent the stream, with the reason for the refusal in the operator's log and not on the
+caller's error (#206). A stream that carried no `usage` at all is not a refusal: the body is served and the
+cost columns stay NULL, logged once per answer as `stream_reassembled_without_usage` — that silence is
+otherwise indistinguishable from an engine that served zero tokens (#66).
+
+No engine family ships with the lever on. The per-family default is a statement on the adapter
+(`EngineAdapter.stream_to_upstream_default` beside the `stream_to_upstream_evidence` that earned it, which
+is #329's rule that a claim names machine, version and date), and every family is off today because no
+family has been measured for reassembled usage: a server reaches the mechanism only when its owner turns
+it on, and a family reaches it as a default only when a probe quotes the measurement. Two guard tests in
+`tests/test_stream_to_upstream_flag.py` make a family shipping `on` without that evidence a red run.
+
 **The caller leaving has three states** (#322, extending #169 past the queue — #321 measured 93 % of one
 machine's engine time going to clients who had already gone):
 
@@ -1147,7 +1217,7 @@ writing the neutral weight it routed on would put a priority in the row that no 
 | `auth_source` | `key` or `anonymous` (#208) — a keyless row is *known* to have had no credential, unlike a row an older router wrote. |
 | `key_priority`, `request_priority` | §9. |
 | `cached_tokens` | #159 — the re-prefill economics everything else here is measured against. |
-| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. NULL on the speech and image routes even when such a body carries `messages`: those endpoints are exempt from conversation identity (#690), so their rows say "no conversation" rather than naming a chat nobody continues. |
+| `conversation_id`, `conv_turn_no`, `conv_prefix_blocks`, `conv_chain_chars` | #165 Phase 1's instrument. Nothing routes on them. Since #514 they carry the **resolved** identity: what the message chain said, unless the caller named a `previous_response_id` whose recorded conversation says otherwise. NULL on the speech and image routes even when such a body carries `messages`: those endpoints are exempt from conversation identity (#690), so their rows say "no conversation" rather than naming a chat nobody continues. Since #629 a chain that reproduces an identity the registry's ceiling had taken carries **that** identity again — same id, turn continuing where it left off — so `conv_turn_no` on such a row is no longer the turn-1 reading that made #442's row contradict its own `conv_prefix_blocks`; it also stops that chain being treated as a stranger on the machine its own conversation is resident on, because residency compares this row's `conversation_id` against the resident's. A mutation and a sibling fork still open a new identity (#165 §2), and a caller-named parent that disagrees with a resumed identity reads `diverged` below rather than filling a gap that #629 closed. |
 | `conv_parent_verdict` | #514 (#476's ruling that a supplied parent is evidence, not only a route): what the `previous_response_id` the caller supplied contributed to the identity above — `confirmed` (it matches what the chain inferred), `resolved` (the body carried `input`, not `messages`, so the identity came from the parent), `diverged` (the caller named a parent and a chain the router itself recognised said otherwise; the inferred identity stands and the row records the disagreement), `unseen` (a parent this caller has no usable record of — unknown, expired, or another key's, which #141 makes unusable). NULL means no parent was named, which is not "the parent agreed". Records only: no pin, lease, hold or candidate reads it, and `routing/sticky.py`'s hard route is decided without it. |
 | `shadow_conv_*` | #165 Phase 2b's residency counterfactual, written only when `conv_shadow_enabled` (`false`) is on. |
 | `residency_wait_ms`, `residency_saved_ms`, `residency_declined_by`, `residency_wait_bound`, `residency_pair_waiters` | #439 Phase 3's acting half, written only where a hold could have been made — `conv_residency_enabled` (`false`) on **and** this request's server flagged `residency_enabled` (`false`). Since #531 the question is asked of the server that **serves**: a request the fleet award moved onto a residency box is asked again there, so a moved row is no longer NULL-by-never-asked, and `residency_wait_ms` on such a row is the **sum** of the two holds it paid while `residency_declined_by` / `residency_wait_bound` / `residency_pair_waiters` describe the machine that answered last, which is the machine that dispatched. The wait is what this caller actually waited **before** a slot was taken (0 when residency was consulted and the arrival went straight through) — spent, not the figure the planner first proposed, since #441 re-asks in slices and a pair that frees early releases the caller then. The saved figure is the re-prefill the hold was buying, and `residency_declined_by` names the rule that refused a hold that was considered — and since #465 each one says whose conversation it measured: `resident-below-floor` (the **resident's** chain is
@@ -1167,7 +1237,8 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 | `shadow_lease_verdict`, `shadow_lease_owner`, `shadow_lease_hold_ms`, `shadow_lease_wait_ms`, `shadow_lease_waiters`, `shadow_lease_age_ms` | #381 Phase 1's rotation-lease shadow (`lease_shadow_enabled`, **`true` by default**): at that same instant, which model owns this machine, how much grace was left for the caller wanting another, the waiting on that machine the answer would spend, and how long the machine has been on its owner. On a `rotation` row the last figure is the interval between the swap that dropped the wanted model and the swap asked for now. `shadow_lease_owner` is the model the rule **keeps or releases** — the machine's current holder — never a predicted next owner. Records only, and no ceiling ships with it (§7). |
 | `backlog_verdict`, `backlog_alt_rank`, `backlog_alt_wait_ms`, `backlog_alt_model`, `backlog_alt_count`, `backlog_alt_startable` | #315's shared-backlog shadow (`backlog_shadow_enabled`, `true`): what one fleet-wide queue would have handed this machine's freed slot, and who it preferred over this request. `idle_fill` rides the passed-over waiter's row, including a refusal row whose wait ran out. `backlog_alt_startable` (#397) says what this machine could have done with that waiter's model. Records only. |
 | `warm_wait_verdict`, `warm_wait_spared_server_id`, `warm_wait_ms`, `warm_wait_cost_ms`, `warm_wait_drain_measured` | #475's start-vs-wait shadow (`warm_wait_shadow_enabled`, **`true` by default**): where §5's startability order sent this request to a machine that could begin it now rather than to one that already holds the model but is finishing someone else's turn, the row carries both sides of that choice — the machine passed over, how long it was projected to free up, and what rebuilding this request's prompt on the machine actually chosen was expected to cost. The wait is #362's own `Retry-After` estimate read with that machine's own queue depth (whole seconds, and counting what is queued ahead rather than the turn already running, so it flatters waiting); the cost is #165's `conv_prefill_ms_per_kchar` over the chain this request carries (one rate across a fleet whose engines differ, per #438, so it flatters starting). `warm_wait_drain_measured` says which kind of figure the wait is — `true` when it was that box's queue depth times its measured mean served time, `false` when it is the one-second floor answered with when nothing was measured — so the ratio can be read over the measured population alone rather than over a comparison against the shortest wait the estimate may claim. The verdict — `start-cheaper` / `wait-cheaper` / `unpriced` — says which side won, or that one side could not be read at all, which is what keeps an unpriced population from reading as agreement. Null means no such trade was observed. Records only. |
-| `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. Since #670 that is true of the Responses-API state door's own refusals too, which is why a chain that loses its machine appears in the fleet's error census and in no machine's error rate; whether that failure should also be visible on the machine's own row is open on #670. |
+| `server_id` | **Null on a refusal row** (#133): a refusal is the router's decision, not a server's failure. Since #670 that is true of the Responses-API state door's own refusals too, which is why a chain that loses its machine appears in the fleet's error census and in no machine's error rate. #752 ruled (2026-12-13) that the machine is still named — on its own column, below — and not by making the row an attempt. |
+| `relay_server_id` | The machine a **route-level** refusal was about (#752, ruled 2026-12-13 option 3): the Responses-API state door (`GET`/`DELETE /v1/responses/{id}`, `POST …/cancel`, §6.8) has no candidate walk, so the chain it resolved is the only machine that route can be about, and the failure is that the router could not reach it. Set on those rows **while `server_id` stays null**, which is the whole ruling: #133's per-server rate keeps meaning "rows this machine answered", and a read that never reached the engine answered nothing. Read by `analytics.relay_failures_by_server` into the per-server view's **Failed chain reads** column, and by nothing that computes a rate. NULL on every other row — a served row, and every refusal the door made before it resolved a machine (a caller with no chain, a body refused unread) — so absence stays "this refusal was not about a machine" (#66). It exists because the two instruments disagree in a real window: an engine passes every probe and still fails this path on a reachable wrong port, a response store that is gone, or a tunnel agent whose upstream is dead. #650's `relay_transport_failure` line names the same fact in stdout, from the same reading of the same failure. |
 
 `error_class` values a report must classify, grouped by what they mean:
 
@@ -1179,6 +1250,14 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
 * **The router's patience running out**: `upstream_timeout` (status 0, #432) — the engine was reached and
   had not begun its answer when `tunnel_head_timeout_s` expired. A failed attempt a report must list, and
   not something the machine did, so it sits in neither of the groups above.
+* **The router's own translation failing**: `stream_not_reassemblable` (#434) — the server's
+  stream-to-upstream lever was on, the engine answered a stream, and its chunks did not add up to the one
+  body the caller asked for (the stream stopped mid-choice, or a `data:` line was not JSON). The row keeps
+  the machine's `server_id` and its real latency and is charged like any other failed attempt — an engine
+  whose stream cannot be read as a body is not serving this caller, which is #266's call for an answer it
+  cannot hold — but it is a different remedy from `upstream_5xx`, because the same machine answers this
+  request fine when the caller asks to stream. Only the lever's owner can change it; the caller's own
+  remedy is stated in the refusal.
 * **The route's absence**: `unsupported_endpoint` and `unsupported_error_body` (#231/#234), each with
   a `gap_reason` saying why the router asked at all — `known`, `never_tried`, `route_answered`,
   `forgotten_version`, `forgotten_refresh`, `forgotten_reset`. A candidate whose gap is *remembered*
@@ -1279,7 +1358,14 @@ classes kept apart, the queue-wait and warm-gate windows as quantiles plus bucke
 lines, every shadow's `evaluated` count with its verdicts and #397's startability cross-tab, and the
 same figures per machine and per name. It renders as one plain-text block — `/digest` in the UI,
 `/digest.txt` for a script — because the reader is usually a chat window with an agent in it. Nothing
-in it changes a routing decision: it is the measurement the queue work is sized from. The one-request
+in it changes a routing decision: it is the measurement the queue work is sized from. Its exact
+percentiles are the one part of it that does not read through the router's own connection pool (#603):
+each percentile is an `OFFSET` read from a sorted column, and no millisecond column is indexed, so it
+sorts the whole window — 8.9 s for a 30-day window over the live ledger. Those reads go to a read-only
+SQLite connection in a worker thread, over the same statement the Analytics page's session runs, and
+`tests/test_digest_offloop_agreement.py` keeps the two executors saying one number. The loop was never
+the thing they held: `aiosqlite` runs each statement on its connection's own thread, which is why #603's
+comment carries the measurement that says so. The one-request
 detail page (`/requests/{log_id}`) is its counterpart for a single strange row, and it shows the shadow
 verdicts a listing has never had room for.
 
@@ -1292,11 +1378,13 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Five rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the three
-newest of them are #523's ruling of 2026-11-29 on what may become a model row, #690's of 2026-12-13 on
-which endpoints conversation residency reaches, and #712's of the same day on what a virtual model may
-not do to a private key. The five objectives at the end of
+guard verdict and a ticket all name the same rule (#474). Eight rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the five
+newest of them are #434's ruling of 2026-12-13 on who may turn a machine's stream-to-upstream lever on
+and what a family has to do to get it on by default, #690's of the same day on which endpoints
+conversation residency reaches, #712's of the same day on what a virtual model may not do to a private
+key, #630's of the same day on what may leave admission answering from a cached read-set, and #629's of
+the same day on what the conversation registry is allowed to forget. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1514,6 +1602,72 @@ this section are the tie-breakers those rules trade between.
 * **SPEC-R4.** A refusal never names a shared server's load state (#206); the machines ride the
   log line.
 * A router-authored row is excluded from traffic aggregates and shown as the router's work (#334).
+* **Admission's cached read-set is invalidated by writes and never by a clock (#630, ruled by the
+  maintainer 2026-12-13).** Every write that changes what eligibility may answer — sharing a server
+  (#141), `Server.enabled`, `model_access_mode` and the block-list (#99), a discovery cycle that moves
+  `ServerModel.status`, a tombstone (#88) — throws away the cached rows before the next request is
+  admitted. None of them gets a lag bound, because an admission that answers from a fact which stopped
+  being true is a correctness bug with a security shape: a machine shared away still serving, a blocked id
+  still a candidate. #227's "one beat stale" ruling stays where it was, on ranking, and does not extend to
+  eligibility's `ready` tier. Two of the ruling's bullets are satisfied upstream rather than here, and are
+  named so the mechanism is not read as narrower than the ruling: **revoking a key** stops at the key
+  cache's eviction on both revoke surfaces (#449), and **parking an owner** is refused by #395's gate,
+  which both account write paths flush and which keeps its ruled ≤60 s window for a row no path touched
+  (#168 gap 4) — this cache deliberately holds no copy of the parked-owner fact, because tightening that
+  window from here would reverse a decision rather than honour it. Routing settings are ruled **out** of
+  the read-set rather than assumed out: eligibility answers from rows and account state, and the residency,
+  warmth and queue decisions read `get_settings()` later in the request, so a settings save invalidates
+  nothing. The width is the accepted cost and it is measured: invalidation is on any column a row changes
+  rather than on a list of eligibility's columns, because the same cached rows are what the door reads
+  `max_concurrent` and `backoff_until` from, and a forgotten column with no clock to correct it is the bug
+  this rule exists to prevent. That makes the periodic writers the warm-up rate — one refill per health
+  beat, none per request. What the rule does **not** bound is another worker's copy: a write invalidates
+  the process that ran it, there is no shared state to tell the others, and with no clock a second worker
+  keeps its read-set until it runs such a write or restarts. That is weaker than the ≤60 s lookup TTL the
+  key and parked-owner caches accept (#168 gap 4), and closing it is the maintainer's decision, not this
+  module's — it is recorded on #630.
+* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed
+  (#629, ruled by the maintainer 2026-12-13).** The conversation registry's two shrinkage rules — the
+  `conv_ttl_s` idle window and its defensive ceiling — spare whatever the residency planner is still
+  defending, because a claim that protects an identity nobody remembers protects nothing: the holder's
+  next turn resumes cold, which is the exact waste the claim exists to prevent (it follows from #624's
+  ruling that a claim is a thing that ends, not a status). The spare is a stay, not a TTL extension —
+  the sweep after the claim lapses drops the conversation on the same idle rule — and the surplus past
+  the ceiling is bounded by the claims themselves, since the planner holds at most one per
+  machine-and-model pair. What the ceiling does take leaves a record of that chain's id, its turn, and
+  the deepest hash it ended at, so the chain's next turn continues that identity rather than opening a
+  new one at **turn 1 beside deep known prefix** — #442's self-contradictory row, and the reason a
+  residency gate read a warm chain as having no standing. The resume key is that deepest hash and not
+  the deepest shared block, which is what holds the ruling's edges: a mid-chain mutation and a sibling
+  fork do not reproduce it, so #165 §2's rule that a rewritten history re-identifies as a new
+  conversation stands untouched, and a record belongs to the owner that made it, so one caller's row
+  cannot name another's conversation (#141). An identity that **expired** leaves no record, because the
+  idle window is the instrument deciding its engine cache went with it: #442's two endings stay two
+  behaviours, not two spellings of one. The claim is the planner's own hold rule answered over every
+  pair — inside `conv_ttl_s`, at or above `conv_residency_floor_chars`, inside the horizon — not a second
+  definition of it, and `routing_digest` prints what the ceilings cannot forget beside what they took.
+  The ceiling **numbers** are deliberately untouched: #442 item 1's `at the cap` counters are read on the
+  deployed build before any number moves, so this rule decides what happens when a number is bad rather
+  than moving one.
+* **A machine's stream-to-upstream lever is its owner's, and no engine family has it on (#434, ruled by
+  the maintainer 2026-12-13).** Ruling 23210 put the lever on the server rather than on the router —
+  *"i fear there is edge cases where this would be bad. So why don't we make it a server flag, and enable
+  it by default for now"* — and 23215 settled what "by default" reaches: on for the engine families a
+  probe measured, off for families nobody measured, with the per-server flag overriding the family's
+  statement **both ways**. Three things there are rule and not tuning. **The column is nullable because
+  the ruling has three answers, not two**: `NULL` is "the family's statement decides", which is what stops
+  a freshly registered host from reaching the mechanism on its own, and a hand-back to `NULL` is a real
+  edit rather than a no-op. **The direction is inherited from #439**: switching the lever on is the owner's act, and an
+  operator or admin may switch it off — and the gate judges the **resolved** verdict, so handing a `NULL`
+  back to a family a probe has switched on is refused exactly as `true` is, because what is refused is the
+  outcome (a non-streamed request that starts going upstream as a stream), not the spelling of it. **A
+  family's default is earned by a measurement** and stated beside the evidence that earned it (#329's rule
+  that a claim names machine, version and date); every family ships off today, because what 23210 made the
+  verification gate — the ledger's token counts surviving reassembly — has been measured on no engine yet,
+  and two guard tests make a family switched on without that evidence a red run. What the ruling does not
+  allow, and the reason the mechanism is a lever at all: a stream whose chunks do not add up to one body is
+  **refused, not shortened** (§8), so the worst an unreadable engine costs this caller is one refusal
+  instead of an answer with a clause quietly missing.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
@@ -1534,13 +1688,16 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   `allowed` set holds another machine that was idle at that moment. #386's ruling is about *slots freeing*,
   not about machines dying, and re-routing a waiter mid-wait is a separate act with its own ledger question
   (#133's null-server row, #341's admission note), which `test_refusal_log.py` and `test_admission_note.py`
-  pin as it stands. The first half of #406 has since narrowed what that
-   costs: a server whose status flips to `degraded` or `offline` — where the health loop's rule (§11) and
-   the other status writers meet — now releases the parked callers whose `allowed` set holds **no other
-   live machine** (and any that recorded no rule at all, which #66 says is not a promise that somewhere
-   else can serve them), instead of letting each pay `queue_wait_timeout_s` for an answer the router
-   already knows (`SchedulerRegistry.release_unreachable`). A waiter with a live alternative keeps waiting
-   for #497's award, so the mid-wait re-route, and its ledger question, is still the open half.
+  pin as it stands. #406 has since narrowed what that
+   costs, in two halves: a server whose status flips to `degraded` or `offline` — where the health loop's
+   rule (§11) and the other status writers meet — releases the parked callers whose `allowed` set holds
+   **no other live machine** (and any that recorded no rule at all, which #66 says is not a promise that
+   somewhere else can serve them) instead of letting each pay `queue_wait_timeout_s` for an answer the
+   router already knows (`SchedulerRegistry.release_unreachable`), and since the maintainer's ruling of
+   2026-12-13 the same release runs on a **disable**, which now also stops the machine dispatching its own
+   freed slots and ends its conversation residency (§6's bullet, reversing #124's drain). A waiter with a
+   live alternative keeps waiting for #497's award in both cases, so the mid-wait re-route of a waiter
+   whose machine has *died*, and its ledger question, is still the open half.
    **And the grant's re-home does not re-ask #333's swap guard**: §11's SPEC-M3 note is
   unchanged by #497 — a fleet award can hand a machine a waiter for a model it does not hold, committing a
   swap the candidate walk would have declined. #400's quiet period *is* enforced at the dispatch, and
@@ -1783,7 +1940,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `last_used_model_ttl_s` | `300` | §3 — boot-only; the profile's resident-model preference (#82) |
 | `conv_telemetry_enabled` | `true` | §10 — #165 Phase 1's instrument |
 | `conv_block_chars` | `4096` | §10 — the prefix block size the instrument counts |
-| `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives |
+| `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives, and §11 — since #629 not while a residency claim is defending it |
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
 | `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |

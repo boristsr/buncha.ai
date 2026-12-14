@@ -121,7 +121,9 @@
     {# #279: the three keys whose value decides what this router accepts from a client, or agrees to
        dial out to, rather than how hard it works. They get their own card because the rule that
        governs them is not the rule that governs a tuning knob — and that rule is stated once here,
-       rather than three times inside three tooltips. #}
+       rather than three times inside three tooltips. #443: one of the three is now an address list
+       rather than a switch, so the card renders a list field as a text area and names its protected
+       value as `empty` instead of `false`. #}
     <section class="settings-section">
       <h2>{% trans %}Security posture{% endtrans %}</h2>
       <p class="muted">{% trans trimmed %}
@@ -142,7 +144,7 @@
         A key whose current value is not the protected one is tagged <em>protection off</em>. Defaults
         differ per key on purpose: private engine addresses are allowed out of the box because this
         router exists to dial your own engines, while cookies are not marked Secure until you serve
-        over HTTPS.
+        over HTTPS, and no front proxy is believed until you name it.
       {% endtrans %}</p>
       {# #719: the pointer an operator reads before moving one of these keys. The link's visible text is
          the document's own path inside a `<code>` element, which `docs/terminology.md` keeps verbatim
@@ -163,13 +165,22 @@
               </label>
               {{ tip(f) }}
             </div>
-            <select id="{{ f.key }}" name="{{ f.key }}">
-              <option value="true" {% if f.value %}selected{% endif %}>true</option>
-              <option value="false" {% if not f.value %}selected{% endif %}>false</option>
-            </select>
+            {% if f.type == 'list' %}
+              {# #443: a posture key can be a list of addresses rather than a switch. The same
+                 one-per-line shape as the allow list above, because an entry means the same thing in
+                 both — an address or a CIDR range — and an operator who has filled in one knows the
+                 other. Empty is the protected value, so an empty box is not an unfilled one. #}
+              <textarea id="{{ f.key }}" name="{{ f.key }}" rows="4"
+                        placeholder="127.0.0.1/32">{{ f.value | join('\n') }}</textarea>
+            {% else %}
+              <select id="{{ f.key }}" name="{{ f.key }}">
+                <option value="true" {% if f.value %}selected{% endif %}>true</option>
+                <option value="false" {% if not f.value %}selected{% endif %}>false</option>
+              </select>
+            {% endif %}
             <div class="field-foot">
-              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ 'true' if f.default else 'false' }}</code> ·
-                {% trans %}protected value:{% endtrans %} <code>{{ 'true' if f.hardened else 'false' }}</code></small>
+              <small class="muted">{% trans %}env default:{% endtrans %} <code>{{ f.default_text }}</code> ·
+                {% trans %}protected value:{% endtrans %} <code>{{ f.hardened_text }}</code></small>
               {% if f.overridden %}
                 <button type="button" class="link" data-reset-setting="{{ f.key }}">{% trans %}Reset to env{% endtrans %}</button>
               {% endif %}
@@ -385,6 +396,36 @@
           </div>
         {% endfor %}
       </div>
+
+      {# #451, ruled 2026-12-13 option 1: private engine addresses stay dialable by default — a home-lab
+         box should reach its own LAN without setting a flag — so what keeps a stranger off the operator's
+         private network is registration itself, and the ruling put the warning here, where registration is
+         opened. On the card rather than only in the flash a save produces, for #390's reason: the flash is
+         gone on the next page load while the setting stays open. Nothing here refuses or rewrites a value;
+         the combination is the operator's to decide. #}
+      {% if signup_dials_private_network %}
+        <p class="flash flash-warn" role="status">
+          <strong>{% trans %}Opening signup opens this router's dialing as well.{% endtrans %}</strong>
+          {% trans trimmed %}
+            Any active account may register a server, and this router dials private and loopback engine
+            addresses by default, so an account you did not create can ask it to dial a machine inside your
+            private network and read back what answered — which ports have something listening, and what the
+            target says it serves.
+          {% endtrans %}
+          {% if auto_approve_on %}
+            {% trans trimmed %}
+              Auto-approve is on, so nothing stands between a visitor and that. Close public signup, turn
+              auto-approve off so each new account waits for you on the Users page, or stop this router
+              dialing private addresses on the Security posture card above.
+            {% endtrans %}
+          {% else %}
+            {% trans trimmed %}
+              Auto-approve is off, so every new account waits for you on the Users page — that approval is
+              the control here, and turning auto-approve on removes the last human check.
+            {% endtrans %}
+          {% endif %}
+        </p>
+      {% endif %}
     </section>
 
     <section class="settings-section">

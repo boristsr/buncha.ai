@@ -134,7 +134,7 @@ from .admission import (
     AdmissionTrace,
 )
 from .advertised import advertised_entries, advertised_view, servers_at_door
-from .body_limit import ANSWER_TOO_LARGE, read_answer
+from .body_limit import ANSWER_TOO_LARGE, answer_too_large, read_answer
 from .eligibility import (
     authorized_servers,
     candidates_for_model,
@@ -148,9 +148,11 @@ from .eligibility import (
 )
 from .errors import ChainHolderUnavailable, OpenAIAPIError, QueueDepthRefusal, fmt_cap
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
+from .reassemble import NOT_REASSEMBLABLE, Reassembler, StreamNotReassemblable
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
 from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
+from .stream_upstream import stream_upstream_for
 from .transport import build_client
 from .wire import (
     RESPONSES_FAMILY,
@@ -1083,7 +1085,7 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
 # rather than costing a refusal its explanation.
 _TERMINAL_REFUSAL_REASONS = {
     "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (docs/routing.md §6)
-    "server_offline": SERVER_OFFLINE,    # the machine died while this request waited on it
+    "server_offline": SERVER_OFFLINE,    # the machine died, or was switched off (#406), mid-wait
     "client_cancelled": CANCELLED,       # #169/#322: nobody is left to answer, and nobody caused it
 }
 
@@ -1336,8 +1338,15 @@ def _record_refusal(
 def _record_sticky_refusal(
     principal: KeyPrincipal, label: str, *, status: int, error_class: str, start: float,
     resolved_model: str | None = None, state: ResponseState | None = None,
+    server: Server | None = None,
 ) -> None:
     """One RequestLog row for a refusal the Responses-API state door makes about a chain it holds (#670).
+
+    `server` is the machine the chain named, when the door had resolved one. It goes on the row as
+    `relay_server_id` and **not** as `server_id` (#752): the row stays the null-server refusal shape
+    #133 asks for, while the machine gains a route-level fact it can report. Every caller here knows
+    which machine it was talking about — that is what a chain is — so a refusal that names no machine
+    at all is leaving an operator with a class count and no place to look.
 
     `GET`/`DELETE /v1/responses/{id}` and `POST …/cancel` (§6.8) had exactly one row-writing
     statement — the `enqueue_log` in `_relay`'s `finally`, which runs only once an engine has
@@ -1365,9 +1374,9 @@ def _record_sticky_refusal(
       them, "a refusal was the router's admission decision, not the server's fault". So the class
       word the ticket worried about cannot charge a machine's error rate here whatever it is: this
       door asked a machine nothing in the routing sense, and no row of this helper says it did. What
-      the machine *is* named by is #650's `relay_transport_failure` line, which carries the server
-      and the transport's own words; making the failure visible on that machine's own row would need
-      a ruled channel, which is the question left open on #670.
+      the machine *is* named by is #650's `relay_transport_failure` line, and — since the channel the
+      ruling asked for exists — `relay_server_id`, which is #752's per-server column: a route-level
+      fact that reports on the machine without entering the rate that measures its answers.
     * **`error_class` is the refusal's own `code`.** The dispatch door's three refusal sites all
       write `exc.code or "server_error"`, and #432's ruling for `upstream_timeout` states why in
       general: "the code is the same word the ledger writes in `error_class`, so the client, the
@@ -1388,6 +1397,10 @@ def _record_sticky_refusal(
     enqueue_log({
         "ts": utcnow(),  # stamped at the refusal, like every other refusal (#155, #133)
         "key_id": principal.key_id, "user_id": principal.user_id, "server_id": None,  # #133
+        # The machine the chain named, on a column of its own: #752's ruling that a route-level failure
+        # belongs on the machine's row without becoming a per-server attempt. NULL when no machine was
+        # resolved, which is "this refusal was not about one" rather than a guess (#66).
+        "relay_server_id": server.id if server is not None else None,
         "auth_source": _logged_auth_source(principal),  # #208: keyless traffic is named, not blank
         "model_requested": label, "model_resolved": resolved_model, "virtual_profile": None,
         "status": status, "error_class": error_class,
@@ -1497,6 +1510,102 @@ async def _buffered_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx:
         raise
 
 
+def _reassemble_refusal() -> OpenAIAPIError:
+    """The caller's answer when the router's own stream→body translation failed (#434).
+
+    502 because the request was fine and the fault is above the caller; `upstream_error` because it is
+    the exchange with the engine that came apart, and `code=stream_not_reassemblable` so the client's own
+    branch, the Requests page filter and the ledger row say one thing in one word (#271's vocabulary).
+
+    The message names what the caller can act on — ask for a stream yourself, or have this server's owner
+    take the lever off — and quotes nothing from the engine. The reason the reassembler raised (`no
+    finish_reason on choice 0`, a data line that is not JSON) is an operator fact, so it goes to the log
+    line beside this refusal: #206 keeps a shared machine's internals off a caller's error, and an engine's
+    half-written payload is exactly such an internal.
+
+    The row is attributed to the machine that sent the stream and it is charged to that machine's error
+    rate, the same call #266 makes for an answer it cannot hold: an engine whose stream cannot be turned
+    into a body is not serving this caller, whatever the router's translation is doing. It is not
+    `upstream_5xx`, because a caller who retries as a streamed request may well be answered by the same
+    machine.
+    """
+    return OpenAIAPIError(
+        502,
+        "The router asked this engine to stream the answer and its stream did not add up to one complete "
+        "body. Retry as a streamed request, or ask this server's owner to switch stream-to-upstream off",
+        "upstream_error", code=NOT_REASSEMBLABLE,
+    )
+
+
+async def _reassembled_answer(resp: httpx.Response, client: httpx.AsyncClient, ctx: _Ctx,
+                              ch: Choice, resolved: str | None, start: float, slot: Slot,
+                              path: str) -> dict[str, object]:
+    """Read an engine stream back into the one body a non-streamed caller asked for (#434).
+
+    The lever is on for this server and this door, so the request went upstream as `stream: true` and the
+    engine answered with `text/event-stream`. Nothing of that reaches the caller: this consumes the stream,
+    returns the object the engine would have sent had it been asked for a body, and the caller's response
+    is built from that.
+
+    Three things it has to keep doing while it reads:
+
+    * **the response cap (#266)** — reassembly holds the answer, so it is bounded by
+      `max_response_body_bytes` exactly as a buffered body is, counted on the bytes the engine sent rather
+      than on the object being built. Over it the refusal is the same `502 response_too_large` and the same
+      row, because the caller's fact is "this engine's answer is too big for the router to hold", whichever
+      shape it arrived in.
+    * **the terminal checks** — `Reassembler.body_dict()` refuses a stream that stopped mid-choice rather
+      than returning a short answer with a 200. That is the one failure mode this feature must never ship,
+      and it is why the refusal is terminal: the generation is already paid for, so walking on buys a second
+      full answer for an outcome nobody can predict, exactly as `_buffered_answer` reasons for an oversized one.
+    * **the engine's own failures** — a read error from the transport is re-raised untouched, because that is
+      the dispatch loop's failover arm and it decides whether the machine is charged. Swallowing it into a
+      reassembly refusal would have made a dead engine look like a bad translator.
+
+    A stream that carried no `usage` at all is logged and otherwise passes: the ledger row then reads NULL
+    tokens, which is the truth, and `scripts/loadtest/streamprobe.py` is what tells an operator whether the
+    family they switched on is one of the families that answers unasked.
+    """
+    limit = get_settings().max_response_body_bytes
+    acc = Reassembler(path)
+    seen = 0
+    try:
+        async for piece in resp.aiter_bytes():
+            seen += len(piece)
+            if seen > limit:
+                raise answer_too_large(limit)
+            acc.feed(piece)
+        data = acc.body_dict()
+    except OpenAIAPIError:
+        # Same order as `_buffered_answer`: close the upstream first (a tunnel's `aclose` cancels the
+        # agent's engine request), then the slot, then the row — #264's rule that capacity is returned
+        # before bookkeeping, so a fault inside the row cannot strand it.
+        await resp.aclose()
+        await client.aclose()
+        slot.release()
+        _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
+        raise
+    except StreamNotReassemblable as exc:
+        await resp.aclose()
+        await client.aclose()
+        slot.release()
+        # The reason lives here and not in the refusal above: the caller is told the kind (#206), and this
+        # is the only place the sentence that says *which* check fired exists.
+        get_logger("proxy").warning(
+            "stream_reassembly_failed", server_id=ch.server.id, server=ch.server.name,
+            model=ch.model, reason=exc.reason)
+        _record_failure(ctx, ch, resolved, 502, NOT_REASSEMBLABLE, start)
+        raise _reassemble_refusal() from None
+    if not acc.saw_usage:
+        # Not a fault and not a refusal: an engine whose stream omits usage is answered with the body it
+        # sent, and the cost columns go empty. Stated once per answer because that silence is otherwise
+        # indistinguishable from an engine that served zero tokens, which is the reading #66 forbids.
+        get_logger("proxy").info(
+            "stream_reassembled_without_usage", server_id=ch.server.id, server=ch.server.name,
+            model=ch.model, bytes_read=seen)
+    return data
+
+
 def _record_abandon(ctx: _Ctx, ch: Choice, resolved: str | None, start: float) -> None:
     """One ledger row for an attempt its **caller** abandoned (#322, #321's ledger half).
 
@@ -1581,6 +1690,7 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
                             resp: httpx.Response,
                             usage_hook: Callable[[dict], tuple[int | None, int | None, int | None]]
                             | None = None,
+                            data: dict[str, object] | None = None,
                             ) -> None:
     """Non-streaming completion: metrics + log + pin refresh + Responses response_id.
 
@@ -1588,15 +1698,21 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     (prompt, completion, cached) extractor for this response body — which usage spellings
     mean what is wire knowledge, so it comes from ``proxy.wire`` exactly like the stream
     scanner. Defaults to the OpenAI adapter's mapping.
+
+    ``data`` (#434): the answer's object, already in hand, read instead of ``resp.json()``. Only a
+    reassembled stream passes it — the engine answered that request with `text/event-stream`, so there is
+    no body on the response for `json()` to read, and the reassembler's object *is* the answer the ledger
+    has to price. Every metric here is measured the same either way: the row says `streamed=False`
+    because the caller asked for one body and got one (#159), whatever the engine was asked to do.
     """
     latency_ms = int((time.monotonic() - start) * 1000)
     _route_answered(ctx, ch)  # the engine served this route (#234 Part 2)
     prompt_tokens = completion_tokens = cached_tokens = None
-    data = None
-    try:
-        data = resp.json()
-    except (ValueError, json.JSONDecodeError):
-        data = None
+    if data is None:
+        try:
+            data = resp.json()
+        except (ValueError, json.JSONDecodeError):
+            data = None
     if isinstance(data, dict):
         prompt_tokens, completion_tokens, cached_tokens = (
             usage_hook or wire_for(OPENAI).usage)(data)
@@ -2320,7 +2436,8 @@ def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
 
 def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, raw_body: bytes,
                       payload: dict | None, endpoint: _Endpoint, path: str,
-                      stream: bool, ignore_prev: bool) -> tuple[bytes, bool]:
+                      stream: bool, ignore_prev: bool,
+                      stream_upstream: bool = False) -> tuple[bytes, bool]:
     """The bytes to send to `ch.server`, and whether #159's usage was asked for in them (#497).
 
     Everything in it is a fact about the *candidate*, not about the request: `resolved` is this
@@ -2331,18 +2448,24 @@ def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, r
     holds the slot, which is why this is a function rather than a stretch of the loop. The second value is
     what `_sse_stream` suppresses on the way back, so it travels out rather than being re-derived.
 
+    `stream_upstream` (#434) is the fourth such fact, and again a candidate one: this server's lever is on,
+    so a caller who asked for one body is served from a streamed engine answer. It rewrites `stream` to
+    `true` — the only field here that came from the caller's own payload — and it is what makes the usage
+    ask apply to a request whose caller never asked to stream at all, since a reassembled body has to carry
+    the same `usage` the ledger prices from or the answer is priced wrong rather than refused.
+
     Raises the same 400 the walk raised for a multipart form whose `model` field cannot be rewritten.
     """
     rewrite_model = requested is not None and resolved != requested
     defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
     inject_usage = (
-        stream
+        (stream or stream_upstream)
         and payload is not None
         and path in _USAGE_INJECT_PATHS
         and ch.server.engine_type in _USAGE_INJECT_ENGINES
         and "stream_options" not in payload
     )
-    if not (rewrite_model or ignore_prev or defaults or inject_usage):
+    if not (rewrite_model or ignore_prev or defaults or inject_usage or stream_upstream):
         return raw_body, inject_usage
     if payload is None:  # multipart: splice the model part, keep the file bytes intact
         if rewrite_model:
@@ -2365,6 +2488,11 @@ def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, r
         # setdefault is the whole #150 contract: stored defaults fill gaps the
         # requester left, and never touch a field the requester chose to send.
         new_payload.setdefault(key, value)
+    if stream_upstream:
+        # #434: the lever's whole ask in one line — this engine is to stream an answer its caller asked to
+        # receive in one piece. It overwrites whatever the caller put in `stream` (usually `false`, sometimes
+        # nothing), and the caller's response is assembled from the stream so the field never comes back.
+        new_payload["stream"] = True
     if inject_usage:
         # OpenAI's own spelling of "finish the stream with a usage chunk";
         # _sse_stream strips the resulting event again for this client (#159).
@@ -2619,7 +2747,9 @@ def _record_body_refusal(request: Request, principal: KeyPrincipal, *, start: fl
 
     The shape is the dispatch door's refusal shape and follows the same rulings as
     `_record_sticky_refusal`: `server_id` stays NULL because nothing was routed, so per-server views
-    exclude the row while every fleet window and the errors-by-class table include it (#133); `status`
+    exclude the row while every fleet window and the errors-by-class table include it (#133), and
+    `relay_server_id` stays NULL with it because this refusal was not about a machine either — that
+    column names the target a chain resolved, and a body refused unread never reached one (#752); `status`
     is the caller's answer, 413, not the ledger's `0` for "nothing came back"; `error_class` is the
     refusal's own `code`, which is the word the client's envelope already carries (#432's rule);
     `auth_source` names keyless traffic rather than leaving it blank (#208), which matters here because
@@ -3410,11 +3540,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 log.info("model_swap_quiet_queue", server_id=ch.server.id, server=ch.server.name,
                          model=resolved, retry_after_s=swap_hold)
         # The bytes to send, built from *this* candidate: its engine model id, its model row's #150
-        # defaults, and whether its engine type is one #159's usage injection has seen accept. Extracted
-        # into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different machine than
-        # the one this iteration queued on, and that machine needs the same three rules re-applied.
+        # defaults, whether its engine type is one #159's usage injection has seen accept, and whether its
+        # #434 lever is on. Each of those is a fact about the machine being asked, so the lever is resolved
+        # here rather than once per request: two servers behind one model can disagree about streaming.
+        # Extracted into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different
+        # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
+        lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
         forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
-                                                       endpoint, path, stream, ignore_prev)
+                                                       endpoint, path, stream, ignore_prev, lever_on)
 
         # #165 Phase 2b: the residency decision evaluated at this dispatch boundary — would
         # letting this request onto the pair interrupt a conversation whose cached prefix is
@@ -3855,9 +3988,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     break
                 ch = moved
                 resolved = ch.model if requested is not None else None
+                # #434: the lever is re-resolved with the body, for the same reason the model id and the
+                # stored defaults are: the machine that holds the slot is the one being asked to stream, and
+                # the machine the walk queued on may not be it.
+                lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
                 forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
                                                                payload, endpoint, path, stream,
-                                                               ignore_prev)
+                                                               ignore_prev, lever_on)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
                          server=ch.server.name, model=ch.model, queue_wait_ms=ctx.queue_wait_ms)
                 # #531: the residency question now has to be asked of *this* machine, because the one the
@@ -3955,8 +4092,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # (499, #169) is terminal for
             # this request. The refusal *is* the answer, so it gets its own null-server row
             # (#133) — including the queue wait the refusal ended, which no success row
-            # would have shown. `server_offline` means a server died while this request
-            # waited on it; the refusal class says so, the null `server_id` keeps it out of
+            # would have shown. `server_offline` means the machine this request waited on
+            # died or was switched off (#406) mid-wait; the refusal class says so, the null
+            # `server_id` keeps it out of
             # that server's failure statistics, which count engine attempts, not admissions.
             # #341: the wait that ended names the machine it waited on and the reason it stopped —
             # backlog timeout, the server dying mid-wait, or the caller hanging up (#169). The row's
@@ -4231,6 +4369,36 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # spends no fault attempt — the walk goes on to a server that can answer.
                 route_gaps.note(ch.server.id, engine_path)
                 continue
+            # #434: the lever's own path. The engine answered a successful ask with a stream, so the answer
+            # is put back together and served as the single JSON body the caller asked for. The bookkeeping
+            # below is the one a buffered answer gets — route answered, usage read from the body, pin set,
+            # one row — and nothing in the response says the engine streamed.
+            #
+            # Only a 200 belongs here, and that is deliberate: §7 relays an engine's rejection verbatim and
+            # fails over its 5xx, and both of those rules are about the engine's own bytes, whatever shape
+            # they arrived in. A 400 or a cold 503 sent as `text/event-stream` therefore falls through to the
+            # buffered path below rather than being translated into a body the caller never asked the engine
+            # to compose.
+            if lever_on and resp.status_code == 200 and "text/event-stream" in resp.headers.get("content-type", ""):
+                data = await _watched_step(
+                    _reassembled_answer(resp, client, ctx, ch, resolved, start, slot, path),
+                    ctx, ch, resolved, start, client, slot, inflight_check, resp=resp,
+                )
+                await client.aclose()
+                await _complete_success(ctx, ch, resolved, start, resp, usage_hook=wire.usage, data=data)
+                slot.release()
+                # Echo policy is per-wire (§5, #163 Phase 2), applied to the reassembled object rather than
+                # to the engine's bytes: OpenAI reports the resolved concrete id.
+                echoed = wire.echo_model(requested, resolved)
+                if echoed is not None:
+                    data["model"] = echoed
+                stream_headers = _response_headers(resp)
+                # The engine's `text/event-stream` header would be a lie about the body the caller is
+                # handed, so the door's own content type replaces it while the allow-listed headers stay.
+                stream_headers["content-type"] = "application/json"
+                return Response(content=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                                status_code=resp.status_code, headers=stream_headers,
+                                media_type="application/json")
             # Every branch from here needs the body, so it is read once, capped, and the response is
             # closed as soon as it is in hand. `resp.content` is then populated exactly as
             # `client.post` left it, so `_passthrough_json`, `resp.json()` and `_complete_success`
@@ -4315,11 +4483,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             echoed = None if path == _COUNT_TOKENS else wire.echo_model(requested, resolved)
             return _passthrough_json(resp, echoed)
         except OpenAIAPIError:
-            # #266: the response cap refusing an engine's answer. `_buffered_answer` has already
-            # closed the upstream, returned the slot and recorded the row, so this attempt is over
-            # and clean. It is not the dispatch fault the `BaseException` arm below warns about —
-            # that warning means a slot may have leaked — so this arm only lets the refusal travel
-            # to the door's error handler, which renders it on the caller's own wire.
+            # #266: the response cap refusing an engine's answer — or #434's reassembly refusing a stream it
+            # cannot put back together. Both helpers have already closed the upstream, returned the slot and
+            # recorded the row, so this attempt is over and clean. It is not the dispatch fault the
+            # `BaseException` arm below warns about — that warning means a slot may have leaked — so this
+            # arm only lets the refusal travel to the door's error handler, which renders it on the caller's
+            # own wire.
             raise
         except httpx.HTTPError as exc:  # connect error / timeout → failover
             await client.aclose()
@@ -4939,7 +5108,7 @@ async def _response_target(db: AsyncSession, principal: KeyPrincipal, response_i
         # response from it. 503 stays honest: reactivating the owner brings the server back.
         _record_sticky_refusal(principal, label, status=503,
                                error_class="sticky_target_unavailable", start=start,
-                               resolved_model=state.model, state=state)
+                               resolved_model=state.model, state=state, server=server)
         raise OpenAIAPIError(
             503, "The server that produced this response is currently unavailable",
             "server_error", code="sticky_target_unavailable",
@@ -4984,7 +5153,7 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
         # §10's admission-answer class and the dispatch door writes it the same way.
         _record_sticky_refusal(principal, label, status=answer.status,
                                error_class=answer.code or "server_error", start=start,
-                               resolved_model=resolved_model, state=state)
+                               resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
     try:
         resp = await client.request(method, path, headers=_forward_headers(request), content=body or None)
@@ -5007,13 +5176,16 @@ async def _relay(request: Request, principal: KeyPrincipal, server: Server, meth
             "relay_transport_failure", server_id=server.id, server=server.name,
             model=resolved_model, method=method, route=label, error=repr(exc))
         # …and now a row too (#670), so the failure reaches the ledger as well as the log. The row
-        # names no machine, deliberately: #133 keeps refusals out of per-server statistics, which is
-        # what the fault-rate question on #670 is about. The class is this refusal's own code, the
+        # names no machine in `server_id`, deliberately: #133 keeps refusals out of per-server
+        # statistics, which is what the fault-rate question on #670 is about. What it does name is the
+        # machine in `relay_server_id` (#752) — the same fact this line carries, in the place an
+        # operator reads rather than the place they shell out for, and the two agree because they are
+        # written from one reading of one failure. The class is this refusal's own code, the
         # rule #432 states in general and the dispatch door's refusal sites follow.
         answer = _transport_failure_error(exc)
         _record_sticky_refusal(principal, label, status=answer.status,
                                error_class=answer.code or "server_error", start=start,
-                               resolved_model=resolved_model, state=state)
+                               resolved_model=resolved_model, state=state, server=server)
         raise answer from exc
     try:
         status = resp.status_code

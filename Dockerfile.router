@@ -46,6 +46,51 @@ COPY --from=builder /app/packages/router/alembic /app/packages/router/alembic
 COPY --chown=appuser:appgroup docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 
+# --- Build identity (#464) -------------------------------------------------------------------
+# The publish job passes its own checkout SHA, the tag it is publishing, and the URL of the run that
+# is building; this bakes them into the file `buncha_ai/buildinfo.py` reads and `GET
+# /admin/api/v1/build` serves. Why a file and not the OCI labels the same build already carries: those
+# are readable only from the host that pulled the image, and the deployment is a Coolify container with
+# no shell (#464 measured two hours of ledger forensics for want of this).
+#
+# Every ARG defaults to empty, and an empty `GIT_COMMIT` means **nothing is baked** rather than a stamp
+# of blank fields: a plain local `docker build .` then reports `unknown git` — an honest "we do not
+# know" — instead of a build identity with an empty commit in it. `GIT_DIRTY` is the same shape: unset
+# stays unknown, because a build nobody checked is not a build that is clean.
+ARG GIT_COMMIT=
+ARG GIT_BRANCH=
+ARG IMAGE_VERSION=
+ARG IMAGE_REF=
+ARG BUILD_URL=
+ARG BUILD_TIME=
+ARG GIT_DIRTY=
+RUN python3 - <<'PY'
+import json, os
+
+commit = (os.environ.get("GIT_COMMIT") or "").strip()
+if not commit:
+    print("no build identity baked: GIT_COMMIT is empty, so the router will say `unknown git`")
+else:
+    def text(name):
+        value = (os.environ.get(name) or "").strip()
+        return value or None
+
+    dirty = (os.environ.get("GIT_DIRTY") or "").strip().lower()
+    stamp = {
+        "git_commit": commit,
+        "git_branch": text("GIT_BRANCH"),
+        "image_version": text("IMAGE_VERSION"),
+        "image_ref": text("IMAGE_REF"),
+        "build_url": text("BUILD_URL"),
+        "built_at": text("BUILD_TIME"),
+        "dirty": None if not dirty else dirty in ("1", "true", "yes"),
+    }
+    with open("/app/build-info.json", "w", encoding="utf-8") as fh:
+        json.dump(stamp, fh, sort_keys=True)
+        fh.write("\n")
+    print(f"baked build identity for {stamp['image_version'] or commit}")
+PY
+
 USER appuser
 EXPOSE 8000
 

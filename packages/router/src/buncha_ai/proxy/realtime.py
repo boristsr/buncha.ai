@@ -222,7 +222,7 @@ async def realtime_ws(websocket: WebSocket) -> None:
 
     # Resolved once for the whole handshake and the session: a WebSocket's peer address cannot
     # change mid-session, and both address buckets (#212) plus the allow list read this value.
-    peer_ip = client_ip(websocket, trust_forwarded_for=settings.trust_forwarded_for)
+    peer_ip = client_ip(websocket, trusted_proxies=settings.trusted_proxy_cidrs)
 
     auth = websocket.headers.get("authorization", "")
     if auth.lower().startswith("bearer "):

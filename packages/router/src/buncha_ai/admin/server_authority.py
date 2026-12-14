@@ -46,7 +46,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from math import inf
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -67,6 +67,7 @@ from ..models import (
 )
 from ..notify import ServerEditedByAdmin, emit
 from ..proxy.eligibility import model_is_available
+from ..proxy.stream_upstream import family_statement, stream_to_upstream_enabled
 
 log = get_logger("server_authority")
 
@@ -93,18 +94,18 @@ OWNER_ONLY_FIELDS = "engine URL, engine API key"
 
 # One sentence, one wording, so the REST detail, the SSR flash and the import log cannot drift.
 _REDUCTION_RULE = (
-    "An administrator may only reduce a server they do not own (#243): lower its concurrency, "
+    "An administrator may only reduce a server they do not own: lower its concurrency, "
     "hide its models, make it less preferred, or disable it. Raising what the cluster asks of "
     "someone else's machine is its owner's decision."
 )
 
 _OWNER_ONLY_RULE = (
-    f"Only the server's owner may change its {OWNER_ONLY_FIELDS} (#243). An admin may stop the "
+    f"Only the server's owner may change its {OWNER_ONLY_FIELDS}. An admin may stop the "
     "server instead — disable, revoke its token, or delete it — without touching its credentials."
 )
 
 _TOKEN_RULE = (
-    "Only the server's owner may mint a fresh tunnel token (#243). It is the credential their own "
+    "Only the server's owner may mint a fresh tunnel token. It is the credential their own "
     "agent authenticates with, so an admin issuing a new one silently disconnects the owner's "
     "container and takes over their connection. To stop a server without taking it over, disable "
     "it or revoke its token — revocation invalidates the current token without producing a new one."
@@ -115,7 +116,7 @@ _TOKEN_RULE = (
 # reporting can see which models are unpriced. One sentence, so the REST refusal, the page's flash
 # and the config import's skip log cannot drift.
 PRICE_RULE = (
-    "Only the server's owner may price a model on it (#243). A price decides what a routed request is "
+    "Only the server's owner may price a model on it. A price decides what a routed request is "
     "charged and how a virtual strategy's cost tie-break ranks the row, so it belongs to the owner of "
     "that machine. An administrator may read every price and write the rows on servers they own; to "
     "stop a server without repricing it, disable it or take it out of rotation."
@@ -132,7 +133,7 @@ PRICE_RULE = (
 # and the guide cannot each invent their own explanation of why an administrator's write is allowed
 # and then announced.
 CAPABILITY_RULE = (
-    "A model's capability overlay may be written by its server's owner or by an administrator (#273). "
+    "A model's capability overlay may be written by its server's owner or by an administrator. "
     "A declared tag outranks the engine's own answer and a door's observation in routing precedence, so "
     "it changes what the cluster asks of that machine — which is why an administrator's write lands in "
     "the server's edit history and is announced to its owner instead of passing unnoticed. Rights stay "
@@ -145,11 +146,11 @@ CAPABILITY_RULE = (
 # ways — this is the documented door around #243's owner boundary, and a reader of any of those surfaces
 # has to get the same statement of what it lifts and what it still refuses.
 RESTORE_RULE = (
-    "A config import with ?restore=true re-applies a document across the owner boundary (#286): it "
+    "A config import with ?restore=true re-applies a document across the owner boundary: it "
     "raises a foreign server's concurrency, reveals hidden models, opens the nested-router gate, "
-    "prefers a node and writes prices that #243 otherwise reserves for the server's owner. It is a "
+    "prefers a node and writes prices the owner boundary otherwise reserves for the server's owner. It is a "
     "query parameter, never a document field, so the permission does not travel inside the artifact it "
-    "loosens. It does not imply ?acknowledge_posture=true (#279), does not re-point an engine URL or "
+    "loosens. It does not imply ?acknowledge_posture=true, does not re-point an engine URL or "
     "touch an engine key, mints no tunnel token on an update, and never widens sharing. Every foreign "
     "row it writes is recorded with source 'config_restore' and announced to the owner."
 )
@@ -196,6 +197,15 @@ class ServerChanges:
     # directional knobs: switching it on spends *other callers' waiting time* on this machine, so a
     # non-owner may switch it off and not on.
     residency_enabled: bool | None = None
+    # Stream-to-upstream lever (#434) in the column's own three states: a boolean is the operator's
+    # override, the string `"default"` hands the decision back to the engine family's statement, and
+    # ``None`` is REST's "not being touched". The gate below resolves the first two against the server's
+    # engine family before judging them, because what it refuses is the outcome — a non-streamed request
+    # that starts going upstream as a stream — and a handed-back default can produce that outcome as
+    # surely as `true` does. Direction follows #439 rather than #98: turning the lever on asks the engine
+    # to answer differently, not to do more work, and which answer is right for this machine is the
+    # owner's call.
+    stream_to_upstream: bool | Literal["default"] | None = None
     allow_nested_router: bool | None = None
     model_access_mode: ModelAccessMode | None = None
     model_selection: list[str] | None = None
@@ -284,13 +294,14 @@ def reduction_refusal(
     single_model_mode: bool | None = None,
     allow_nested_router: bool | None = None,
     residency_enabled: bool | None = None,
+    stream_to_upstream: bool | Literal["default"] | None = None,
 ) -> str | None:
     """A refusal when a non-owner's change would ask *more* of their machine (answer C3).
 
-    The five fields are the run-the-engine knobs that have a direction. Lowering concurrency, making
-    a node less preferred, enabling single-model mode, closing the nested-router gate and switching
-    residency enforcement *off* all reduce what the cluster asks or spends, so they pass; anything in
-    the other direction is named in the refusal.
+    The six fields are the run-the-engine knobs that have a direction. Lowering concurrency, making
+    a node less preferred, enabling single-model mode, closing the nested-router gate, switching
+    residency enforcement *off* and switching the stream-to-upstream lever *off* all reduce what the
+    cluster asks or spends, so they pass; anything in the other direction is named in the refusal.
     """
     if server.owner_id == actor_id:
         return None
@@ -321,9 +332,20 @@ def reduction_refusal(
         # for more work — it makes arriving callers wait for a conversation the router is protecting,
         # which spends the *owner's* other traffic. Switching it off is a reduction; switching it on
         # for somebody else's box is not an administrator's call to make.
-        widening.append("turning on conversation residency (#439) makes other callers wait longer")
+        widening.append("turning on conversation residency makes other callers wait longer")
+    if stream_to_upstream is not None:
+        # #434, same shape as #439's rule two lines above. Turning the lever on does not spend more of
+        # the engine's capacity — it asks that engine to answer differently, streaming an answer the
+        # caller did not ask to stream. Whether that is the right thing for *this* machine is what the
+        # per-family probe exists to find out, and it is the owner's call either way. The proposal is
+        # resolved through the engine family before it is judged: `"default"` is not a no-op here,
+        # because handing the decision back can switch the lever on for a family a probe has turned on.
+        wanted = (family_statement(server.engine_type)[0]
+                  if stream_to_upstream == "default" else bool(stream_to_upstream))
+        if wanted and not stream_to_upstream_enabled(server):
+            widening.append("turning on stream-to-upstream changes how the owner's engine is asked")
     if allow_nested_router is not None and allow_nested_router and not server.allow_nested_router:
-        widening.append("opening the nested-router gate (#139) makes a refused engine routable")
+        widening.append("opening the nested-router gate makes a refused engine routable")
     if not widening:
         return None
     return f"{_REDUCTION_RULE} This edit: {'; '.join(widening)}."
@@ -421,7 +443,7 @@ async def split_import_changes(
 
     # Checked field by field, so one over-reach does not take the entry's other reductions with it.
     for field in ("max_concurrent", "node_type", "single_model_mode", "allow_nested_router",
-                  "residency_enabled"):
+                  "residency_enabled", "stream_to_upstream"):
         reason = reduction_refusal(server, actor_id, **{field: getattr(changes, field)})
         if reason is not None:
             keep[field] = None
@@ -468,6 +490,7 @@ async def foreign_edit_refusal(
                 single_model_mode=changes.single_model_mode,
                 allow_nested_router=changes.allow_nested_router,
                 residency_enabled=changes.residency_enabled,
+                stream_to_upstream=changes.stream_to_upstream,
             ),
             await availability_refusal(
                 db, server, actor_id, mode=changes.model_access_mode, selection=changes.model_selection
@@ -496,6 +519,14 @@ async def snapshot(db: AsyncSession, server: Server) -> dict[str, Any]:
         "node_type": server.node_type.value,
         "single_model_mode": server.single_model_mode,
         "residency_enabled": server.residency_enabled,
+        # #434: both halves of the lever's state, because the audit line is about the outcome. A row
+        # whose column is NULL and whose family default is off, handed back to the family, changed
+        # nothing an owner can observe; a `true` that turns the verdict on did.
+        "stream_to_upstream": server.stream_to_upstream,
+        "stream_to_upstream_effective": stream_to_upstream_enabled(server),
+        # Read by `describe()` to resolve a `"default"` proposal against this row's engine family: the
+        # audit line has to say what the save left in place, and NULL means whatever that family says.
+        "engine_type": server.engine_type,
         "allow_nested_router": server.allow_nested_router,
         "model_access_mode": server.model_access_mode.value,
         "model_selection": json.loads(server.model_selection_json or "[]"),
@@ -612,7 +643,26 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
             "conversation)" if changes.residency_enabled else "conversation residency enforcement off"
         )
     if changes.allow_nested_router is not None and changes.allow_nested_router != before["allow_nested_router"]:
-        out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'} (#139)")
+        out.append(f"nested-router gate {'open' if changes.allow_nested_router else 'closed'}")
+    # #434: the audit line names the position the row was put in and what that leaves in force,
+    # because the two are not the same sentence here. `"default"` is a real edit — it hands the decision
+    # back — and what it leaves depends on this row's engine family, so the effect is resolved against the
+    # snapshot rather than guessed from the spelling. The *comparison*, though, is between positions, and
+    # `"default"` and a NULL column are one position: the select every card starts on must be able to echo
+    # an untouched row without announcing a change nobody made.
+    proposed_stream = (before["stream_to_upstream"] if changes.stream_to_upstream is None
+                       else None if changes.stream_to_upstream == "default"
+                       else bool(changes.stream_to_upstream))
+    if (changes.stream_to_upstream is not None
+            and proposed_stream != before["stream_to_upstream"]):
+        stream_position = ("the engine family's default" if changes.stream_to_upstream == "default"
+                           else "on" if changes.stream_to_upstream else "off")
+        stream_verdict = (family_statement(before.get("engine_type"))[0]
+                          if changes.stream_to_upstream == "default"
+                          else bool(changes.stream_to_upstream))
+        effect = ("a non-streamed caller gets the stream reassembled" if stream_verdict
+                  else "the engine is asked for one body")
+        out.append(f"stream-to-upstream set to {stream_position} — {effect}")
     if changes.model_access_mode is not None and changes.model_access_mode.value != before["model_access_mode"]:
         out.append(f"model availability {before['model_access_mode']} to {changes.model_access_mode.value}")
     if changes.model_selection is not None and sorted(map(str, changes.model_selection)) != sorted(
@@ -636,7 +686,7 @@ def describe(before: dict[str, Any], changes: ServerChanges) -> list[str]:
             if ids:
                 out.append(f"{verb} {len(ids)} share grant{'s' if len(ids) != 1 else ''}")
     if changes.enabled is not None and changes.enabled != before["enabled"]:
-        out.append("took the server out of rotation (#194)" if not changes.enabled else "enabled it")
+        out.append("took the server out of rotation" if not changes.enabled else "enabled it")
     if changes.upstream_api_key is not None:
         out.append("engine API key " + ("cleared" if not changes.upstream_api_key else "replaced"))
     return out

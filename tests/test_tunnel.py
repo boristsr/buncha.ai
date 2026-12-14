@@ -463,6 +463,9 @@ class _FakeAgent:
         # What the agent claims its engine is. The router logs this value, so a test has to be able
         # to hand it something the router's own save surfaces would have refused (#275).
         self.hello_engine_url = "http://127.0.0.1:1"
+        # Extra keys merged into the `hello` frame (#626). What an agent reports about its own build is
+        # optional on the wire, so a test needs both halves of that: send the field, and send nothing.
+        self.hello_extra: dict[str, object] = {}
         self.connected = asyncio.Event()
         self.task: asyncio.Task | None = None
 
@@ -472,7 +475,8 @@ class _FakeAgent:
     async def _run(self) -> None:
         async with connect(self._uri, additional_headers={"Authorization": f"Bearer {self._token}"},
                            close_timeout=2) as ws:
-            await _send_frame(ws, {"type": "hello", "engine_url": self.hello_engine_url})
+            await _send_frame(ws, {"type": "hello", "engine_url": self.hello_engine_url,
+                                   **self.hello_extra})
             welcome = json.loads(await ws.recv())
             if welcome.get("type") != "welcome":
                 raise RuntimeError(f"tunnel handshake did not complete: {welcome}")
@@ -1125,6 +1129,63 @@ async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
             await asyncio.wait_for(router_task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):
             pass
+
+
+async def test_the_two_kinds_of_silence_about_a_build_stay_apart() -> None:
+    """An agent that reports its build, and an agent that predates the field, are different cards (#626).
+
+    The tunnel host's build is not knowable from the router's side except by asking, so the record is
+    whatever the `hello` frame says — which makes the *shape* of the absence the whole design. A stale
+    agent that sends neither key must leave nothing to display (`None`, so the card shows no tag), and must
+    not be rendered as `agent unknown`: an operator reading `unknown` goes looking for a build stamp that
+    was never baked, on a host whose agent has never had one to read. The agent that does report is checked
+    here too, because the log line is the only record of which build was connected when — the registry
+    forgets it the moment the tunnel drops, deliberately.
+    """
+    router_port = _free_port()
+    router_server, router_task = await _start(router_app, router_port)
+    baked_id, baked_token, _k1 = await _tunnel_row("tunnel-build-baked", max_concurrent=2)
+    quiet_id, quiet_token, _k2 = await _tunnel_row("tunnel-build-quiet", max_concurrent=2)
+
+    baked = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", baked_token, "model-build-a")
+    baked.hello_extra = {
+        "agent_version": "0.2.0",
+        "agent_build": {"source": "baked", "commit": "1c85d6b", "image_version": "dev-1c85d6b"},
+    }
+    quiet = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", quiet_token, "model-build-b")
+    baked.start()
+    quiet.start()
+
+    try:
+        with capture_logs() as events:
+            await asyncio.wait_for(baked.connected.wait(), timeout=15)
+            await asyncio.wait_for(quiet.connected.wait(), timeout=15)
+
+        reported = registry.agent_build(baked_id)
+        assert reported is not None and reported.as_log() == "baked:dev-1c85d6b"
+        assert reported.version == "0.2.0"
+        assert registry.agent_build(quiet_id) is None, (
+            "an agent that reported nothing is recorded as having said nothing, not as an unknown build"
+        )
+
+        connected = {e["server_id"]: e for e in events if e.get("event") == "tunnel_connected"}
+        assert connected[baked_id]["agent_build"] == "baked:dev-1c85d6b", connected[baked_id]
+        assert connected[quiet_id]["agent_build"] == "not-reported", connected[quiet_id]
+    finally:
+        for agent in (baked, quiet):
+            if agent.task is not None:
+                agent.task.cancel()
+        router_server.should_exit = True
+        try:
+            await asyncio.wait_for(router_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            pass
+        # The endpoint unregisters on disconnect; this is the same cleanup made explicit, because the
+        # registry is a process-wide singleton and this suite shares it across tests.
+        for sid in (baked_id, quiet_id):
+            conn = registry.get(sid)
+            if conn is not None:
+                registry.unregister(sid, conn)
 
 
 # --------------------------------------------------------------------------- the answer-side cap (#266)

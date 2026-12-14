@@ -490,7 +490,7 @@ def test_enable_is_refused_for_a_blocked_address_with_the_switch_on(dns):
 
     refusal = asyncio.run(_go())
     assert refusal is not None
-    assert "never a legitimate engine target" in refusal and "#289" in refusal
+    assert "never a legitimate engine target" in refusal
     assert "169.254.169.254" in refusal
     assert _flags(sid)[0] is False
 

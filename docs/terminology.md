@@ -152,6 +152,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | tooltip | 工具提示 | 悬浮提示 | 1 id; 工具提示 is what Microsoft's zh-Hans UI docs print — #550 approved 2026-12-01 |
 | client / clients | 客户端 | | 89 ids say `client` or `clients`. Added by the first `zh-Hans` author run (#558): the shipped catalog already writes 客户端 51 times, and the *agent* row below bans that word as a rendering of **agent**, so the two cannot coexist without this row |
 | enable / disable | 启用 / 禁用 | | 29 ids say `enable` or `disable`. Added by #558 for the same reason: *Ruled entries* already answers the chip `disabled` as 已禁用, and the *revoke* row's 禁用 ban is a ruling about `revoke`, not about this verb |
+| id / ids | 编号 / 标识符 | | #561's ruling (comment 23256), the `token` shape (#533 decision 3) reached per id: a sentence is not a name, so prose ids say 编号 for a serial number and 标识符 for an identifier; the name-shaped ids — `Model id`, `Profile id`, `Bare model id(s)`, the bare `ID` — keep `ID` the way 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, and each carries a row in *Ruled entries*. One row for both spellings because both take the same verdict — the slash in the target is the ruling's two words for the word, not a positional pair like `window / windowed`. The two-things guard cannot carry this (its key is shorter than its threshold), so `test_every_name_shaped_id_has_its_own_row` pins it |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -259,10 +260,29 @@ fields as gaps without adding one translated word.
 | `code element` | The same rule when the markup says so: text inside `<code>`, `<pre>`, `<kbd>`, `<samp>` or `<var>`. |
 | `key, env name or code` | A settings key, an env var, a refusal code, a door path: the reader types it into a config file or searches the docs for it. `queue_full` in a Chinese page is still `queue_full`. |
 | `protocol or header name` | A header as the wire spells it (`X-Forwarded-For`, `Content-Type`): a translation would not match what the reader pastes. |
-| `figure or instant` | A figure with its unit on it, glued or spaced (`512MB`, `24 h`, `120 ms`), an ISO instant and the `UTC` a printed timestamp carries, an address. #112 and #40 keep number and date formatting out of localisation, so these are Latin in every locale by rule, and half-translating a figure is worse than leaving it whole. A sentence *about* the clock — "logged in UTC" — is the page's own prose and is not this shape. A figure the page prints **through** a placeholder is the same figure once rendered, so `in the last %(hours)s h` carries its unit Latin exactly as `24 h` does — the copy has no digit in it, the page does (#558). |
+| `figure or instant` | A figure with its unit on it, glued or spaced (`512MB`, `24 h`, `120 ms`), an ISO instant and the `UTC` a printed timestamp carries, an address — an IP, or a bare host name that serves as one (`localhost`, #561). #112 and #40 keep number and date formatting out of localisation, so these are Latin in every locale by rule, and half-translating a figure is worse than leaving it whole. A sentence *about* the clock — "logged in UTC" — is the page's own prose and is not this shape. A figure the page prints **through** a placeholder is the same figure once rendered, so `in the last %(hours)s h` carries its unit Latin exactly as `24 h` does — the copy has no digit in it, the page does (#558). The host-name license is for names standing in for an address, not a general permission for any Latin word: a dotted token is an address only where it serves as one. |
 | `value the router or the API prints` | A value the product defines and its APIs return — `ready`, `created`, `medium`, `direct`, `owner`, `blocklist`: the reader meets the same word in a JSON response and in `docs/routing.md`, so a translated cell would not match what they search for or paste back. This is not the UI's status *word*: a card says 在线 rather than `online`, because a status word is product copy and translates (#533 decision 4a). Only a value the product actually defines is exempt — the list is read from the enums in `buncha_ai.models` and the ledger's documented columns, and a named value the product no longer defines is refused. |
 | `language tag or language name` | A BCP 47 tag (`zh-Hans`, the value a `?lang=` carries, #540) and a language's own name in the picker: a language's name is written in that language, which is why the control offers `English` beside 简体中文 instead of translating one into the other. |
 | `name the operator typed` | A server name, a key label, a username, a model id somebody invented: the operator's data rather than the product's copy, and a translation of it would mislabel the thing they named. Exempt only where a region's whole text is such a name — a table cell, a card heading, the topbar's link to the signed-in account — because the same letters inside a sentence are the page speaking, and #546 refuses that. |
+
+### How a figure or instant is written
+
+#567's ruling, and the number rulings here gain a second kind. The first kind is the shape above: a figure
+with its unit stays whole, and stays Latin. The second kind is what the *answer* writes for it: **a figure
+carrying a unit, a range, or a timestamp is a numeral** — `1 小时`, `24 小时总计 Tokens`, `最近 1 小时` —
+because that is the ecosystem's own habit, which is the guide's deciding test throughout: Chinese software
+writes figures-with-units as numerals. **A small count with no unit may be spelled** — `一个模型`,
+`两个模型`, and `一小时` where the English sentence itself says *one hour* in prose.
+
+The check keeps its digit-run shape and is extended only as this table requires (#567 decision 3): a
+spelled small count passes because it carries no digits, and no inverse numeral-reading table is built —
+reading 两 back would be the per-locale machinery the ruling refused. A figure the English wrote in digits
+still may not be lost, that half of the shape unchanged (#564 stands), so `2 models` answers `2 个模型`;
+the spelled form is for a figure the English stated in words (`one model` → `一个模型`) or for prose that
+mirrors it. The one extension the table does require: a *Ruled entries* row licenses the figures its target
+states, so a row may rule an implied digit the English never wrote — `Last hour` → `最近 1 小时`, the hour
+the window names. The row is the ruling; `scripts/locale/author.py` reads it as data, the way it reads the
+*Overrides* column.
 
 ### Never in the catalog
 
@@ -318,6 +338,7 @@ row that shows why a slash there has to mean a slash.
 | `Tokens out` | 输出 Tokens | | the leaderboard's metric label; same unit sense as `Completion tokens`, so the same ruling applies |
 | `Time to first token` | 首个 Token 时间 | | [vllm-perf] glosses TTFT as 首 token 生成的时间 |
 | `Every windowed column below covers the last <strong>%(hours)s h</strong>.` | 下方所有窗口列的数据范围均为最近 <strong>%(hours)s h</strong>。 | | pilot-accepted shape; the `<strong>` span is markup, so it survives byte for byte |
+| `Last hour` | 最近 1 小时 | | #567 decision 1: an instant is the `figure or instant` class — a numeral; the digit is the window's own, and this row is where the table states it |
 | `No servers yet.` | 这里还没有服务器。 | | pilot-accepted shape |
 | `Errors / Unsupported` | 「错误 / 不支持」 | `unsupported` | one cell holding two counts; the column name is quoted, not read |
 | `Dashboard` | 概览 | | [aliyun-overview]; 仪表盘 is a chart page, 控制台 the whole admin UI |
@@ -367,6 +388,18 @@ row that shows why a slash there has to mean a slash.
 | `shared ok` | 可共享 | | the same column's other state; 已共享 would say it has been shared, which the flag does not know |
 | `routable` | 可路由 | | #533 decision 4a |
 | `hidden` | 已隐藏 | | #533 decision 4a |
+| `Model id` | 模型 ID | | #561's ruling (comment 23256): a name-shaped header — 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, so the ecosystem prints `ID` as a name and the header keeps it |
+| `Profile id` | 档案 ID | | #561's ruling, the name-shaped header shape: 档案 is the ruled word for profile, and the id keeps `ID` |
+| `Key id` | 密钥 ID | | #561's ruling, name-shaped; 密钥 is the ruled word for the credential, so only `ID` is the name |
+| `Bare model id` | 裸模型 ID | | #561's ruling, name-shaped; 裸模型 follows the mainland register for bare metal (裸金属), so the engine's own id keeps `ID` |
+| `Bare model ids` | 裸模型 ID | | the plural of the row above; Chinese does not mark the plural here, and both spellings print the same name |
+| `ID` | ID | | the bare column header is the name the ecosystem prints, so the answer is the source itself — the one identical-answer ruling #561 makes, declared in the brief's `name_ids` |
+| `Identity` | 身份 | | the Servers legend names an identity, a word rather than a column; the catalog already answers it 身份, and #561's 编号/标识符 word row is for prose only |
+| `Not idle` | 非空闲 | | the Analytics column: a model not free to push out; 空闲 is the ruled slot word (#533 decision 4b), and the negation reads 非空闲, which the catalog already answers |
+| `Request #%(id)s` | 请求 #%(id)s | | #561 pins the catalog's answer: 请求 is ruled above, and the ledger number prints through the placeholder, so `#%(id)s` stays byte-identical |
+| `Public-id prefix: clients address %(name)s/&lt;model&gt;` | 公开标识符前缀：客户端通过 %(name)s/&lt;model&gt; 访问 | | a sentence, not a header, so #561's point 4 sends its `id` to the sentence's verdict: the public id is what clients paste, and the catalog says 标识符 for a requestable id; `%(name)s` and the `&lt;model&gt;` span stay byte-identical |
+| `Type a model id to add` | 输入模型标识符以添加 | | prose — the ruling's own example ("A model id you invent") translates the word, and an id the reader types is a 标识符, the catalog's requestable-id word |
+| `or type a model id` | 或输入模型标识符 | | the same sentence's verdict in the add-model input's placeholder |
 
 Two obstacles found while writing this table, both settled on #537 so the pass has one answer per id:
 

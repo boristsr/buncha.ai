@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import buildinfo
 from ..auth.account_state import account_may_route
 from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
@@ -27,6 +28,7 @@ from ..monitor.retention import compact_database, optimise_database, truncate_wa
 from ..routing.displacement import pin_writes_held
 from ..routing.pins import pin_table
 from ..schemas.admin import (
+    BuildInfo,
     DatabaseCompactOut,
     EngineKeyReencrypt,
     EngineKeyStatus,
@@ -90,6 +92,33 @@ async def me(user: User = Depends(require_user)) -> MeOut:
     bearer token also stamps that token's `last_used_at`.
     """
     return MeOut(id=user.id, username=user.username, email=user.email, is_admin=user.is_admin)
+
+
+# --------------------------------------------------------------------------- build identity (#464)
+@router.get("/build", response_model=BuildInfo)
+async def build_info(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> BuildInfo:
+    """Which build of this router is answering — commit, image tag, schema revision.
+
+    The question this exists to answer without forensics: *is the fix I deployed the one serving?* Before
+    it the only answers were a release number that had not moved in weeks (`/openapi.json` says `0.1.1`
+    for every build, because the product version is not the revision) and, on the host,
+    `docker image inspect` for an OCI label — which a Coolify deployment with no shell cannot reach.
+
+    **Administrators only**, and that audience is a decision rather than an oversight: an unauthenticated
+    build string names the exact known-vulnerable build an attacker is talking to before they hold any
+    credential, so `/healthz` says `{"status":"ok"}` and nothing else and this route is where the fact
+    lives for the caller who has earned it. `source` names where the answer came from — `baked` (the
+    image build wrote it, so it may be trusted enough to check a deploy against), `runtime-git` (a
+    checkout read its own `HEAD`), or `unknown` (nothing knew, and `commit_display` says the literal
+    `unknown git` rather than guessing).
+
+    Reads no application rows: `db_revision` is the one query, and a router that refused to boot on skew
+    never serves this at all, which is itself the answer to "which build did that box run".
+    """
+    return BuildInfo(**await buildinfo.as_dict(db))
 
 
 # --------------------------------------------------------------------------- admin API tokens
@@ -362,7 +391,7 @@ async def _settings_out() -> SettingsOut:
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 116 of the router's 140 settings
+    `effective` is the current value of every runtime-editable key — 118 of the router's 142 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
@@ -676,13 +705,14 @@ async def import_config(
 
     **The document carries security posture (#279).** `GET /config` exports the runtime settings this
     router runs with, including `cookie_secure`, `allow_private_engine_urls` and
-    `trust_forwarded_for`, so an export is a statement about the box it came from and importing one
+    `trusted_proxy_cidrs`, so an export is a statement about the box it came from and importing one
     onto a hardened box would take its protections off in a call that answers 200. Such a laxing move
     is therefore **refused**: the row is skipped, counted as `posture_skipped`, and logged as
     `config_posture_skipped` naming the key, its current value and the value proposed — while the
     rest of the document applies, as every other refusal here does. Tightening a key
-    (`cookie_secure=true`, the other two `false`) is never refused, and a key whose value already
-    matches is a no-op. To apply a loosening deliberately, acknowledge it **on the call** —
+    (`cookie_secure=true`, `allow_private_engine_urls=false`, `trusted_proxy_cidrs` empty or shorter
+    than this box's list — #443) is never refused, and a key whose value already matches is a no-op.
+    To apply a loosening deliberately, acknowledge it **on the call** —
     `?acknowledge_posture=true`, beside `format` — not inside the document, so the permission never
     travels with the artifact it loosens. The forced path applies the rows, returns
     `posture_applied` and `posture_changed` (each key with its old and new value), logs
@@ -705,7 +735,7 @@ async def import_config(
     own, and nothing else. It is a query parameter rather than a document field, as `format` and
     `acknowledge_posture` are, so the permission never travels inside the artifact it loosens. It does
     **not** imply `acknowledge_posture`: a restore is not a licence to take `cookie_secure`,
-    `allow_private_engine_urls` or `trust_forwarded_for` off their protected value, and an operator who
+    `allow_private_engine_urls` or `trusted_proxy_cidrs` off their protected value, and an operator who
     means both says both. It writes no secret an export never carried — no engine URL, no engine key, no
     tunnel token minted or cleared on an update, no client key — and it still refuses a widening share
     scope (#141), an unknown server, and a model no engine has advertised onto a server yet.

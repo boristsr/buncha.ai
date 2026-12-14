@@ -116,7 +116,9 @@ fleet-wide, so today's dispatcher searches the same population the counterfactua
 other half of the residency stand: a rival won the turn this machine was holding for a parked caller, and
 the row blamed queue shape for a wait the machine chose. The name stays in the vocabulary because the
 ledger column holds it for rows written before either change, and a window that shows it is a window that
-reaches back past #497 or past #606 — `scripts/queue_guard.py` SPEC-Q1 reads it that way."""
+reaches back past #497 or past #606. `scripts/queue_guard.py`'s SPEC-Q1 check reports the share of such rows
+and what they carry, and leaves which cut-off a row fell on to its hint (#526): the ledger cannot say which
+build wrote a row until #605 gives it provenance, and a guard that claims history is a gap read as an excuse."""
 VERDICT_IDLE_FILL = "idle_fill"
 """The machine freed a slot that its own queue could not fill while the shared backlog held a waiter
 allowed on this machine that could have taken it. Recorded on the *missed* waiter's row, because there is

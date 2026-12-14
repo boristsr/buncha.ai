@@ -10,7 +10,7 @@ the two columns and Alembic cannot express a partial index through `op.create_in
 (#142 / #257's chain pattern).
 
 Revision ID: d4f8a2c6e913
-Revises: e6a2b4c8d173
+Revises: b4e7d2a9c6f1
 Create Date: 2026-12-13 12:00:00.000000
 
 """
@@ -26,7 +26,7 @@ from buncha_ai.schema_migrations import (
 )
 
 revision = 'd4f8a2c6e913'
-down_revision = 'e6a2b4c8d173'
+down_revision = 'b4e7d2a9c6f1'
 branch_labels = None
 depends_on = None
 

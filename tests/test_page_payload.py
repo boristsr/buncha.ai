@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 200 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 216 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
@@ -159,11 +159,47 @@ REVIEW_BUDGETS: dict[str, int] = {
     # button instead, which is what `keys.html` does for its one copy icon, measured 203,631 bytes:
     # this page puts two of these buttons on **every server card**, so the sprite is what keeps an
     # accessibility fix from costing 5 KB of repeated markup. Nothing was shortened to fit.
-    # 200 KB = 204,800 leaves ~4.8 KB: the register form's suggested name is drawn afresh per run, so
-    # this page drifts a handful of bytes and the headroom is quoted loosely.
+    # 200 KB was 204,800 and left ~4.8 KB: the register form's suggested name is drawn afresh per run,
+    # so this page drifts a handful of bytes and the headroom is quoted loosely.
+    #
+    # #752 adds the per-server table's **Failed chain reads** column — one `<th>` with its definition,
+    # one cell per row, and the figure again inside each row's tablet expansion, which quotes the same
+    # help macro the header does (#219's write-it-once rule, so the definition is paid for once per
+    # row): 199,746 bytes before it, 205,655 after (+5,909 on this fixture's six cards). The legend
+    # grows by the sentence saying the new column is a third thing and never part of the pair beside
+    # it, which is the distinction the ruling exists to make visible. Nothing was shortened to fit: a
+    # column whose whole job is to be noticed cannot be priced by hiding what it means.
+    # 208 KB = 212,992 leaves ~7 KB.
+    #
+    # #434 adds the **stream-and-reassemble lever**: a three-way select on every owned card (Engine
+    # family's default / On / Off — the third position is an answer and a checkbox cannot submit it), the
+    # tooltip saying the caller cannot tell which happened and what does change, the sentence under it
+    # naming *whose* verdict is in force (`your setting`, or the family's default stated as probed or
+    # unprobed), the same setting as a disabled control plus `its owner's setting` on a foreign card
+    # (#671's shape), and a `streams upstream` chip on the card head whenever the lever is in effect:
+    # 206,244 bytes on this fixture before it, 214,282 after (+8,038). Nothing was shortened to fit. The
+    # verdict sentence is the expensive part and the part that cannot go: a default that comes from an
+    # engine family's probe result is invisible behaviour unless the card says where it came from, which
+    # is #255's rule carried onto a flag with three positions.
+    # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 262 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 268 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    # #452 raised it 264 → 268 KB: the sign-up guard gained its second line — `signup_global_limit_per_min`
+    # and `signup_backoff_max_s` — and each renders a label plus a help sentence twice (#543's `title` and
+    # `data-tip`). Measured on this fixture: 273,423 bytes, against 269,963 as #443 recorded it (+3,460).
+    # The help has to say what the budget is *for* — that it is keyed on no address, so changing address
+    # does not widen it, and that the wait doubles — because that is the whole reason it sits beside the
+    # per-address figure instead of replacing it. 268 KB = 274,432 leaves ~1 KB, so this stays the
+    # tightest budget here. Nothing was shortened to fit.
+    # #443 raised it 263 → 264 KB: the third posture key stopped being a switch. `trusted_proxy_cidrs`
+    # renders a textarea instead of a checkbox, and its help has to say the two rules the ruling ruled —
+    # the peer must be listed, and the chain is then read from the right — plus what an empty list means
+    # and what one entry costs, because the ruling's second condition was that the setting be
+    # explainable in one glance. Measured on this fixture: 269,963 bytes with the list, against
+    # 269,312 under the switch it replaced (+651). Three other cards also now name
+    # `trusted_proxy_cidrs` where they used to name the switch. Nothing was shortened to fit; 264 KB =
+    # 270,336 leaves ~370 bytes, so this stays the tightest budget here.
     # #642's fixup raised it 260 → 261 KB: that commit wrote its per-key queue-depth sentence into this
     # page's generated table by hand instead of the catalogue, so the document said the refusal carries no
     # `Retry-After` and names which depth spoke while the Settings page said neither. Restoring the
@@ -171,6 +207,13 @@ REVIEW_BUDGETS: dict[str, int] = {
     # #643 raised it 261 → 262 KB: the pin-flip window's help now says the window holds the pin too, and
     # names the cost the maintainer's ruling accepted — inside the window the pin can name a machine the
     # client is not being served on, until `pin_ttl_s` ages it out. 262 KB = 268,288 leaves ~1 KB.
+    # #451 raised it 262 → 263 KB: the Account signup card now carries the warning the ruling asked for —
+    # public signup open while private engine addresses are dialable is the combination that gives an
+    # account you did not create a read on your private network, and the ruling's control is the operator
+    # knowing that at the moment they open signup. Measured in this fixture world by moving the switch:
+    # 267,553 bytes with signup closed (the warning absent) and 268,170 with it open (+617). That is 118
+    # bytes under the old ceiling, so the line moves rather than the sentence being shortened; 263 KB =
+    # 269,312 leaves ~1.1 KB and this stays the tightest budget here.
     # Commit 2 (69772bc) rewrote the five cooldown help strings to say that a refusal is attributed
     # from `admission_note` and what the cooldown report reads per machine: +253 words of prose, each
     # rendered twice per row (`title` and `data-tip`, #543), taking the page 261,865 → 265,189 bytes.

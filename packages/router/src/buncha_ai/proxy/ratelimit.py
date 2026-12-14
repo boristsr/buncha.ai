@@ -23,8 +23,9 @@ class — the unauthenticated one before the credential is resolved, the authent
 after it. A shared key cannot multiply its cap by arriving from many addresses, and one
 address cannot multiply a key's cap.
 
-Address buckets are keyed by whatever ``net.client_ip`` resolves, so the existing trust rule
-applies: ``X-Forwarded-For`` is believed only when ``trust_forwarded_for`` is on.
+Address buckets are keyed by whatever ``net.client_ip`` resolves, so the same trust rule applies
+(#443): ``X-Forwarded-For`` is read only when the connection came from an address in
+``trusted_proxy_cidrs``, and then from the right of the chain.
 
 Excess is a ``429`` with the protocol-aware error envelope and a ``Retry-After`` header
 (``proxy/errors.py`` renders the Anthropic shape on the ``/v1/messages`` door for free), with a

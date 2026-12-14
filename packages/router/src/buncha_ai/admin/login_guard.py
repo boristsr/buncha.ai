@@ -6,7 +6,8 @@ browser surface — the router's only limiter was the per-client-key bucket on `
 unreachable before a key is valid. Sign-up is the panel's other door that needs no credential, and
 unlike sign-in it is a *write* path: it can create account rows or approval requests (#290).
 
-Three controls, all on by default (a guard that ships `off` protects nobody):
+Three per-address controls, plus one budget for the deployment as a whole — all on by default (a guard
+that ships `off` protects nobody):
 
 1. **Per-username backoff** — the primary sign-in control. After `login_fail_threshold` failures
    against one username inside `login_fail_window_s`, each further attempt is answered only after a
@@ -27,10 +28,24 @@ Three controls, all on by default (a guard that ships `off` protects nobody):
    person retrying a password and is far too loose for one human applying. Charged before the form
    is validated, refunded when a submission succeeds, and answered `429` with `Retry-After`
    otherwise. Keyed by address rather than username because no identity exists yet.
+4. **A sign-up budget for the deployment** (#452) — `signup_global_limit_per_min` submissions accepted
+   per minute across every address together, keyed on nothing. It exists because a per-address figure
+   is worth one attempt per second to anyone who can change source address, and the form answers which
+   username or email already exists, so that oracle is only as bounded as the throttle in front of it.
+   Past the budget every submission is refused with `Retry-After` that **doubles** per over-budget
+   attempt up to `signup_backoff_max_s`. The wait is announced, never served: holding every over-budget
+   submission open would trade a flood at the form for a flood of open connections at the router.
 
-Both caps read the client address through `net.client_ip`, so both follow the existing trust rule:
-`X-Forwarded-For` is believed only when `trust_forwarded_for` is on. An address the router cannot
-work out shares one bucket rather than getting a free one.
+   Unlike the per-address cap, this budget refunds nothing: an accepted submission is the work, so a
+   run of valid forms spends the brake as fast as a run of refused ones. The two figures differ in
+   that respect on purpose — see `charge_signup_global`.
+
+Both address-keyed caps read the client address through `net.client_ip`, so both follow the same trust
+rule (#443): `X-Forwarded-For` is read only when the connection came from an address the operator listed
+in `trusted_proxy_cidrs`, and then from the right of the chain. An address the router cannot work out
+shares one bucket rather than getting a free one. The deployment budget sits deliberately outside that
+question: it is the one sign-up control whose arithmetic does not depend on whose address the header
+named, which is what makes it the half that still holds when the header is a stranger's.
 
 A username crossing the threshold emits `login_storm` on the notification bus — once per username
 per cooldown, so a sustained run notifies once instead of on every attempt. The event carries the
@@ -55,7 +70,7 @@ from dataclasses import dataclass
 
 from ..config import get_settings
 from ..logging_config import get_logger
-from ..notify.events import LoginStorm, SignupStorm
+from ..notify.events import LoginStorm, SignupGlobalStorm, SignupStorm
 from ..notify.manager import emit as notify_emit
 from .name_checks import fold_name
 
@@ -106,6 +121,15 @@ _SIGNUP_STORM_WINDOW_S = 900.0
 # grow the guard's own memory, which is the property this module's docstring promises. Past the cap
 # the oldest stamps give way, and the event says "N+" rather than claiming an exact total.
 _MAX_REFUSALS_KEPT = 500
+# #452: the window the deployment-wide sign-up budget is measured over, and the window the over-budget
+# attempts that drive its doubling are counted over. One minute, because the budget is a per-minute
+# figure: the wait relaxes as the budget refills, which is the same decay the bucket itself gives a
+# per-address run, so the two halves of the throttle cannot disagree about when a run is over.
+_SIGNUP_GLOBAL_WINDOW_S = 60.0
+# How many of those over-budget attempts are kept. Only the count matters, and the exponent is clamped
+# far below this, so the bound exists to stop a flood growing a list of floats the guard will never
+# need more of — the same reason `_MAX_REFUSALS_KEPT` exists.
+_MAX_OVER_KEPT = 64
 
 
 @dataclass(frozen=True)
@@ -147,16 +171,27 @@ _storm_emitted: dict[str, float] = {}
 _signup_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 _signup_refusals: OrderedDict[str, list[float]] = OrderedDict()
 _signup_storm_emitted: dict[str, float] = {}
+# #452: the deployment-wide sign-up budget — one bucket for the whole router, and the monotonic stamps
+# of the attempts that found it empty. Keyed on nothing at all: that is the point. An address-keyed
+# figure is worth one attempt per second to anyone who can change source address, and this half of the
+# throttle exists precisely so that changing source address buys nothing.
+_signup_global_bucket: _IpBucket | None = None
+_signup_over_budget: list[float] = []
+_signup_global_storm_emitted: float | None = None
 
 
 def reset_login_guard() -> None:
     """Drop all guard state, sign-in and sign-up both (used by tests)."""
+    global _signup_global_bucket, _signup_global_storm_emitted
     _failures.clear()
     _address_buckets.clear()
     _storm_emitted.clear()
     _signup_buckets.clear()
     _signup_refusals.clear()
     _signup_storm_emitted.clear()
+    _signup_global_bucket = None
+    _signup_over_budget.clear()
+    _signup_global_storm_emitted = None
 
 
 def _limits() -> tuple[int, int, float, int]:
@@ -342,6 +377,113 @@ def signup_refusal_rows() -> list[tuple[str, int]]:
         if any(now - t <= _SIGNUP_STORM_WINDOW_S for t in stamps)
     ]
     return sorted(rows, key=lambda row: (-row[1], row[0]))
+
+
+def _signup_global_limits() -> tuple[int, int]:
+    """(per-minute budget, backoff cap), read per call like #244's figures.
+
+    Both halves of the sign-up throttle are therefore tunable during an incident from the Settings
+    page: the per-address figure (#290) and the deployment-wide one below (#452).
+    """
+    settings = get_settings()
+    return settings.signup_global_limit_per_min, settings.signup_backoff_max_s
+
+
+def _record_signup_over_budget(now: float) -> tuple[int, bool]:
+    """Count one attempt that found the deployment budget empty: (count in window, saturated).
+
+    Stamps arrive in monotonic order, so the window slides by dropping from the front, and the length
+    is clipped at `_MAX_OVER_KEPT` for the same reason the per-address refusal list is: the wait the
+    guard announces is what matters, not an exact tally of a flood that has not stopped yet.
+    """
+    cutoff = now - _SIGNUP_GLOBAL_WINDOW_S
+    while _signup_over_budget and _signup_over_budget[0] <= cutoff:
+        _signup_over_budget.pop(0)
+    _signup_over_budget.append(now)
+    saturated = len(_signup_over_budget) > _MAX_OVER_KEPT
+    if saturated:
+        del _signup_over_budget[:-_MAX_OVER_KEPT]
+    return len(_signup_over_budget), saturated
+
+
+def _signup_backoff_s(over_budget: int, cap: int) -> int:
+    """The seconds an over-budget attempt is told to wait: 1 s, then doubling, capped (`0` = no growth).
+
+    The shape is #244's, moved from a username to the deployment: the first attempt past the budget
+    waits a second and each further one doubles, so a sustained harvest reaches the ceiling within six
+    attempts of starting and then costs the ceiling every time. `signup_backoff_max_s = 0` leaves the
+    growth out and returns 0, which means the refusal carries the bucket's own refill estimate — the
+    shape #290 shipped — rather than no refusal at all. The refusal itself is the brake; this is the
+    part that tells a well-behaved client to stop asking.
+    """
+    if cap <= 0:
+        return 0
+    exponent: int = min(max(over_budget - 1, 0), _MAX_BACKOFF_EXPONENT)
+    delay: int = 2 ** exponent
+    return min(cap, delay)
+
+
+def charge_signup_global(ip: str | None) -> int | None:
+    """Consume one token from the deployment-wide sign-up budget (#452); `Retry-After` when empty.
+
+    The second half of the sign-up throttle, and the half the per-address figure cannot be: a cap on
+    submissions **across the router**, so changing source address buys nothing and `X-Forwarded-For`
+    being believed or not (#443) changes nothing about it. #452's ruling is that the form keeps
+    answering which username or email already exists, and that this budget — not a vaguer answer — is
+    what bounds how often that can be asked. The first `signup_global_limit_per_min` submissions of a
+    minute are admitted whatever address they come from; past that every one is refused with a wait
+    that doubles per over-budget attempt up to `signup_backoff_max_s`.
+
+    `ip` is not a key here. It is carried on the log line and the event only, as the attempt that
+    happened to notice the budget was gone.
+
+    The wait is announced rather than served: unlike a failed sign-in, which holds one attempt against
+    one username, holding every over-budget sign-up open would turn a flood at the form into a flood of
+    open connections against the router, which is the worse trade. #290's per-address cap answers 429
+    for the same reason.
+
+    **Every submission costs this one, accepted ones included** — deliberately unlike #290's
+    per-address rule, which refunds a success. The asymmetry is the point of having two figures: the
+    address refund exists so a genuine office is not squeezed for its own applicants' successes, while
+    this budget bounds the work the router does for the form, and an *accepted* submission is the most
+    expensive kind (an argon2 hash, a row, a notification). Refunding successes here would mean a run
+    that submits nothing but valid forms — the shape that floods the Users page with approval requests
+    — never spends the brake at all, which is precisely the run #452's ruling says must not be able to
+    rotate its way past it.
+    """
+    limit, cap = _signup_global_limits()
+    if limit <= 0:
+        return None
+
+    global _signup_global_bucket, _signup_global_storm_emitted
+    now = time.monotonic()
+    if _signup_global_bucket is None:
+        _signup_global_bucket = _IpBucket(float(limit), now)
+    retry_after = _consume(_signup_global_bucket, now, limit)
+    if retry_after is None:
+        return None
+
+    over_budget, saturated = _record_signup_over_budget(now)
+    retry_after = max(retry_after, _signup_backoff_s(over_budget, cap))
+    _log().warning(
+        "signup_global_capped",
+        limit=limit,
+        over_budget=over_budget,
+        retry_after=retry_after,
+        tripped_by=_address_key(ip),
+    )
+    last = _signup_global_storm_emitted
+    if last is None or now - last >= _STORM_COOLDOWN_S:
+        _signup_global_storm_emitted = now
+        notify_emit(SignupGlobalStorm(
+            over_budget=over_budget,
+            limit_per_min=limit,
+            window_s=int(_SIGNUP_GLOBAL_WINDOW_S),
+            saturated=saturated,
+        ))
+        _log().warning("signup_global_storm", over_budget=over_budget, limit=limit,
+                       saturated=saturated)
+    return retry_after
 
 
 def sign_in_penalty(username: str) -> Penalty:

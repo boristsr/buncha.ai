@@ -422,13 +422,14 @@ def test_a_scoped_import_refuses_the_settings_section_whole_and_names_its_keys()
         _login(c, owner)
         with capture_logs() as logs:
             result = c.post(SCOPED_POST, json={
-                "settings": {"server_name": "Borrowed", "trust_forwarded_for": True},
+                "settings": {"server_name": "Borrowed",
+                           "trusted_proxy_cidrs": ["198.51.100.7/32"]},
                 "servers": [{"name": mine, "max_concurrent": 5}],
             }).json()
 
         assert result["settings"] == 0, "no settings row may be written by a scoped call"
         assert result["settings_skipped"] == 1
-        assert result["settings_keys"] == ["server_name", "trust_forwarded_for"]
+        assert result["settings_keys"] == ["server_name", "trusted_proxy_cidrs"]
         assert result["posture_skipped"] == 1, (
             "#279's counter keeps meaning 'a posture row this call refused', wherever it arrived")
         assert result["posture_applied"] == 0
@@ -454,7 +455,7 @@ def test_a_scoped_import_reports_both_permission_flags_and_uses_neither():
         with capture_logs() as logs:
             result = c.post(
                 f"{SCOPED_POST}&restore=true&acknowledge_posture=true",
-                json={"settings": {"trust_forwarded_for": True}, **_doc(mine)},
+                json={"settings": {"trusted_proxy_cidrs": ["198.51.100.7/32"]}, **_doc(mine)},
             ).json()
 
         assert result["restore_skipped"] == 1 and result["restore_applied"] == 0

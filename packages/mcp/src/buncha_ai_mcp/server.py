@@ -104,6 +104,10 @@ def build_server(client: RouterClient) -> MCPServer:
         # unlike `single_model_mode` — nothing is ever inferred here, so omitting is not "let the
         # router decide"; it is "do not hold anything here".
         residency_enabled: bool = False,
+        # #434: the stream-and-reassemble lever, spelled as three words because it has three positions
+        # and an omitted boolean cannot say "hand it back". `default` (the default) asks the engine
+        # family's statement, which today is off for every family until a probe earns it.
+        stream_to_upstream: str = "default",
         allow_nested_router: bool = False,
     ) -> dict[str, Any]:
         """Register a server. Tunnel mode returns a shown-once tunnel_token + docker_command.
@@ -129,6 +133,11 @@ def build_server(client: RouterClient) -> MCPServer:
         while the fleet-wide `conv_residency_enabled` is on too. Worth it on an engine that keeps a
         warm prefix and loses it under contention; on one that retains no prefix it only adds
         waiting, which is why the switch is per-server.
+        stream_to_upstream (#434) decides what this engine is asked when a caller wants one complete
+        answer: "off" (the behaviour today) asks for one body, "on" asks for a stream the router puts
+        back together, and "default" — the default — leaves it to the engine family's statement, which
+        is off for a family nobody has probed. A caller cannot tell which happened; what changes is its
+        wait, which stops depending on whether the engine sends its headers before the answer exists.
         There is no wire-protocol parameter (#239): what an engine speaks is what its probe
         answers, nobody pins it, and a new server reports its protocols as unknown until the
         first fingerprint cycle runs. get_server reports the probed set.
@@ -140,6 +149,14 @@ def build_server(client: RouterClient) -> MCPServer:
             "enabled": enabled, "allow_nested_router": allow_nested_router,
             "residency_enabled": residency_enabled,
         }
+        # #434: `default` is left out of the payload so the column stays NULL — the state that means the
+        # engine family decides. `on`/`off` become the boolean override the API takes; any other word is
+        # passed through untouched, because refusing a bad enum value is the API's job, as it is for
+        # `node_type` and `connect_mode` above, and the 422 is what the agent should see.
+        if stream_to_upstream in ("on", "off"):
+            fields["stream_to_upstream"] = stream_to_upstream == "on"
+        elif stream_to_upstream != "default":
+            fields["stream_to_upstream"] = stream_to_upstream
         # #255: an omitted flag is left out of the payload entirely — sending `null` would be a
         # validation error, and sending `false` would be an answer. Only a payload that never
         # names the field tells the router "you may decide this once".
@@ -163,6 +180,10 @@ def build_server(client: RouterClient) -> MCPServer:
         # #439: None leaves the machine's residency setting untouched; True/False sets it. Turning
         # it on for a server you do not own is refused — the holds spend that owner's other callers.
         residency_enabled: bool | None = None,
+        # #434: omit it and the lever is not touched; "on"/"off" are the operator's override; "default"
+        # hands the decision back to the engine family's statement, which is the third position the
+        # column holds and the only spelling that reaches it.
+        stream_to_upstream: str | None = None,
         allow_nested_router: bool | None = None,
     ) -> dict[str, Any]:
         """Edit a server's settings. Only the fields you pass are changed.
@@ -207,18 +228,36 @@ def build_server(client: RouterClient) -> MCPServer:
         model's context length and capabilities. Routing still sends an unprobed server OpenAI /v1
         traffic, since that is the surface discovery validated.
 
+        Stream upstream (#434): stream_to_upstream="on" asks this engine to stream an answer the
+        caller did not ask to stream, and the router reassembles that stream into the one body the
+        caller expects; "off" asks for the body directly, as before; "default" leaves the decision to
+        the engine family's statement, which is off for a family no probe has measured. The caller
+        cannot tell which happened — `#159`'s rule — and the row's answer reports the verdict in
+        effect and the sentence naming whose it was (`stream_to_upstream_effective`,
+        `stream_to_upstream_reason`). On a server you do not own, "off" is accepted and anything that
+        would turn the lever on answers 403: it changes how that owner's engine is asked.
+
         Display name (#207): display_name sets a free-text label shown in the UI and analytics
         ("Studio Mac"). It is never an id, never unique, and never slug-checked — clients keep
         addressing this server as `<name>/<model>`, so relabelling breaks nothing. Pass "" to
         clear it back to no label; omit it to leave the label alone.
         """
+        # #434: the three positions arrive as words, because a boolean cannot say "hand it back". An
+        # omitted one is filtered out by the client's None rule, which is the REST meaning of "unchanged".
+        stream_value: bool | str | None = None
+        if stream_to_upstream == "on":
+            stream_value = True
+        elif stream_to_upstream == "off":
+            stream_value = False
+        elif stream_to_upstream is not None:
+            stream_value = stream_to_upstream
         return await client.update_server(
             server_id, name=name, display_name=display_name, engine_url=engine_url,
             max_concurrent=max_concurrent,
             node_type=node_type, share_scope=share_scope, enabled=enabled,
             model_access_mode=model_access_mode, model_selection=model_selection,
             single_model_mode=single_model_mode, allow_nested_router=allow_nested_router,
-            residency_enabled=residency_enabled,
+            residency_enabled=residency_enabled, stream_to_upstream=stream_value,
         )
 
     @mcp.tool()
@@ -238,7 +277,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
     @mcp.tool()
     async def disable_server(server_id: int) -> dict[str, Any]:
-        """Take a server out of rotation without deleting it (in-flight streams finish).
+        """Take a server out of rotation without deleting it (queued callers are released).
 
         Allowed on a server you do not own (#194): stopping a foreign server protects the
         cluster. The owner is the only one who can put it back.
@@ -446,7 +485,12 @@ def build_server(client: RouterClient) -> MCPServer:
         blob is free-form, so an engine extra the router has never heard of is accepted, and discovery
         never touches the column: a default survives health checks and forced re-probes.
 
-        Four things to get right, because the route is strict in places and permissive in others:
+        Five things to get right, because the route is strict in places and permissive in others:
+
+        * **`model` is a concrete model, never a virtual profile's name (#701).** Defaults live on the model's
+          row and a profile is a pointer that carries none: a request naming a profile is filled from the
+          defaults of the model that answers it. Set them per model, and expect one profile to serve with
+          different values when its entries differ.
 
         * **The blob replaces; it does not merge.** Call `get_model_params` first and send the whole set
           you want. `params: {}` clears every default (it stores an empty object, which is what the
@@ -810,7 +854,7 @@ def build_server(client: RouterClient) -> MCPServer:
         defaults it to 1.
 
         `acknowledge_posture` is how a security-posture loosening gets through (#279). The document
-        carries `cookie_secure`, `allow_private_engine_urls` and `trust_forwarded_for`, so importing
+        carries `cookie_secure`, `allow_private_engine_urls` and `trusted_proxy_cidrs`, so importing
         one onto a hardened box would take its protections off in a call that answers 200; such a
         move is therefore refused — the row is skipped, counted as **`posture_skipped`**, and logged
         — while the rest of the document applies. `posture_skipped: 1` means this, and it stays 1 if
@@ -847,6 +891,29 @@ def build_server(client: RouterClient) -> MCPServer:
         imported with a normal token therefore applies its own-account half only: say which half.
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
+
+    @mcp.tool()
+    async def get_build() -> dict[str, Any]:
+        """Which build of the router is answering — commit, image tag, build time, schema revision (#464).
+
+        **Administrator's credential only.** The route exists because nothing else on the HTTP surface said
+        which revision was serving — `/openapi.json` reports the coarse product version and `/healthz` says
+        `{"status":"ok"}` — and the identity is kept off those anonymous surfaces deliberately, so an
+        attacker without a credential cannot pick an exploit for the exact build they are talking to. A `403`
+        here is not a bug to work around: it means this token is not an administrator's.
+
+        Call it first when a task depends on shipped behaviour ("is the fix I deployed the one serving?"),
+        and quote `commit_display` or `image_version` back to the human rather than the tag the platform was
+        told to pull — the tag is what was asked for, the stamp is what is running.
+
+        Read `source` before weighing the answer: `baked` is build-time truth the builder wrote, `runtime-git`
+        is a checkout reading its own `HEAD`, and `unknown` means nothing knew, in which case every typed
+        field is `null` and `commit_display` is the literal `unknown git`. Fields are `null` for the same
+        reason: a source run has no image, and `image_digest` is never knowable from inside a container.
+        `db_revision` is where the **database** is stamped, which can disagree with the image — an image is
+        one build and the database you pointed it at is another.
+        """
+        return await client.build_identity()
 
     return mcp
 

@@ -619,7 +619,9 @@ def test_digest_reports_the_registry_separately_from_the_window_it_sits_in():
     """
     registry = {"convs": 1204, "nodes": 90_112, "max_convs": 2048, "max_nodes": 131_072,
                 "lookups": 61_002, "convs_expired": 412, "convs_capped": 0,
-                "nodes_expired": 8_312, "nodes_capped": 0}
+                "nodes_expired": 8_312, "nodes_capped": 0,
+                "convs_held": 0, "convs_held_over_cap": 0, "recalls": 0, "convs_recalled": 0,
+                "hold_wired": 1}
     kept = digest_text(_digest(), period="in the last 24 hours", switches={}, registry=registry)
 
     lines = [line for line in kept.splitlines()
@@ -652,6 +654,40 @@ def test_digest_reports_the_registry_separately_from_the_window_it_sits_in():
     # to add, and a caller without process state must not fabricate one from an empty dict.
     assert "identity registry" not in digest_text(_digest(), period="in the last 24 hours",
                                                   switches={})
+
+
+def test_digest_prints_what_the_ceilings_are_not_allowed_to_forget():
+    """#629: sparing a claimed conversation, and resuming a taken one, are both invisible in the ledger.
+
+    The eviction counters above say how often an identity disappeared. They cannot say that a ceiling
+    refused to take a conversation a residency claim is defending — which is the fleet paying less
+    re-prefill and reading as nothing happening at all — nor how many chains came back at their own turn
+    rather than restarting at turn 1, which is the fleet paying less and also reading as nothing. Both
+    are therefore printed beside the counters, and a ceiling that was never asked who to spare prints
+    that rather than a zero (#66).
+    """
+    registry = {"convs": 1204, "nodes": 90_112, "max_convs": 2048, "max_nodes": 131_072,
+                "lookups": 61_002, "convs_expired": 412, "convs_capped": 17,
+                "nodes_expired": 8_312, "nodes_capped": 0,
+                "convs_held": 31, "convs_held_over_cap": 3, "recalls": 26, "convs_recalled": 9,
+                "hold_wired": 1}
+    kept = digest_text(_digest(), period="in the last 24 hours", switches={}, registry=registry)
+    assert "residency spares" in kept
+    assert "31 conversations the ceilings cannot take, 3 past the ceiling" in kept
+    assert "9 chains resumed after a ceiling eviction (26 still recallable)" in kept
+
+    # Nothing claimed and nothing recalled: no line, because a router with residency off has neither,
+    # and printing "0 conversations the ceilings cannot take" would read as a verdict about the fleet.
+    quiet = digest_text(_digest(), period="in the last 24 hours", switches={},
+                        registry={**registry, "convs_held": 0, "convs_held_over_cap": 0,
+                                  "recalls": 0, "convs_recalled": 0})
+    assert "residency spares" not in quiet
+
+    # Wired-but-idle is still a reading; unwired is a different one.
+    unwired = digest_text(_digest(), period="in the last 24 hours", switches={},
+                          registry={**registry, "convs_held": 0, "convs_held_over_cap": 0,
+                                    "recalls": 4, "convs_recalled": 0, "hold_wired": 0})
+    assert "not wired conversations the ceilings cannot take" in unwired
 
 
 def test_digest_txt_reports_the_live_registry_not_a_synthetic_one():
@@ -796,8 +832,8 @@ def test_digest_scope_is_the_listings_scope():
 # --------------------------------------------------------------------------- the plain text
 def _text() -> str:
     return digest_text(_digest(), period="in the last 24 hours",
-                       switches={"shared backlog #315": True, "pin displacement #352": False,
-                                 "eviction #344": True})
+                       switches={"shared backlog": True, "pin displacement": False,
+                                 "eviction": True})
 
 
 def test_digest_text_survives_a_terminal_a_phone_and_a_ticket():
@@ -826,7 +862,7 @@ def test_digest_text_distinguishes_a_quiet_fleet_from_a_switch_off():
     # rather than clean.
     empty = _run(lambda s: analytics.routing_digest(
         s, since=datetime.now(UTC) + timedelta(days=2), until=None, user_id=None))
-    quiet = digest_text(empty, period="in the last hour", switches={"eviction #344": False})
+    quiet = digest_text(empty, period="in the last hour", switches={"eviction": False})
     assert "No requests in this window" in quiet
     assert "not 'nothing happened'" in quiet
 
@@ -835,16 +871,16 @@ def test_digest_text_distinguishes_a_quiet_fleet_from_a_switch_off():
     blank = copy.deepcopy(_digest())
     blank["verdicts"]["evict"] = {"evaluated": 0, "verdicts": dict.fromkeys(blank["verdicts"]["evict"]["verdicts"], 0)}
     rendered = digest_text(blank, period="in the last 24 hours",
-                           switches={"shared backlog #315": True, "pin displacement #352": False,
-                                     "eviction #344": False})
+                           switches={"shared backlog": True, "pin displacement": False,
+                                     "eviction": False})
     assert "not measured (switch off, or nothing in the window matched)" in rendered
     # The two shadows that did judge report their evidence, so the blank one cannot be read as "the
     # fleet is clean" by a reader who only skimmed the section.
     assert "judged 2 rows" in rendered
     # Every switch is printed, including the ones that are on: which shadows this router is running with
     # is part of the measurement, not a footnote.
-    assert "pin displacement #352 off" in rendered and "shared backlog #315 on" in rendered
-    assert "eviction #344 off" in rendered
+    assert "pin displacement off" in rendered and "shared backlog on" in rendered
+    assert "eviction off" in rendered
 
 
 # --------------------------------------------------------------------------- one request

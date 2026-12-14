@@ -60,6 +60,26 @@ IDLESS_POLICIES = (
     # orders them, so it has no queue behaviour to prove. Its proof is
     # `tests/test_residency_stateless_endpoints.py`, and the principles file catalogues it the same way.
     "* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the",
+    # #630's ruling of 2026-12-13: what may leave admission answering from a cached read-set is a rule about
+    # when an answer is allowed at all, not about how a queue orders candidates, so there is no queue
+    # behaviour to prove. Its proof is `tests/test_admission_cache_invalidation.py` (every write in the
+    # ruling's list, and the two windows a concurrent write leaves) with
+    # `tests/test_admission_cache_agreement.py` on the other half — a cached answer must equal a fresh one.
+    "* **Admission's cached read-set is invalidated by writes and never by a clock (#630, ruled by the",
+    # #629's ruling of 2026-12-13: what the conversation registry may forget is a rule about which
+    # identities exist at all, not about how a queue orders candidates, so there is no queue behaviour to
+    # prove. Its proof is `tests/test_conversation_eviction_holds.py` — the spare under the idle window and
+    # the ceiling, the resume that keeps #165 §2's rule intact, and the planner's own answer to "what is
+    # claimed" — with the digest line guarded in `tests/test_routing_digest.py`.
+    "* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed",
+    # #434's rulings of 2026-12-13 (23210 put the lever on the server, 23215 settled the default's scope):
+    # who may switch a machine's stream-to-upstream on, and what a family must have measured before it is
+    # on by default, are rules about when a request may go upstream differently — not about how a queue
+    # orders candidates, so there is no queue behaviour to prove. Its proof is
+    # `tests/test_stream_to_upstream_flag.py` (the three-state resolution, the authority direction, and the
+    # two guards that keep a family off until a probe earns it) with
+    # `tests/test_stream_upstream_proxy.py` on the exchange itself.
+    "* **A machine's stream-to-upstream lever is its owner's, and no engine family has it on (#434, ruled by",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -340,14 +360,14 @@ def test_every_principle_is_short_and_names_the_case_it_settles() -> None:
 
 
 def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
-    """`docs/routing.md` §11 is 23 decisions, and #474's finding was that 17 of them had no name at all.
+    """`docs/routing.md` §11 is 25 decisions, and #474's finding was that 17 of them had no name at all.
 
     An unnamed decision cannot be cited from a red test, a guard verdict or a ticket, which is how a rule
     gets reversed by accident: the change is reviewed as code because nothing pointed at it as a decision.
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Five bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    Eight bullets are exempt because they rule on which machines and which requests a mechanism is ever
     reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
     the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.

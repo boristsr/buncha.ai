@@ -17,6 +17,10 @@ delivers them:
 - ``signup_storm``: an address refused past the sign-up throttle's cap (#290, emitted from
   ``admin/login_guard.py``). It carries the address and the refusal count — the submitted username,
   email and code are never included, because a notification is not a place to put account details.
+- ``signup_global_storm``: the sign-up budget for the whole deployment ran out (#452, emitted from
+  ``admin/login_guard.py``). The run that trips it is expected to be spread over many addresses — that
+  is why the deployment-wide budget exists — so this is the only event such a run leaves. It carries the
+  over-budget count and the per-minute budget it outran, and no submitted fields either.
 - ``server_edited_by_admin``: an administrator changed a server owned by someone else (#243 D),
   naming the actor and what changed. The durable copy of the same fact is the ``serveredit`` row.
 - ``credentials_invalidated_by_admin``: an administrator retired another account's admin tokens and
@@ -325,6 +329,48 @@ class SignupStorm:
     def headline(self) -> str:
         count = f"{self.refusals}+" if self.saturated else str(self.refusals)
         return f"{count} sign-up attempts refused from '{self.address}' in {self.window_s}s"
+
+
+@dataclass(frozen=True)
+class SignupGlobalStorm:
+    """The sign-up budget for the whole deployment ran out (#452).
+
+    Beside ``signup_storm``, and deliberately not the same event: that one names an address being
+    refused, and this one says the opposite — the address that tripped it was not the problem, the
+    deployment's budget for the minute was. That distinction is the finding, because the reason a
+    deployment-wide budget exists is that an address-keyed brake is worth nothing to a run that rotates
+    addresses: this event is the only signal such a run leaves.
+
+    It counts the over-budget attempts inside the window and names the per-minute budget they outran,
+    and carries none of the submitted fields — no username, no email, no invite code — like the event
+    beside it. One event per cooldown, so a sustained harvest notifies once.
+    """
+
+    over_budget: int
+    limit_per_min: int
+    window_s: int
+    # True when the guard's bound on kept stamps was reached, so `over_budget` is a floor rather than a
+    # total: refused sign-ups pay nothing the way a failed sign-in does, so a flood can outpace it.
+    saturated: bool = False
+
+    @property
+    def event_name(self) -> str:
+        return "signup_global_storm"
+
+    def payload(self) -> dict[str, object]:
+        return {
+            "over_budget": self.over_budget,
+            "limit_per_min": self.limit_per_min,
+            "window_s": self.window_s,
+            "saturated": self.saturated,
+        }
+
+    def headline(self) -> str:
+        count = f"{self.over_budget}+" if self.saturated else str(self.over_budget)
+        return (
+            f"{count} sign-up attempts over the router's budget of "
+            f"{self.limit_per_min}/min in {self.window_s}s"
+        )
 
 
 def _fmt_names(names: list[str], limit: int = 5) -> str:

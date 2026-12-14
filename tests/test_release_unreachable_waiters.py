@@ -2,9 +2,11 @@
 
 `fail_server` is the terminal answer for a machine that has gone away, and it has exactly two callers,
 both in the tunnel path. A **direct** engine — which is every real engine on this fleet — that dies,
-stops answering, is marked `degraded` by the health loop, or is switched off leaves its parked waiters in
-the queue: each pays the whole `queue_wait_timeout_s` (600 s since #409) and gets `504 queue_timeout`,
-while machines that could have answered sit idle.
+stops answering, or is marked `degraded` by the health loop used to leave its parked waiters in the
+queue: each paid the whole `queue_wait_timeout_s` (600 s since #409) and got `504 queue_timeout`, while
+machines that could have answered sat idle. A **disable** reached the same dead end and was given the
+same release in #406's ruling — `tests/test_disable_cut.py` pins that half — and this file pins the
+health half, `SchedulerRegistry.release_unreachable`.
 
 Since #497 a parked waiter is not bound to the machine it parked on — `ServerScheduler._may_award` lets a
 freed slot on **any** machine in the waiter's `allowed` set hand it out — so the honest fix is not

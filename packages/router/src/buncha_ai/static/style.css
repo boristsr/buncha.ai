@@ -15,6 +15,7 @@
   --info: #4f8cff;
   --accent-rgb: 79,140,255;    /* rgba tints derived from --accent */
   --warn: #ffb347;             /* degraded text */
+  --virtual: #a78bfa;          /* virtual-model marking (#760): a violet no state family uses */
   --well: #0b0d11;             /* input/code wells: darker than the card */
   --cmd-fg: #d7e0ff;           /* mono text inside the wells */
   --overlay-rgb: 255,255,255;  /* hover/chip fills on top of surfaces */
@@ -42,6 +43,7 @@
     --info: #2456b3;
     --accent-rgb: 36,86,179;
     --warn: #8a5a09;
+    --virtual: #6d28d9;
     --well: #eef1f5;
     --cmd-fg: #24405f;
     --overlay-rgb: 23,29,38;
@@ -67,6 +69,7 @@
   --info: #2456b3;
   --accent-rgb: 36,86,179;
   --warn: #8a5a09;
+  --virtual: #6d28d9;
   --well: #eef1f5;
   --cmd-fg: #24405f;
   --overlay-rgb: 23,29,38;
@@ -344,6 +347,15 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   width: 0.8em; height: 0.8em; margin-right: 0.28em;
   vertical-align: -0.1em; flex: none;
 }
+/* #760: a virtual model is marked two ways at once in the request log and the dashboard — a
+   distinct text colour and a glyph prefix — so the mark survives a colour-blind reader and a
+   monochrome print. Violet is a hue no state family uses: the red/amber/green/grey families on
+   these pages all mean something is wrong, undecided or shared-on-purpose, and a virtual model
+   is none of those — it is what the thing *is*, so it gets its own class beside the `.tag-*`
+   chips rather than joining them (#234's vocabulary is untouched). The glyph is text, not an
+   icon font: the app ships no font and loads no CDN (#687), and a system font draws this shape. */
+.virtual-model { color: var(--virtual); }
+.virtual-model::before { content: "◆ "; font-weight: 600; }
 /* #292: a suspended account's servers stay visible and dimmed, badged with whose account stopped
    them. Hiding them would make a grantee's vanished route undiagnosable — the row is the evidence
    that the machine exists and is parked, not gone. Amber rather than red: the row is intact and a

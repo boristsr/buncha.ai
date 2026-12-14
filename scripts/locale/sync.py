@@ -9,8 +9,14 @@
    existing translations, records a changed message id as `previous msgid` so a re-worded English
    string keeps its translation, and moves an id that no longer renders into the catalog's obsolete
    set rather than deleting the translator's work.
-3. **Report** coverage per locale, the number `docs/development.md` quotes and the tests pin, and name
-   the entries that came out identical to the English they were translated from.
+3. **Report** coverage per locale, the number `docs/development.md` quotes and the tests pin, the
+   entries that came out identical to the English they were translated from, and the entries this run
+   would take translation **away** from.
+4. **Refuse** rather than do the last of those. A run that would replace a non-empty `msgstr` with a
+   shorter or empty one writes nothing at all and names the entries; `--allow-loss` confirms that the
+   re-authoring was wanted, and the run then writes and still prints `N entries lost translation`
+   (#647 — the damage was a merge that shortened two shipped sentences and reported a healthy
+   percentage while it did it).
 
 Writing the translations is not here. A person's catalog is written by a person, and a machine-authored
 one — any locale with a style brief in `scripts/locale/briefs.py` — by `scripts/locale/author.py`,
@@ -27,11 +33,12 @@ from __future__ import annotations
 
 import argparse
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from itertools import zip_longest
 from pathlib import Path
 
-from babel.messages.catalog import Catalog
+from babel.messages.catalog import Catalog, Message
 from babel.messages.pofile import read_po, write_po
 
 from buncha_ai import i18n
@@ -200,13 +207,143 @@ def silently_english(catalog: Catalog, *, name_ids: Iterable[str] = ()) -> tuple
     return tuple(sorted(silent))
 
 
-def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> dict[str, i18n.Coverage]:
+def forms_of(message: Message) -> tuple[str, ...]:
+    """The strings one entry answers with, one per plural form, blanks kept as blanks."""
+    value = message.string
+    if isinstance(value, (tuple, list)):
+        return tuple("" if form is None else str(form) for form in value)
+    return ("" if value is None else str(value),)
+
+
+def _by_key(catalog: Catalog) -> dict[tuple[str, str | None], Message]:
+    """A catalog's entries keyed by what a translation is keyed by: its id text and its context.
+
+    A plural pair keys on its singular form, which is what a report can name and what `read_po` reads
+    back; the entry itself is kept, so a caller that has to act on one — put its text back, ask whether
+    it was ever served — does not have to look it up twice.
+    """
+    entries: dict[tuple[str, str | None], Message] = {}
+    for message in catalog:
+        if message.id:
+            entries[(_msgid(message.id), message.context)] = message
+    return entries
+
+
+def _answers(catalog: Catalog) -> dict[tuple[str, str | None], tuple[str, ...]]:
+    """Every entry's answer in a catalog."""
+    return {key: forms_of(message) for key, message in _by_key(catalog).items()}
+
+
+def shortened(was: Sequence[str], now: Sequence[str]) -> str | None:
+    """Why one entry's `now` forms say **less** than its `was` forms, or None when they do not.
+
+    The one rule behind #647, shared by the two tools that can take translation away. Two shapes count,
+    and both were measured in the ticket: an entry whose non-empty `msgstr` becomes **empty**, and one
+    that becomes **shorter** — which is how a 4-clause residency note came back from a run as a 2-clause
+    one in `pir` and `zh-Hans` with nothing but a healthy coverage percentage beside it. Length is the
+    test rather than "is this the same sentence", because the loss this guards is a rewrite that dropped
+    clauses: what it leaves behind is a well-formed shorter translation, and no equality check against
+    the English can see it.
+
+    Counted per plural form: a pair that keeps its singular and empties its plural is a hole in a
+    sentence, not a shorter answer. Returns the wording a report prints, naming the form.
+    """
+    for index, (before_form, after_form) in enumerate(
+            zip_longest(was, now, fillvalue="")):
+        if not before_form or after_form == before_form:
+            continue
+        if not after_form:
+            return f"form {index} lost its translation"
+        if len(after_form) < len(before_form):
+            return f"form {index} shrank {len(before_form)} → {len(after_form)} characters"
+    return None
+
+
+def translation_loss(before: Catalog, after: Catalog) -> tuple[tuple[str, str], ...]:
+    """Every entry in a catalog that answered with text in `before` and answers with **less** now.
+
+    One question, one function: `sync` refuses a merge on this, and `scripts/locale/author.py` guards
+    each of its own writes with the per-entry `shortened` beside it, so the two tools cannot answer
+    "did this run take translation away?" differently (#647's ruling).
+
+    An id `after` no longer carries is **not** a loss and is not reported here: Babel moves it to the
+    catalog's obsolete set with its text, and `_check`'s drift report is where "the English stopped
+    rendering" belongs. A translation that stays the same length but reorders words is not a loss
+    either — a rewrite that keeps everything is what re-authoring is for.
+
+    Sorted by the name a person would search the catalog for: a plural id is named by its singular form.
+    """
+    now = _answers(after)
+    return tuple(sorted(
+        (msgid, detail)
+        for (msgid, context), was in _answers(before).items()
+        if (is_now := now.get((msgid, context))) is not None
+        if (detail := shortened(was, is_now)) is not None
+    ))
+
+
+def awaiting_confirmation(before: Catalog, after: Catalog) -> tuple[str, ...]:
+    """Entries that were served before this run and are `fuzzy` now, so the render stops serving them.
+
+    The other half of what #647 measured. Flagging one is **correct** — Babel is saying "the English
+    moved under this translation" — and refusing a sync for it would make every re-worded sentence an
+    error, so this is reported rather than gated. It is reported at all because the flag is silent in
+    the coverage number it does not change and loud in the page it turns back to English.
+    """
+    served = {key: i18n.is_translated(message) for key, message in _by_key(before).items()}
+    return tuple(sorted(
+        _msgid(message.id)
+        for message in after if message.id and "fuzzy" in message.flags
+        and served.get((_msgid(message.id), message.context))
+    ))
+
+
+def _read_catalog(locale: str) -> Catalog | None:
+    """A locale's catalog as it sits on disk, or None when the locale has no file yet."""
+    path = i18n.catalog_path(locale)
+    if not path.exists():
+        return None
+    with path.open("rb") as handle:
+        return read_po(handle, locale=i18n.babel_tag(locale))
+
+
+def _loss_report(losses: dict[str, tuple[tuple[str, str], ...]], *, confirmed: bool) -> list[str]:
+    """The lines that name what a run took away, one per locale, clipped to what fits a terminal."""
+    lines: list[str] = []
+    for locale in sorted(losses):
+        lost = losses[locale]
+        lines.append(
+            f"  loss   {locale}: {len(lost)} {'entry' if len(lost) == 1 else 'entries'} lost "
+            f"translation" + (" — confirmed with --allow-loss" if confirmed else "")
+        )
+        for msgid, detail in lost[:5]:
+            shown = msgid if len(msgid) <= 70 else msgid[:67] + "…"
+            lines.append(f"         {shown!r}: {detail}")
+        if len(lost) > 5:
+            lines.append(f"         … and {len(lost) - 5} more")
+    return lines
+
+
+def sync(
+    *,
+    write: bool = True,
+    quiet: bool = False,
+    reauthor: bool = False,
+    allow_loss: bool = False,
+) -> dict[str, i18n.Coverage]:
     """Run the pipeline and return each supported locale's coverage afterwards.
 
     `reauthor` passes through to the fillers, which after #498 means the source locale — where it is a
     no-op by definition, since an entry's translation *is* its id. Re-authoring a catalog whose author is
     a model is `scripts/locale/author.py --reauthor`, which is the command that can change a flavour; a
     merge never rewrites anybody's finished sentence.
+
+    `allow_loss` confirms that this run is **allowed to take translation away** (#647). Without it a run
+    that would replace a non-empty `msgstr` with a shorter or empty one writes nothing at all and names
+    the entries, because the damage this project actually took was a sync that shortened two shipped
+    sentences and reported a healthy percentage. With it the run writes and still prints
+    `N entries lost translation` — a person who confirmed the re-authoring is the reader who wants to
+    know what it did.
     """
     pot = extract_mod.extract()
     if write:
@@ -218,7 +355,14 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
               f"from {extract_mod.sources_label()} → {i18n.LOCALE_DIR / extract_mod.POT_NAME}")
 
     coverages: dict[str, i18n.Coverage] = {}
+    staged: list[tuple[str, Catalog, int]] = []
+    losses: dict[str, tuple[tuple[str, str], ...]] = {}
+    fuzzied: dict[str, tuple[str, ...]] = {}
     for locale in i18n.SUPPORTED_LOCALES:
+        # Read once more, before anything is written to it: the guard compares the file a person
+        # committed with what this run would replace it with, and a merged object cannot tell you
+        # what it started from.
+        on_disk = _read_catalog(locale)
         catalog = _load_or_create(locale, pot)
         check_plural_forms(catalog, i18n.catalog_path(locale))
         filler = _FILLERS.get(locale)
@@ -241,6 +385,31 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
                     + "); it translates these from the id and refuses to write one it "
                     "cannot tell apart from the English."
                 )
+        if on_disk is not None:
+            lost = translation_loss(on_disk, catalog)
+            if lost:
+                losses[locale] = lost
+            held_back = awaiting_confirmation(on_disk, catalog)
+            if held_back:
+                fuzzied[locale] = held_back
+        staged.append((locale, catalog, filled))
+
+    # Refuse before writing any catalog: a run that stops halfway leaves a tree where one locale has
+    # the new ids and another kept a sentence someone else wrote, which is the state nobody would
+    # choose and nobody would notice until a page mixed the two.
+    if losses and not allow_loss:
+        raise SystemExit("\n".join([
+            "refusing to write: this merge would take translation away from a non-empty entry "
+            "(#647), and the run that did that before reported a healthy percentage while it happened.",
+            *_loss_report(losses, confirmed=False),
+            "",
+            "If the entries were meant to be re-authored, re-run with --allow-loss — the run then "
+            "writes and still reports what it took.",
+            "If they were not, the merge is wrong: fix the msgid, or re-author the locale with "
+            "uv run python -m scripts.locale.author --locale <locale>.",
+        ]))
+
+    for locale, catalog, filled in staged:
         if write:
             path = i18n.catalog_path(locale)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -260,9 +429,17 @@ def sync(*, write: bool = True, quiet: bool = False, reauthor: bool = False) -> 
                     print(f"       untranslated: {msgid!r}")
                 if len(coverage.untranslated) > 5:
                     print(f"       … and {len(coverage.untranslated) - 5} more")
-                if brief is not None:
+                if briefs.brief_for(locale) is not None:
                     print(f"       fill them with: uv run python -m scripts.locale.author "
                           f"--locale {locale}")
+    if not quiet:
+        for line in _loss_report(losses, confirmed=allow_loss):
+            print(line)
+        for locale in sorted(fuzzied):
+            held_back = fuzzied[locale]
+            print(f"  fuzzy  {locale}: {len(held_back)} entries the page stops translating until "
+                  f"someone confirms them — {held_back[0]!r}"
+                  + (f" (+{len(held_back) - 1} more)" if len(held_back) > 1 else ""))
     return coverages
 
 
@@ -276,8 +453,16 @@ def _known(locale: str) -> set[str]:
     return {_msgid(msg.id) for msg in catalog if msg.id}
 
 
-def _msgid(msgid: str | tuple[str, str]) -> str:
-    return msgid[0] if isinstance(msgid, tuple) else str(msgid)
+def _msgid(msgid: object) -> str:
+    """A message id as text: a plural pair keys on its singular form, which is what a catalog is keyed by.
+
+    Typed on what Babel hands rather than on the two shapes this file cares about — its `Message.id` is
+    `str | tuple[str, ...] | list[str]`, and naming a narrower type here only moved the complaint to
+    every caller.
+    """
+    if isinstance(msgid, tuple):
+        return str(msgid[0])
+    return str(msgid)
 
 
 def _check() -> int:
@@ -316,10 +501,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reauthor", action="store_true",
                         help="rewrite every entry from the English message id, not only the ones "
                              "nobody has settled — for a catalog the generator owns end to end (#388)")
+    parser.add_argument("--allow-loss", action="store_true",
+                        help="confirm that this run may replace a non-empty translation with a shorter "
+                             "or empty one; without it such a run writes nothing and names the entries, "
+                             "and with it the run still reports what it took (#647)")
     args = parser.parse_args(argv)
     if args.check:
         return _check()
-    sync(reauthor=args.reauthor)
+    sync(reauthor=args.reauthor, allow_loss=args.allow_loss)
     return 0
 
 

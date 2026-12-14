@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from ..config import get_settings
 from ..proxy.body_limit import AnswerBufferOverflow
 from ..proxy.errors import fmt_cap
-from .protocol import HEARTBEAT_INTERVAL_S
+from .protocol import HEARTBEAT_INTERVAL_S, AgentBuild
 
 
 @dataclass
@@ -54,6 +54,11 @@ class TunnelConnection:
         self.last_seen = time.monotonic()
         self.closed = False
         self._send_lock = asyncio.Lock()
+        # What the agent said it is running, from its `hello` (#626). None until a hello has been read,
+        # and None forever for an agent older than the field: display-only, and never an input to a
+        # routing or admission decision — see `protocol.AgentBuild` for why a self-reported value cannot
+        # carry that weight.
+        self.agent_build: AgentBuild | None = None
 
     async def send(self, msg: dict) -> None:
         if self.closed:
@@ -158,6 +163,22 @@ class ServerRegistry:
     def is_online(self, server_id: int) -> bool:
         conn = self._conns.get(server_id)
         return conn is not None and not conn.closed
+
+    def agent_build(self, server_id: int) -> AgentBuild | None:
+        """What this server's live agent reported about its own build (#626), or None for nobody saying.
+
+        The two absences are worth keeping apart when the card is drawn, so the read distinguishes them:
+        `None` is no tunnel, an agent older than the field, or a connection that has closed, while an agent
+        that reported an unstamped image arrives as an `AgentBuild` displaying the literal `unknown`.
+        Nothing is remembered about a connection that has closed — an operator asking while the link is
+        down gets no answer, which is true, rather than the build that was connected last hour, which is
+        not.
+
+        Display-only. This is not the router's own build identity: that one was written by the builder and
+        may settle what is serving, this one was written by the machine it runs on.
+        """
+        conn = self._conns.get(server_id)
+        return conn.agent_build if conn is not None and not conn.closed else None
 
     def online_ids(self) -> list[int]:
         return [sid for sid, c in self._conns.items() if not c.closed]

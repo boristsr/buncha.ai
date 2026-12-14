@@ -365,6 +365,16 @@ class Server(SQLModel, table=True):
     # added waiting; another retains a prefix and loses it under contention, where the same hold is
     # worth ~16.6 s a turn. Default False: nothing about this build changes a running deployment.
     residency_enabled: bool = False
+    # Stream-and-reassemble lever (#434, rulings 23210 / 23215): where on, a caller that asked for a
+    # *non-streamed* completion is sent upstream as `stream: true` and the router reassembles the answer
+    # into one JSON body, so the caller's wait stops depending on whether this engine starts its response
+    # before its answer exists (#432 measured the same 18 s of engine work as 0.9 ms or 18.2 s of silence).
+    # Three-valued rather than a plain bool because the ruling's default is not one number:
+    # `None` means "the engine family's statement decides" — on for families a probe has measured, off for
+    # families nobody has — and True/False are the operator's override **in either direction**. The family
+    # statement is `EngineAdapter.stream_to_upstream_default` beside the probe that earned it;
+    # `proxy/stream_upstream.py` is the one place the two are read together.
+    stream_to_upstream: bool | None = None
     # Nested-router override (#139): discovery refuses a server whose engine endpoint
     # fingerprints as another Buncha.AI (nested queues/timeouts, doubled health checks,
     # `server/model` ids inside model ids). False = refused (models tombstoned, server held
@@ -789,6 +799,20 @@ class RequestLog(SQLModel, table=True):
     # "nobody had a key" (#66's absent-is-not-a-value discipline, applied to an identity).
     auth_source: str | None = None
     server_id: int | None = Field(default=None, foreign_key="server.id")
+    # Which machine a *route-level* refusal was about (#752, ruled 2026-12-13). Set only on the
+    # Responses-API state door's refusals (`GET`/`DELETE /v1/responses/{id}`, `POST …/cancel`), where
+    # the chain names the machine and the failure is that the router could not reach it: the row is
+    # then `server_id = NULL` **and** `relay_server_id = <that machine>`.
+    #
+    # This column exists so a machine can report a fact that is not an attempt. #133 keeps per-server
+    # error rates to "rows this machine answered", and #670's refusal rows are not answers — so the
+    # rate stays correct and the failure was invisible per-machine, named only by #650's
+    # `relay_transport_failure` log line. The probes can pass while this path fails (a reachable wrong
+    # port, an engine whose response store is gone, a tunnel agent with a dead upstream), and the
+    # ruling's premise is that an operator should see that window on the machine's own row. It is
+    # never read by `analytics._failed` or `routing_by_server`: adding a machine to this column moves
+    # no error rate, which is exactly why option 2's attempt-shaped row was rejected over it.
+    relay_server_id: int | None = Field(default=None, foreign_key="server.id")
     model_requested: str
     model_resolved: str | None = None
     virtual_profile: str | None = None

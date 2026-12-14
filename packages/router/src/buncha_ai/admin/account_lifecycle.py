@@ -220,7 +220,7 @@ async def set_account_active(
 # account, and this is the one place where the account is being asked to prove it owns itself.
 SELF_DELETE_REFUSAL = (
     "The password does not match this account, so the account was not deleted. "
-    "Erasing an account needs its password, not only its credential (#294)."
+    "Erasing an account needs its password, not only its credential."
 )
 
 
@@ -346,7 +346,7 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
             db, srv, actor, [],
             source=EDIT_SOURCE_CASCADE,
             action=(
-                "tombstoned when its account was deleted (#299): its engine secrets are wiped, "
+                "tombstoned when its account was deleted: its engine secrets are wiped, "
                 "its model rows are gone, and it routes no more"
             ),
             announce=False,

@@ -350,7 +350,7 @@ def test_the_same_document_without_the_flag_changes_nothing_it_may_not_change():
 
         skips = [e for e in logs if e["event"] == "config_server_field_skipped"]
         assert len(skips) == 4, [e["reason"] for e in skips]  # cap, node, gate, hidden model
-        assert all("#243" in e["reason"] for e in skips)
+        assert all("may only reduce a server they do not own" in e["reason"] for e in skips)
         assert _edit_rows(name) == [], "a refused field leaves no record for anyone to read"
 
 
@@ -374,7 +374,7 @@ def test_a_restore_reports_the_price_rows_it_wrote_and_who_ran_it():
         assert line["actor_name"] == ADMIN_USER
         assert line["foreign_servers"] == 2
         assert line["price_rows"] == 2
-        assert "#286" in line["rule"] and "?acknowledge_posture" in line["rule"], \
+        assert "owner boundary" in line["rule"] and "?acknowledge_posture" in line["rule"], \
             "the log line must say what the flag was allowed to lift, not only that it wrote"
         assert result["restore_applied"] == 3  # two reprices + one server-field row
         assert result["servers_updated"] == 1

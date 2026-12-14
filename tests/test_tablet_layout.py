@@ -3,14 +3,16 @@
 The admin UI had one width breakpoint (`max-width: 640px`) and a content column capped at 720 px at
 every viewport, so an iPad at 768–1024 px got the desktop layout — the same column a 27-inch monitor
 gets — and the desktop layout is what breaks there: the shared per-server table squeezed instead
-of scrolling (thirteen columns then, twelve since #489 merged the two failure columns), and up to
+of scrolling (thirteen columns then, twelve after #489 merged the two failure columns, and back to
+thirteen since #752 added the route-level one), and up to
 five stat tiles crammed across 720 px with their values wrapping.
 
 Commit 1 pinned the width contract: the pages whose content is a wide table opt into a wider column,
 the scroll wrapper now has a rule that makes it do something, and the tablet band exists with the tile
 and graph behaviour in it. Commit 3 pins the **keep-list** the maintainer chose on this ticket
-(comment 7480): the glance-at columns visible in the 641–1100 px band — eight of thirteen, now
-seven of twelve after #489 merged the two failure columns — and five behind a tap-to-expand row.
+(comment 7480): the glance-at columns visible in the 641–1100 px band — eight of thirteen when #219
+ruled it, seven after #489 merged the two failure columns, and still seven now that #752's route-level
+column is the thirteenth — with six behind a tap-to-expand row.
 
 Pinned here is the contract, not the rendering: what the markup carries, what the stylesheet hides and
 where, and that an expansion repeats its own column's values rather than restating them. How it *feels*
@@ -195,7 +197,8 @@ def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
 
 # --------------------------------------------------------------------------- #219 commit 3: the keep-list
 # The maintainer's decision on this ticket (comment 7480): the columns a tablet reader glances at,
-# five behind a tap-to-expand row, in the order they sit in the table. Pinned as the exact labels the
+# and the rest behind a tap-to-expand row — five as #219 ruled it, six since #752 — in the order they
+# sit in the table. Pinned as the exact labels the
 # table serves, because the label is what says which window a figure covers and which measurement it
 # is — `Tok/s avg` and `Tok/s (live)` are not interchangeable (#204). #487 is what lets a label be
 # a name again: the window now sits in one statement above the table instead of on six headers.
@@ -203,11 +206,13 @@ def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
 # #219 settled the split at eight of thirteen. #489 merged the two failure columns into one cell, so a
 # reader now glances at seven of twelve; the split itself is unchanged, since the same five figures
 # you read deliberately are still behind the expand control, and the maintainer asked for the merge
-# knowing it takes a column away.
+# knowing it takes a column away. #752 restores the count to thirteen with the route-level column, and
+# puts it behind the expand control rather than in the keep-list: the ruling asked for the fact on the
+# machine's row, not for a second number competing for a tablet reader's first glance.
 KEEP = ["Server", "Status", "Active / Queued", "Serving", "Requests",
         "Errors / Unsupported", "Tok/s avg"]
-EXPAND = ["In / Out tok", "Queue / TTFT / Latency avg (ms)", "TTFT / Latency (ms)",
-          "Tok/s (live)", "Pin · Warm"]
+EXPAND = ["Failed chain reads", "In / Out tok", "Queue / TTFT / Latency avg (ms)",
+          "TTFT / Latency (ms)", "Tok/s (live)", "Pin · Warm"]
 
 # The three pages that render the shared per-server table, all on the same 24 h window so the labels
 # above have one meaning (#204: a page contributes only the window it measured).
@@ -369,12 +374,12 @@ def _expansion(html: str) -> str:
     return body.group(1)
 
 
-def test_the_header_carries_the_kept_columns_and_five_to_expand():
+def test_the_header_carries_the_kept_columns_and_six_to_expand():
     """The keep-list is what a reader sees without tapping, so it is pinned column by column, in order."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
             headers = _headers(c.get(path).text)
-            assert len(headers) == 12, f"{path}: the shared table gained or lost a column"
+            assert len(headers) == 13, f"{path}: the shared table gained or lost a column"
             kept = [label for label, cls in headers if "tablet-hide" not in cls]
             hidden = [label for label, cls in headers if "tablet-hide" in cls]
             assert kept == KEEP, path
@@ -382,26 +387,26 @@ def test_the_header_carries_the_kept_columns_and_five_to_expand():
 
 
 def test_the_columns_are_hidden_by_width_and_not_by_the_template():
-    """Desktop and the phone band get the same markup: hiding is a stylesheet rule, so all twelve
-    columns are served everywhere and only the tablet band takes five of them out of sight."""
+    """Desktop and the phone band get the same markup: hiding is a stylesheet rule, so all thirteen
+    columns are served everywhere and only the tablet band takes six of them out of sight."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
             html = c.get(path).text
             for label in EXPAND:
                 assert label in html, f"{path} dropped {label} from the served markup"
             cells = _data_rows(html)[0]
-            assert len(cells) == 12, f"{path}: a data row lost a cell as well as a header"
-            assert sum(1 for tag, cls, _ in cells if "tablet-hide" in cls) == 5, path
+            assert len(cells) == 13, f"{path}: a data row lost a cell as well as a header"
+            assert sum(1 for tag, cls, _ in cells if "tablet-hide" in cls) == 6, path
 
 
-def test_the_band_hides_the_five_and_shows_the_expand_row():
+def test_the_band_hides_the_six_and_shows_the_expand_row():
     css = _css(TestClient(app))
     bands = _media_bodies(css, "@media (min-width: 641px) and (max-width: 1100px)")
     assert bands, "the tablet band is gone"
     assert any(".tablet-hide { display: none; }" in b for b in bands)
     assert any(".tablet-more { display: table-row; }" in b for b in bands)
     # Outside the band nothing hides a column: the base rule collapses the expand row, and no rule
-    # anywhere else takes a column out of sight — otherwise desktop would silently lose five figures.
+    # anywhere else takes a column out of sight — otherwise desktop would silently lose six figures.
     outside = css
     for body in bands:
         outside = outside.replace(body, "")
@@ -410,7 +415,7 @@ def test_the_band_hides_the_five_and_shows_the_expand_row():
 
 
 def test_the_phone_band_gains_no_part_of_the_keep_list():
-    """Below 641 px the table already scrolls and shows all twelve columns (comment 7480)."""
+    """Below 641 px the table already scrolls and shows all thirteen columns (comment 7480)."""
     css = _css(TestClient(app))
     phone = _media_bodies(css, "@media (max-width: 640px)")
     assert len(phone) == 2, "the phone block the ticket quotes is not the one it was written in"
@@ -421,7 +426,7 @@ def test_the_phone_band_gains_no_part_of_the_keep_list():
 
 def test_every_data_row_gains_one_expand_row():
     """An explicit control on each row, not a hidden detail: a reader who does not know it exists has
-    lost five figures with nothing to indicate they are missing."""
+    lost six figures with nothing to indicate they are missing."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
             html = c.get(path).text
@@ -430,7 +435,7 @@ def test_every_data_row_gains_one_expand_row():
             assert expand[0][0][0] == "td", f"{path}: the control is not in a table cell"
 
 
-def test_the_expansion_holds_the_five_figures_with_their_definitions():
+def test_the_expansion_holds_the_six_figures_with_their_definitions():
     """A definition list rather than a second wide row: a reader who cannot see the headers has nothing
     to align numbers against, so each figure is named, valued, and carries the same explanation the
     column header gives. Names are tap-reachable because the definitions live in `title`."""
@@ -439,7 +444,7 @@ def test_the_expansion_holds_the_five_figures_with_their_definitions():
     assert details, "the expand control does not remember its state per row"
     assert details.group(1).startswith("stats-more-"), "ui.js keys open/closed state on data-section"
     terms = re.findall(r'<dt title="([^"]*)">([^<]*)</dt><dd>([^<]*)</dd>', _expansion(html))
-    assert [term[1] for term in terms] == EXPAND, "the expansion is not the five figures, in order"
+    assert [term[1] for term in terms] == EXPAND, "the expansion is not the six figures, in order"
     for definition, label, value in terms:
         assert len(definition) > 60, f"{label}: the definition is not the header's prose"
         assert value, f"{label}: no value beside the name"
@@ -456,7 +461,7 @@ def test_the_expansion_repeats_its_own_column_and_never_restates_it():
 
 def test_the_expansion_carries_no_live_hook_and_the_page_no_duplicate_id():
     """#115/#120: the live poll refreshes Status, Active/Queued and Serving by element id. The
-    expansion repeats five figures the poll does not touch, so giving it an id would duplicate a hook
+    expansion repeats six figures the poll does not touch, so giving it an id would duplicate a hook
     and make a poll update one cell while stranding its twin."""
     with _seeded_client() as c:
         sid = _seed(uuid.uuid4().hex[:8])
@@ -478,7 +483,7 @@ def test_the_poll_still_refreshes_the_visible_cells_while_a_row_is_open():
 
 def test_the_legend_names_the_control_and_what_it_holds():
     """The legend is where a reader learns the vocabulary of this table, so the control belongs there:
-    five columns are hidden at tablet width and named, and the phone band is said to show everything."""
+    six columns are hidden at tablet width and named, and the phone band is said to show everything."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
             legend = c.get(path).text.split("</table>", 1)[1]
@@ -493,9 +498,10 @@ def test_the_definitions_are_written_once_for_header_and_expansion():
     source = (Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/templates"
               / "_server_stats.html").read_text(encoding="utf-8")
     for macro in ("help_tokens", "help_latency_avg", "help_ewma_timing", "help_ewma_speed",
-                  "help_pin_warm", "label_tokens", "label_latency_avg", "label_ewma_timing",
+                  "help_pin_warm", "help_relay_failures", "label_tokens", "label_latency_avg",
+                  "label_ewma_timing", "label_relay_failures",
                   "label_ewma_speed", "label_pin_warm", "tokens_value", "latency_avg_value",
-                  "ewma_timing_value", "ewma_speed_value", "pin_warm_value"):
+                  "ewma_timing_value", "ewma_speed_value", "pin_warm_value", "relay_failures_value"):
         assert source.count(f"{{% macro {macro}(") == 1, macro
         assert source.count(f"{{ {macro}(") == 2, f"{macro} is quoted {source.count(f'{{ {macro}(')} times"
 
@@ -509,4 +515,4 @@ def test_a_definition_is_reachable_by_keyboard_as_well_as_tap():
     with _seeded_client() as c:
         body = _expansion(c.get("/").text)
         assert "tabindex" not in body, "focusability is added by ui.js, not served in markup"
-        assert body.count("<dt title=") == 5
+        assert body.count("<dt title=") == 6

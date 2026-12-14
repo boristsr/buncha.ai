@@ -306,3 +306,122 @@ def test_a_cache_blind_row_cannot_bill_negative():
     # rather than at the precision of the arithmetic underneath it.
     assert after == pytest.approx(before + 999 * 0.5 / 1_000_000, abs=1e-6)
     assert after > 0
+
+
+def test_the_breakdown_tables_price_their_rows():
+    """#819: cost reports by model, by key and by user, against the configured model costs.
+
+    The three breakdown tables carry the same money the window tile sums, by the same join and the
+    same three-way rule — a reader who adds the Cost column down a table gets the tile's figure for
+    the window. The window here is two seconds wide around the rows this test adds, so the seed
+    rows and any earlier test's rows fall outside it and the figures are exact whatever order the
+    file runs in.
+    """
+    user_id = _seed()
+    now = utcnow()
+
+    async def _go():
+        factory = get_session_factory()
+        async with factory() as s:
+            srv = (await s.exec(select(Server).where(Server.name == "cost-seed-server"))).first()
+            # 400 prompt (100 cached), 100 completion on model-a:
+            #   (100 x 0.5 + 300 x 3.0 + 100 x 15.0) / 1M = $0.00245
+            s.add(RequestLog(
+                key_id=None, user_id=user_id, auth_source="key", server_id=srv.id,
+                model_requested="model-a", model_resolved="model-a",
+                status=200, prompt_tokens=400, cached_tokens=100, completion_tokens=100,
+                latency_ms=400, ttft_ms=40, streamed=True, ts=now,
+            ))
+            # 200 prompt (0 cached), 50 completion on model-b:
+            #   (200 x 2.0 + 50 x 10.0) / 1M = $0.0009
+            s.add(RequestLog(
+                key_id=None, user_id=user_id, auth_source="key", server_id=srv.id,
+                model_requested="model-b", model_resolved="model-b",
+                status=200, prompt_tokens=200, cached_tokens=0, completion_tokens=50,
+                latency_ms=200, ttft_ms=20, streamed=True, ts=now,
+            ))
+            await s.commit()
+            since, until = now - timedelta(seconds=1), now + timedelta(seconds=1)
+            by_model = await analytics.usage_by_model(s, since=since, until=until, user_id=user_id)
+            by_user = await analytics.usage_by_user(s, since=since, until=until, user_id=user_id)
+            by_key = await analytics.usage_by_key(s, since=since, until=until, user_id=user_id)
+            tile = await analytics.summary(s, since=since, until=until, user_id=user_id)
+        return by_model, by_user, by_key, tile
+
+    by_model, by_user, by_key, tile = asyncio.run(_go())
+    priced = {row["model"]: row for row in by_model}
+    # The by-model table prices each model's own rows: model-a's $0.00245, model-b's $0.0009.
+    assert priced["model-a"]["cost"] == pytest.approx(0.00245, rel=1e-6)
+    assert priced["model-b"]["cost"] == pytest.approx(0.0009, rel=1e-6)
+    # The by-user and by-key tables carry the same money: the window is one account's traffic and
+    # every row is keyless, so each prices to the window total in its one row.
+    total = 0.00245 + 0.0009
+    assert sum(row["cost"] for row in by_user) == pytest.approx(total, rel=1e-6)
+    assert sum(row["cost"] for row in by_key) == pytest.approx(total, rel=1e-6)
+    # And the tables agree with the tile they sit under: same window, same figures.
+    assert tile["cost_total"] == pytest.approx(total, rel=1e-6)
+    assert sum(row["cost"] for row in by_model) == pytest.approx(tile["cost_total"], rel=1e-6)
+
+
+def test_unpriced_and_refused_rows_price_to_zero_in_the_breakdowns():
+    """The breakdowns price by the join the tile uses, so a row the join cannot price costs 0.
+
+    An unpriced model has no stored price to join against, and a refusal has no server at all —
+    both are the outer join's NULL, which `coalesce` turns into 0 in every term. The same rule
+    #681 set for the tile holds per row: those rows appear with their token counts and zero money,
+    never as a hole and never as a negative.
+
+    The rows belong to a second account of this test's own, so no sibling test's rows can land in
+    the window and the zeros are exact whatever order the file runs in.
+    """
+    _seed()
+    now = utcnow()
+
+    async def _go():
+        factory = get_session_factory()
+        async with factory() as s:
+            srv = (await s.exec(select(Server).where(Server.name == "cost-seed-server"))).first()
+            other = User(username="cost-breakdown-second", password_hash=hash_password("x"),
+                         is_admin=False)
+            s.add(other)
+            await s.flush()
+            # A model the table does price, so the refusal's zero can only come from the missing
+            # server — not from a price that was never stored.
+            s.add(ServerModel(
+                server_id=srv.id, model_id="model-refused", status=ModelStatus.ready,
+                cost_in_per_mtok=3.0, cost_cached_in_per_mtok=None, cost_out_per_mtok=15.0,
+            ))
+            s.add(RequestLog(
+                key_id=None, user_id=other.id, auth_source="key", server_id=srv.id,
+                model_requested="model-unpriced", model_resolved="model-unpriced",
+                status=200, prompt_tokens=1_000_000, cached_tokens=0, completion_tokens=1_000_000,
+                latency_ms=1000, ttft_ms=100, streamed=True, ts=now,
+            ))
+            # A refusal: no server, but the model it asked for is one the table prices.
+            s.add(RequestLog(
+                key_id=None, user_id=other.id, auth_source="key", server_id=None,
+                model_requested="model-refused", model_resolved=None,
+                status=404, prompt_tokens=1_000_000, cached_tokens=0, completion_tokens=0,
+                latency_ms=1, ttft_ms=None, streamed=False, ts=now,
+            ))
+            await s.commit()
+            since, until = now - timedelta(seconds=1), now + timedelta(seconds=1)
+            by_model = await analytics.usage_by_model(s, since=since, until=until, user_id=other.id)
+            by_user = await analytics.usage_by_user(s, since=since, until=until, user_id=other.id)
+        return by_model, by_user
+
+    by_model, by_user = asyncio.run(_go())
+    priced = {row["model"]: row for row in by_model}
+    assert priced["model-unpriced"]["cost"] == 0.0
+    assert priced["model-refused"]["cost"] == 0.0
+    assert sum(row["cost"] for row in by_user) == 0.0
+
+
+def test_the_page_prices_every_breakdown_table():
+    """#819: the money column heads all three breakdown tables, labelled like the tile."""
+    _seed()
+    with TestClient(app) as client:
+        _login(client)
+        html = client.get("/analytics").text
+        # The stat tile's label plus the three tables' Cost columns.
+        assert html.count("Cost (USD)") >= 4

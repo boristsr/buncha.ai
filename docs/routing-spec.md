@@ -59,12 +59,17 @@ freed. An empty `allowed` records no rule, so #66 keeps that waiter bound to the
 (`realtime.py` and every hand-built waiter pass none). The grant travels: `QueueEntry.granted_by` names
 the machine that handed the slot out, `Slot(granted=…)` releases on that scheduler and `Slot.server_id`
 names the capacity held, the proxy re-homes the request to the granting candidate and rebuilds `resolved`
-and the forward body for it, and `_unpark` decrements the parking machine's `queued` so `queue_full()` and
+and the forward body for it, and `_release_parked` decrements the parking machine's `queued` when it ends a
+waiter outright, as `_unpark` does when it frees the depth for an award, so `queue_full()` and
 #362's `Retry-After` keep counting what is actually held. Capability stays out of the order key and in the
 predicate's `where` half (#98's gate, #103's probe window, #400's quiet period). Built 2026-11-27 (#497),
 on #393's queue, #397's projection and #494's ladder order. A machine dying mid-wait is still terminal
 (`fail_parked` → `server_offline`) and #333's swap guard is still not consulted at the dispatch — both
-spelled out in `routing.md` §12.
+spelled out in `routing.md` §12. What takes a machine out of rotation uses this queue rather than a
+machine-local one: `ServerScheduler.not_serving` (`closed` or #406's reversible `out_of_service`) stops the
+dispatch, and `SchedulerRegistry.cut_server` / `release_unreachable` share `_release_parked`, which keeps a
+waiter another machine can still award and ends the rest with `server_offline` — a machine that is out of
+service is not counted as somebody's elsewhere.
 **Proves it.** Simulated, all green: `tests/test_design_queue_shape.py`
 `test_a_slot_freed_on_any_machine_is_awarded_to_the_waiter_the_fleet_queue_prefers` (the award goes to the
 best-placed waiter whoever parked where), `test_a_machine_the_waiters_rule_excludes_is_never_awarded_its_slot`
@@ -83,8 +88,12 @@ taken, booking `idle_fill` on its own row, and the rival that won the turn it wo
 `secure_content/guard-24h-20261207T2345Z.json`): **gap** — 343 of 990 evaluated awards (34.7 %) read
 `idle_fill`, no `cross_server`, and **342 of the 343 name a model `resident` on the very machine being
 asked**: that is the residency population counted as under-used capacity, the opposite sign, and it is
-#606's number rather than #497's. The guard now reports both readings of such a window — pre-#497 history
-or pre-#606 residency — with the residency-wait split as the tie-breaker it can take on its own.
+#606's number rather than #497's. **#526 ruled what the guard says about such a window**: the summary states
+the share and what the rows carry (the residency-wait split, the only reading the rows themselves support),
+and the two readings — pre-#497 history or pre-#606 residency — belong to the hint that tells the operator to
+narrow the window, because only they know when they deployed. An unconditional "this window reaches back past
+#497" was measured firing on a 1-hour window written entirely by the #497 build, which turns a `gap` verdict
+into an excuse; the guard claims no boundary until #605 stamps a build on the row.
 **Earlier** (24 h to 2026-11-25 12:24 UTC, https://router.example): **gap** — 76 of 1,286
 evaluated awards (5.9 %) `idle_fill`, mean wait 84.2 s, max 300.2 s. That is the number #497 closes, and it
 is pre-change: the live instance then ran a build from before #478. Every row also carried

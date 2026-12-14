@@ -135,8 +135,10 @@ replacement and revoke the old row.
   cannot authenticate. Revoking what the account holds stays allowed.
 - Before any routing work the client address is checked against `ip_allowlist` — an empty list
   allows everything, a configured list **fails closed** on an unknown address — and
-  `trust_forwarded_for` is off by default, so `X-Forwarded-For` is not believed unless you set it
-  (`auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
+  `X-Forwarded-For` is read only when the connection came from a proxy listed in
+  `trusted_proxy_cidrs`, empty by default, so an unlisted caller's header is ignored and its real peer
+  is what the list is checked against (#443;
+  `auth/keys.py:92-107`). The optional per-key token bucket `rate_limit_per_key_per_min` is off by
   default.
 
 ### No credential at all: the anonymous principal (`allow_anonymous_access`, #208)
@@ -198,8 +200,10 @@ replacement and revoke the old row.
   `revoke` (invalidates the current token, creates none) or delete.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
   owner's account state. **That is the decision, not a gap** (#245): disabling is a routing switch, not
-  a connection cut. A disabled server's agent stays connected, keeps reporting the engine's health,
-  and keeps refreshing its model rows, so its status still reads `online` while disabled and
+  a connection cut. The switch does reach the queue — #406 releases the callers parked on the machine,
+  it does not drain them — but not the socket. A disabled server's agent stays connected, keeps
+  reporting the engine's health, and keeps refreshing its model rows, so its status still reads `online`
+  while disabled and
   re-enabling needs no agent restart and no forced re-probe. What says it is parked is a **second
   badge** beside that status, on every page that lists the server: `disabled` for the owner's switch,
   `guard off` for #277's revocation switch, `address off` for #289's address guard, with a tooltip
@@ -243,15 +247,16 @@ the last admin." — #684 asked whether demotion was the loophole, and it is not
 These are open tickets, not shipped behaviour — read them before trusting the model above to hold
 under attack:
 
-- **Username enumeration through the sign-up form (#290, still open)** — both unauthenticated surfaces
-  are now bounded: sign-in by the failed-sign-in guard (#244: `admin/login_guard.py`, per-username delay,
-  per-address attempt cap, Users-page visibility and reset, `login_storm` notification) and sign-up by a
-  per-address submission cap with its own figure and a `signup_storm` event (#290), both in
-  `docs/security.md` §4. What stays undecided is the form still answering differently for a username that
-  already exists: the login error stays generic either way, and since #261 the login path costs the same
-  whether or not the username exists, so enumeration comes from sign-up rather than login. Answering
-  identically costs a genuine applicant a vaguer message when they typo their own name, so it is a
-  decision rather than a fix.
+- **Username enumeration through the sign-up form (#290 → decided on #452)** — both unauthenticated surfaces
+  are bounded: sign-in by the failed-sign-in guard (#244: `admin/login_guard.py`, per-username delay,
+  per-address attempt cap, Users-page visibility and reset, `login_storm` notification) and sign-up twice
+  over, by a per-address submission cap with its own figure and a `signup_storm` event (#290) and by a
+  submission budget for the whole router with a `signup_global_storm` event (#452), both in
+  `docs/security.md` §4. The form **keeps** answering differently for a username that already exists: the
+  maintainer ruled on 2026-12-13 that the message an applicant needs is worth more than the enumeration
+  risk, since on a deployment that approves accounts by hand a stranger cannot reach an active account
+  with it. What the ruling did change is the reach of that answer — the budget is the control, and it is
+  keyed on the deployment precisely so that changing source address does not widen it.
 - **#247 — shipped.** Two secrets that each do one job (`session_secret` signs cookies,
   `engine_secret` encrypts stored upstream keys), stored keys carry the key id that wrote them, an
   accepted-previous list plus a re-encrypt drain make rotation a procedure, and a session epoch signs

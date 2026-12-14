@@ -10,6 +10,13 @@ by breaking — it is by quietly stopping:
 - **a step that stops running.** A gate whose command is commented out, renamed, or pointed at a Makefile
   target that no longer exists reports success. So the three targets are read off the workflow and checked
   against the Makefile's own target list: a rename on either side is red here.
+- **a pin that was never installed.** #599's ruling makes `uv.lock` the toolchain pin. Two commands do
+  that, and neither one does the other's job: `uv lock --check` refuses a manifest that has moved away
+  from the lock, and `uv sync --frozen` installs the lock without re-resolving it. The gate's own steps are
+  `uv run`, which re-resolves a stale lock and rewrites the file, so a workflow without the pair reads like
+  it obeys the lock while obeying the ranges. One test requires both commands, one requires the check
+  before the install, one requires both before the first gate, and one keeps every tool version out of the
+  file so a number lives in exactly one place.
 - **a grant that grew.** The gate holds no credential today (`contents: read`, nothing else), and that is
   what makes it safe to leave switched on. `packages: write` or a `secrets.` reference appears in the
   publish workflow because it has to; appearing here would be a different kind of job.
@@ -50,6 +57,12 @@ PUBLISH = WORKFLOWS / "images.yml"
 # a list here that quietly included it would be a decision made by a test.
 GATE_TARGETS = ("lint", "typecheck", "tycheck")
 
+# The one `run:` line in the file that is not a Makefile target: the pair #599's ruling installs with, and
+# the pair whose order matters. `uv sync --frozen` is the pin; `uv lock --check` is what notices a manifest
+# that has moved away from the lock, which `--frozen` does not. Kept as a constant so the tests that
+# require them and the test that permits them cannot drift into permitting something else.
+PIN = ("uv lock --check", "uv sync --frozen")
+
 
 def workflow(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -68,6 +81,20 @@ def steps(doc: dict) -> list[dict]:
     jobs = doc.get("jobs") or {}
     assert jobs, "workflow declares no jobs"
     return [step for job in jobs.values() for step in (job.get("steps") or [])]
+
+
+def run_lines(doc: dict) -> list[str]:
+    """Every command the job runs, one entry per shell line, in the order the runner would run them.
+
+    One entry per *line* because the toolchain install is a two-line block scalar, and the order inside it
+    is one of the things this file pins — a step is too coarse to assert that two of its own lines swap.
+    """
+    return [
+        line.strip()
+        for step in steps(doc)
+        for line in str(step.get("run") or "").splitlines()
+        if line.strip()
+    ]
 
 
 def make_targets() -> set[str]:
@@ -97,14 +124,80 @@ def test_the_gate_workflow_runs_each_cheap_make_gate():
 def test_the_gate_workflow_calls_targets_the_makefile_defines():
     """A target renamed on one side only is a green CI run that checks nothing."""
     targets = make_targets()
-    for step in steps(workflow(GATES)):
-        command = step.get("run")
-        if command is None:
-            continue  # a `uses:` step: checkout and toolchain setup, nothing to gate
-        match = re.fullmatch(r"make ([A-Za-z0-9_-]+)", command)
-        assert match, f"unrecognised step command: {command!r}"
+    for line in run_lines(workflow(GATES)):
+        if line in PIN:
+            continue  # the pinned install: the other half of this file's contract, and not a Makefile call
+        match = re.fullmatch(r"make ([A-Za-z0-9_-]+)", line)
+        assert match, f"unrecognised step command: {line!r}"
         assert match.group(1) in targets, f"{GATES.name} runs `make {match.group(1)}`, not a Makefile target"
 
+
+# --------------------------------------------------------------------- the gate's toolchain is pinned ----
+
+def test_the_gate_installs_the_locked_toolchain_and_checks_the_lock_is_current():
+    """#599's ruling names the mechanism, and a comment saying "the lockfile is the pin" is not it.
+
+    Both commands, because they do different jobs and neither does the other's — both measured here.
+    `uv sync --frozen` installs the lock and never re-resolves, which is the pin, and it does *not* notice
+    a manifest that has drifted from it: a widened `ruff>=0.17.1` with no relock printed
+    `Checked 78 packages` and exited 0. `uv lock --check` is the one that refuses. A workflow with only
+    the first would be pinning the install and silently unpinning the resolve.
+    """
+    lines = run_lines(workflow(GATES))
+    for command in PIN:
+        assert command in lines, f"{GATES.name} never runs {command!r}: {lines}"
+
+
+def test_the_staleness_check_precedes_the_frozen_install():
+    """`--check` first, or the install it was meant to guard has already decided nothing.
+
+    The order inside the step is load-bearing for the same reason the step's position is: a frozen install
+    that runs first has already installed the stale lock, and a check after it reports a disagreement
+    nobody is being protected from.
+    """
+    lines = run_lines(workflow(GATES))
+    assert lines.index(PIN[0]) < lines.index(PIN[1]), lines
+
+
+def test_the_pinned_install_completes_before_any_gate_runs():
+    """An install after the gates is an install that gates nothing.
+
+    Order, not existence, is what makes the pin real: the gates are `uv run ruff check .` and friends, and
+    a bare `uv run` re-resolves a stale lock and rewrites `uv.lock` in the checkout — measured, one
+    modified `uv.lock` appeared from a single `uv run ruff --version` after a widened floor. So if a `make`
+    step came first, that step's own resolve would have chosen the toolchain already and the frozen step
+    would only confirm a set the gate had silently picked.
+    """
+    lines = run_lines(workflow(GATES))
+    assert max(lines.index(command) for command in PIN) < min(
+        lines.index(f"make {target}") for target in GATE_TARGETS
+    ), lines
+
+
+def test_the_gate_names_no_tool_version_anywhere():
+    """The version lives in one file. Duplicating it here is the drift this rule exists to prevent.
+
+    #599 rejects exact-version pinning in the workflow for the same reason it rejects an unpinned resolve:
+    `pyproject.toml` sets floors, `uv.lock` resolves them, and a second copy of a number has to be
+    remembered. Actions are still `@v4`/`@v5` — those are not the toolchain, and nothing else in the repo
+    states them.
+    """
+    for number, line in enumerate(GATES.read_text(encoding="utf-8").splitlines(), 1):
+        for tool in ("ruff", "mypy", "ty"):
+            assert not (re.search(rf"\b{tool}\b", line) and re.search(r"\d+\.\d+", line)), (
+                f"{GATES.name}:{number} pins or quotes a {tool} version: {line.strip()}"
+            )
+
+
+def test_the_suite_is_not_a_step_of_the_gate():
+    """The suite stays out of CI until a run budget is decided, so nothing may fold it in quietly.
+
+    The ruling splits the ticket: three cheap gates now, the suite as its own cost question. A workflow
+    edit that added `make test` would be that question answered by whoever typed it, so the absence is
+    asserted rather than trusted.
+    """
+    lines = run_lines(workflow(GATES))
+    assert not [line for line in lines if re.fullmatch(r"make test(-quick|-long)?", line)], lines
 
 def test_every_reported_gate_runs_even_after_an_earlier_one_fails():
     """A commit with both a lint problem and a typing problem gets both named, not the first only.

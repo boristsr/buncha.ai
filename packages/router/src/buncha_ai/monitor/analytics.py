@@ -9,6 +9,7 @@ SQLite datetime storage format.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any, cast
@@ -73,6 +74,7 @@ from ..routing.shared_backlog import (
 )
 from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from ..routing.warmth import swap_counters as _swap_counters
+from .ledger_reader import LedgerReader, ledger_reader
 
 # A second `Server` binding for the #352 shadow reads. A displacement row names two machines — the
 # one that served the request and the one the pin pointed at, which is the machine left under-used
@@ -515,6 +517,44 @@ _FAULT_FLAG = case(
 _GAP_FLAG = case((_GAP_ROWS, 1), else_=0)
 
 
+def _cost_terms() -> tuple[ColumnElement[Any], ColumnElement[Any], ColumnElement[Any]]:
+    """#681's three per-token cost terms, stated once for every surface that prices a window.
+
+    The tile in `summary` and the per-group columns in the by-model / by-user / by-key breakdowns
+    (#819) price traffic by the same rule, so the rule lives here once: three copies of a three-term
+    expression is three places for a price change to land in one and not the others, and the tile and
+    the tables then disagree about the same window — which is the one agreement a report has to keep.
+
+    Cost = (cached x price_cached + max(0, prompt - cached) x price_in + completion x price_out) / 1M,
+    with the prompt billed at the cached price when the engine reported no separate cached price.
+    `max(a, b)` is the two-argument scalar form, which is the clamp #66's cache-blind rows need:
+    a row claiming 999 cached tokens against a 100-token prompt bills 0 uncached, not -899.
+    The prices arrive by outer join on (server_id, model_resolved) — a refusal has no server, an
+    unpriced model has no row to price against, and `coalesce` turns either into 0 for every one of
+    the three prices. Each term is per-token and carries the per-million divisor: dividing once over
+    the sum would also work, but stating it per term is what keeps a future reader from adding a
+    term in raw tokens and forgetting the divisor, which is exactly the error the first version of
+    this made (it measured 11400.0 dollars where the answer was 0.0114).
+    """
+    cost_cached_term = (
+        func.coalesce(RequestLog.cached_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_cached_in_per_mtok, ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_uncached_term = (
+        func.max(literal(0), func.coalesce(RequestLog.prompt_tokens, literal(0))
+                 - func.coalesce(RequestLog.cached_tokens, literal(0)))
+        * func.coalesce(ServerModel.cost_in_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    cost_out_term = (
+        func.coalesce(RequestLog.completion_tokens, literal(0))
+        * func.coalesce(ServerModel.cost_out_per_mtok, literal(0))
+        / literal(1_000_000)
+    )
+    return cost_cached_term, cost_uncached_term, cost_out_term
+
+
 async def summary(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
 ) -> dict:
@@ -576,37 +616,10 @@ async def summary(
     #
     # A window is not small. This instance's 2026-11-04 ledger carried 140,742 rows in one hour (#338),
     # and the first version of this fetched all of them as tuples and looped in Python: two seconds of
-    # CPU and 140k tuples held to answer four numbers that are one aggregate. The prices arrive by
-    # outer join on (server_id, model_resolved), and the join does the scoping the loop used to do by
-    # hand — a refusal has no server, an unpriced model has no row to price against, and `coalesce`
-    # turns either into 0 for every one of the three prices.
-    #
-    # Cost = (cached x price_cached + max(0, prompt - cached) x price_in + completion x price_out) / 1M,
-    # with the prompt billed at the cached price when the engine reported no separate cached price.
-    # `max(a, b)` is the two-argument scalar form, which is the clamp #66's cache-blind rows need:
-    # a row claiming 999 cached tokens against a 100-token prompt bills 0 uncached, not -899.
-    # The two prices the three figures are built from, each stated once. `cost_cached_term` is the
-    # cached half of the prompt at whichever cached price applies; `cost_out_term` is the completion
-    # half. Both are per-token, so both carry the per-million divisor — dividing once over the sum
-    # would also work, but stating it per term is what keeps a future reader from adding a third term
-    # in raw tokens and forgetting the divisor, which is exactly the error the first version of this
-    # made (it measured 11400.0 dollars where the answer was 0.0114).
-    cost_cached_term = (
-        func.coalesce(RequestLog.cached_tokens, literal(0))
-        * func.coalesce(ServerModel.cost_cached_in_per_mtok, ServerModel.cost_in_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
-    cost_uncached_term = (
-        func.max(literal(0), func.coalesce(RequestLog.prompt_tokens, literal(0))
-                 - func.coalesce(RequestLog.cached_tokens, literal(0)))
-        * func.coalesce(ServerModel.cost_in_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
-    cost_out_term = (
-        func.coalesce(RequestLog.completion_tokens, literal(0))
-        * func.coalesce(ServerModel.cost_out_per_mtok, literal(0))
-        / literal(1_000_000)
-    )
+    # CPU and 140k tuples held to answer four numbers that are one aggregate. The three terms come from
+    # `_cost_terms()`, the one statement of the rule the breakdown tables price by (#819), so the tile
+    # and the tables cannot drift apart on the same window.
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()
     cost_row = (await db.exec(
         select(
             func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term), literal(0)),
@@ -780,17 +793,35 @@ async def usage_by_model(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
     limit: int = 20,
 ) -> list[dict]:
+    """Requests per model, and the money those requests cost (#819).
+
+    The cost column prices each row by the stored per-model prices through `_cost_terms()`, the
+    same join and the same rule the window tile uses, so adding the column down this table gives
+    the tile's figure for the window. A model with no stored price reads 0, like the tile reads it:
+    the join has nothing to price against, and 0 is that, not a claim the traffic was free.
+    """
     conds = _window([], since, user_id, until)
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()
     rows = (
         await db.exec(
-            select(RequestLog.model_requested, func.count())
+            select(
+                RequestLog.model_requested,
+                func.count(),
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
+            ).select_from(RequestLog)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(RequestLog.model_requested)
             .order_by(func.count().desc())
             .limit(limit)
         )
     ).all()
-    return [{"model": model, "count": int(cnt)} for model, cnt in rows]
+    return [
+        {"model": model, "count": int(cnt), "cost": round(float(cost or 0.0), 6)}
+        for model, cnt, cost in rows
+    ]
 
 
 async def usage_by_user(
@@ -816,6 +847,7 @@ async def usage_by_user(
     """
     conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()  # #819
     # Both branches are SQL *expressions*; SQLModel types a mapped attribute as its value type,
     # so the plain-column arm needs narrowing to the column-element type the `case` arm has.
     uid_expr: ColumnElement[Any]
@@ -847,10 +879,18 @@ async def usage_by_user(
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                # #819: the money this account's rows cost, by the stored prices and the same
+                # three-way rule the window tile sums. Masked and anonymous rows price like any
+                # other: the figure is the group's spend, and #206 withholds the identity, not
+                # the load that identity caused.
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
                 func.avg(RequestLog.latency_ms),
                 func.count(func.distinct(RequestLog.user_id)),
             )
             .outerjoin(User, RequestLog.user_id == User.id)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(uid_expr, name_expr)
             .order_by(func.count().desc())
@@ -879,9 +919,11 @@ async def usage_by_user(
             "total_tokens": int((ptok or 0) + (ctok or 0)),
             "cached_tokens": int(cached or 0),
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
+            # #819: USD, rounded the way `summary` rounds the tile it agrees with.
+            "cost": round(float(cost or 0.0), 6),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for uid, username, cnt, errs, uns, ptok, ctok, cached, avg, accounts in rows
+        for uid, username, cnt, errs, uns, ptok, ctok, cached, cost, avg, accounts in rows
     ]
 
 
@@ -913,6 +955,7 @@ async def usage_by_key(
     """
     conds = _window([], since, user_id, until)
     err = _FAULT_FLAG  # #234: faults only; route gaps are the `unsupported` sum below
+    cost_cached_term, cost_uncached_term, cost_out_term = _cost_terms()  # #819
     kid_expr: ColumnElement[Any]
     name_expr: ColumnElement[Any]
     owner_expr: ColumnElement[Any]
@@ -950,12 +993,19 @@ async def usage_by_key(
                 func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
                 func.coalesce(func.sum(RequestLog.completion_tokens), 0),
                 func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+                # #819: the money this key's rows cost, by the stored prices and the same three-way
+                # rule the window tile sums. A masked key prices like any other: #206 withholds the
+                # label, not the load the label's owner caused.
+                func.coalesce(func.sum(cost_cached_term + cost_uncached_term + cost_out_term),
+                              literal(0)),
                 func.avg(RequestLog.latency_ms),
                 func.count(func.distinct(RequestLog.key_id)),
                 User.username,
             )
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .outerjoin(User, ClientKey.user_id == User.id)
+            .outerjoin(ServerModel, (RequestLog.server_id == ServerModel.server_id)
+                       & (RequestLog.model_resolved == ServerModel.model_id))
             .where(*conds)
             .group_by(kid_expr, name_expr, owner_expr, User.username)
             .order_by(func.count().desc())
@@ -989,9 +1039,11 @@ async def usage_by_key(
             "total_tokens": int((ptok or 0) + (ctok or 0)),
             "cached_tokens": int(cached or 0),
             "uncached_tokens": int(ptok or 0) - int(cached or 0),
+            # #819: USD, rounded the way `summary` rounds the tile it agrees with.
+            "cost": round(float(cost or 0.0), 6),
             "avg_latency_ms": round(avg, 1) if avg is not None else None,
         }
-        for kid, name, owner, cnt, errs, uns, ptok, ctok, cached, avg, keys, username in rows
+        for kid, name, owner, cnt, errs, uns, ptok, ctok, cached, cost, avg, keys, username in rows
     ]
 
 
@@ -1233,13 +1285,13 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "guard_reason": s.guard_reason,
             # The badge's own two words, worked out from the fields above by the same two functions
             # the templates call. Carrying them rather than letting `dashboard.js` keep a third copy
-            # of a sentence about #124's or #277's behaviour is #204's rule applied to the poll: the
+            # of a sentence about the switch's or #277's behaviour is #204's rule applied to the poll: the
             # Servers card, the stats table and the 5-second refresh cannot disagree about what a
             # stopped engine says. Both stay None while the server is enabled — there is nothing to
             # say, and a JS falsiness check is the whole of the poll's logic.
             "disable_label": None if s.enabled else disable_label(s.disabled_by_guard),
-            # Not the owner-only null-out list (#206): who stopped a server, and that it drains
-            # rather than cuts, is the one fact a grantee needs before sending a request to it.
+            # Not the owner-only null-out list (#206): who stopped a server, and what that does to a
+            # request sent there now, is the one fact a grantee needs before sending one.
             "disable_note": None if s.enabled else disable_note(
                 s.disabled_by_guard, s.guard_reason, s.owner_id == user_id
             ),
@@ -1692,6 +1744,40 @@ async def routing_by_server(
     ]
     out.sort(key=lambda d: d["requests"], reverse=True)
     return out[:limit]
+
+
+async def relay_failures_by_server(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+) -> dict[int, int]:
+    """Route-level refusals each machine was the subject of (#752), keyed by server id.
+
+    These are the Responses-API state door's refusals (§6.8): the chain named this machine, the route
+    exists only for that machine, and it did not answer. They are not attempts, so `routing_by_server`
+    cannot see them — that reader filters on `server_id IS NOT NULL`, and #133's rule is that a
+    machine's rate counts what it answered. This reads `relay_server_id`, the column #752 added for
+    exactly this population, so a machine can report the fact while its rate keeps meaning one thing.
+
+    It matters because the two instruments can disagree: probes pass, the warm gate is happy, and a
+    reachable wrong port or an engine whose response store is gone still fails every chain read. In
+    that hour the fleet's census grows and every per-server view stays clean, so option 1's "the log
+    line names it" left an operator reading "nothing is wrong with your machines" about the same hour
+    as "a fifth of your chain reads failed".
+
+    Scope is `_window`'s usual arm — a viewer sees their own requests plus everything that landed on a
+    server they own, an admin sees everything — and a machine with none of these is **absent from the
+    map**, not present with a zero: `server_rollup` writes the zero for every row it renders, so the
+    page says "this window found none" rather than losing a server the table already shows.
+    """
+    conds = _window([], since, user_id, until)
+    conds.append(RequestLog.relay_server_id.is_not(None))
+    rows = (
+        await db.exec(
+            select(RequestLog.relay_server_id, func.count())
+            .where(*conds)
+            .group_by(RequestLog.relay_server_id)
+        )
+    ).all()
+    return {int(server_id): int(count) for server_id, count in rows}
 
 
 async def routing_by_model(
@@ -2205,9 +2291,36 @@ _REFUSAL_ROWS = RequestLog.server_id.is_(None)
 _ABORTED_ROWS = RequestLog.error_class.in_(tuple(sorted(CALLER_GONE_CLASSES)))
 
 
+async def _fetch(
+    reader: LedgerReader | None, db: AsyncSession, statements: Sequence[Any],
+) -> list[list[tuple[Any, ...]]]:
+    """Run statements off the event loop when a reader is available, otherwise through the session.
+
+    Both branches return one list of tuples per statement, so the figures built from them are shaped
+    once however the reads ran (#603). The session branch stays on sqlmodel's `exec` — the house method
+    for every read in this module — and normalizes what it returns, see below.
+
+    A reader that could not open its connection returns `None` and the statements go to the session,
+    logged — see `ledger_reader.fetch_all` for why degrading beats failing here.
+    """
+    if reader is not None:
+        read = await reader.fetch_all(statements)
+        if read is not None:
+            return read
+    out: list[list[tuple[Any, ...]]] = []
+    for statement in statements:
+        rows = (await db.exec(statement)).all()
+        # sqlmodel returns scalars for a single-column select (its `select()` builds `SelectOfScalar`)
+        # and SQLAlchemy `Row`s for a multi-column one; a raw cursor returns a tuple for both, so the
+        # scalar case is lifted here rather than shaping the figures two ways downstream. Every statement
+        # this helper runs projects numbers, so a `Sequence` row is a `Row` and never a string.
+        out.append([tuple(row) if isinstance(row, Sequence) else (row,) for row in rows])
+    return out
+
+
 async def _distribution(
     db: AsyncSession, column: Any, conds: list, *, extra: list | None = None,
-    quantiles: tuple[float, ...] = (0.5, 0.9, 0.99),
+    quantiles: tuple[float, ...] = (0.5, 0.9, 0.99), reader: LedgerReader | None = None,
 ) -> dict[str, Any]:
     """Count, mean, max and exact quantiles of one millisecond column, all computed by SQLite.
 
@@ -2225,8 +2338,23 @@ async def _distribution(
     grows with **rows in the window**, which is what a storm day is made of (#338: 140,742 rows in an
     hour). What *was* wrong here is the sentence that used to claim "a handful of index scans" — a claim
     the schema cannot support, and the reason this function's cost was invisible to the next reader.
-    Which fix the sort gets — index the columns, estimate from `_histogram`'s buckets, or bound the
-    population — is #603's ruling; this comment only states what the code does today.
+
+    **Where the sort runs now (#603).** The ruling of 2026-12-13 (option 2) is neither an index nor an
+    estimate from `_histogram`'s buckets: a `reader` runs these statements on a **read-only SQLite
+    connection in a worker thread** (`monitor/ledger_reader`), so a digest no longer holds one of the
+    router's pooled connections, and its seconds of sorting cannot queue behind the router's own
+    statements on that connection. The statement handed to the thread is the statement the session would
+    have been given, compiled for SQLite — one definition of each number, two executors — and the
+    quantiles stay exact, because the move changes where the sort runs and not what it computes.
+    `tests/test_digest_offloop_agreement.py` is the guard the ruling carries with it.
+
+    What the move did **not** buy is worth stating, because #603's premise was a stalled loop and that is
+    not what a measurement shows (120,000-row ledger, 72 h window, eight concurrent readers running while
+    the digest computed): 2.7 s wall either way, ~1,700 companion reads completed during each, and the
+    same ~1.1 s of loop-thread CPU in both paths. The session path was never holding the loop — aiosqlite
+    executes each statement on its connection's own thread and Python's sqlite3 releases the GIL inside
+    `sqlite3_step`. The loop cost that remains is Python shaping rows, not the sort. Without a `reader`,
+    or when the file cannot be opened read-only, the sorts run on the session as they did before.
 
     `extra` narrows the population beyond the shared window and scope (served-only, refusal-only), and
     `rows` reports the population the figures were computed over, so a caller can tell a window in which
@@ -2235,24 +2363,32 @@ async def _distribution(
     where = [*conds, column.is_not(None)]
     if extra:
         where.extend(extra)
-    row = (await db.exec(select(func.count(), func.avg(column), func.max(column)).where(*where))).one()
+    aggregate = (await _fetch(reader, db, [
+        select(func.count(), func.avg(column), func.max(column)).where(*where),
+    ]))[0]
+    row = aggregate[0] if aggregate else (0, None, None)
     n = int(row[0] or 0)
     out: dict[str, Any] = {
         "rows": n,
         "avg_ms": round(row[1], 1) if row[1] is not None else None,
         "max_ms": int(row[2]) if row[2] is not None else None,
     }
+    # `round()` with one argument already returns an int, so the outer `int()` #421 flagged was
+    # restating a fact the expression above it guarantees. One dispatch for the whole set: on the
+    # reader these reads share one snapshot, so `p50` cannot be taken from a population larger than the
+    # `rows` above it.
+    picks = [(f"p{round(q * 100)}_ms", min(n - 1, max(0, round(q * (n - 1)))))
+             for q in quantiles] if n else []
+    found = await _fetch(reader, db, [
+        select(column).where(*where).order_by(column).limit(1).offset(index)
+        for _, index in picks
+    ]) if picks else []
+    for (key, _), rows in zip(picks, found, strict=True):
+        out[key] = int(rows[0][0]) if rows else None
     for q in quantiles:
-        # `round()` with one argument already returns an int, so the outer `int()` #421 flagged was
-        # restating a fact the expression above it guarantees.
-        key = f"p{round(q * 100)}_ms"
-        value = None
-        if n:
-            index = min(n - 1, max(0, round(q * (n - 1))))
-            value = (
-                await db.exec(select(column).where(*where).order_by(column).limit(1).offset(index))
-            ).one_or_none()
-        out[key] = int(value) if value is not None else None
+        # An empty population still names its quantiles, as `None` and not as a missing key: the digest
+        # prints these lines whatever the window holds, and a key that vanished would read as a page bug.
+        out.setdefault(f"p{round(q * 100)}_ms", None)
     return out
 
 
@@ -2357,8 +2493,18 @@ async def routing_digest(
 
     Scoped exactly like the other reads: an admin sees the fleet, anyone else sees their own traffic
     plus traffic on servers they own. Identities never enter a digest at all — these are counts.
+
+    Its quantile reads are the one part of this page that does not run on the event loop (#603, ruled
+    2026-12-13): each exact percentile sorts the whole window, and a 30-day window over a storm's ledger
+    is seconds of loop the router needs for inference. See `_distribution` for the two executors and the
+    test that keeps them agreeing; every other read here is a single pass over the window and stays on
+    the session.
     """
     conds = _window([], since, user_id, until)
+    # One reader for the whole digest, so every percentile of one page sees the same database file. It is
+    # a path plus a compile step, not a held connection (`monitor/ledger_reader`), and it is `None` for an
+    # in-memory database — which is why the digest has two executors rather than a hard requirement.
+    reader = ledger_reader()
 
     def _flag(cond: ColumnElement[Any]) -> ColumnElement[Any]:
         """One predicate as a summed 1/0, so a dozen counts cost one pass over the window.
@@ -2498,11 +2644,12 @@ async def routing_digest(
     # nothing that waited here is hidden, only re-labelled.
     quantiles = (0.5, 0.9, 0.99)
     out["queue_wait"] = {
-        "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles),
+        "all": await _distribution(db, RequestLog.queue_wait_ms, conds, quantiles=quantiles,
+                                   reader=reader),
         "served": await _distribution(db, RequestLog.queue_wait_ms, conds,
-                                      extra=[_SERVED_ROWS], quantiles=quantiles),
+                                      extra=[_SERVED_ROWS], quantiles=quantiles, reader=reader),
         "refused": await _distribution(db, RequestLog.queue_wait_ms, conds,
-                                       extra=[_REFUSAL_ROWS], quantiles=()),
+                                       extra=[_REFUSAL_ROWS], quantiles=(), reader=reader),
         "buckets": await _histogram(db, RequestLog.queue_wait_ms, _WAIT_BUCKETS, conds),
     }
     out["load_windows"] = {
@@ -2511,10 +2658,10 @@ async def routing_digest(
         # rows is 92 % zeros — `p50_ms` of 0, which is true and useless. #411 calibrates a swap, so the
         # quantiles and the buckets it reads are over the rows that actually paid one.
         "gated": await _distribution(db, RequestLog.warm_gate_ms, conds,
-                                     extra=[_SERVED_ROWS], quantiles=()),
+                                     extra=[_SERVED_ROWS], quantiles=(), reader=reader),
         "loads": await _distribution(db, RequestLog.warm_gate_ms, conds,
                                      extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0],
-                                     quantiles=quantiles),
+                                     quantiles=quantiles, reader=reader),
         "buckets": await _histogram(db, RequestLog.warm_gate_ms, _LOAD_BUCKETS, conds,
                                     extra=[_SERVED_ROWS, RequestLog.warm_gate_ms > 0], split=False),
     }
@@ -2619,11 +2766,12 @@ async def routing_digest(
     lease["rotation_age"] = await _distribution(
         db, RequestLog.shadow_lease_age_ms, conds,
         extra=[RequestLog.shadow_lease_verdict == VERDICT_ROTATION],
+        reader=reader,
     )
     lease["hold_left"] = await _distribution(
-        db, RequestLog.shadow_lease_hold_ms, conds, extra=[held], quantiles=())
+        db, RequestLog.shadow_lease_hold_ms, conds, extra=[held], quantiles=(), reader=reader)
     lease["wait_spent"] = await _distribution(
-        db, RequestLog.shadow_lease_wait_ms, conds, extra=[held], quantiles=())
+        db, RequestLog.shadow_lease_wait_ms, conds, extra=[held], quantiles=(), reader=reader)
     # Both sides of the trade in one pass: what a hold costs the caller it delays, and what it saves the
     # cohort it protects, as callers and as accrued seconds. Held and granted sit in the same row because
     # the interesting finding is their *ratio* — a fleet where holds buy far more waiting than they cost
@@ -2957,6 +3105,10 @@ PER_SERVER_STATS: tuple[str, ...] = (
     "swaps_in_window", "swap_refusals", "swap_holds",
     # windowed counts
     "requests", "errors", "unsupported", "error_rate", "prompt_tokens", "completion_tokens",
+    # #752: route-level refusals this machine was the subject of, counted from `relay_server_id`
+    # rather than `server_id`. Beside `errors` and never inside it — see that field's own tooltip and
+    # `relay_failures_by_server` for why a chain read that never routed is a separate fact.
+    "relay_failures",
     # windowed averages over served dispatches
     "avg_ttft_ms", "avg_latency_ms", "avg_queue_wait_ms", "pin_hit_rate", "warm_ready_rate",
     # windowed average tokens/sec, gated on a minimum sample count (speed_report, #86). The
@@ -2987,7 +3139,7 @@ PER_SERVER_STATS: tuple[str, ...] = (
 # dashes everywhere rather than a partial, differently-measured picture of someone else's engine.
 WINDOWED_SERVER_FIELDS: tuple[str, ...] = (
     "requests", "served", "errors", "unsupported", "error_rate", "prompt_tokens",
-    "completion_tokens",
+    "completion_tokens", "relay_failures",
     "avg_queue_wait_ms", "avg_ttft_ms", "avg_latency_ms", "pin_hit_rate", "warm_ready_rate",
     "prefill_tps", "decode_tps", "output_tps", "speed_samples",
     "speed_decode_samples", "speed_output_samples",
@@ -3013,7 +3165,9 @@ async def server_rollup(
     A server with no traffic in the window still gets a row with zeroes and Nones: silence is a
     fact about a server, and dropping the row would make the fleet table disagree with the
     Servers page. Out-of-queue refusals stay out of a server's numbers (#133) — they were the
-    router's admission decision, not this engine's work.
+    router's admission decision, not this engine's work. The one route-level fact that does reach a
+    row is `relay_failures` (#752), counted from `relay_server_id` on a separate reader so #133's rate
+    keeps answering "what did this machine answer".
     """
     servers = await server_status(db, user_id=user_id, is_admin=is_admin)
     scope = None if is_admin else user_id
@@ -3027,6 +3181,9 @@ async def server_rollup(
             db, since=since, until=until, user_id=scope, min_samples=min_samples, limit=None
         ))["servers"]
     }
+    # #752: the route-level half, read from the column #133's readers deliberately ignore. A machine
+    # with none of these is absent from the map, so the row writes the 0 rather than dropping it.
+    relay = await relay_failures_by_server(db, since=since, until=until, user_id=scope)
     out: list[dict] = []
     for s in servers:
         r = routing.get(s["id"], {})
@@ -3038,6 +3195,10 @@ async def server_rollup(
             "errors": r.get("errors", 0),
             # #234: beside `errors`, and withheld with the rest of the windowed set (#206).
             "unsupported": r.get("unsupported", 0),
+            # #752: beside the fault count, never inside it or under the rate. The machine is named by
+            # a refusal row that is null-server on purpose, so this is the only place a chain read that
+            # never routed reaches the machine's own row.
+            "relay_failures": relay.get(s["id"], 0),
             "error_rate": r.get("error_rate"),
             "prompt_tokens": r.get("prompt_tokens", 0),
             "completion_tokens": r.get("completion_tokens", 0),
@@ -3145,6 +3306,12 @@ def _request_row(
         # claim about who made it.
         "router_work": router_work,
         "model": log.model_requested, "model_resolved": log.model_resolved,
+        # #760: the profile this row asked for, when it asked for one — the fact the request log
+        # and the dashboard mark the model cell with (colour + glyph) and resolve inline after
+        # it. Not an identity and not masked: on a virtual row `model` already carries this
+        # same string, so exposing it widens nothing a viewer may see (#206 never masks the
+        # model columns). Null on every real-model row and on rows written before the column.
+        "virtual_profile": log.virtual_profile,
         "server_id": log.server_id, "server_name": server_name,
         # #471: the two facts the ownership ladder is made of, so a remote reader can measure SPEC-P1
         # and SPEC-F2 instead of reporting `nodata`. Both tiers are the router's **own admission

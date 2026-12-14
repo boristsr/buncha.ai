@@ -93,13 +93,15 @@ msgstr ""
 #: packages/router/src/buncha_ai/admin/engine_policy.py
 #, python-format
 msgid ""
-"disabled by its owner: nothing new is routed here, while requests already "
-"running or already waiting in this server's queue finish on their own — "
-"disabling drains it rather than cutting it off%(owner)s"
+"disabled by its owner: nothing new is routed here, anything still waiting "
+"for this server goes to another server that can serve it, or is refused "
+"where none can, and only the request already running finishes on its "
+"own%(owner)s"
 msgstr ""
-"disabled by its owner: nothing new is routed here, while requests already "
-"running or already waiting in this server's queue finish on their own — "
-"disabling drains it rather than cutting it off%(owner)s"
+"disabled by its owner: nothing new is routed here, anything still waiting "
+"for this server goes to another server that can serve it, or is refused "
+"where none can, and only the request already running finishes on its "
+"own%(owner)s"
 
 #: packages/router/src/buncha_ai/admin/web.py
 msgid "ready"
@@ -241,6 +243,10 @@ msgid "Pin · Warm"
 msgstr "Pin · Warm"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+msgid "Failed chain reads"
+msgstr "Failed chain reads"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Prompt and completion tokens served in %(bounds)s. A zero means no engine "
@@ -305,6 +311,29 @@ msgstr ""
 " back to that same server (a first request has none to hit) · warm-ready "
 "rate — of the served requests that recorded a model state, how many found "
 "the model already loaded."
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
+msgid ""
+"Refusals about this machine on a route that never routed: a chain read on "
+"the Responses API (`GET` or `DELETE /v1/responses/{id}`, or `POST "
+"…/cancel`) the router could not carry to the engine that produced the "
+"chain. These rows are not attempts, so they are not in the Errors column "
+"beside it and not in the percentage under it — that pair counts what this "
+"machine answered, and a read that never reached it answered nothing. The "
+"column exists because the two can disagree: an engine can pass every probe "
+"and still fail this path, on a reachable wrong port, a response store that "
+"is gone, or a tunnel agent whose upstream is dead."
+msgstr ""
+"Refusals about this machine on a route that never routed: a chain read on "
+"the Responses API (`GET` or `DELETE /v1/responses/{id}`, or `POST "
+"…/cancel`) the router could not carry to the engine that produced the "
+"chain. These rows are not attempts, so they are not in the Errors column "
+"beside it and not in the percentage under it — that pair counts what this "
+"machine answered, and a read that never reached it answered nothing. The "
+"column exists because the two can disagree: an engine can pass every probe "
+"and still fail this path, on a reachable wrong port, a response store that "
+"is gone, or a tunnel agent whose upstream is dead."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -616,13 +645,15 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid ""
-"Five figures this row does not show at tablet width: tokens, the windowed "
-"timing average, the two live-estimate columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
+"Six figures this row does not show at tablet width: the chain reads that "
+"failed here, tokens, the windowed timing average, the two live-estimate "
+"columns and the pin and warm rates. The same values the desktop columns "
+"hold, with the same definitions."
 msgstr ""
-"Five figures this row does not show at tablet width: tokens, the windowed "
-"timing average, the two live-estimate columns and the pin and warm rates. "
-"The same values the desktop columns hold, with the same definitions."
+"Six figures this row does not show at tablet width: the chain reads that "
+"failed here, tokens, the windowed timing average, the two live-estimate "
+"columns and the pin and warm rates. The same values the desktop columns "
+"hold, with the same definitions."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid "More figures for this server"
@@ -641,16 +672,18 @@ msgid ""
 "A second badge on the Status column says an engine is out of rotation and "
 "who stopped it: <strong>disabled</strong> is its owner's switch, "
 "<strong>guard off</strong> the private-engine URL switch, <strong>address "
-"off</strong> the engine-address guard. Nothing new is routed there while "
-"its running and queued work finishes on its own, and the health status "
+"off</strong> the engine-address guard. Nothing new is routed there: "
+"anything still waiting for it goes to another server that can serve it, and"
+" only the request already running finishes on its own. The health status "
 "beside it still means only what it says — a disabled engine keeps reading "
 "<em>online</em>, because disabling is not a connection cut."
 msgstr ""
 "A second badge on the Status column says an engine is out of rotation and "
 "who stopped it: <strong>disabled</strong> is its owner's switch, "
 "<strong>guard off</strong> the private-engine URL switch, <strong>address "
-"off</strong> the engine-address guard. Nothing new is routed there while "
-"its running and queued work finishes on its own, and the health status "
+"off</strong> the engine-address guard. Nothing new is routed there: "
+"anything still waiting for it goes to another server that can serve it, and"
+" only the request already running finishes on its own. The health status "
 "beside it still means only what it says — a disabled engine keeps reading "
 "<em>online</em>, because disabling is not a connection cut."
 
@@ -741,6 +774,7 @@ msgstr ""
 "another."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#, python-brace-format
 msgid ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -749,13 +783,20 @@ msgid ""
 " as a pair and never added, and the percentage under them is faults over "
 "requests alone — so a chat-only host asked for speech moves the second "
 "number only, and the figure routing is judged by stays a statement about "
-"failures. Both counts sit inside the Requests column. At tablet width "
-"(641–1100 px) five of these columns are hidden and every row gains a "
-"<strong>More figures</strong> control holding them — tokens, the timing "
-"average, the two live columns and the pin and warm rates — each with the "
-"definition the header above it carries. The numbers are the same there, "
-"only the reading order differs; the phone band shows all twelve columns in "
-"a table that scrolls."
+"failures. Both counts sit inside the Requests column. <strong>Failed chain "
+"reads</strong> is a third thing and sits beside that cell, not inside it: "
+"refusals about this machine on the Responses API routes that read a chain's"
+" stored state (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) "
+"when the router could not carry the read to the engine that produced it. "
+"Those reads never reached an engine, so they are in neither count above and"
+" never in the percentage — they are the machine's route-level failure, "
+"which is how a host that passes every probe can still be losing someone's "
+"conversation. At tablet width (641–1100 px) six of these columns are hidden"
+" and every row gains a <strong>More figures</strong> control holding them —"
+" the failed chain reads, tokens, the timing average, the two live columns "
+"and the pin and warm rates — each with the definition the header above it "
+"carries. The numbers are the same there, only the reading order differs; "
+"the phone band shows all thirteen columns in a table that scrolls."
 msgstr ""
 "<strong>Errors / Unsupported</strong> is one cell holding two counts: the "
 "faults that are the engine's or the router's fault (an engine's own 4xx or "
@@ -764,13 +805,20 @@ msgstr ""
 " as a pair and never added, and the percentage under them is faults over "
 "requests alone — so a chat-only host asked for speech moves the second "
 "number only, and the figure routing is judged by stays a statement about "
-"failures. Both counts sit inside the Requests column. At tablet width "
-"(641–1100 px) five of these columns are hidden and every row gains a "
-"<strong>More figures</strong> control holding them — tokens, the timing "
-"average, the two live columns and the pin and warm rates — each with the "
-"definition the header above it carries. The numbers are the same there, "
-"only the reading order differs; the phone band shows all twelve columns in "
-"a table that scrolls."
+"failures. Both counts sit inside the Requests column. <strong>Failed chain "
+"reads</strong> is a third thing and sits beside that cell, not inside it: "
+"refusals about this machine on the Responses API routes that read a chain's"
+" stored state (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) "
+"when the router could not carry the read to the engine that produced it. "
+"Those reads never reached an engine, so they are in neither count above and"
+" never in the percentage — they are the machine's route-level failure, "
+"which is how a host that passes every probe can still be losing someone's "
+"conversation. At tablet width (641–1100 px) six of these columns are hidden"
+" and every row gains a <strong>More figures</strong> control holding them —"
+" the failed chain reads, tokens, the timing average, the two live columns "
+"and the pin and warm rates — each with the definition the header above it "
+"carries. The numbers are the same there, only the reading order differs; "
+"the phone band shows all thirteen columns in a table that scrolls."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/base.html
@@ -1040,6 +1088,22 @@ msgstr "Model"
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Logged attempts in the window, failures included."
 msgstr "Logged attempts in the window, failures included."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"The money this group's rows cost, from the stored per-model prices and the "
+"token counts the engines reported, by the same three-way rule the Cost "
+"(USD) stat above sums: cached input at the cached price when one is stored,"
+" the rest of the prompt at the base input price, completion at the output "
+"price. A model with no stored price contributes nothing, and so does a "
+"refusal the join cannot price."
+msgstr ""
+"The money this group's rows cost, from the stored per-model prices and the "
+"token counts the engines reported, by the same three-way rule the Cost "
+"(USD) stat above sums: cached input at the cached price when one is stored,"
+" the rest of the prompt at the base input price, completion at the output "
+"price. A model with no stored price contributes nothing, and so does a "
+"refusal the join cannot price."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "No data."
@@ -2645,6 +2709,19 @@ msgstr "Latency"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Streamed"
 msgstr "Streamed"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"The client asked for a virtual model profile, not an engine's model id. The"
+" colour and the mark keep the row recognisable in monochrome and to a "
+"colour-blind reader; the name after the arrow is the real model that served"
+" this request."
+msgstr ""
+"The client asked for a virtual model profile, not an engine's model id. The"
+" colour and the mark keep the row recognisable in monochrome and to a "
+"colour-blind reader; the name after the arrow is the real model that served"
+" this request."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -5350,17 +5427,19 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The address the router recorded for the request. `X-Forwarded-For` is "
-"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
-"with it off this is the proxy's own address. It stays visible on a masked "
-"row, because it is what an owner diagnoses an outage or an allow-list "
-"against."
+"The address the router recorded for the request. `X-Forwarded-For` is read "
+"only when the connection came from an address listed in "
+"`trusted_proxy_cidrs`, and then from the right end of the chain — behind a "
+"proxy that is not listed there, this is the proxy's own address. It stays "
+"visible on a masked row, because it is what an owner diagnoses an outage or"
+" an allow-list against."
 msgstr ""
-"The address the router recorded for the request. `X-Forwarded-For` is "
-"believed only when `trust_forwarded_for` is on, so behind a reverse proxy "
-"with it off this is the proxy's own address. It stays visible on a masked "
-"row, because it is what an owner diagnoses an outage or an allow-list "
-"against."
+"The address the router recorded for the request. `X-Forwarded-For` is read "
+"only when the connection came from an address listed in "
+"`trusted_proxy_cidrs`, and then from the right end of the chain — behind a "
+"proxy that is not listed there, this is the proxy's own address. It stays "
+"visible on a masked row, because it is what an owner diagnoses an outage or"
+" an allow-list against."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -6145,6 +6224,22 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+msgstr ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "streams upstream"
+msgstr "streams upstream"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Shared with all: every account on this router can route to this server's "
 "models. Only the owner can narrow it."
 msgstr ""
@@ -6244,6 +6339,28 @@ msgid "key set"
 msgstr "key set"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"Reported by the agent container itself when its tunnel connected — build "
+"%(src)s, agent version %(ver)s. The host writes this about itself, so the "
+"router can show it but cannot prove it, and nothing in routing or admission"
+" uses it. When the tag cannot name a build, the image carries no build "
+"stamp: that is what an image built outside this project's own publish "
+"workflow looks like."
+msgstr ""
+"Reported by the agent container itself when its tunnel connected — build "
+"%(src)s, agent version %(ver)s. The host writes this about itself, so the "
+"router can show it but cannot prove it, and nothing in routing or admission"
+" uses it. When the tag cannot name a build, the image carries no build "
+"stamp: that is what an image built outside this project's own publish "
+"workflow looks like."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "agent %(build)s"
+msgstr "agent %(build)s"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "not measured"
 msgstr "not measured"
 
@@ -6302,15 +6419,19 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Disable: no new requests are admitted; requests already running finish, and"
-" queued ones keep their place and drain. Its tunnel agent stays connected "
-"and keeps refreshing the model list, so this card still reads online while "
-"disabled. Disconnecting or deleting the server is what cuts them."
+"Disable: no new requests are admitted. Anything still waiting for this "
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected and keeps refreshing the model list, so this card "
+"still reads online while disabled. Disconnecting or deleting the server is "
+"what ends that."
 msgstr ""
-"Disable: no new requests are admitted; requests already running finish, and"
-" queued ones keep their place and drain. Its tunnel agent stays connected "
-"and keeps refreshing the model list, so this card still reads online while "
-"disabled. Disconnecting or deleting the server is what cuts them."
+"Disable: no new requests are admitted. Anything still waiting for this "
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected and keeps refreshing the model list, so this card "
+"still reads online while disabled. Disconnecting or deleting the server is "
+"what ends that."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -6674,6 +6795,66 @@ msgstr "Conversation residency: <strong>on</strong> — its owner's setting."
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "Conversation residency: <strong>off</strong> — its owner's setting."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Stream upstream for non-streamed calls"
+msgstr "Stream upstream for non-streamed calls"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Engine family's default"
+msgstr "Engine family's default"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "On"
+msgstr "On"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Off"
+msgstr "Off"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+msgstr ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+msgstr ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "On — %(reason)s."
+msgstr "On — %(reason)s."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "Off — %(reason)s."
+msgstr "Off — %(reason)s."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>on</strong> — its owner's setting."
+msgstr "Streams upstream: <strong>on</strong> — its owner's setting."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>off</strong> — its owner's setting."
+msgstr "Streams upstream: <strong>off</strong> — its owner's setting."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -7505,12 +7686,14 @@ msgid ""
 "A key whose current value is not the protected one is tagged <em>protection"
 " off</em>. Defaults differ per key on purpose: private engine addresses are"
 " allowed out of the box because this router exists to dial your own "
-"engines, while cookies are not marked Secure until you serve over HTTPS."
+"engines, while cookies are not marked Secure until you serve over HTTPS, "
+"and no front proxy is believed until you name it."
 msgstr ""
 "A key whose current value is not the protected one is tagged <em>protection"
 " off</em>. Defaults differ per key on purpose: private engine addresses are"
 " allowed out of the box because this router exists to dial your own "
-"engines, while cookies are not marked Secure until you serve over HTTPS."
+"engines, while cookies are not marked Secure until you serve over HTTPS, "
+"and no front proxy is believed until you name it."
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"
@@ -7746,6 +7929,46 @@ msgstr "Sign every browser out now"
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Account signup"
 msgstr "Account signup"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Opening signup opens this router's dialing as well."
+msgstr "Opening signup opens this router's dialing as well."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+msgstr ""
+"Any active account may register a server, and this router dials private and"
+" loopback engine addresses by default, so an account you did not create can"
+" ask it to dial a machine inside your private network and read back what "
+"answered — which ports have something listening, and what the target says "
+"it serves."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+msgstr ""
+"Auto-approve is on, so nothing stands between a visitor and that. Close "
+"public signup, turn auto-approve off so each new account waits for you on "
+"the Users page, or stop this router dialing private addresses on the "
+"Security posture card above."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
+msgstr ""
+"Auto-approve is off, so every new account waits for you on the Users page —"
+" that approval is the control here, and turning auto-approve on removes the"
+" last human check."
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Notifications"
@@ -9422,4 +9645,19 @@ msgstr "· owner deleted user"
 #~ "<a href=\"/profile\">Profile page</a> is hidden"
 #~ " from every board — its user row,"
 #~ " its servers and its keys together."
+
+#~ msgid ""
+#~ "disabled by its owner: nothing new "
+#~ "is routed here, while requests already "
+#~ "running or already waiting in this "
+#~ "server's queue finish on their own —"
+#~ " disabling drains it rather than "
+#~ "cutting it off%(owner)s"
+#~ msgstr ""
+#~ "disabled by its owner: nothing new "
+#~ "is routed here, while requests already "
+#~ "running or already waiting in this "
+#~ "server's queue finish on their own —"
+#~ " disabling drains it rather than "
+#~ "cutting it off%(owner)s"
 

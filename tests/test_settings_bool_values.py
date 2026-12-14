@@ -18,7 +18,7 @@ each answering `200`. Measured on the shipped build over 27 bool settings × 12 
     PUT {"allow_private_engine_urls": 2}         -> 200, loopback engines back in rotation
     PUT {"allow_private_engine_urls": 1e25}      -> 200, same
     PUT {"allow_anonymous_access": [1]}          -> 200, keyless tier open
-    PUT {"trust_forwarded_for": -1}              -> 200, a client may name its own address
+    PUT {"allow_public_signup": -1}              -> 200, anyone may create an account
 
 `PUT /admin/api/v1/settings`'s docstring already promised `Invalid value for <key>` for a value "of the
 wrong type", and `POST /admin/api/v1/config` shares this cast, so a document row landed the same way.
@@ -58,7 +58,9 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Keys where the two outcomes are a protection on and a protection off, so guessing is the defect.
-SECURITY_KEYS = ("cookie_secure", "allow_private_engine_urls", "trust_forwarded_for",
+# All switches: the third security posture key is a list since #443 (`trusted_proxy_cidrs`), and its
+# own validation — every entry must parse as an address — is tested in `test_trusted_proxies.py`.
+SECURITY_KEYS = ("cookie_secure", "allow_private_engine_urls",
                  "allow_anonymous_access", "allow_public_signup")
 # What a caller can send that is well-formed JSON but says nothing about on or off.
 NOT_A_SWITCH = ["banana", "yess", "", "ture", "enabled", 2, -1, 10**25, 1.0, [1], {"a": 1}]
@@ -259,11 +261,11 @@ def test_a_truthy_non_bool_cannot_loosen_a_posture_key_through_a_document():
     Kept as a test because the gate's whole premise is that it sees what the write will store."""
     with _client() as client:
         assert client.put("/admin/api/v1/settings",
-                          json={"trust_forwarded_for": False}).status_code == 200
-        r = client.post("/admin/api/v1/config", json={"settings": {"trust_forwarded_for": 2}})
+                          json={"allow_private_engine_urls": False}).status_code == 200
+        r = client.post("/admin/api/v1/config", json={"settings": {"allow_private_engine_urls": 2}})
         assert r.status_code == 200
         assert r.json()["settings"] == 0
-        assert get_settings().trust_forwarded_for is False
+        assert get_settings().allow_private_engine_urls is False
 
 
 def test_a_document_still_lowers_a_switch_it_means():

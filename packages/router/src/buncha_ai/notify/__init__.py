@@ -3,7 +3,8 @@
 The public surface emitters and startup code use:
 
 - the catalog events (``ServerStatusChanged``, ``TrafficSpike``,
-  ``UserRegistrationPending``, ``LoginStorm``, ``ProbeNotification``) and the structural
+  ``UserRegistrationPending``, ``LoginStorm``, ``SignupStorm``, ``SignupGlobalStorm``,
+  ``ProbeNotification``) and the structural
   ``NotifyEvent`` protocol;
 - ``emit(event)`` — fire-and-forget publish from any router component;
 - ``get_manager()`` / ``notification_loop()`` — startup wires the loop, and providers
@@ -32,6 +33,7 @@ from .events import (
     ProbeNotification,
     ServerEditedByAdmin,
     ServerStatusChanged,
+    SignupGlobalStorm,
     SignupStorm,
     TrafficSpike,
     UserRegistrationPending,
@@ -57,6 +59,7 @@ __all__ = [
     "ProbeNotification",
     "ServerEditedByAdmin",
     "ServerStatusChanged",
+    "SignupGlobalStorm",
     "SignupStorm",
     "TrafficSpike",
     "UserRegistrationPending",

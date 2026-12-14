@@ -372,6 +372,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
 | `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, bounded by #441, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair while it is in flight, across `conv_residency_grace_s` of thinking time, and until it has owned the pair for `conv_residency_window_s` in one run; an arrival from a different conversation waits **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
+| `stream_to_upstream` | bool \| null | `null` | the stream-and-reassemble lever (#434, see 4.4i): `true` asks this engine to stream an answer the caller did not ask to stream and reassembles it into one body, `false` asks for the body directly, **and omitting it is neither** — `null` is the third state, where the engine family's statement decides. That statement is `off` for every family today, because no family has been measured for reassembled usage yet; `docs/routing.md` §11 says what the lever does once it is on |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another Buncha.AI instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest. **Either connect mode** (#429): direct mode the router presents it to the engine; tunnel mode the router attaches it to each request and the agent relays it to the local engine, so the key is never given to the agent and never stored on the tunnel host. Rotating it is a router-side edit that needs no agent redeploy |
 
@@ -437,6 +438,8 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false, "single_model_inferred": false, "single_model_evidence": null,
   "residency_enabled": false,
+  "stream_to_upstream": null, "stream_to_upstream_effective": false,
+  "stream_to_upstream_reason": "this engine has not been fingerprinted yet, so no family default applies",
   "allow_nested_router": false,
   "insecure_transport": false,
   "protocols": [],
@@ -494,10 +497,10 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `stream_to_upstream` (#434: `true`/`false` set the operator's override and the string `"default"` hands the decision back to the engine family — the third state, which a JSON `null` cannot express because `null` is this API's "leave it unchanged"; see 4.4i), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available, source}` (#99, #523). `source` is `advertised` when the engine listed the id on `GET /v1/models` and `inferred` when it refused that route and a detected engine family named it elsewhere — the distinction tells you where to fix a catalog you do not like: an inferred id is corrected by giving the engine a model list, never by editing the row |
 | Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` (**only for a run whose `start_state` says the model was already resident** — a press that had to load pays the load inside `first`, and a load-dominated number wearing a prefill unit is how #381's ceiling gets set wrong, #417) and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
-| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. Disable gates admission, it does not cut (#124): in-flight requests finish and already-queued requests keep their place and drain as slots free. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. Only `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail queued waiters, with 503. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
+| Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. **Disable cuts** (#406, reversing #124's drain, ruled 2026-12-13): nothing new is admitted, callers parked in this machine's queue are released — awarded another server that can serve them where one exists, ended with `503 server_offline` where none is — and its conversation residency ends. The single thing preserved is the request already running: it keeps its slot and finishes without an error, and the slot it frees goes to nobody. An enable reverses the flag and re-admits nothing, since each released waiter was answered at the instant of the switch. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail **every** queued waiter with 503, including those another server could have served — gone fails all, switched off releases what can still be served. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
 | Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
 | Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
@@ -567,11 +570,16 @@ settings form, and a `POST /admin/api/v1/config` entry:
   goes into the record below rather than happening silently.
 - **An admin may only reduce.** Accepted on a foreign server: a lower `max_concurrent`, a `node_type`
   moved down the `fast → auto → slow` preference scale, `single_model_mode` on, `allow_nested_router`
-  closed (#139), `residency_enabled` off (#439), `enabled: false`, and an availability change (#99)
+  closed (#139), `residency_enabled` off (#439), `stream_to_upstream` off (#434, see 4.4i),
+  `enabled: false`, and an availability change (#99)
   that hides models. Refused with `403`, each offending field named, and nothing written: a higher
   cap, a more preferred node, `single_model_mode` off, the nesting gate opened, `residency_enabled`
   on (#439: the holds spend the owner's other callers' waiting time, so switching a foreign
-  machine to enforced is not an administrator's call), or a hidden model made routable. Wire
+  machine to enforced is not an administrator's call), `stream_to_upstream` on (#434: that lever
+  changes how the owner's engine is asked to answer, and which answer suits a machine is its owner's
+  judgement — a `null` handed back to a family whose default is on is refused exactly like `true` is,
+  because the gate judges the verdict the save would leave, not the word sent), or a hidden model made
+  routable. Wire
   protocols are not on either list: they are what the engine's own probe reports and nobody can
   set them (#239), so there is nothing for this rule to judge — see 4.4d. `max_concurrent: 0` is
   **no limit at all** (#697), so it reads as the widest value this field can hold: putting a number
@@ -1026,8 +1034,9 @@ the grantee. It does not make it theirs to inspect. One rule, `analytics.sees_se
   machine could *begin* right now, per model — the same answer the dispatcher reads and a `backlog_alt_startable`
   row was priced against, so it is the load question one step earlier), `ewma_ttfb_ms`,
   `ewma_latency_ms`, `ewma_tps`, `error_rate_1h` — plus every windowed aggregate (`requests`,
-  `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec). `owned`
-  on the row says which case applies.
+  `errors`, `unsupported`, `error_rate`, tokens, latency means, pin/warm rates, tokens/sec, and
+  `relay_failures`, #752's route-level count — whose chain reads failed here is part of how someone
+  else's engine is being used). `owned` on the row says which case applies.
   `null` rather than `0` because an unknown load must not read as an idle engine.
   `connect_mode` joined that list under #194: whether the router reaches an engine directly or
   through a tunnel agent says how the machine is wired up, and routing does not need it. The
@@ -1230,7 +1239,68 @@ enforcement existed. Turning it on for a server you do not own answers 403 — s
 in 4.4.
 
 
-### 4.5 Model discovery cadence + manual refresh (#81)
+### 4.4i Stream upstream for a non-streamed caller (`stream_to_upstream`, #434)
+
+A caller that asks for one complete answer (`stream: false`) gets one body back, and how long it waits
+for the first byte of it depends on the engine: some send their response headers as soon as the request
+is accepted and hold the body until the answer exists, and some send the headers when the first token is
+ready. The lever decides which of those this router asks for, per machine, and puts the streamed answer
+back together so the caller still receives the single JSON body it asked for. It is invisible to that
+caller by ruling — #159's rule that a router-side convenience must not change the contract — and it is
+a **server** flag rather than a global one because the trade is per-machine: on an engine that streams
+promptly it removes a wait, and on one whose stream is unusual it is a place an answer can come back
+short or without the usage numbers the ledger prices from.
+
+The flag has three states, and they are not two booleans wearing a hat:
+
+| Stored | What the next non-streamed request does |
+|---|---|
+| `null` | the engine family's statement decides — on only for a family a probe has measured, off for a family nobody has measured |
+| `true` | the operator's override: stream and reassemble, whatever the family says |
+| `false` | the operator's override: ask for the body, whatever the family says |
+
+Every adapter currently ships `stream_to_upstream_default = False` with no evidence, which is the
+conservative half of ruling 23215: *"enable it for the engine families you already probe … for unknown
+families, keep the old behaviour until a probe proves it"*. No family has been measured for
+**reassembled usage** — that a streamed answer puts back together into a body carrying the same `id`,
+the whole text, every tool call and the same token counts — so nothing ships on, and a registered host
+reaches the mechanism only when its owner turns it on. A family earns its default by measurement rather
+than by claim: an adapter that turns one on has to carry the measurement that earned it in
+`stream_to_upstream_evidence` (machine, version and date, #329's discipline), because the alternative is
+a fleet-wide default nobody can audit. `tests/test_stream_to_upstream_flag.py` enforces that pairing.
+
+The lever says nothing about doors that have no chunk→body mapping: reassembly is defined for
+`POST /v1/chat/completions` and `POST /v1/completions`. A flag on a server changes nothing for
+`/v1/responses` or `/v1/messages`, whose streams are documents rather than chunks; those go upstream
+exactly as they do today.
+
+What the row reports, and who decided it:
+
+| Field | Meaning |
+|---|---|
+| `stream_to_upstream` | the row's own value — `null` is an answer, "nobody has overridden it" |
+| `stream_to_upstream_effective` | what the next non-streamed request will actually get |
+| `stream_to_upstream_reason` | the sentence naming whose verdict that was: `your setting`, the family's measured default **with its evidence**, or the family's unprobed default stated as an absence |
+
+The third field exists because a default that comes from a probe nobody can see reads like a bug
+(#255's rule, carried onto a three-valued flag). Nothing is inferred into this column, so unlike
+`single_model_mode` there is no ownership stamp to retire.
+
+`PATCH /servers/{id}` takes `true`, `false`, or the string `"default"` — the only spelling that returns
+a row to the family's statement, since a JSON `null` is this API's "leave it unchanged". On a foreign
+server the reduce-only rule (#243 C3) applies to the **resolved** verdict: an administrator may turn
+someone else's lever off, and `"default"` is judged as what it would leave in place rather than as the
+word the caller sent, so handing a machine back to a family whose default is on is refused exactly like
+`true` is. Turning it on changes how the owner's engine is asked, which is the owner's call, not a
+capacity reduction.
+
+The settings card holds a three-way select for the owner — *Engine family's default / On / Off* — with
+the sentence naming the verdict under it, a `streams upstream` badge on the card whenever the lever is
+in effect, and the same read-only line a foreign card shows for `residency_enabled` (#671). The config
+document carries the field in `servers[].stream_to_upstream`, round-tripping `null` as the family state,
+and a word in it (`"false"`, `no`) is refused at the import door as #787 rules rather than stored as
+`true`.
+
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
 every reachable server's `GET /v1/models` once per `health_check_interval_s` (default **60s**), and
@@ -1508,6 +1578,8 @@ answers `restore_skipped` — see §6a)
 
 **Who you are** — `GET /admin/api/v1/me`
 
+**Which build is answering** (admin only, #464) — `GET /admin/api/v1/build`
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope rather than a label: a key on
@@ -1613,6 +1685,14 @@ answers `restore_skipped` — see §6a)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
   model ids (bare or `server/model`).
+- **A profile carries no generation defaults (#701).** A pool chooses which models may answer the name, not
+  how they generate: a request through a profile is filled from the defaults stored on the row of the model
+  that answers it, each field injected only where the request left it **unset**, exactly as it would be on a
+  direct request to that model. So one profile name can legitimately be served with different sampling values,
+  because its entries are different models with different rows. Nothing here stores a default against a
+  profile name and nothing falls back to one — per-profile overrides were ruled a feature to design on their
+  own, not a gap to paper over. Where the values live and who may write them: *Model generation params*
+  (`/model-params`) below.
 - **Tombstone semantics (#168 gap 2):** `DELETE` tombstones the profile (`204`, idempotent on
   re-delete) instead of removing the row; tombstoned profiles are hidden from `GET` (404) and
   immutable (`410` on `PATCH`), resolve for nobody in routing, and release their `(owner, name)`
@@ -1717,6 +1797,12 @@ answers `restore_skipped` — see §6a)
   and an apply that copies an already-identical blob records nothing, so a round-trip echo cannot fill
   an owner's history. The owner's own saves record nothing. Prices, by contrast, are owner-only to
   write (#243's strict answer) — see *Model prices*.
+- **A virtual model resolves to a row before these defaults are read (#701).** A profile is a pointer with
+  no defaults of its own, so a request that names one is filled from the stored defaults of the model that
+  answers it — the same values that apply when that model is called directly, with the caller's own fields
+  still winning. This is a rule about *where defaults live*, not a new precedence: no surface stores a
+  generation default against a profile name, which is what keeps the ruled-but-deferred idea of per-profile
+  overrides an additive change instead of a re-decision about who owns a model's defaults.
 - Discovery never rewrites the column, so defaults survive re-discovery (the cost-column precedent).
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
@@ -1918,9 +2004,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   `enabled = False` on every live server, "no user, no server" — is removed for that reason: a blanket
   write cannot be undone selectively. "No user, no server" survives as a rule rather than a side
   effect.
-  Drain and connection semantics are unchanged and deliberate: in-flight and queued work is not cut
-  (#124), tunnel agents keep connecting, keep reporting health, and keep refreshing model rows
-  (#245 — the host is not the user). #142's open question of whether a deactivated account should be
+  Connection semantics are unchanged and deliberate, and so is the fact that a suspension cuts nothing:
+  #406's release belongs to the switch, and deactivating an account writes no `enabled`, so no queue is
+  released and no in-flight work is touched; tunnel agents keep connecting, keep reporting health, and
+  keep refreshing model rows (#245 — the host is not the user). #142's open question of whether a deactivated account should be
   the one case where the kill-switch *disconnects* its hosts is answered **no** (#292): suspending an
   account says nothing about its machines, and severing them would make the state unfixable by the
   person who owns them.
@@ -2102,9 +2189,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 116 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 118 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **116 of the 140 settings fields**, and
+  **118 of the 142 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —
@@ -2118,13 +2205,16 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   warm-handoff gate (`warm_*`, #103/#180/#181, and the model-swap cooldown `model_swap_cooldown_*`,
   #333), failover
   and scoring (`failover_backoff_s`, `score_w_*`, `node_fast_tps_threshold`), access and sharing
-  (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trust_forwarded_for`,
+  (`allow_public_signup`, `signup_auto_approve`, `ip_allowlist`, `trusted_proxy_cidrs`,
   `allow_private_engine_urls`, `cookie_secure`, `allow_anonymous_access` — security-relevant and
   deliberately editable without a restart; keyless access is refused while the keyless address cap is
-  0, #208). Three of them — `trust_forwarded_for`, `allow_private_engine_urls`, `cookie_secure` — are
+  0, #208). Three of them — `trusted_proxy_cidrs`, `allow_private_engine_urls`, `cookie_secure` — are
   **security posture**: either direction is accepted on this route and on the Settings page, because
   there the operator is deciding about this router, while `POST /config` refuses a document that would
-  loosen them unless the call acknowledges it (#279, §6).
+  loosen them unless the call acknowledges it (#279, §6). "Loosen" is per key: `false` for
+  `cookie_secure`, `true` for `allow_private_engine_urls`, and **an entry this router did not already
+  name** for `trusted_proxy_cidrs` (#443) — a document that clears or shortens that list is tightening
+  it and applies without an acknowledgement.
   `allow_private_engine_urls` is also a **revocation switch** (#277): writing `false` here re-reads
   every stored `direct` server and takes out of routing each one whose `engine_url` resolves to a
   private or loopback address — logged, notified, and badged `guard off` on its card — and none of
@@ -2203,7 +2293,8 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   Several events have no switch of their own: `signup_storm` (#290) is not in `_EVENT_FLAGS`, so the master
   `notify_enabled` switch and the per-minute storm guard are what can suppress it, and
   `signup_ip_limit_per_min=0` stops it at the source — a throttle that cannot silence its own warning
-  while it is still refusing traffic. Neither is `config_posture_changed` (#279): the move it reports
+  while it is still refusing traffic. Nor is `signup_global_storm` (#452), the same argument for the
+  deployment-wide sign-up budget beside it: `signup_global_limit_per_min=0` is the only off. Neither is `config_posture_changed` (#279): the move it reports
   is one the operator forced, so no per-event switch could honestly silence it — `notify_enabled=false`
   is the only way to stop it, and that stops every event. The same holds for the account-act events,
   `credentials_invalidated_by_admin` (#288), `account_disabled` and `account_enabled` (#292), and
@@ -2318,6 +2409,65 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - `scripts/loadtest/README.md` carries the measurement-side rule this pair serves: a routing A/B
   needs one client key per arm, or a clear between arms, or arms further apart than `pin_ttl_s`.
 
+### Build identity (`/build`) — admin only (#464)
+
+`GET /admin/api/v1/build` answers the question every other surface leaves open: **which build of this
+router is answering**. It exists because the question used to be unanswerable from outside the host.
+`/openapi.json` reports the product version, which sits at `0.1.1` across weeks of pushes because a
+release number is not a revision; `/healthz` answers `{"status":"ok"}`; and the one place the revision
+did live was an OCI label readable by `docker image inspect` — on the host, which a Coolify container
+does not give anyone. Dating a deploy meant reading the request ledger sideways, looking for a field only
+one build could write: two hours measured on 2026-12-04, for a fact the builder had known all along.
+
+**Administrators only, and that audience is the decision.** An unauthenticated build string tells an
+attacker which known-vulnerable build they are talking to before they hold a credential, so the fact
+stays behind an admin credential and the anonymous surface keeps saying nothing. `/healthz` stays
+`{"status":"ok"}` and `/openapi.json` stays coarse: neither is a build identity, and neither is going to
+become one. The same reasoning keeps a build string out of refusal bodies: #312's refusals name what a
+caller needs in order to retry, never whose machine state refused them, and a version number is the same
+category of fact — true of the service rather than of the request.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/build"
+```
+
+```json
+{"product_version": "0.1.1", "source": "baked", "git_commit": "0c9c4ea1f2b3…", "git_commit_short": "0c9c4ea",
+ "git_branch": "devnext", "image_version": "dev-0c9c4ea", "image_ref": "ghcr.io/…/buncha-ai:dev-0c9c4ea",
+ "image_digest": null, "build_url": "https://github.com/…/actions/runs/49031012677",
+ "built_at": "2026-12-13T21:04:11Z", "dirty": false, "db_revision": "f3b6d8a2c4e1",
+ "commit_display": "0c9c4ea"}
+```
+
+- `source` names where the answer came from, because the three sources are not equally strong:
+  `baked` (the image build wrote a stamp — build-time truth, sound enough to check a deploy against),
+  `runtime-git` (a checkout read its own `HEAD`, so this is the tree someone is running, worktrees
+  included), `unknown` (nothing knew). This stamp is build-time truth written by the builder, which is
+  what makes it sound to check an administrator's own deploy against. A tunnel agent's reported build
+  is the opposite kind of fact — self-reported by the host — and is display-only: `docs/routing.md`
+  keeps routing's inputs free of it, and nothing in admission may key on it (#626).
+- `commit_display` is the only field that is always a string, and when nothing knows the commit it is
+  the literal `unknown git`. That is an honest gap, not a value: every typed field is `null` in the same
+  answer, so a script cannot mistake the display string for a sha. The same rule the router applies to
+  `single_model_inferred` and `nested_router` — unknown is a state, never a guess.
+- `image_digest` is `null` on a published image and not a bug: a digest only exists after the push, and
+  the stamp is written during the build. Copying a previous build's digest into a new image would be a
+  lie about a real artefact. Compare the digest in your platform instead, against `image_ref`.
+- `dirty` is `true`/`false` when the builder knew (the publish job checks out a clean tree, so its
+  images say `false`), and `null` when nothing checked — a source run cannot tell at runtime whether
+  the tree has uncommitted edits, and answering `false` there would be an invention.
+- `db_revision` is the Alembic revision the **database** is stamped at, read per request rather than
+  cached: it is the other half of "is this the build I meant", because the same image can be pointed at
+  a schema it refuses. A router that refuses to boot on schema skew never answers this route at all,
+  which is itself the answer.
+- `built_at` is text, exactly as the builder wrote it (UTC ISO-8601 from the publish job), so a
+  hand-written stamp in another format still displays instead of failing the route.
+
+Where the stamp comes from, and how to write your own: `docs/deployment.md` § *Build identity*.
+A Change Request's "version the box answers now" line quotes `commit_display` (or `image_version`) from
+this route, not the tag the platform was told to pull — a tag is what was asked for, the stamp is what
+is serving.
+
 ### Analytics (`/analytics`)
 
 All under `/admin/api/v1/analytics/`; the paths are spelled out below because this guide has another
@@ -2373,6 +2523,24 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   row, `disable_label`/`disable_note` being `null` while the server is enabled. See §4.4f for the
   rule (`analytics.sees_server_detail()`, owner-or-admin), the
   withheld field list, and what a grantee keeps.
+- **Failed chain reads** (#752, ruled 2026-12-13 option 3): the third per-server failure figure, and
+  deliberately not a slice of the two above. The Responses-API state door (`GET`/`DELETE
+  /v1/responses/{id}`, `POST …/cancel`, `docs/api.md` §6.8) answers for a chain that already exists on
+  one named machine; when the router cannot reach that machine the row it writes is a null-server
+  refusal (#133) — correctly, because the route never routed — and the machine gained nothing. So the
+  window where an engine passes every probe and still fails every chain read (a reachable wrong port,
+  a response store that is gone, a tunnel agent whose upstream is dead) grew the fleet's census while
+  every per-server row stayed clean. `relay_failures` on the per-server rollup counts those rows from
+  the row's `relay_server_id` (`analytics.relay_failures_by_server`), and the shared per-server table
+  renders it as its own column beside `Errors / Unsupported` on the Dashboard, Servers and Analytics
+  pages, with the header saying in as many words that it is neither of those counts nor the percentage
+  under them. It is a **rollup field, not one of the two attempt-shaped readers**: `/servers` and
+  `/routing/servers` group rows whose `server_id` is set, so a machine whose only traffic in the window
+  is chain-read failures would be absent from them, while the rollup starts from the servers the viewer
+  can access and reports the count, `0` when the window found none. #650's
+  `relay_transport_failure` line keeps naming the machine and route in stdout, from the same reading of
+  the same failure. Withheld from a viewer who does not own the server, like every windowed
+  field (#206).
 - **A fixed period instead of a look-back** (#351): every windowed route above also takes `from` and
   `to`, absolute bounds written as UTC instants — `2026-11-05T13:00`, `2026-11-05T13:00:00+00:00`, or a
   bare `2026-11-05` for that day from midnight. A stamp carrying no offset is read as UTC, because that
@@ -2957,6 +3125,24 @@ that is not on a page is a figure nobody has.
   an administrator.
 - The text is **ASCII**, one line per figure, durations in human units (`33s`, `6.7m`), because the
   intended transport is a chat window with an agent in it: copied out of a `<pre>`, pasted, read.
+- **Its percentiles are read on their own read-only connection** (#603, ruled 2026-12-13 option 2).
+  SQLite has no percentile function, so each one is a read by `OFFSET` from the sorted column, and no
+  millisecond column on the ledger is indexed — so every percentile sorts the whole window. Measured on
+  the live ledger (441,712 rows): 242 ms for one read, and the 30-day digest answers in 8.9 s. Those reads
+  now run on a **read-only SQLite connection in a worker thread** (`monitor/ledger_reader`) rather than
+  holding one of the router's pooled connections for the length of the window, where they would queue
+  behind whatever else that connection was asked to do. The statement handed to the thread is the
+  statement the Analytics page's session runs, compiled for SQLite: one definition of each figure, two
+  executors, and `tests/test_digest_offloop_agreement.py` is the guard the ruling carries — it proves the
+  two return the same numbers for every population the digest reads, and for the whole digest. The
+  quantiles stay exact, because the move changed where the sort runs and not what it computes; the
+  connection cannot write (`mode=ro`), and a database that is not a plain file — an in-memory one, or
+  none on disk yet — keeps using the session path. What the move did **not** buy, measured on a
+  120,000-row ledger with eight concurrent readers running while the digest computed: wall time, or room
+  on the event loop. `aiosqlite` already executes each statement on its connection's own thread and
+  Python's `sqlite3` releases the GIL inside `sqlite3_step`, so ~1,700 small companion reads completed
+  during a digest before the move and the same number after it, and about 1.1 s of a digest's 2.7 s is
+  Python shaping rows on the loop thread either way (#603's comment records both measurements).
 - `not measured` and `0` are different sentences here. Each shadow section prints how many rows it
   actually **judged** (`evaluated`) and the switch state beside it, because "the eviction shadow found
   nothing" and "the eviction shadow is off" are the same zero and different facts — and #397's acting
@@ -3098,7 +3284,8 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     (a typo in one server row says nothing about the file's other rows), logs
     `config_seed_entry_skipped` naming section, entry, field and the value found, and boots.
   - **the fields whose cast cannot fail are refused against a written rule** (#787):
-    `servers[].{single_model_mode,residency_enabled,allow_nested_router}`, `servers[].model_selection`
+    `servers[].{single_model_mode,residency_enabled,allow_nested_router,stream_to_upstream}`,
+    `servers[].model_selection`
     and `virtual_profiles[].entries`. `bool()` answers True for `"false"`, so a quoted boolean — or one
     interpolated from an env file, where every value is a string — turned `single_model_mode: "false"`
     into the flag being ON and stamped #255's ownership marker, which means the fingerprint cycle never
@@ -3150,7 +3337,7 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     since #697 than it did before: a negative cap means *no ceiling*, where it used to be clamped
     to 1, so a minus typed into `data/config.yaml` would have opened a machine its owner capped.
   - **three settings rows are security posture, not tuning** (#279): `cookie_secure`,
-    `allow_private_engine_urls` and `trust_forwarded_for` are refused when a document would move them
+    `allow_private_engine_urls` and `trusted_proxy_cidrs` are refused when a document would move them
     the lax way, unless the call acknowledges it. That refusal is the only case where an import
     declines a row it could legally write, so it is spelled out below.
   - **an import may not raise anything on a server you do not own** (#243), and it can never write a
@@ -3422,7 +3609,7 @@ foreign row (§6a). It lifts exactly two rules, for servers the caller does not 
 gate and `PRICE_RULE`. Everything else still refuses:
 
 - **`acknowledge_posture` is not implied** (#279). Restoring a config is not a licence to take
-  `cookie_secure`, `allow_private_engine_urls` or `trust_forwarded_for` off their protected value; an
+  `cookie_secure`, `allow_private_engine_urls` or `trusted_proxy_cidrs` off their protected value; an
   operator who means both says both, and a restore that also loosens a protection is two decisions.
 - **No secret is restored**, because an export never carried one: no engine URL re-point, no engine key,
   no client key, and **no tunnel token minted or cleared on an update** — the create-only rule above

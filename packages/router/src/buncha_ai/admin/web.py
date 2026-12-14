@@ -6,7 +6,7 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
@@ -118,9 +118,11 @@ from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.stream_upstream import stream_to_upstream_state
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
+from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
     InviteCreate,
     KeyCreate,
@@ -173,6 +175,7 @@ from .keys import last_used_by_key, owner_names_by_key
 from .login_guard import (
     charge_login_address,
     charge_signup_address,
+    charge_signup_global,
     clear_sign_in_failures,
     record_sign_in_failure,
     record_sign_in_success,
@@ -749,8 +752,9 @@ async def login_submit(
     whether the username exists, so the guard adds no enumeration signal. The credential check is
     constant-cost on the same route (#261) — a name with no row is verified against a decoy hash,
     so the response time does not answer "does this username exist" either. Sign-up has its own
-    per-address cap now (#290), reusing this module's bucket; what stays open there is answering
-    identically for a username that already exists, which #290 records rather than assumes.
+    per-address cap now (#290), reusing this module's bucket, plus a submission budget for the whole
+    deployment (#452); answering identically for a username that already exists was ruled against on
+    #452, so that answer stays and the throttle in front of it is the control.
     """
     # #448: the body bound runs first, ahead of the CSRF check and the address bucket, because the bytes
     # are what the guard is protecting against and this route has no session in front of it.
@@ -763,8 +767,9 @@ async def login_submit(
     username = str(form.get("username") or "").strip()
     password = str(form.get("password") or "")
     settings = get_settings()
-    # Same trust-configurable address resolution as /v1's allow list and rate caps (#212).
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    # Same address resolution as /v1's allow list and rate caps (#212): the header is read only
+    # when this connection came from a proxy the operator listed (#443).
+    ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
 
     retry_after = charge_login_address(ip)
     if retry_after is not None:
@@ -915,7 +920,7 @@ async def signup_submit(
     request: Request,
     db: AsyncSession = Depends(session_scope),
 ):
-    """Sign-up, bounded per source address (#290).
+    """Sign-up, bounded per source address and again for the whole deployment (#290, #452).
 
     Sign-up is the router's remaining unauthenticated write path: it needs no credential and, with
     `allow_public_signup` on, creates account rows immediately — or approval requests when it is off.
@@ -928,9 +933,12 @@ async def signup_submit(
     `429` with `Retry-After`, which is a wait and not a lockout (#244's rule: the guard must never
     make the surface unusable for a real applicant).
 
-    What this does **not** do is answer identically for a username that already exists. Making the
-    form indistinguishable is a separate change with a UX cost — an applicant who typos their own name
-    would get a vaguer error — so it stays an open question on #290 rather than being assumed here.
+    What this does **not** do is answer identically for a username that already exists. That answer is
+    now ruled, not open: the form keeps naming which field collided, and the throttle in front of it is
+    what bounds how often the question can be asked (#452's ruling — the per-field message is worth
+    more to an applicant than the enumeration risk is, because on a deployment that approves accounts
+    by hand a stranger cannot reach an active account with it, and the deployment-wide budget below is
+    what a name-harvesting run actually pays). Both halves are charged before any of it is answered.
     """
     # #448: like `/login`, this is an unauthenticated write path, and the bound runs before the address
     # bucket is charged — a submission refused for size did no work, so it costs no token (#290's rule is
@@ -953,16 +961,29 @@ async def signup_submit(
     allow_public = settings.allow_public_signup
     auto_approve = settings.signup_auto_approve
 
-    # Same trust-configurable address resolution as the login guard and /v1's caps (#212): a forged
-    # `X-Forwarded-For` buys no fresh bucket unless the operator has chosen to trust it.
-    ip = client_ip(request, trust_forwarded_for=settings.trust_forwarded_for)
+    # Same address resolution as the login guard and /v1's caps (#212): a forged
+    # `X-Forwarded-For` buys no fresh bucket, because the header is read only when this connection
+    # came from a proxy the operator listed (#443).
+    ip = client_ip(request, trusted_proxies=settings.trusted_proxy_cidrs)
     retry_after = charge_signup_address(ip)
+    refused_by_address_cap = retry_after is not None
+    if retry_after is None:
+        # The deployment's own budget next (#452), and only when the address still had a token: an
+        # address the cap above has just refused is already braked, and letting its retries spend the
+        # shared budget too would let one noisy office lock the form for every other applicant. This
+        # half is what a run that rotates source address cannot step around, because nothing about it
+        # is keyed on an address — including when the header named a stranger (#443).
+        retry_after = charge_signup_global(ip)
     if retry_after is not None:
-        # Only the username is redisplayed: the answer is about the address, not about what was
-        # typed, and echoing back an invite code nobody is allowed to keep guessing is noise.
+        # Only the username is redisplayed: the answer is about how often the form is being submitted,
+        # not about what was typed, and echoing back an invite code nobody is allowed to keep guessing
+        # is noise. The two wordings differ on purpose — the second does not blame this caller's
+        # address, because its address is not the problem (#452).
+        reason = ("Too many sign-up attempts from this address." if refused_by_address_cap
+                  else "Too many sign-up attempts right now.")
         response = render(
             request, "signup.html",
-            errors=[f"Too many sign-up attempts from this address. Try again in {retry_after} seconds."],
+            errors=[f"{reason} Try again in {retry_after} seconds."],
             field_errors={}, username=username, email="", code="",
             erase_consequence=SELF_DELETE_CONSEQUENCE,
             allow_public_signup=allow_public, signup_auto_approve=auto_approve,
@@ -1040,7 +1061,9 @@ async def signup_submit(
         db.add(PendingSignup(username=username, email=email, password_hash=await hash_password_async(password)))
         await db.commit()
         # The request did what the form asked for, so the address gets its token back (#290): a
-        # parked request is a real applicant, and the next one must not be squeezed for it.
+        # parked request is a real applicant, and the next one must not be squeezed for it. The
+        # deployment's budget is not refunded (#452) — creating the request is the work that budget
+        # prices, and the run that floods the Users page with pending requests is the one it exists for.
         refund_signup_address(ip)
         # Notification bus (#110): a signup parked for admin approval is a bus event.
         emit(UserRegistrationPending(username=username))
@@ -1064,6 +1087,8 @@ async def signup_submit(
         await db.commit()
 
     refund_signup_address(ip)  # the account exists, so the submission was not spam (#290)
+    # No global refund beside that (#452): the router's budget pays for the work this submission did —
+    # hash, row, notification — and an accepted one did the most of it.
     response = RedirectResponse("/", status_code=303)
     set_session_cookie(response, user.id, await current_epoch(db))
     set_csrf_cookie(response, get_csrf_token(request))
@@ -1273,21 +1298,21 @@ def _reauthentication_note(tokens: int, keys: int) -> str:
 
 # #294: what an account is told before it erases itself, and what the panel's copy repeats. One
 # constant so the page, the confirmation and the flash after the act cannot tell three different
-# stories about an irreversible thing. The drain sentence is the tombstone's real behaviour, not
-# #124's disable semantics: tombstoning is a disappearance event, so a tunnel server's running and
-# queued work ends with the socket (#168 gap 1), while a direct server's in-flight request is not
-# cancelled by anything here and completes. Saying "everything drains" would promise a graceful
-# finish the tunnel path does not have.
+# stories about an irreversible thing. What it says is the tombstone's real behaviour, which #406 brought
+# closer to the switch's without merging them: a disable releases queued work and lets one request
+# finish, while tombstoning is a disappearance event, so a tunnel server's running **and** queued work
+# ends with its socket (#168 gap 1) and only a direct server's in-flight request is left unruffled.
+# Saying "everything drains" would promise a graceful finish the tunnel path does not have.
 SELF_DELETE_CONSEQUENCE = (
     "Your keys are revoked, your servers and virtual profiles are tombstoned, and request history is "
     "kept. A request already running on a direct server finishes; work still running or queued on a "
-    "tunnel server ends when its agent disconnects (#124). This cannot be undone, and an "
+    "tunnel server ends when its agent disconnects. This cannot be undone, and an "
     "administrator cannot restore the account."
 )
 
 LAST_ADMIN_SELF_REFUSAL = (
     "This is the only active admin account, so it cannot be deleted — the router would be left with "
-    "nobody who can administer it. Make another account an administrator first (#294)."
+    "nobody who can administer it. Make another account an administrator first."
 )
 
 
@@ -1328,7 +1353,7 @@ async def profile_delete(
     if confirm is None:
         return await _redirect(
             request, "/profile", category="error",
-            message="Tick the confirmation: deleting an account cannot be undone (#294).",
+            message="Tick the confirmation: deleting an account cannot be undone.",
         )
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
@@ -2259,7 +2284,10 @@ async def profile_blacklist_add(
             "submission carried neither or both."
         )
     elif server_wanted:
-        match = (
+        # Two names, not one `match` rebound per arm (#838's review): the arms resolve different
+        # tables, and a single variable mypy has already typed `Server | None` takes a `User | None`
+        # in the second arm.
+        server_match = (
             await db.exec(
                 select(Server).where(
                     func.lower(Server.name) == fold_name(server_wanted),
@@ -2267,22 +2295,22 @@ async def profile_blacklist_add(
                 )
             )
         ).first()
-        if match is None:
+        if server_match is None:
             errors.append(f"No live server is named \"{server_wanted}\".")
         elif (
             await db.exec(
                 select(UserBlacklist).where(
                     UserBlacklist.user_id == user.id,
-                    UserBlacklist.server_id == match.id,
+                    UserBlacklist.server_id == server_match.id,
                 )
             )
         ).first() is not None:
-            errors.append(f"Server \"{match.name}\" is already blacklisted.")
+            errors.append(f"Server \"{server_match.name}\" is already blacklisted.")
         else:
-            row = UserBlacklist(user_id=user.id, server_id=match.id)
-            added_name = match.name
+            row = UserBlacklist(user_id=user.id, server_id=server_match.id)
+            added_name = server_match.name
     else:
-        match = (
+        owner_match = (
             await db.exec(
                 select(User).where(
                     func.lower(User.username) == fold_name(owner_wanted),
@@ -2290,9 +2318,9 @@ async def profile_blacklist_add(
                 )
             )
         ).first()
-        if match is None:
+        if owner_match is None:
             errors.append(f"No live account is named \"{owner_wanted}\".")
-        elif match.id == user.id:
+        elif owner_match.id == user.id:
             errors.append(
                 "You cannot blacklist your own account as an owner — the exclusion exists to keep "
                 "another account's servers out of your routing. To keep your own servers out of "
@@ -2302,14 +2330,14 @@ async def profile_blacklist_add(
             await db.exec(
                 select(UserBlacklist).where(
                     UserBlacklist.user_id == user.id,
-                    UserBlacklist.owner_id == match.id,
+                    UserBlacklist.owner_id == owner_match.id,
                 )
             )
         ).first() is not None:
-            errors.append(f"Account \"{match.username}\" is already blacklisted.")
+            errors.append(f"Account \"{owner_match.username}\" is already blacklisted.")
         else:
-            row = UserBlacklist(user_id=user.id, owner_id=match.id)
-            added_name = match.username
+            row = UserBlacklist(user_id=user.id, owner_id=owner_match.id)
+            added_name = owner_match.username
 
     if errors:
         return render(request, "profile.html", user=user, errors=errors, status_code=422,
@@ -2508,15 +2536,15 @@ async def request_detail_page(
 # The switches the verdict sections depend on, printed beside the numbers because "judged 0 rows" and
 # "this switch is off" are one figure and two different facts (#66).
 _DIGEST_SWITCHES = (
-    ("shared backlog #315", "backlog_shadow_enabled"),
-    ("pin displacement #352", "pin_flip_shadow_enabled"),
-    ("chain reconstructability #355", "chain_shadow_enabled"),
-    ("chain re-home #355", "chain_rehome_enabled"),
-    ("eviction #344", "model_evict_shadow_enabled"),
-    ("rotation lease #381", "lease_shadow_enabled"),
-    ("start now or wait #475", "warm_wait_shadow_enabled"),
-    ("residency #165", "conv_shadow_enabled"),
-    ("conversation telemetry #165", "conv_telemetry_enabled"),
+    ("shared backlog", "backlog_shadow_enabled"),
+    ("pin displacement", "pin_flip_shadow_enabled"),
+    ("chain reconstructability", "chain_shadow_enabled"),
+    ("chain re-home", "chain_rehome_enabled"),
+    ("eviction", "model_evict_shadow_enabled"),
+    ("rotation lease", "lease_shadow_enabled"),
+    ("start now or wait", "warm_wait_shadow_enabled"),
+    ("residency", "conv_shadow_enabled"),
+    ("conversation telemetry", "conv_telemetry_enabled"),
 )
 
 
@@ -2765,6 +2793,23 @@ def _checked(value: str | None) -> bool:
     return (value or "").strip().lower() in {"on", "true", "1", "yes"}
 
 
+def _tri_state(value: str | None) -> bool | Literal["family"]:
+    """One of the three positions of a lever that has a family default: on, off, or "family".
+
+    A select, not a checkbox: an unchecked box cannot say "hand it back", and the third position is the
+    one every server row starts in (#434 — ruling 23215 makes the default per engine family, not one
+    value for the fleet). Anything the form did not render reads as "family", which is harmless on the
+    only surface that ignores it: a foreign server's disabled select submits nothing, and the save route
+    treats that as *not touching the owner's column* rather than as a reset.
+    """
+    word = (value or "").strip().lower()
+    if word in {"on", "true", "1", "yes"}:
+        return True
+    if word in {"off", "false", "0", "no"}:
+        return False
+    return "family"
+
+
 def _enum_choice(enum, value: str | None, label: str) -> tuple[Any, str | None]:
     """The enum member a submitted form field names, or the sentence refusing the one that names none.
 
@@ -2903,6 +2948,10 @@ async def _render_servers(
     # "never protocol-probed", which the card and the settings section say out loud. Nothing here is
     # editable: discovery's fingerprint cycle is the only writer of that column.
     protocols_map = {s.id: sorted(stored_protocols(s.protocols_json)) for s in servers}
+    # #434: the stream-and-reassemble lever per card — the verdict in effect and the sentence naming whose
+    # it was. Computed here because the column's third state (nobody has overridden it) resolves through
+    # the engine family's adapter, and reading a registry is not the template's job.
+    stream_states = {s.id: stream_to_upstream_state(s) for s in servers}
     # #197: the route matrix, read-only. An empty view is the state "the battery has never run here",
     # which the card renders as *not measured* rather than as a row of refusals (#239's rule for
     # protocols, carried onto the new dimension). Everything the card shows is built here from the stored
@@ -2924,6 +2973,18 @@ async def _render_servers(
         for s in servers
     }
     shared = await _shared_users_map(db, servers)
+    # #626: what each live tunnel agent reported about its own build, read from the in-process registry
+    # rather than the database — it is a property of the connection that is up right now. A server whose
+    # tunnel is down, or whose agent predates the field, is simply absent from this map: the card says
+    # nothing, which beats showing the build that happened to be connected before the link dropped.
+    # Display-only on purpose. The value is written by the machine it describes, so it is telemetry about
+    # what that host claims, never evidence for a decision — `tests/test_agent_build_report.py` keeps it
+    # out of the routing and admission modules, and the card's tooltip says the same thing in one sentence.
+    agent_builds = {}
+    for s in servers:
+        reported = registry.agent_build(s.id)
+        if reported is not None:
+            agent_builds[s.id] = reported
     # #125: recent failed attempts per server, for the card mini-tables. The 24 h window is
     # fixed — a card answers "what did this server fail on recently?", independent of filters.
     server_errors = await analytics.recent_errors(
@@ -3028,6 +3089,9 @@ async def _render_servers(
         # #413: measured costs, in their own column beside the observed ones above.
         benchmark_facts=benchmark_facts,
         protocols_map=protocols_map,
+        stream_states=stream_states,
+        # #626: what each live tunnel agent reported about its own build (the `agent …` tag).
+        agent_builds=agent_builds,
         # #197: the route matrix's read-only view (the badge row on the card).
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,
@@ -3351,6 +3415,12 @@ async def servers_update(
     # authority rule below additionally refuses switching it *on*: it spends that owner's other
     # callers' waiting time.
     residency_enabled: str | None = Form(default=None),
+    # #434: the stream-and-reassemble lever, a select rather than a checkbox because its third state is
+    # an answer — `family` hands the decision back to what the engine family's probe measured, and
+    # `on`/`off` are the operator's override in either direction. Owner-only on a foreign server, where the
+    # authority rule below additionally refuses switching it *on*: it changes how that owner's engine is
+    # asked, which is their call and not an administrator's.
+    stream_to_upstream: str | None = Form(default=None),
     # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
     # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
@@ -3453,6 +3523,15 @@ async def servers_update(
     nested_wanted = _checked(allow_nested_router) if full else server.allow_nested_router
     # #439: same replace semantics, and same inertness on a foreign server's reduced form.
     residency_form = _checked(residency_enabled) if full else server.residency_enabled
+    # #434: replace semantics like the boxes above, but with the third position a checkbox cannot express.
+    # On a foreign server the select is disabled and submits nothing, so nothing is proposed and the
+    # owner's column is left exactly as it was; on the owner's own card the select always submits one of
+    # the three positions. The authority gate is given `"default"` as a proposal in its own right, because
+    # handing the decision back can switch the lever on for a family a probe has turned on.
+    stream_choice = _tri_state(stream_to_upstream)
+    stream_wanted: bool | Literal["default"] | None = (
+        None if not full else ("default" if stream_choice == "family" else stream_choice)
+    )
     changes = ServerChanges(
         name=name_form,
         display_name=label_form,
@@ -3461,6 +3540,7 @@ async def servers_update(
         node_type=node_form,
         single_model_mode=single_form,
         residency_enabled=residency_form,
+        stream_to_upstream=stream_wanted,
         allow_nested_router=nested_wanted,
         model_access_mode=mode_form,
         model_selection=selection_form,
@@ -3524,6 +3604,12 @@ async def servers_update(
     # applies only to `single_model_mode`). Enforcement still requires the fleet-wide
     # `conv_residency_enabled`, so ticking this box on a server cannot on its own make anything wait.
     server.residency_enabled = residency_form
+    # #434: the lever, replace semantics like the three flags above, and with the same inertness on a
+    # foreign save (`stream_wanted` is None there, so the owner's column is not written at all). Nothing
+    # is inferred into it, so there is no ownership stamp for a Save to retire; the next dispatch reads the
+    # column and that is the only thing that has to notice.
+    if stream_wanted is not None:
+        server.stream_to_upstream = None if stream_wanted == "default" else stream_wanted
     # #192/#239: nothing here writes `protocols_json` any more. The owner's form used to store what
     # was ticked on every save — which meant that pressing Save wiped a probed set back to
     # "never probed", and that "Refresh models" quietly replaced a pin nobody could see. The column
@@ -3718,7 +3804,7 @@ async def servers_set_enabled(
         return await _redirect(
             request, "/servers", category="error",
             message="Only the owner can enable this server. You may disable it, but putting "
-                    "someone else's machine back into rotation is their decision (#194).",
+                    "someone else's machine back into rotation is their decision.",
         )
     if want_enabled and not await owner_account_active(db, server.owner_id):
         # #142's rule, kept after #292 removed the cascade write: whoever suspended an account must
@@ -3730,7 +3816,7 @@ async def servers_set_enabled(
             message="The account that owns this server is deactivated, so it cannot be enabled. An "
                     "administrator has to reactivate the account first; after that the servers its "
                     "owner had already enabled route again on their own, and this one needs its own "
-                    "switch (#194).",
+                    "switch.",
         )
     if want_enabled:
         # #277: the panel is the third enable surface, so the private-address switch is enforced
@@ -3746,6 +3832,14 @@ async def servers_set_enabled(
         cleared_on_enable(server)  # #277: an owner's own enable ends the guard's claim on the row
     db.add(server)
     await db.commit()
+    # #406: the panel's switch is the same switch as REST's, so it cuts the same way — a real 1→0 ends
+    # the machine's hold on its waiters and its residency, and leaves the request in flight untouched.
+    if not want_enabled and was_enabled:
+        take_out_of_service(
+            server.id,
+            reason="panel switch" if server.owner_id == user.id else "administrator")
+    elif want_enabled and not was_enabled:
+        return_to_service(server.id)
     # #328: an enable is a save like any other, so it re-asks the engine the same questions
     # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
     # models, context lengths and route verdicts are all as old as the switch — and putting it back
@@ -3763,7 +3857,7 @@ async def servers_set_enabled(
     # writes a row: a second disable announces nothing.
     if not want_enabled and was_enabled:
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_WEB, action="took it out of rotation (#194): only its owner can put it back"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="took it out of rotation: only its owner can put it back"
         )
     return await _redirect(request, "/servers", category="success", message=f"Server {state}.")
 
@@ -3809,7 +3903,7 @@ async def servers_refresh(
             request, "/servers", category="error",
             message=f"Not refreshed: the account that owns {server.name} is deactivated, so the "
                     "router does not probe its engine. An administrator has to reactivate the "
-                    "account first (#292).",
+                    "account first.",
         )
     ok = await discover_server(server.id, force_reprobe=True)
     if ok:
@@ -3817,7 +3911,7 @@ async def servers_refresh(
         # tombstoned models, the observed protocol set), so an admin doing it on someone else's
         # engine is recorded even though no setting was edited.
         await record_edit(
-            db, server, user, [], source=EDIT_SOURCE_WEB, action="forced a model re-probe (#81): the engine's answers rewrote its model rows"
+            db, server, user, [], source=EDIT_SOURCE_WEB, action="forced a model re-probe: the engine's answers rewrote its model rows"
         )
         return await _redirect(request, "/servers", category="success", message=f"Models refreshed for {server.name}.")
     return await _redirect(
@@ -3864,7 +3958,7 @@ async def servers_benchmark(
             request, "/servers", category="error",
             message=f"Not benchmarked: the account that owns {server.name} is deactivated, so the "
                     "router does not ask its engine anything. An administrator has to reactivate the "
-                    "account first (#292).",
+                    "account first.",
         )
     try:
         row = await benchmark.run_benchmark(db, server, model, user_id=user.id)
@@ -3880,7 +3974,7 @@ async def servers_benchmark(
             request, "/servers", category="success",
             message=f"Measured {model} on {server.name}: first answer {human_ms(row.first_answer_ms)}. "
                     f"It is in the Measured column on {server.name}'s card now — read it beside the "
-                    "Tok/s column, never merged with it: a benchmark runs with nothing waiting (#413).",
+                    "Tok/s column, never merged with it: a benchmark runs with nothing waiting.",
         )
     detail = f"the engine answered {row.status}" if row.status is not None else "the engine never answered"
     return await _redirect(
@@ -3907,7 +4001,7 @@ async def servers_delete(
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     # #243 D: an admin deleting someone else's server is the least recoverable foreign action there is.
-    await record_edit(db, server, user, [], source=EDIT_SOURCE_WEB, action="deleted the server (tombstone, #168)")
+    await record_edit(db, server, user, [], source=EDIT_SOURCE_WEB, action="deleted the server (tombstone)")
     return await _redirect(request, "/servers", category="success", message="Server deleted.")
 
 
@@ -4559,7 +4653,7 @@ async def users_delete(
         return await _redirect(
             request, "/users", category="error",
             message="Your own account is deleted from your Profile page, where you have to re-enter "
-                    "your password (#294).",
+                    "your password.",
         )
     if target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User is already deleted.")
@@ -4599,7 +4693,7 @@ async def users_mint_token(
         return await _redirect(
             request, "/users", category="error",
             message=f"'{target.username}' is deactivated, so no token can be minted for it: its "
-                    "credential resolves but every create, mint and enable refuses (#292). "
+                    "credential resolves but every create, mint and enable refuses. "
                     "Reactivate the account first.",
         )
     token_name, name_refusal = _parse_token_name(name)
@@ -5253,13 +5347,13 @@ async def model_costs_update(
     if server is None or server.deleted_at is not None:
         return await _redirect(request, target, category="error",
                                message="That model belongs to a deleted server, so nothing can be "
-                                       "priced on it (#229).")
+                                       "priced on it.")
     if server.owner_id != user.id:
         return await _redirect(request, target, category="error", message=PRICE_RULE)
     if row.deleted_at is not None:
         return await _redirect(request, target, category="error",
                                message="That model is no longer advertised by its engine, so nothing "
-                                       "can be priced on it (#229).")
+                                       "can be priced on it.")
     # #203: "Clear" is an explicit affordance (`name=clear`), so an operator does not have to
     # blank three fields to unprice a model. The blank-means-unset contract is unchanged:
     # each individual field still clears by emptying it.
@@ -5646,13 +5740,13 @@ def _unrequestable_reasons(
     reasons: list[str] = []
     owner_active = server.owner_id not in inactive_owners
     if row.deleted_at is not None:
-        reasons.append("the engine no longer advertises it (#88)")
+        reasons.append("the engine no longer advertises it")
     if not owner_active:
-        reasons.append("its owner's account is deactivated, so nothing routes to it (#292)")
+        reasons.append("its owner's account is deactivated, so nothing routes to it")
     if server.id not in routable and owner_active:
         reasons.append(_PREVIEW_ACCESS_REASON if preview else "not shared with this account")
     if not server.enabled:
-        reasons.append("switched off by its operator (#33)")
+        reasons.append("switched off by its operator")
     elif not is_live(server, owner_active=owner_active):
         reasons.append("offline right now, so there is no route to it")
     if door not in parse_protocols(server.protocols_json):
@@ -5662,7 +5756,7 @@ def _unrequestable_reasons(
         other = "Anthropic Messages" if door == OPENAI else "OpenAI"
         reasons.append(f"reachable only over the {other} door; this server reports {spoken}")
     if not model_is_available(server, row.model_id):
-        reasons.append("hidden by the model access control on this server (#99)")
+        reasons.append("hidden by the model access control on this server")
     return reasons
 
 
@@ -5891,6 +5985,18 @@ def _named_keys(keys: list[str]) -> str:
     return f"{', '.join(keys[:_FLASH_NAMES_KEYS])} and {len(keys) - _FLASH_NAMES_KEYS} more"
 
 
+def _posture_display(value: Any) -> str:
+    """How a posture value prints on the page: a list as its entries, or as `empty`; a bool as `true`/`false`.
+
+    #443 made one of the three posture keys a list of addresses. `str([])` would print `[]`, which
+    reads like a rendering bug rather than "this router believes no proxy", and `bool([])` reads as
+    `false`, which reads like a switch that is off when the list is simply empty.
+    """
+    if isinstance(value, list):
+        return "empty" if not value else ", ".join(str(entry) for entry in value)
+    return "true" if value else "false"
+
+
 @router.get("/settings")
 async def settings_page(
     request: Request,
@@ -5939,9 +6045,15 @@ async def settings_page(
     account = [_field(k) for k in settings_catalog.ACCOUNT_HELP]
     # #279: the posture card's controls carry the value this router treats as protected, read from
     # `POSTURE_SETTINGS` rather than restated here, so the page cannot drift from the rule the config
-    # importer applies. `at_risk` is the same comparison the refusal makes, shown as a chip.
+    # importer applies. `at_risk` is the same comparison the refusal makes, shown as a chip. #443
+    # widened this to a list-valued key, so the comparison is no longer `bool(...) !=`: an empty list
+    # is falsy, and `bool([]) != []` would have tagged every hardened deployment "protection off".
+    # `default_text` and `hardened_text` are the same two values as the page prints them — a list as
+    # its entries or as `empty`, a bool as `true`/`false` — rather than Python's spellings.
     posture = [{**_field(k), "hardened": POSTURE_SETTINGS[k],
-                "at_risk": bool(getattr(settings, k)) != POSTURE_SETTINGS[k]}
+                "at_risk": getattr(settings, k) != POSTURE_SETTINGS[k],
+                "default_text": _posture_display(defaults_map.get(k)),
+                "hardened_text": _posture_display(POSTURE_SETTINGS[k])}
                for k in settings_catalog.POSTURE_HELP]
     # #205: one card per routing group. #251 splits each group at its advanced keys: what is left
     # keeps its card on the default page, and the demoted keys are collected into the Advanced card
@@ -5986,6 +6098,13 @@ async def settings_page(
     # panel has to say so where the operator is looking at the field.
     saved_gotify_url = str(getattr(settings, "notify_gotify_url", "") or "")
     notify_gotify_problems = gotify_url_problems(saved_gotify_url) if saved_gotify_url else ()
+    # #451, ruled 2026-12-13 option 1: `allow_private_engine_urls` stays on by default, so the control that
+    # keeps a stranger off the operator's private network is registration itself. The warning is shown where
+    # the risk is created — public signup on, while the dial flag is on — and only there: with signup closed
+    # an account exists only because an operator issued an invite code or created it, so the chain the
+    # ticket measured has no stranger in it. Auto-approve decides how much of that control is left, which is
+    # why the card's warning says which of the two sentences applies rather than assuming one.
+    signup_dials_private_network = bool(settings.allow_public_signup and settings.allow_private_engine_urls)
     # #251: the notification tuning constants join the same collapsed card, under their own
     # sub-heading. First in the list, because the Notifications card sits above the routing groups
     # on the page, so the tier reads in the same top-down order as the default page.
@@ -6015,6 +6134,8 @@ async def settings_page(
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,
         notify_gotify_problems=notify_gotify_problems,
+        signup_dials_private_network=signup_dials_private_network,
+        auto_approve_on=bool(getattr(settings, "signup_auto_approve", False)),
         ip_allowlist_field=_field("ip_allowlist"),
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,

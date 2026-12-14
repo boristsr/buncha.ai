@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
+from behind_proxy import behind_proxy
 from buncha_ai import db as db_module
 from buncha_ai import main, models
 from buncha_ai.auth.keys import clear_key_cache
@@ -691,18 +692,20 @@ def test_authenticated_address_cap_rejects_with_its_own_code():
 def test_forwarded_for_creates_a_bucket_only_when_trusted():
     """A forged `X-Forwarded-For` must not buy a fresh bucket (#212's granularity decision).
 
-    With `trust_forwarded_for` off the socket address is the bucket, so changing the header does
-    not escape the cap. With it on the header is honoured, and two addresses are two buckets.
+    #443 is what makes "trusted" mean something here: the header is read only when the connection
+    came from an address in `trusted_proxy_cidrs`. So the two halves are that peer being absent and
+    present — with it absent the socket address is the bucket and changing the header escapes
+    nothing, and with it present two callers behind one proxy are genuinely two buckets.
     """
     _ensure_admin()
     clear_key_cache()
     ratelimit.reset_rate_limiter()
     settings = get_settings()
     prev_unauth = settings.rate_limit_per_ip_unauth_per_min
-    prev_trust = settings.trust_forwarded_for
+    prev_proxies = list(settings.trusted_proxy_cidrs)
     settings.rate_limit_per_ip_unauth_per_min = 2
     try:
-        settings.trust_forwarded_for = False
+        settings.trusted_proxy_cidrs = []
         with TestClient(app) as c:
             for _ in range(2):
                 _assert_envelope(
@@ -715,9 +718,9 @@ def test_forwarded_for_creates_a_bucket_only_when_trusted():
                 429, code="rate_limit_exceeded_unauth_ip",
             )
 
-        settings.trust_forwarded_for = True
+        settings.trusted_proxy_cidrs = ["203.0.113.9/32"]
         ratelimit.reset_rate_limiter()
-        with TestClient(app) as c:
+        with TestClient(behind_proxy(app, "203.0.113.9")) as c:
             for _ in range(2):
                 _assert_envelope(
                     c.get("/v1/models", headers={"X-Forwarded-For": "203.0.113.1"}),
@@ -732,9 +735,15 @@ def test_forwarded_for_creates_a_bucket_only_when_trusted():
                 c.get("/v1/models", headers={"X-Forwarded-For": "198.51.100.9"}),
                 401, code="missing_key",
             )
+            # And a caller that adds a second entry of its own is still the same bucket: the walk
+            # reads from the right, so the address the proxy wrote is the one that was charged.
+            _assert_envelope(
+                c.get("/v1/models", headers={"X-Forwarded-For": "8.8.8.8, 203.0.113.1"}),
+                429, code="rate_limit_exceeded_unauth_ip",
+            )
     finally:
         settings.rate_limit_per_ip_unauth_per_min = prev_unauth
-        settings.trust_forwarded_for = prev_trust
+        settings.trusted_proxy_cidrs = prev_proxies
         ratelimit.reset_rate_limiter()
         clear_key_cache()
 

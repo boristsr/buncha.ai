@@ -27,7 +27,7 @@ from ..routing import warmth
 from ..routing.pins import pin_table
 from ..routing.scheduler import scheduler_registry
 from ..security import sha256_hex
-from .protocol import OFFLINE_TIMEOUT_S, b64d, decode
+from .protocol import OFFLINE_TIMEOUT_S, b64d, decode, parse_agent_build
 from .registry import PendingRequest, TunnelConnection, registry
 
 router = APIRouter()
@@ -333,6 +333,17 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         return
 
     await registry.register(conn)
+    # What the host says it is running (#626). Read after the type check, because `hello` is a frame a
+    # peer writes: `parse_agent_build` tolerates anything, and nothing below this line may decide
+    # anything with the result — the tunnel is already accepted by its token at this point, and an
+    # agent's self-report is not evidence about the machine. It is stored for the server card only.
+    #
+    # Only when the frame says something. An agent older than the field reports neither key, and that is
+    # a third fact worth keeping apart from "reported, nothing known": recorded as `None` the card says
+    # nothing at all, rather than showing `agent unknown` to an operator who would then go looking for a
+    # build stamp on a host whose agent has never had one to read.
+    if "agent_build" in hello or "agent_version" in hello:
+        conn.agent_build = parse_agent_build(hello)
     status_change = await _set_status(server.id, ServerStatus.online)
     reset_server(server.id)  # a fresh connection clears any stale health-failure count (§11)
     if status_change is not None:
@@ -346,6 +357,11 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         "tunnel_connected",
         server_id=server.id,
         engine_url=redact_url(str(hello.get("engine_url") or "")),
+        # The host's own account of its build (#626), logged at the moment it is worth having: a deploy
+        # that did not restart the agent is exactly the case an operator is trying to see, and after the
+        # fact it is indistinguishable from one that did. Absent for an agent older than the field.
+        agent_build=conn.agent_build.as_log() if conn.agent_build else "not-reported",
+        agent_version=conn.agent_build.version if conn.agent_build else None,
     )
 
     await conn.send({

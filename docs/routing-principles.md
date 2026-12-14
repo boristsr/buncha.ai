@@ -61,8 +61,9 @@ holding one.
 The fleet has one queue of waiters, each carrying the machines it may run on, and a slot freed anywhere
 is awarded by the fleet-wide order — not to whoever parked on that machine.
 **Decides:** a request waiting behind a busy box may be served by an idle one; a per-machine queue is an
-assignment made too early, and if a machine goes offline its waiters return silently to the fleet queue.
-— #386 ruling 1, #393
+assignment made too early, and if a machine goes offline or is switched off (#406) its waiters return
+silently to the fleet queue — the ones with nowhere to return to are ended there and then.
+— #386 ruling 1, #393, #406
 
 ### SPEC-Q2 — Never park a request that can start now
 A request is queued only where no eligible candidate can begin it this instant; a full queue at one
@@ -311,7 +312,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Five decisions that shape what the router records, stores, and defends, rather than the queue order a
+Eight decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -330,3 +331,11 @@ none: they are guarded by their own implementation tests.
   model list may be catalogued only by a family this router detected, from an endpoint that engine does
   answer or the single model that family ships — never by a guess, and never over a refusal that smells of
   a credential. — #523
+- **Admission answers from the current truth and never from a clock**: every write that changes what
+  eligibility may answer invalidates the cached read-set before the next request is admitted, routing
+  settings are ruled out of that read-set rather than assumed out, and the multi-worker bound is left as a
+  decision instead of being invented in code. — #630
+- **A warm claim outranks the instrument's memory**: the conversation registry spares a conversation a
+  residency claim is defending from both its idle window and its ceiling, and a chain whose identity a
+  ceiling took resumes at its own turn rather than restarting at turn 1 — while a mutation, a fork, and an
+  identity that expired are still new. — #629

@@ -104,6 +104,33 @@ are green across all three packages; keep them green before committing.
   suppressed, then 0). So the `ty` pin and these names move in one commit: either spelling is wrong for
   exactly one of the two versions (#453).
 
+**The same three gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty on every push
+to a branch that ships, each step calling the Makefile target rather than a re-typed command, so a flag
+added to `make lint` locally is the flag CI runs next time. They run **on the mirror**: Gitea has no
+Actions runner, so a push to `origin devnext` reaches Gitea only and `make mirror` is what moves the ref
+that GitHub gates — the same property `images.yml` needs to publish an image at all (the `make mirror`
+paragraph above, and `docs/deployment.md` §5).
+
+**The lockfile is the pin, and two commands make that true.** The file holds no version number for any of
+the three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a new
+ruff rule reaches the gate only through a commit that updates the lock, a change someone made on purpose.
+`uv sync --frozen` is the pin (install the lock, never re-resolve), and `uv lock --check` is what refuses a
+manifest that has drifted away from it. Both are needed, measured rather than assumed: a frozen install on
+a stale lock says `Checked 78 packages` and exits 0, and the gate steps are themselves `uv run`, which
+re-resolves a stale lock and rewrites `uv.lock` in the checkout. So the check runs first, the frozen
+install second, and both before the first gate; a commit that widens a floor without relocking gets a red
+run naming the lockfile as the reason. It is the same freeze the images build with
+(`uv sync --frozen --no-dev --no-editable`), so the lock is authoritative in both places.
+`tests/test_ci_gates.py` holds the arrangement — the three targets read off the Makefile so a rename on
+either side goes red, both pin commands required in that order before the first gate, no tool version in
+the file, no credential in it, and the suite absent (below).
+
+**The test suite is deliberately not in CI.** #599's ruling splits the ticket: the cheap gates now, the
+suite as a run-budget question of its own. `make test-quick` measured 2,429 tests in 423 s at the ticket's
+triage against seconds for the three gates, and part of that number is housekeeping (#354's unmarked slow
+tests are still in the quick set). Nothing is stopped from running the suite here either — `make check` is
+still the local gate, and the long set is still `make test-long`.
+
 ### Dependency refreshes
 
 `uv.lock` is what ships: both `Dockerfile.router` and `Dockerfile.agent` build with
@@ -206,7 +233,7 @@ docs/                          # api.md, admin-api.md, anthropic.md, extensibili
 | Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,model_params,model_capabilities,model_capacity,sharing,name_checks,snippets,engine_policy,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token): model params and capability declarations, per-model capacity, share grants and the admin-narrowing rule (#141), slug/name checks (#200), shared code snippets, the engine-URL guard's markers and the `disabled` / `guard off` / `address off` badge wording every page reads (#277, #289, #348) |
 | Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` + `share-picker.js`. One Jinja environment, with gettext installed into it at import; `render()` resolves the request's locale (`i18n.locale_source`, the chain `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` → `en`) into a context var the template callables read, and also passes the language and whether anybody chose it so the top bar's language control can show what is in force. `static/fonts/` is the vendored Allo 1.1.0 face the UI renders in — the vendor's own WOFF2 files, byte for byte, with `OFL.txt` beside them, since OFL clause 3 would take the Reserved Font Name away from a subset (#479). Allo draws no CJK, so `style.css` gives `:lang(zh)` its own stack — Allo for the Latin, then the OS gothics for the Han — and says emphasis is weight, not a slant (#484) |
 | UI localization | `i18n.py` + `locale/` + `babel.cfg` + `scripts/locale/` + `docs/terminology.md` | The locale chain (`?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` → `en`), catalog loading and coverage, the three catalogs this build ships (`en`, `pir`, and `zh-Hans` — the first real language, #558), and the extract/fill pipeline that keeps them current (#353, widened by its follow-up comment 10979). English is the source language: `gettext` for `en` is the identity, so a catalog cannot re-word the product. Every non-English word is ruled once in `docs/terminology.md`, which is parsed by `scripts/locale/terminology.py` in both directions — English → target when a catalog or a translated doc is written, target → English when a report written in Chinese has to be logged as English project text (#538) |
-| Monitoring | `monitor/{analytics,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,events,detector,restart}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify provider and spike detection (#110/#111), and the restart rule that keeps a router deploy off the operator's phone (#703) |
+| Monitoring | `monitor/{analytics,ledger_reader,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,events,detector,restart}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify provider and spike detection (#110/#111), and the restart rule that keeps a router deploy off the operator's phone (#703) |
 | Auth | `auth/{deps,sessions,keys,csrf,tokens,serializers,flash}.py` | Session + bearer auth, client keys, CSRF, token hashing, flash messages |
 | Cross-cutting | `logging_config.py`, `names.py`, `net.py`, `security.py`, `settings_runtime.py`, `capabilities.py`, `genparams.py`, `command.py`, `email_validation.py` | structlog, slug/name rules, IP/CIDR helpers, password hashing + Fernet encryption of upstream keys, runtime settings overrides, capability precedence (declared > observed door > engine floor, #64), generation-parameter plumbing, the generated agent `docker run` command, signup email deliverability checks |
 
@@ -552,9 +579,11 @@ measured number rather than a claim.
 | `packages/router/src/buncha_ai/locale/` | One `messages.po` per language — committed, because a catalog is authored work. The `messages.pot` `sync` writes alongside them is a local build artifact: `*.pot` is ignored and it has never been tracked, and the English catalog is the committed corpus a reviewer diffs, holding every message id as both msgid and msgstr (#392) |
 | `babel.cfg` (repo root) | What extraction reads: the wrapped templates only |
 | `scripts/locale/extract.py` | The corpus walk: what the templates actually ask for |
-| `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, and writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789) |
+| `scripts/locale/sync.py` | Merge and report: extracts, merges new ids into every locale, prints coverage. Writes no translations, writes the header's `POT-Creation-Date` as a constant rather than a clock so two branches cannot conflict on it (#789), and **refuses to write at all** when the merge would replace a non-empty `msgstr` with a shorter or empty one — naming the entries, and reporting `N entries lost translation` even once a person has confirmed the re-authoring with `--allow-loss` (#647) |
 | `scripts/locale/briefs.py` | One `Brief` per machine-authored locale — its voice, register, the terms that are not prose, its examples, its catalog header. **The only place a locale's style is written down** |
-| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). It writes the same header date `sync` writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
+| `scripts/locale/author.py` | The catalog author: a Gemma translates the corpus into the brief's language and code checks every answer before it is written (#498). Every entry it writes carries `# authored-by: scripts/locale/author.py`, the marker #565's provenance rules read to tell the tool's own entries from a person's — and the same marker the loss guard reads: an answer that would shorten an entry the tool did not author is refused, `--allow-loss` overriding that per run (#647). `--verify-model` hands every answer the checks accepted to
+a second, different model before it counts as accepted (#647). It writes the same header date `sync`
+writes, because `sync` then `author` is the documented order and the last writer is what lands (#794) |
 | `scripts/locale/page_gaps.py` | The guard that reads the **served page** instead of the catalog: every Latin word on a rendered page, tagged with the *Kept shapes* rule that permits it, and the page's declared gaps checked against it (#546) |
 | `packages/router/src/buncha_ai/locale_gaps.py` | The declaration table on the product side: which regions of which page still print English, how many words each may, and why — the same table `base.html` renders the reader's notice from (#546) |
 | `templates/base.html` + `admin/web.py:switch_locale` | Where the language switch lives: the top bar, on every page including the ones a stranger sees. It writes this browser's `lr_locale` cookie and, for a signed-in visitor, `User.locale` too; the Profile page's form writes the same pair (#353's follow-up, comment 10979) |
@@ -570,6 +599,42 @@ uv run python -m scripts.locale.author --locale pir   # translate what is blank,
 a reviewable diff of *structure*. `--check` reports coverage and catalog drift without writing.
 `tests/test_ui_locale.py` holds both directions of agreement between the catalogs and the corpus, so a
 template string nobody was told about is a failing test rather than an untranslated hole.
+
+**A merge that would take translation away writes nothing (#647).** A run whose merge replaced a
+non-empty `msgstr` with a shorter or empty one used to finish with a percentage line and no more: two
+shipped sentences came back from it with clauses missing in both `pir` and `zh-Hans`. The guard is
+`translation_loss`, beside `silently_english` in `scripts/locale/sync.py`, and the run refuses rather
+than warns — the confirmation it wants is per entry ("this sentence was meant to be shorter", "that one
+was four clauses of explanation somebody had already paid for"), so it names them and stops. Say
+`--allow-loss` once that judgement has been made, and the run writes **and still prints**
+`N entries lost translation`: the line the refusal replaced is the line the confirmed run owes you. A
+newly `fuzzy` entry is reported the same way and never refused — that flag is Babel correctly saying the
+English moved, and the page falls back to English until someone confirms the form.
+
+**The author reads the same rule, and what differs is what it does about it.** Re-wording is the
+author's job, so it refuses one entry rather than a whole run: `sync.shortened` is imported, not
+re-derived — the ruling's point is that the two tools must not answer "is this run taking translation
+away?" in two directions — and an answer that would shorten an entry carrying
+`# authored-by: scripts/locale/author.py` stands, because that sentence is the tool's to re-write. An
+answer that would shorten one without the marker is refused like any other failed answer, the entry
+keeps its text, and `--allow-loss` is the person's yes for the run. Both cases reach the summary's
+`N entries lost translation`, which is the line the ruling asks for even once the re-authoring was
+confirmed.
+
+**The second model, when there is one (#647).** `--verify-model` names a model that did **not** write the
+translation, and every answer the checks accepted is put in front of it before it counts as accepted: one
+numbered verdict per pair, and a verdict that is not a plain yes is a complaint sent back into the same
+retry, so the author answers the objection at a hotter temperature rather than being overruled after its
+attempts are spent. What the reviewer is asked is whether a user may read this answer instead of the
+English — a clause dropped, a claim added, a line that answers a different question, English left standing
+— and explicitly not whether it would have phrased it another way, because a reviewer told to prefer is a
+run that refuses its own catalog to the last attempt. Its refusal is a *check's* refusal, so the entry
+lands `fuzzy` and #565's provenance rule decides whether the next run re-authors it: two judges, one rule
+about what "settled" means. It is opt-in because it is a second cost on a second model, and it refuses to
+run when the two names resolve to the same model — one model checking its own output is not an argument.
+`--verify-base-url` points it somewhere else, `LOCALE_AUTHOR_VERIFY_MODEL` and
+`LOCALE_AUTHOR_VERIFY_API_KEY` are the environment's versions, and `--report` plus the summary line say
+what the reviewer read, overruled, and cost.
 
 **Adding a language is three edits, and no render change:** one entry in `i18n.SUPPORTED_LOCALES`, a
 `locale/<lang>/messages.po` (the sync creates the directory untranslated, so it starts at 0 % and rises
@@ -703,7 +768,7 @@ locale's voice is data: `Brief` in `briefs.py`.
 
 ```bash
 uv run python -m scripts.locale.author --locale pir            # fill what is blank
-uv run python -m scripts.locale.author --locale pir --reauthor # re-translate everything
+uv run python -m scripts.locale.author --locale pir --reauthor # re-author what the tool authored
 uv run python -m scripts.locale.author --only "Tok/s"          # re-run one refusal
 uv run python -m scripts.locale.author --only "Tok/s" --only "Latest 100 requests."   # several
 ```
@@ -713,7 +778,13 @@ The model is the docwriter's: `scripts/docwriter/gemma.py`, the same endpoint, t
 this:
 
 1. **Corpus** from `extract.py`, exactly as `sync` sees it, merged with the locale's existing catalog.
-   An id the guide's *Ruled entries* table already answers word for word is written from the table here,
+   What the run asks for is chosen by provenance (#565): the blank entries, and the entries the tool
+   marked `# authored-by: scripts/locale/author.py` that today's checks refuse — "settled" means
+   *translated and passing*, so an answer a new rule refuses is asked again instead of surviving the
+   next two runs. A person's settled entry is never asked for, and before the ask the scan flags the
+   person's settled entries whose stored answer today's checks now refuse, so a rule change surfaces
+   them instead of letting them read as settled work. An id the guide's *Ruled entries* table already
+   answers word for word is written from the table here,
    before any ask: `check_pair` refuses every other wording for that id anyway, and asking is how
    `ready` → 就绪 came back blank on four runs running while the row that settles it sat in the guide
    (#558). The ruling still goes through the step-4 checks before it is written, and a ruling they refuse
@@ -725,8 +796,14 @@ this:
 3. **Batched ask** — 16 entries per call (a 2,200-character budget gives the corpus's 1,381-character
    tooltip a call of its own), at `temperature 0.85`; the brief's voice is the system prompt and the
    protected spans are spelled out in a legend, so a marker is not a mystery glyph.
-4. **Deterministic check** of each answer, without a model: every span back byte-identical and in the
-   same order, no span invented and none whose *contents* moved, and no span quoted twice — the corpus
+4. **Deterministic check** of each answer, without a model: the span contract is per kind (#560's
+   ruling, comment 23240 — a deliberate, recorded reversal of the one-sentence contract). Tags,
+   entities and `<code>` elements come back byte-identical and in the English order, because they
+   carry meaning by where they sit — a `<code>fastest</code>` under the column that means *cheapest*
+   is a page that lies. Named placeholders (`%(name)s`) come back with every name the line had and
+   no name it did not, free to move: the name travels with its value, so its position cannot hold
+   the wrong thing, and the first real language says the window before the count. No span invented
+   and none whose *contents* moved, and no span quoted twice — the corpus
    quotes a name with `&#8220;…&#8221;` entities whose *contents* are prose, so an answer may restate them,
    but wrapping the span in 「」 as well prints 「“无此路由”」, and 19 of #558's accepted entries did that in
    one nesting order or the other (`&#8220;「窗口」&#8221;`). A bracket around a name the English does not
@@ -742,7 +819,9 @@ this:
    merging them is the mistake that then refused `one waiter … and at twenty` for adding 1 and 20 (#564):
    a figure the English wrote in digits may not be lost, while the digits an answer may add are the ones the
    English stated — in digits *or in words*, because 127 of the 1,145 ids spell a count out (`one hour`,
-   `per thousand characters`) and every target language writes it as 1 小时. The word reading is not used on
+   `per thousand characters`) and every target language writes it as 1 小时 — or the ones a *Ruled entries*
+   row states for that id (#567: `Last hour` is ruled `最近 1 小时`, and the digit is the table's,
+   read as data the way the keep list is). The word reading is not used on
    the lost side: 三十五 is that language's own numeral, and demanding digits there would be the check
    choosing a register instead of protecting a measurement. 3 for `a few requests` is still an invention, and
    so is 24 on an `Errors` header. The keep terms are the brief's `keep_terms` plus the guide's
@@ -752,19 +831,24 @@ this:
    `Brief.abbreviations` is the one exception, because the difference is real and only a person can state
    it — `tokens per second` may become `Tok/s`, `Tokens` may not, so each keep term that is short for
    something carries that phrase.
-   The ask and the check state the **same** contract: the spans come back in the order the English has
-   them. They used to state opposite ones — the system prompt invited the model to put each marker
-   "wherever it reads best" while `check_pair` refused any move — and the first `zh-Hans` run (#558) lost
-   16 entries to that contradiction, because Chinese naturally fronts the window in
-   `在最近 %(hours)s h 内先要有 %(need)s 个…`. `test_the_ask_states_the_marker_order_the_check_enforces`
-   pins both halves. Whether a *named* placeholder may move at all — 167 corpus ids carry two or more
-   protected spans, 71 of them hold the same named placeholder in more than one place — is a policy
-   question with more than one defensible answer, so it is #560's rather than a loosened check.
+   The ask and the check state the **same** contract, and since #560's ruling (comment 23240) that
+   contract has two kinds: tags, entities and `<code>` elements come back in the order the English
+   has them, because they carry meaning by where they sit, while named placeholders come back with
+   every name the line had — free to move, because the name travels with its value and its position
+   cannot hold the wrong thing. They used to state opposite ones — the system prompt invited the model
+   to put each marker "wherever it reads best" while `check_pair` refused any move — and the first
+   `zh-Hans` run (#558) lost 16 entries to that contradiction, because Chinese naturally fronts the
+   window in `在最近 %(hours)s h 内先要有 %(need)s 个…`. #558 fixed the ask to match the check; #560
+   then ruled the check itself on the same contradiction: 44 corpus ids carry more than one named
+   placeholder, and keeping them English to defend an invariant that does not exist for named spans
+   is the shortcut the ruling refuses. `test_the_ask_states_the_marker_order_the_check_enforces`
+   pins both halves — the prompt grants what the judge accepts and refuses what it refuses.
 5. **Retry with the reason** up to three rounds, re-asking only the lines that failed. A plural entry's
    two forms are checked *together* too, because that is the only way to see the two failures the per-
    line checks cannot: both forms answering one sentence, and one sentence wearing two flourishes
    (`… models …, yarrr` / `… models …, arrr` passes every per-line check and still prints `1 models`). A
-   failure that survives the retries **leaves the entry as it was and is reported**, and the command
+   failure that survives the retries **leaves the entry as it was and is reported** — the text stays,
+   and a stored form gains the `fuzzy` flag so it stops reading as settled work (#565) — and the command
    exits non-zero: a locale missing one string is a smaller bug than a page with a re-worded
    interpolation on it. The report names **what the model wrote** beside the reason — in the log
    (`refused '<id>': <why>` then `wrote '<candidate>'`) and in the `--report` table's `refused_wrote`
@@ -781,10 +865,12 @@ this:
    #388's exemption-list failure in a different file. `RULES_VERSION` stays as the cheap wholesale gate
    for a change the stored pair alone does not describe.
 
-`--reauthor` is the switch #388 introduced and it still means the same thing: without it, a change of
-flavour could never reach a committed catalog, because every entry in it is "settled". Without the
-switch, an entry a person settled is never overwritten — that rule is #353's and it binds for a locale
-whose translator is a person.
+`--reauthor` is the switch #388 introduced, and #565 narrowed it to what it always protected: without
+it, a change of flavour could never reach a committed catalog, because every entry in it is "settled".
+With it, every entry **this tool authored** — the ones carrying the `# authored-by:` marker — is
+re-authored, and only those. An entry a person settled is never overwritten: that rule is #353's and it
+binds for a locale whose translator is a person, and the hero sentence below survives the pass
+untouched because it carries no marker.
 
 **Two permissions a brief declares by id, and only by id.** A flavour locale's cheapest wrong answer is
 the English it was given with a decoration word bolted on the end — `Error rate, matey` refuses nothing
@@ -835,11 +921,12 @@ line usually reproduces the same copy. Moving the sampler is the one other thing
 
 **One entry in the Pirate catalog was not written by the model.** The landing page's hero sentence came
 back as the English with `arrr` on it, or as the English with its `<strong>` markers dropped, on nine asks
-in a row. `--reauthor` cannot be allowed to lose an entry, and the catalog's own rule (#353) is that a
-`msgstr` with no `fuzzy` flag is somebody's settled work, so it was written by hand once and is marked in
-the file with a comment saying exactly that. `test_the_one_line_a_person_wrote_says_so_beside_itself`
-keeps the mark in place: a catalog whose header tells a reader not to hand-edit has to be one where every
-entry can say who wrote it.
+in a row. `--reauthor` cannot be allowed to lose an entry, so it was written by hand once and is marked in
+the file with a comment saying exactly that. #565 made that absence load-bearing: the entry carries no
+`# authored-by:` marker, so a `--reauthor` pass reads it as a person's and leaves it alone, and
+`test_the_one_line_a_person_wrote_says_so_beside_itself` keeps the comment in place — a catalog whose
+header tells a reader not to hand-edit has to be one where every entry can say who wrote it, whether the
+answer is "by hand" or the tool's own marker.
 
 Out of scope in #353, and each its own follow-up: the remaining templates (**#391**, now shipped: all
 20 carry `{% trans %}`/`_()`, measured 0 of 20 holding none — the pages a signed-out visitor sees are
