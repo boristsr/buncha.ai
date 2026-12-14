@@ -489,8 +489,11 @@ td.num input.num { width: 7.5rem; text-align: right; }
 .cost-filter label {
   display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.85rem; color: var(--muted);
 }
+/* #820: a fixed 22rem box. `flex: 1 1 12rem` pinned the field at its 12rem basis — it never grew
+   into the row's slack and the `max-width: 22rem` was dead — which read as a strangely small search
+   field parked beside the Search button. */
 .cost-filter input[type="search"] {
-  flex: 1 1 12rem; max-width: 22rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border);
+  flex: 0 0 auto; width: 22rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border);
   border-radius: 8px; background: var(--well); color: var(--fg); font: inherit;
 }
 .cost-edit > summary {
