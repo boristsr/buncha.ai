@@ -731,7 +731,20 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # sign-in card, neither to do with accounts being deleted. #294 still adds nothing here.
     # #793's key-lookup bound takes it to (143, 119) — one more runtime field on the guards card,
     # also with nothing to do with accounts being deleted.
-    assert (fields, runtime) == (143, 119)
+    # #668's rename takes it to (144, 119): the new name `conv_residency_min_replies` joins the runtime set
+    # as the retired one leaves it, and the field count moves because the deprecated
+    # `conv_residency_slice_floor_replies` reader stays on the row. #714's owner-grace gap takes it to
+    # (145, 120) and #616's `request_timeout_s` to (146, 121).
+    # None of those three updated this pair, and the reason is structural, not carelessness: this file is
+    # `pytestmark = pytest.mark.slow`, so `make test-quick` — the loop all three ran — never reaches this
+    # line. It is the second copy of that sentence in the long set: #878 found and fixed the same stale
+    # pair in `test_account_disable_gate.py` and its write-back assumed the remaining copies were the
+    # quick-set ones that recompute the counts live. They are not — this one hardcodes them too, and it
+    # was red from `91e2cffa` (#616) until here. The quick set does guard the fact twice over
+    # (`test_docs_currency.py` recomputes both counts; `test_signup_throttle.py` hardcodes the current
+    # pair), which is why the docs moved and both slow copies did not — #879 is the `decision` ticket about
+    # whether the quick set should police these.
+    assert (fields, runtime) == (146, 121)
     assert "account_deleted" not in _EVENT_FLAGS
 
 
