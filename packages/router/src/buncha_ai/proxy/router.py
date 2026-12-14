@@ -755,9 +755,16 @@ class _Ctx:
     # machine able to start this request now), which is "not evaluated" rather than a verdict (#66).
     # `flip_pinned_server_id` is the machine the pin named, so a row that moved elsewhere still says
     # which machine went under-used.
+    # `flip_outranking` (#673) is the count those verdicts were weighed against and the one this row
+    # could not carry: live waiters on the pinned machine holding a strictly better rank than this
+    # request. It is set at the same instant as the verdict, from the same read, and stays None on the
+    # `chain` verdict, which is returned at the response-state door before the count is ever taken.
+    # 0 is a real answer — "asked, and nobody outranks this request" — which is exactly the case a
+    # `no_alt` row used to be unable to distinguish from the rule's own trigger.
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    flip_outranking: int | None = None
     # #475: the start-now / wait-for-warm trade this dispatch made, read from the order #314 built and
     # recorded beside it. Set once per request, before the first candidate is tried, from the same
     # startability read the order was built from: `warm_wait_spared_server_id` is the machine with this
@@ -1020,8 +1027,13 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # wait a flip would have removed is this row's own `queue_wait_ms`, so the two halves of the
         # trade sit on one row and can be read against each other. NULL unless the shadow asked
         # (#66), and no verdict here moved, delayed, or reordered anything.
+        # #673 adds the count the verdict was weighed against, which is what lets `no_alt` be read
+        # instead of assumed: with 0 beside it the row says "late, not outranked, nowhere to move",
+        # with 3 it says the case #352's rule exists for. Before this column 97 % of the shadow's
+        # verdicts were that 0 with no way to tell, because the verdict is returned before the count
+        # is consulted (#672).
         "flip_verdict": ctx.flip_verdict, "flip_pinned_server_id": ctx.flip_pinned_server_id,
-        "flip_cost_ms": ctx.flip_cost_ms,
+        "flip_cost_ms": ctx.flip_cost_ms, "flip_outranking": ctx.flip_outranking,
         # #475: the trade #314's order just made — which machine this dispatch passed over while it still
         # had the model resident, how long that machine was projected to free up, and what the machine it
         # chose instead is expected to pay rebuilding this client's prompt. This row's own `server_id` is
@@ -1187,7 +1199,7 @@ def _record_refusal(
     request_priority: KeyPriority | None = None, queue_wait_ms: int | None = None,
     identity: IdentityResolution | None = None, streamed: bool, admission_note: str | None = None,
     flip_verdict: str | None = None, flip_pinned_server_id: int | None = None,
-    flip_cost_ms: int | None = None,
+    flip_cost_ms: int | None = None, flip_outranking: int | None = None,
     shadow_evict_verdict: str | None = None, shadow_evict_model: str | None = None,
     shadow_evict_cost_ms: int | None = None, shadow_evict_saved_ms: int | None = None,
     shadow_evict_waiters: int | None = None,
@@ -1305,8 +1317,11 @@ def _record_refusal(
         "conv_chain_chars": identity.chain_chars if identity else None,
         "conv_parent_verdict": identity.parent_verdict if identity else None,
         # #352: the displacement verdict for the wait this refusal ended, if one was weighed.
+        # #673's count rides with it: this is the row where the answer matters most, because the wait
+        # that ended in a refusal is the one an operator asks about, and 0 against a `no_alt` verdict
+        # is what tells "outranked and stuck" from "late and stuck".
         "flip_verdict": flip_verdict, "flip_pinned_server_id": flip_pinned_server_id,
-        "flip_cost_ms": flip_cost_ms,
+        "flip_cost_ms": flip_cost_ms, "flip_outranking": flip_outranking,
         # #344: the eviction counterfactual on the refusal a swap decision produced (#333's cooldown)
         # or ended a wait on. NULL on every other refusal, where nothing was weighed (#66).
         "shadow_evict_verdict": shadow_evict_verdict, "shadow_evict_model": shadow_evict_model,
@@ -2077,6 +2092,14 @@ def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | No
     ctx.flip_verdict = decision.verdict
     ctx.flip_pinned_server_id = ctx.pinned_id
     ctx.flip_cost_ms = decision.cost_ms
+    # #673: the number this verdict was weighed against, on the same row as the verdict. Taken here,
+    # after the `decision is None` return, so the column is NULL on exactly the rows where the count was
+    # never read — switch off, no pin, the pin startable — rather than a 0 that would read as an answer
+    # of "nobody outranks them" (#66). The `chain` verdict above returns before this line for the same
+    # reason: that door knows nothing about rank. Keeping it beside the verdict also means the row and
+    # the `pin_flip_shadow` line below describe one population, so neither can be read as the other's
+    # census.
+    ctx.flip_outranking = outranking
     # The clock is armed by the verdict alone, after the decision: `displaced` re-arms the window,
     # every other verdict leaves it to run out (#352 item 3). Nothing reads the return value — the
     # shadow has no `Retry-After` to give — so the hold is visible on the log line below instead.
@@ -4132,7 +4155,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # `admission_note` explains the machine this wait ended on, `flip_pinned_server_id`
                 # names the machine the client's cache was held on.
                 flip_verdict=ctx.flip_verdict, flip_pinned_server_id=ctx.flip_pinned_server_id,
-                flip_cost_ms=ctx.flip_cost_ms,
+                flip_cost_ms=ctx.flip_cost_ms, flip_outranking=ctx.flip_outranking,
                 # #344: this candidate's own eviction verdict — the wait ran out on the machine whose
                 # swap question was just asked above, so `ctx` is the right source here rather than the
                 # walk's first note: the row says what evicting *this* machine would have saved.

@@ -496,22 +496,29 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
     assert moved.server_id == out["server_b"]
     assert moved.flip_cost_ms == int((moved.conv_chain_chars or 0) / 1000.0 * PREFILL_MS_PER_KCHAR)
     assert moved.flip_cost_ms is not None and moved.flip_cost_ms > 0
+    # #673: and the number the verdict was weighed against, which is the part the verdict could not
+    # carry. This rig holds exactly one outranking waiter on A, so the row has to say one — the figure
+    # #352's rule turns on, readable off the ledger instead of off a log line the operator is not
+    # reading, and the same number the `pin_flip_shadow` line for this request logged.
+    assert moved.flip_outranking == 1
     # The wait a flip would have removed is this row's own queue wait: 0, because #314 sent it to
     # the startable peer. The shadow records the trade, it does not perform one.
     assert moved.queue_wait_ms == 0
     # The window is armed by the verdict, so a second displacement of this pair would be refused.
     assert out["armed"] > 0.0
     # A first request with no pin yet, and a request whose pinned machine could take it, are not
-    # verdicts (#66): the shadow only answers when there was a trade to weigh.
-    assert [(r.flip_verdict, r.flip_pinned_server_id, r.flip_cost_ms)
-            for r in (rows[0], rows[2])] == [(None, None, None), (None, None, None)]
+    # verdicts (#66): the shadow only answers when there was a trade to weigh. The count stays absent
+    # with them rather than reading 0, because "nobody outranks them" is an answer this shadow never
+    # gave on those rows — the distinction #673 exists to keep.
+    assert [(r.flip_verdict, r.flip_pinned_server_id, r.flip_cost_ms, r.flip_outranking)
+            for r in (rows[0], rows[2])] == [(None, None, None, None), (None, None, None, None)]
 
     off = [r for r in out["off_rows"] if r.pin_state == "renewed"]
     assert off, "the shadow-off run did not reproduce the dropped pin it is meant to compare with"
     # Off asks nothing, so a row that really did lose its pin reads "not evaluated" rather than a
     # fabricated verdict — and the same decision to leave the pin still happened, on the same pair.
-    assert [(r.flip_verdict, r.flip_pinned_server_id, r.flip_cost_ms) for r in off] == [
-        (None, None, None) for _ in off]
+    assert [(r.flip_verdict, r.flip_pinned_server_id, r.flip_cost_ms, r.flip_outranking)
+            for r in off] == [(None, None, None, None) for _ in off]
     assert off[0].server_id == out["server_b"]
     assert off[0].queue_wait_ms == 0
 
@@ -612,19 +619,56 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
 
 
 # --------------------------------------------------------------------------- schema
-def test_the_three_columns_mean_absent_rather_than_a_saving_nobody_earned():
+def test_the_flip_columns_mean_absent_rather_than_a_saving_nobody_earned():
     """Nullable with no default, and the pinned machine is a bare id rather than a foreign key.
 
     The same #66 rule as #211's timing columns: an old row, or a request the switch never weighed,
     must come back as absent and never as a 0 ms saving the shadow did not measure. The pinned-server
     id carries no foreign key on purpose — the evidence outlives the machine it names, and a cascade
     would delete the record of why a client was displaced from a server that no longer exists.
+
+    `flip_outranking` (#673) is the column where that rule carries the most weight, because unlike a
+    cost a 0 here is a *finding*: it means the router asked whether anyone outranked this request and
+    found nobody. So the default has to stay absent — a server default of 0 would silently rewrite
+    every pre-#673 row as "asked, nobody outranked them", which is the very conflation the column was
+    added to undo, and #352's rule would read as never having triggered.
     """
-    for name in ("flip_verdict", "flip_pinned_server_id", "flip_cost_ms"):
+    for name in ("flip_verdict", "flip_pinned_server_id", "flip_cost_ms", "flip_outranking"):
         column = RequestLog.__table__.columns[name]
         assert column.nullable is True, name
         assert column.default is None and column.server_default is None, name
     assert not RequestLog.__table__.columns["flip_pinned_server_id"].foreign_keys
+    assert RequestLog.__table__.columns["flip_outranking"].type.__class__.__name__ == "Integer"
+
+
+def test_the_outranking_count_is_what_makes_no_alt_readable():
+    """#673's whole claim, on the listing: the verdict that conflated two situations splits on the count.
+
+    `no_alt` is returned by `decide` at `alt_count <= 0`, before the outranking count is consulted, so
+    before this column a `no_alt` row could not say whether the client was merely late or was outranked
+    with nowhere to move — and the live fleet the ticket measured wrote 396 of them in an hour against
+    2 `load` rows. Read beside the count the same two rows are two findings. The verdicts that *were*
+    weighed against the count carry it too, and the `chain` verdict, which the response-state door
+    returns before any rank question, keeps the count absent rather than 0.
+    """
+    seed = asyncio.run(_seed_report())
+
+    async def _listing() -> list[dict]:
+        async with get_session_factory()() as s:
+            return await analytics.recent_requests(
+                s, since=utcnow() - timedelta(hours=24), user_id=seed["owner_id"], limit=200)
+
+    rows = {r["flip_verdict"]: r for r in asyncio.run(_listing())
+            if r["model"] == seed["model"] and not r["masked"]}
+    assert rows["no_alt"]["flip_outranking"] == 0, "0 is an answer, and it must not read as absent"
+    assert rows["load"]["flip_outranking"] == 0, (
+        "`load` is the verdict `decide` reaches only at outranking <= 0, so any other number on one "
+        "of these rows means the writer mixed the two readings")
+    assert rows["no_alt"]["flip_outranking"] != rows["chain"]["flip_outranking"], (
+        "a verdict that never read the count is indistinguishable from one that read nobody")
+    assert rows["displaced"]["flip_outranking"] > 0, (
+        "`displaced` cannot be reached without an outranking waiter, so a 0 here is not a row the "
+        "router can write")
 
 
 # --------------------------------------------------------------------------- the aggregate
@@ -673,32 +717,41 @@ async def _seed_report() -> dict:
         await s.refresh(k_other)
 
         def row(user_id: int, key_id: int, server_id: int | None, model: str, verdict: str,
-                pinned: int, cost: int | None, wait: int | None) -> RequestLog:
+                pinned: int, cost: int | None, wait: int | None,
+                outranking: int | None = None) -> RequestLog:
             return RequestLog(
                 user_id=user_id, key_id=key_id, server_id=server_id, model_requested=model,
                 status=200, queue_wait_ms=wait, flip_verdict=verdict,
-                flip_pinned_server_id=pinned, flip_cost_ms=cost,
+                flip_pinned_server_id=pinned, flip_cost_ms=cost, flip_outranking=outranking,
             )
 
         # The owner's own traffic on their machine: two displacements (waits 1 000 / 2 000), one
         # held by the window, one moved for capacity with nobody outranking it, one outranked with
         # nowhere to go, and one chain turn with no priced prefix. A second model, displaced once
         # with no wait, keeps the per-(key, model) bucketing honest.
+        #
+        # #673's counts follow the verdicts by construction rather than being filled in freely, because
+        # that is what makes this fixture able to catch a writer that mixes them up: `decide` returns
+        # `load` only when `outranking <= 0` and reaches `displaced` or `cooldown` only above it, so a
+        # `load` row here carrying a number would be a row the router cannot write. `no_alt` is the
+        # verdict the count was written for — it answers before reading outranking, which is exactly
+        # where 0 ("late, not outranked") and a number ("outranked and nowhere to move") used to read
+        # the same — and `chain` is returned at the response-state door, so its count stays absent.
         big, quiet = f"big-{tag}", f"quiet-{tag}"
         s.add_all([
-            row(owner.id, k_own.id, owned.id, big, "displaced", owned.id, 1_000, 1_000),
-            row(owner.id, k_own.id, owned.id, big, "displaced", owned.id, 3_000, 2_000),
-            row(owner.id, k_own.id, owned.id, big, "cooldown", owned.id, 1_500, None),
-            row(owner.id, k_own.id, owned.id, big, "load", owned.id, 500, None),
+            row(owner.id, k_own.id, owned.id, big, "displaced", owned.id, 1_000, 1_000, 2),
+            row(owner.id, k_own.id, owned.id, big, "displaced", owned.id, 3_000, 2_000, 1),
+            row(owner.id, k_own.id, owned.id, big, "cooldown", owned.id, 1_500, None, 4),
+            row(owner.id, k_own.id, owned.id, big, "load", owned.id, 500, None, 0),
             row(owner.id, k_own.id, owned.id, big, "chain", owned.id, None, None),
-            row(owner.id, k_own.id, owned.id, big, "no_alt", owned.id, 2_000, 4_000),
-            row(owner.id, k_own.id, owned.id, quiet, "displaced", owned.id, 1_000, None),
+            row(owner.id, k_own.id, owned.id, big, "no_alt", owned.id, 2_000, 4_000, 0),
+            row(owner.id, k_own.id, owned.id, quiet, "displaced", owned.id, 1_000, None, 1),
         ])
         # Another account's traffic, on the owner's machine, pinned to a machine the owner has no
         # claim on: figures the owner keeps, both identities withheld (#206).
         s.add_all([
-            row(stranger.id, k_other.id, owned.id, big, "displaced", theirs.id, 6_000, 5_000),
-            row(stranger.id, k_other.id, owned.id, big, "cooldown", theirs.id, 2_000, None),
+            row(stranger.id, k_other.id, owned.id, big, "displaced", theirs.id, 6_000, 5_000, 3),
+            row(stranger.id, k_other.id, owned.id, big, "cooldown", theirs.id, 2_000, None, 2),
         ])
         await s.commit()
         return {
@@ -884,6 +937,7 @@ def test_the_requests_listing_carries_the_verdict_and_masks_a_foreign_pinned_mac
         assert row["flip_pinned_server_id"] == seed["owned_id"]
         assert row["flip_pinned_server_name"] == seed["owned_name"]
         assert row["flip_cost_ms"] is not None
+        assert row["flip_outranking"] in (1, 2), "the listing lost #673's count"
     stranger = [r for r in flipped if r["masked"]]
     assert len(stranger) == 1
     assert stranger[0]["flip_pinned_server_id"] is None
@@ -892,6 +946,11 @@ def test_the_requests_listing_carries_the_verdict_and_masks_a_foreign_pinned_mac
     # the owner keeps the cost of a stranger's displacement on their machine (#206).
     assert stranger[0]["flip_cost_ms"] == 6_000
     assert stranger[0]["queue_wait_ms"] == 5_000
+    # #673's count stays with them, which is the privacy line the ruling drew rather than crossed: it
+    # is a queue shape on the viewer's own machine, and the identity question #471 answered with a
+    # relation instead of an `owner_id` is not the same question as how many waiters a box has. The
+    # precedent is `backlog_alt_count`, a count on this same listing since #315.
+    assert stranger[0]["flip_outranking"] == 3, "a count the machine's owner is entitled to was masked"
     assert seed["theirs_name"] not in str(rows)
 
 

@@ -693,7 +693,14 @@ nobody ahead of it and a caller behind three `high` requests both land here, #67
 `previous_response_id` turn, where the reply's state lives on that engine and a flip is not an option
 — #355 asks whether that constraint should stay absolute) — beside `flip_pinned_server_id`, the
 machine the pin pointed at, and `flip_cost_ms`, what rebuilding this client's prompt there would cost
-at #165's prefill rate. `pin_flip_shadow_enabled` is on by default and costs a read of counters the
+at #165's prefill rate. `no_alt`'s two callers are separated by the fourth column rather than by a
+second verdict name: `flip_outranking` is how many waiters on the pinned machine outranked this request
+when the verdict was weighed (#673), so `no_alt` + `0` is a caller who is merely late and `no_alt` + `3`
+is one being starved with nowhere to move, `load` always reads `0`, and a `chain` row or a row from
+before the column reads `null` because there the count was never taken. Naming it on the row rather
+than renaming the verdict is the maintainer's ruling of 2026-12-14: a new enum value would have left
+every `no_alt` row already written carrying the conflated meaning for as long as it stays in a window,
+and would still have yielded no number to read. `pin_flip_shadow_enabled` is on by default and costs a read of counters the
 admission gate already trusts: **no verdict moves, delays or reorders a request**, so a fleet with the
 shadow on routes exactly as the same fleet with it off, and the columns stay `null` when it is off
 rather than claiming nothing was displaced (#66). The wait a flip would remove is that row's own

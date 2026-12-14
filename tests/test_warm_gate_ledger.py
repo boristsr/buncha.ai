@@ -277,13 +277,19 @@ STREAM_LEVER_REVISION_FILE = "b4e7d2a9c6f1_server_stream_to_upstream.py"
 # a row it has to seed, since a generation nobody can read is worse than no mechanism.
 CACHE_EPOCH_REVISION = "e5c9a7b3d6f2"
 CACHE_EPOCH_REVISION_FILE = "e5c9a7b3d6f2_admission_cache_epoch.py"
+# #673's `requestlog.flip_outranking`: the outranking count a pin-flip verdict was weighed against,
+# which until now existed only on a log line. The verdict stays as it is — a new enum name would
+# reinterpret rows already written — so the number that separates "late" from "outranked and stuck"
+# rides beside it, on #315's `backlog_alt_count` precedent.
+FLIP_OUTRANKING_REVISION = "f7a2c5d8e3b1"
+FLIP_OUTRANKING_REVISION_FILE = "f7a2c5d8e3b1_flip_outranking_ledger_column.py"
 # The chain head, which every new revision has to move. It was stale here — #502 landed `b7e2c4a9d135`
 # without updating it and left this test red — so it is named from the revision file that is actually the
 # head rather than from whichever ticket happened to add it last. #691's blacklist was written off
 # `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on devnext, so the merge re-parents it
 # onto the stream lever — the fork this pin exists to catch, resolved by moving the branch's revision
 # rather than by forking the chain.
-HEAD_REVISION = CACHE_EPOCH_REVISION
+HEAD_REVISION = FLIP_OUTRANKING_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -471,6 +477,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "by the devnext merge; it was written off #642's)"
     assert revisions[CACHE_EPOCH_REVISION] == BLACKLIST_REVISION, \
         "#839's shared admission epoch did not extend #691's revision"
+    assert revisions[FLIP_OUTRANKING_REVISION] == CACHE_EPOCH_REVISION, \
+        "#673's outranking column did not extend #839's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -1197,3 +1205,73 @@ def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait
     assert foreign["residency_asked_server_id"] is None, "a stranger's residency machine was published"
     assert foreign["residency_reask_server_id"] is None, "a stranger's residency machine was published"
     assert seed["stranger_name"] not in str(payload)
+
+
+def test_the_outranking_column_round_trips_on_a_database_that_predates_it(tmp_path):
+    """#673's column on a `requestlog` full of rows that were written without it.
+
+    The property worth pinning is not the ALTER, it is what the old rows read as afterwards. For most
+    ledger columns a default is harmless; here `0` is a *finding* — "the shadow asked whether anyone
+    outranked this request and found nobody" — so backfilling or defaulting the existing rows to 0 would
+    rewrite every pre-#673 dispatch as an answer it never gave, on a fleet where (per #672) almost every
+    verdict-bearing row is `no_alt`. The whole ticket is the difference between 0 and absent, which makes
+    this the one column in the table whose default is the thing under test.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "flip_outranking_migration",
+        os.path.join(VERSIONS_DIR, FLIP_OUTRANKING_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'flip-outranking.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("flip_verdict", String),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        # Two rows from before the column: a `no_alt` refusal of the kind the ticket counted by the
+        # hundred, and a row the shadow never weighed at all.
+        conn.execute(legacy.insert().values(id=1, model_requested="wide", status=503,
+                                            flip_verdict="no_alt"))
+        conn.execute(legacy.insert().values(id=2, model_requested="wide", status=200,
+                                            flip_verdict=None))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        assert "flip_outranking" in columns, "the column is missing after the migration"
+        assert columns["flip_outranking"]["nullable"] is True, (
+            "a NOT NULL count would have to default the rows already here, which is the reading "
+            "this ticket exists to avoid")
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, flip_outranking FROM requestlog ORDER BY id"
+        )).all()] == [(1, None), (2, None)], (
+            "a row that predates the column came back with an answer it never gave")
+        # Down and back up, as §6's rollback does: the column goes, the rows and their verdicts stay,
+        # and the next upgrade puts the column back without touching either.
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+        assert "flip_outranking" not in {
+            c["name"] for c in inspect(conn).get_columns("requestlog")
+        }, "the downgrade left the column behind"
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, flip_verdict FROM requestlog ORDER BY id"
+        )).all()] == [(1, "no_alt"), (2, None)], "the downgrade disturbed the verdicts it kept"
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+        assert [tuple(r) for r in conn.execute(sa.text(
+            "SELECT id, flip_outranking FROM requestlog ORDER BY id"
+        )).all()] == [(1, None), (2, None)], "the re-upgrade invented a count on the old rows"
+    engine.dispose()

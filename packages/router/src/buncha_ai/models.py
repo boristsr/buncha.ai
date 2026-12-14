@@ -1035,9 +1035,24 @@ class RequestLog(SQLModel, table=True):
     # are NULL unless the shadow is on, so an untouched deployment reads "not evaluated" rather than
     # "no displacement needed" (#66). Nothing here reorders or delays a request; it is the evidence
     # #352 needs before any client's cache is spent deliberately.
+    # `flip_outranking` (#673) is the count the rule turns on and the one number the verdict could not
+    # carry: live waiters on the pinned machine holding a strictly better rank than this request. Its
+    # absence from the row is what made #352's question unanswerable on any fleet — `decide` returns
+    # `no_alt` before reading the count, so 396 of 398 verdict-bearing rows in the live hour the ticket
+    # measured said only "nowhere to move", and 97 % of the shadow's log lines carried `outranking: 0`
+    # (#672). So `no_alt` with 0 is "late, not outranked, and nowhere to go" and `no_alt` with 3 is the
+    # case the rule exists for — two situations the verdict alone conflated, and the reason the verdict
+    # vocabulary stays as it is rather than gaining a name. NULL where the count was never read: the
+    # switch off, no pin, the pin able to start this request now, and the `chain` verdict, which is
+    # returned at the response-state door before any rank question (#66 — unknown, not zero). A count
+    # and not an identity, which is #471's line drawn in the same place: `backlog_alt_count` beside
+    # #315's shadow already decided that how many waiters a machine has is fleet-readable where *who*
+    # they belong to is not, so this survives row masking like the verdict does and for the same reason
+    # (#206 masks machines and owners, not queue shapes).
     flip_verdict: str | None = None
     flip_pinned_server_id: int | None = None
     flip_cost_ms: int | None = None
+    flip_outranking: int | None = None
     # SPEC-Q2's blind spot, measured (#475, recorded and never acted on). #314's order puts a machine
     # that can start this request now ahead of one that could only queue it, and it never asks what the
     # start costs — so a machine with this model **resident** but finishing someone else's turn loses to

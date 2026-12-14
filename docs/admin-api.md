@@ -2970,9 +2970,13 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   account's rows the figures stay and both identities become labels (#206): `key_name` reads
   `another user's key`, the pinned machine reads `another server` with `server_id: null` and
   `server_masked: true`, so a server owner keeps the cost of a stranger's displacement without
-  redrawing that stranger's routing map. The three columns ride every judged row in the ledger
-  (`flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms`), so `GET /analytics/requests` lists them
-  per attempt and the Requests page shows them beside the pin.
+  redrawing that stranger's routing map. The four columns ride every judged row in the ledger
+  (`flip_verdict`, `flip_pinned_server_id`, `flip_cost_ms`, and `flip_outranking` since #673, the
+  outranking count the verdict was weighed against), so `GET /analytics/requests` lists them per
+  attempt; the Requests page and a row's detail page show the first three beside the pin, and the
+  count is on the API for now. The count is not masked with the machine: a waiter count is a shape of
+  this router's queue, and #471's line — drawn at the same place by `backlog_alt_count` — is that a
+  count is publishable where an identity is not.
 - Resident-model eviction (#344, #165's Phase 3) is recorded the same way and **never acted on**. On a
   single-model machine warm on some *other* model, the router weighs whether pushing that model out to
   load the one this request wants is worth the swap: the resident is eligible only when it is

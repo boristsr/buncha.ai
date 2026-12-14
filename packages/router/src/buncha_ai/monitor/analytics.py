@@ -3506,7 +3506,16 @@ def _request_row(
         # the pinned machine is the caller's routing map and does not (#206). Read the cost
         # against `queue_wait_ms` on the same row: that wait is what leaving the pin removed.
         # Null on every row written before #352 and on every row the shadow did not evaluate.
+        # #673's count is the half these three could not say: how many waiters on the pinned machine
+        # outranked this request when the verdict was weighed. It is why `no_alt` became readable — 0
+        # with it is "late, not outranked", 3 is the case the rule exists for — and the reason the
+        # verdict vocabulary stayed as it is instead of gaining a second `no_alt` name that would have
+        # re-labelled rows already written. It survives masking on #471's line, drawn at the same place
+        # by `backlog_alt_count`: a waiter *count* is a shape of the router's own queue, where whose
+        # waiters they are is an identity. Null where the count was never taken, which includes the
+        # `chain` verdict's rows and every row written before this column.
         "flip_verdict": log.flip_verdict, "flip_cost_ms": log.flip_cost_ms,
+        "flip_outranking": log.flip_outranking,
         "flip_pinned_server_id": None if pinned_masked else log.flip_pinned_server_id,
         "flip_pinned_server_name": OTHER_SERVER if pinned_masked else pinned_name,
         # #344: the resident-model eviction shadow — what was resident on this machine, what
@@ -3730,10 +3739,13 @@ async def recent_requests(
     excludes those rows (`_window`'s `include_router_work`), so they appear here and nowhere else:
     counting the router's housekeeping as traffic would invent requests no client made.
 
-    #352 adds the pin-displacement shadow's three columns (`flip_verdict`, `flip_pinned_server_id`,
-    `flip_cost_ms`, plus the pinned machine's `flip_pinned_server_name`). The verdict and its price
-    are the router's own decision and stay on a masked row; the machine the pin pointed at is the
-    caller's routing map, so a foreign row reads "another server" for it.
+    #352 adds the pin-displacement shadow's four columns (`flip_verdict`, `flip_pinned_server_id`,
+    `flip_cost_ms`, `flip_outranking`, plus the pinned machine's `flip_pinned_server_name`). The verdict,
+    its price and the outranking count are the router's own decision and stay on a masked row; the
+    machine the pin pointed at is the caller's routing map, so a foreign row reads "another server" for
+    it. The count stays under that same line on #471's reasoning, which `backlog_alt_count` drew first:
+    how many waiters a machine has is a shape of the router's queue, whose waiters they are is an
+    identity (#673).
 
     #344 adds the eviction shadow's five (`shadow_evict_verdict`, `shadow_evict_model`,
     `shadow_evict_cost_ms`, `shadow_evict_saved_ms`, `shadow_evict_waiters`): the model a load of
