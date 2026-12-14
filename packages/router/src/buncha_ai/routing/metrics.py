@@ -4,6 +4,13 @@ Kept in memory for the hot path (scoring reads these directly, never the DB);
 snapshotted to `ServerMetrics` every 60 s by a background loop for the dashboard — and read back
 from that same table at boot, so a deploy does not throw away the ranking the process paid to
 measure (SPEC-S1, #490).
+
+The same per-server record also holds the **engine trip** (#556): the consecutive-failure run and the
+deadline it opened, which `routing/reachability.py` reads to rank a machine last. It lives here because
+this is where every completion is already recorded, and the trip must see exactly the outcomes the error
+window sees — including the `count=False` ones it must not see. Unlike the EWMAs it is **not**
+snapshotted: its clock is monotonic, and a restart is a fresh chance to try a machine, not a memory of
+the last process's judgement.
 """
 from __future__ import annotations
 
@@ -22,6 +29,25 @@ from ..models import Server, ServerMetrics, utcnow
 
 _ALPHA = 0.2
 _ERROR_WINDOW_S = 3600.0
+
+# --- engine trip (#556 option A, the half the health cycle cannot see) --------------------------------
+# Consecutive counted engine-side failures that take the machine out of the front of every pool. Three
+# because a single failure is a normal event on a working fleet — a dropped stream, one 502 under memory
+# pressure — and exiling a healthy machine on one of those is a worse ranking than the one being fixed.
+# Three in a row with no success between is the shape #556 measured: 150 transport failures, each ~0.1 s,
+# each followed within a tenth of a second by another under the same key.
+_TRIP_FAILURES = 3
+# How long a trip holds the machine last. Module constants rather than settings, like `_ERROR_WINDOW_S`
+# and `_SCORE_MAX_AGE_S` above: this is a heuristic with no measured optimum yet, and a settings key
+# implies an operator who knows which way to turn it. The first hold is short so a machine that recovered
+# is re-probed by real traffic quickly; each trip that opens *after* one has expired doubles the hold up to
+# the cap, so a machine that keeps failing costs one probe per period rather than a probe per request —
+# the burst #556 measured (30 failures within 0.1 s of each other) is what an unbounded re-rank would
+# re-create. The cap matches #32's `backoff_max_s` default (5 min) by intention, not by import: the two
+# windows bound the same thing, how long the router will go without asking again.
+_TRIP_HOLD_S = 30.0
+_TRIP_HOLD_MAX_S = 300.0
+
 
 # How old a persisted EWMA may be and still be believed at boot (SPEC-S1, #490). The snapshot loop
 # writes a row every interval whether or not traffic does, so a row older than this means the router
@@ -51,6 +77,24 @@ class ServerRuntime:
     ok_count: int = 0
     bad_count: int = 0
 
+    # --- engine trip (#556) ----------------------------------------------------------------------------
+    # Consecutive counted failures, and the deadline until which this machine sorts behind every
+    # candidate it is not. These are *not* a second copy of the error window above seen another way:
+    # `outcomes` answers "how much of the last hour failed", which is a rate with a denominator and no
+    # memory of order, and an hour with 3 failures in 100 000 requests is a healthy machine. The streak
+    # and the deadline answer the question the ordering asks — is this machine currently failing in a run
+    # — and neither can be derived from the rate cheaply: walking `outcomes` from the tail on every
+    # candidate on every request is the scan shape #627 measured at 5.98 % of GIL self time. A streak
+    # costs one integer comparison, and its invariant is the trivial one: reset by a counted success, so
+    # it can only count failures with no success between them.
+    # `trip_cycles` counts *trips that opened*, not failures, which is what keeps the doubling honest
+    # under concurrency: a storm of failures while a trip is already open must not escalate the hold once
+    # per request, or one burst reaches the cap in seven failures for a machine that may have a fault in
+    # one component. Only a trip opening after its own deadline has passed escalates the next hold.
+    fail_streak: int = 0
+    trip_until: float | None = None
+    trip_cycles: int = 0
+
     @staticmethod
     def _ewma(cur: float | None, sample: float) -> float:
         if cur is None:
@@ -70,6 +114,11 @@ class ServerRuntime:
         ``count=False`` records the latency without a success/failure verdict, so a
         response that says nothing about the server's health (an upstream 4xx rejection)
         neither rewards nor penalizes it (§7).
+
+        A counted outcome also feeds the engine trip (#556): three counted failures in a row take the
+        machine last in every pool, and a counted success clears it. So the same `count=False` that keeps
+        a client's 4xx out of the error rate keeps it out of the trip too — one call site, one decision
+        about what counts as the machine's fault.
         """
         if latency_ms is not None:
             self.ewma_latency_ms = self._ewma(self.ewma_latency_ms, latency_ms)
@@ -83,9 +132,62 @@ class ServerRuntime:
         self.outcomes.append((now, ok))
         if ok:
             self.ok_count += 1
+            if self.trip_until is not None:
+                # Edge-triggered, like the open below: a machine that served again is not worth a line
+                # every request. Logging only the recovery of a machine that had been tripped keeps the
+                # pair bounded by outages, which is #672's lesson about a verdict-bearing line.
+                get_logger("metrics").info(
+                    "engine_trip_cleared", server_id=self.server_id, trip_cycles=self.trip_cycles,
+                )
+            self.fail_streak = 0
+            self.trip_until = None
+            self.trip_cycles = 0
         else:
             self.bad_count += 1
+            self.fail_streak += 1
+            self._trip(now)
         self._trim(now)
+
+    def _trip(self, now: float) -> None:
+        """Open or leave open the engine trip this failure belongs to (#556).
+
+        Called for a counted failure only — §7's fault: a transport error, an upstream 5xx, a stream that
+        died. An upstream 4xx is recorded with `count=False` and never reaches here, because a client's
+        bad payload is not the machine being unreachable, and tripping on it would let one caller's typo
+        move traffic off a healthy host for five minutes.
+        """
+        if self.fail_streak < _TRIP_FAILURES:
+            return
+        if self.trip_until is not None and self.trip_until > now:
+            # Already tripped. Extending the deadline per failure would make the hold a function of how
+            # much traffic a broken machine attracts, which is not a measurement of the machine.
+            return
+        self.trip_cycles += 1
+        hold = min(_TRIP_HOLD_MAX_S, _TRIP_HOLD_S * 2 ** (self.trip_cycles - 1))
+        self.trip_until = now + hold
+        # Info, and only here: this is the router deciding to stop putting a machine first, on evidence
+        # the health cycle did not produce. An engine that answers every probe and fails every request is
+        # silent in every other instrument, and #556's hour of 150 failures was exactly that.
+        get_logger("metrics").info(
+            "engine_tripped",
+            server_id=self.server_id,
+            fail_streak=self.fail_streak,
+            trip_cycles=self.trip_cycles,
+            hold_s=round(hold, 1),
+        )
+
+    def engine_tripped(self) -> bool:
+        """Is this machine tripped by its own failure run right now?
+
+        Reads the deadline, not the streak: an expired trip is a machine that has not been tried since,
+        and the next request's ranking *is* its re-test. Clearing the trip only on a success would exile
+        a machine that sorted last and therefore never gets another attempt — the trap a hard exclusion
+        is allowed to have, because eligibility's own probe cycle brings it back, and this ranking layer
+        has no probe of its own.
+        """
+        if self.trip_until is None:
+            return False
+        return self.trip_until > time.monotonic()
 
     def _trim(self, now: float) -> None:
         cutoff = now - _ERROR_WINDOW_S

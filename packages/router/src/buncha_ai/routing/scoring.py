@@ -24,6 +24,7 @@ from ..proxy.eligibility import capability_penalty
 from ..proxy.protocols import OPENAI
 from ..proxy.requirements import Requirements
 from .metrics import metrics_registry
+from .reachability import unreachable
 from .scheduler import scheduler_registry
 
 # Lower tier = warmer. Used as a sort key below the capability tier (§6.9).
@@ -41,7 +42,18 @@ class Scored:
 
 
 def _headroom(server: Server, model: str = "") -> tuple[float, int]:
+    """Usable free slots for this request, and the machine's active count.
+
+    An unreachable machine is credited **none** (#556 option B), whatever its scheduler says. A dead
+    engine's slot frees itself in a tenth of a second, so `max_concurrent - active` on the machine
+    #556 measured read full-to-empty on every request while the healthy boxes were genuinely busy —
+    and here, unlike in `virtual.py`'s sorted key, load is a weighted term rather than a tier, so the
+    measurement alone decides. Same fact, same reading, so the physical-id path and the profile path
+    cannot disagree about whether a machine has room.
+    """
     sched = scheduler_registry.peek(server.id)
+    if unreachable(server):
+        return 0.0, sched.active if sched is not None else 0
     if sched is None:
         return 1.0, 0  # no scheduler yet → assume fully free
     # #98: a single-model server busy on another model has no usable headroom for this

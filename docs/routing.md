@@ -90,16 +90,42 @@ that model is offered instead of the pool's first entry, because it is known res
 
 Inside `any` and `fastest` the order is **capability, reachability, warmth, then the strategy's own
 measure** (free slots, or EWMA throughput), with cost and server id as tie-breakers. Reachability is
-#556's addition and means one thing: a machine inside #32's offline-backoff window — the window the
-health cycle opens after a failed probe and closes on the first success — goes behind every candidate
-it is not. Nothing else in the key can express "not answering": headroom measures slots (a dead
-engine frees its slot in a tenth of a second, so the corpse looked the *least* loaded thing in the
-pool), warmth reads a stored verdict that survived the outage because nothing had disproved it, and
-throughput carries a pre-outage EWMA that a failed attempt never clears. It sits below the capability
-tier, which is a fact about the endpoint surface, and above warmth, because a residency claim about a
-machine that is not answering is a claim it cannot honour. `best` and `custom` never see the term:
-stepping over an owner's curated pool order to avoid an unreachable machine is a ruling, and it is
-#557's to make.
+#556's addition and means: a machine the router is currently avoiding goes behind every candidate it is
+not. Nothing else in the key can express "not answering": headroom measures slots (a dead engine frees
+its slot in a tenth of a second, so the corpse looked the *least* loaded thing in the pool), warmth
+reads a stored verdict that survived the outage because nothing had disproved it, and throughput carries
+a pre-outage EWMA that a failed attempt never clears. It sits below the capability tier, which is a fact
+about the endpoint surface, and above warmth, because a residency claim about a machine that is not
+answering is a claim it cannot honour. `best` and `custom` never see the term: stepping over an owner's
+curated pool order to avoid an unreachable machine is a ruling, and it is #557's to make.
+
+Two facts make a machine avoided (`routing/reachability.py`), and both are things the router wrote
+rather than judgements layered on top of its own measurements:
+
+* **`backoff`** — #32's offline-backoff window, opened by the **health cycle** after a failed probe (or
+  a cycle that could not probe at all) and closed by the first success. 35242a2 shipped this half.
+* **`trip`** — three consecutive **counted** engine-side failures on the dispatch path (§7's fault: a
+  transport error, an upstream 5xx, a stream that died — not an upstream 4xx, which is recorded with
+  `count=False` because the client's payload is not the machine being broken). This half exists because
+  the health cycle does not always make a probe failure soon enough: a machine that answers
+  `GET /v1/models` and fails every inference request is *healthy by probe and useless by traffic*, so
+  #32's window never opened, the badge stayed `online`, and `any` ranked it first on every request
+  because its slot freed itself immediately. That is #556's measured hour — 205 dispatches at one
+  machine, 150 failures, first choice on each, and no admission refusal naming it.
+
+A trip holds for 30 s and doubles on each subsequent trip up to 300 s, matching #32's
+`backoff_max_s` default; the hold escalates **per trip that opens**, not per failure, so a burst cannot
+sentence a machine in seven requests. A counted success clears it, and an expired hold admits it again
+without waiting for a success — which matters because a tripped candidate is ranked last and so may
+never be chosen on a pool with capacity elsewhere. Its own traffic is the re-test. The threshold and
+the two timings are module constants in `routing/metrics.py`, not settings: this is a heuristic with no
+measured optimum, and a settings key implies an operator who knows which way to turn it.
+
+The same fact also stops the load measures crediting a machine being avoided with free slots — neither
+`virtual.py`'s headroom nor `scoring.py`'s weighted load term counts room on a candidate that is failing
+attempts. In `order_pool` the effect is invisible (the reachability tier already sorted it last); in
+`rank_candidates`, where a direct model id walks and load is a weighted term rather than a tier, it is
+the whole difference between a request that tries the corpse first and one that does not.
 
 ## 4. Eligibility — who may serve this request
 
@@ -203,6 +229,10 @@ as though it were the fleet's best. Two terms are shaped by the fleet rather tha
 
 * **Headroom is not free slots.** On a `single_model_mode` server busy with a different model, free
   slots cannot take this request, so headroom is 0 (#98).
+* **Headroom is not free slots on a machine being avoided either** (#556): a candidate inside #32's
+  backoff window, or tripped by its own run of counted engine failures, is credited none, whatever its
+  scheduler says. A dead engine's slot frees itself in a tenth of a second, so the raw ratio on the
+  machine #556 measured read full-to-empty on every request while the healthy boxes were genuinely busy.
 * **Node affinity is ask-relative** (#6.1): a high-priority request prefers fast nodes, a low-priority
   one prefers slow nodes that have headroom (preserving fast capacity), a medium one is neutral.
 

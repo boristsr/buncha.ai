@@ -45,6 +45,8 @@ from buncha_ai.main import app as router_app
 from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ServerModel, User
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.routing.log_writer import flush_logs
+from buncha_ai.routing.metrics import _TRIP_FAILURES, metrics_registry
+from buncha_ai.routing.pins import pin_table
 
 # Long set (#354): 9.1 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow
@@ -456,3 +458,77 @@ async def test_stream_transport_error_attempt_is_rescued_with_a_pause():
         ], [(row.server_id, row.status, row.error_class) for row in rows]
     finally:
         await _teardown(h)
+
+
+async def test_an_engine_that_fails_every_completion_stops_being_the_first_attempt():
+    """#556 option A end to end: the request path's own failures move real routing.
+
+    Everything above this line is about *one* failed attempt and the rescue that follows it. This is about
+    the pattern that follows the rescue — the same dead candidate chosen again, and again, on every
+    request. #556's hour was 205 dispatches and 150 failures against one machine that answered every
+    health probe, so neither #32's backoff window nor eligibility's `degraded` mark ever appeared;
+    `routing/reachability.py`'s trip is the fact that did. The trip's own rules — the threshold, the
+    escalation, what `count=False` means — are pinned in `tests/test_engine_trip.py`. What this test
+    proves is the wiring: that a failure recorded by `_record_failure` reaches the ordering that decides
+    the *next* dispatch.
+
+    Engine A 500s every completion; B answers. Three requests reach A and are rescued by B; the trip
+    opens on the third; the next two answer from B **without attempting A at all**. Then the control:
+    A's runtime is seeded with successes — which is what a recovery looks like to the ordering, and what
+    clears a trip — and A is attempted again.
+
+    Two things are held constant so the test measures the trip and not an accident:
+
+    * **The throughput, latency and error weights are zeroed.** They are not neutral in this harness, and
+      the reason is #556's own: a dead engine's failure arrives in about 2 ms, which a latency term reads
+      as a *fast* machine, while the error term drags the same machine the other way — in a measured run
+      here, one failure was enough for the error term to win, and that would have made the assertion below
+      true with or without the trip. With those three weights off, free slots are the only thing
+      separating the two machines, so the only way the walk can stop choosing A is that A was credited no
+      room to start.
+    * **Pins are cleared between requests.** §6.4's pin would move every follow-up to B after the first
+      rescue, and then "A was not tried" would be true with or without the trip — a confound this file's
+      other tests do not have, because each of them sends exactly one request.
+    """
+    model = f"fo-trip-{uuid.uuid4().hex[:8]}"
+    with _settings(score_w_tps=0.0, score_w_lat=0.0, score_w_err=0.0):
+        h = await _boot_two(model, {"fail": True}, {})
+        try:
+            server_a = h["servers"][0]
+            hits_a, hits_b = h["hits"]
+
+            for _ in range(_TRIP_FAILURES):
+                pin_table.clear()
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 200, resp.text
+            assert len(hits_a) == _TRIP_FAILURES, (
+                "engine A stopped being the first attempt before its trip opened, so the assertion below "
+                "would not be measuring the trip")
+            assert len(hits_b) >= _TRIP_FAILURES
+            assert metrics_registry.get(server_a).engine_tripped(), (
+                "the dispatch path's counted failures never reached the state the ordering reads")
+
+            for _ in range(2):
+                pin_table.clear()
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 200, resp.text
+            assert len(hits_a) == _TRIP_FAILURES, (
+                "a tripped engine was dispatched again while a healthy one was free to answer")
+            assert len(hits_b) >= _TRIP_FAILURES + 2
+
+            # Control: the machine serves again (its runtime says so, which is all the ordering can see),
+            # the trip clears, and A is worth trying again — with an error window worse than the one it
+            # was being chosen behind, so what stopped it cannot have been the error rate.
+            rt = metrics_registry.get(server_a)
+            assert rt.trip_until is not None
+            for _ in range(10):
+                rt.update(latency_ms=100.0, tps=20.0, ok=True)
+            assert not rt.engine_tripped()
+            pin_table.clear()
+            resp, _ = await _chat(h, model)
+            assert resp.status_code == 200, resp.text
+            assert len(hits_a) == _TRIP_FAILURES + 1, (
+                "A was still not attempted with its trip cleared: something other than the trip is moving "
+                "traffic off it, and this test has stopped proving anything")
+        finally:
+            await _teardown(h)

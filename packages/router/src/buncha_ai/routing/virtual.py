@@ -11,18 +11,19 @@ An optional per-model cost acts as a tie-breaker for `any`/`fastest`. The capabi
 warmth come first inside `any`/`fastest` (§6.9, #519); `best` preserves the admin's explicit
 order, which eligibility has already put in capability order.
 
-`any` and `fastest` also rank a machine the router is currently avoiding — one inside #32's
-offline-backoff window — behind every candidate it is not (#556). `best`/`custom` do not: an
+`any` and `fastest` also rank a machine the router is currently avoiding behind every candidate it is
+not (#556): one inside #32's offline-backoff window, opened by the health cycle, or tripped by its own
+run of engine-side failures, which the health cycle does not always see. `best`/`custom` do not: an
 owner's curated order is theirs to break, and that question is #557.
 """
 from __future__ import annotations
 
 from ..models import ModelStatus, Server, ServerModel, VirtualStrategy
-from ..proxy.backoff import in_backoff_window
 from ..proxy.eligibility import capability_penalty
 from ..proxy.protocols import OPENAI
 from ..proxy.requirements import Requirements
 from .metrics import metrics_registry
+from .reachability import unreachable
 from .scheduler import scheduler_registry
 
 _WARM_TIER = {ModelStatus.ready: 0, ModelStatus.loading: 1, ModelStatus.unloaded: 2}
@@ -33,15 +34,16 @@ def _cost(sm: ServerModel) -> float:
 
 
 def _reachable(server: Server) -> int:
-    """0 for a machine the router is still willing to reach, 1 for one inside #32's backoff window.
+    """0 for a machine the router is still willing to rank normally, 1 for one it is avoiding.
 
     #556 is the case this settles: a tunnel machine whose engine stopped answering kept its cached
     `ready` verdict and kept freeing its slot in a tenth of a second, so `any` — "least-loaded
     first" — ranked it *first* on every request, and each request spent one of its two dispatch
     attempts learning what the health cycle already knew. Nothing in the rest of the key can say
     "not answering": headroom measures slots, warmth measures a stored verdict, throughput measures
-    a pre-outage EWMA. This is the one term that reads a reachability fact, and it reads the fact
-    the router wrote itself when it decided to avoid the machine.
+    a pre-outage EWMA. This is the one term that reads a reachability fact, and it reads the facts the
+    router wrote itself — `routing/reachability.py` for what the two are and why they are not
+    startability's `refused`.
 
     Ahead of the warm tier on purpose. A warm claim about a machine that is not answering is a claim
     about a machine that cannot honour it, and #556's 150 failures all carried
@@ -50,10 +52,21 @@ def _reachable(server: Server) -> int:
     one — that is a hard fact about the endpoint surface, and eligibility has already ordered the
     pool by it — and `best`/`custom` never see this term at all.
     """
-    return 1 if in_backoff_window(server) else 0
+    return 1 if unreachable(server) else 0
 
 
 def _headroom_ratio(server: Server, model: str = "") -> float:
+    """Free slots as a ratio, with nothing credited to a machine the router is avoiding (#556 option B).
+
+    The gating half of the same fact as `_reachable`. A dead engine frees its slot in a tenth of a
+    second, so headroom on the corpse read 1.0 — *the emptiest machine in the pool* — while the healthy
+    boxes were saturated behind a one-slot engine. `any` never notices, because `_reachable` already
+    sorted it last; `scoring.py`'s weighted load term does, and so does any future reader of this
+    function. Crediting free slots to a machine that is failing attempts is the measurement error the
+    ordering would only paper over, so the measurement stops agreeing with the ordering here too.
+    """
+    if unreachable(server):
+        return 0.0
     sched = scheduler_registry.peek(server.id)
     if sched is None:
         return 1.0
@@ -85,9 +98,10 @@ def order_pool(
     new order out of warmth, load and throughput, and would otherwise drop the tier exactly as
     `rank_candidates` did before #519.
 
-    `any` and `fastest` rank a candidate inside #32's offline-backoff window behind the rest of the
-    pool (#556), below the capability tier and above warmth. `best`/`custom` still return the pool
-    as eligibility ordered it: stepping over an owner's ranking to avoid an unreachable machine is
+    `any` and `fastest` rank a candidate the router is currently avoiding behind the rest of the pool
+    (#556), below the capability tier and above warmth: one inside #32's offline-backoff window, or tripped
+    by its own consecutive engine-side failures (`routing/reachability.py`). `best`/`custom` still return
+    the pool as eligibility ordered it: stepping over an owner's ranking to avoid an unreachable machine is
     #557's question, not this code's.
     """
     if strategy in (VirtualStrategy.best, VirtualStrategy.custom):
