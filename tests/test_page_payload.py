@@ -184,7 +184,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 275 * KB,  # #714 raised this 271 → 275 KB: the residency card gained one runtime field.
+    "/settings": 278 * KB,  # #616 raised this 275 → 278 KB: the queueing card gained `request_timeout_s`,
+    # the ceiling over a request's whole life, whose help has to say what the knob bounds that
+    # `queue_wait_timeout_s` does not — the sum of the queue wait and every engine attempt — and that it
+    # is a backstop rather than a patience, because a client that sets a short one here is choosing to have
+    # its own long waits refused. Measured on this fixture: 283,636 bytes against the 281,600 this line
+    # carried (+3,478, the field's label and help rendering twice, #543). 278 KB = 284,672 leaves ~1 KB,
+    # so this stays the tightest budget here. Nothing was shortened to fit.
+    # #714 raised this 271 → 275 KB: the residency card gained one runtime field.
     # `conv_residency_owner_grace_s` renders its label and its help twice (#543's `title` and `data-tip`),
     # and the help cannot be shorter than it is: the knob is one of two numbers with the same job, so the
     # page has to say which side of the account boundary lengthens and which does not — otherwise an

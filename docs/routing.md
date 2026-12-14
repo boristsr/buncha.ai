@@ -590,6 +590,27 @@ Queue bounds and drain order:
   taken per machine, matching `waiting_models`, and re-taken on every re-ask of a hold — the line behind a pair
   is not the same line it was 250 ms ago.
 
+* **One ceiling bounds a request's whole life, and the refusal names which clock stopped it (#616,
+  SPEC-Q5).** A request carries a single absolute deadline — `request_timeout_s` (`3600`, runtime, read once
+  at the door by `RequestPatience.started_now`) — over its queue wait, its residency hold, #104's pause
+  between attempts and every engine attempt's wait for a response head. Before it the two halves were
+  unbounded relative to each other: `queue_wait_timeout_s` is `600` and `tunnel_head_timeout_s` is `300`
+  **per attempt**, so wait-pause-wait was legal arithmetic and one request could be held about twenty
+  minutes. Three rules make the ceiling behave as the ruling requires. The queue's window is
+  `min(queue_wait_timeout_s, what is left)`, so a patience looser than the queue's limit changes nothing and
+  the queue still answers for its own expiry with #805's drain estimate; whichever clock expires **first**
+  names itself in the answer (`queue_timeout` versus `request_timeout`), because one caller is owed a
+  projection of the line and the other is not. An arrival whose patience is already spent is refused
+  **before** it joins the line — ahead of #513's displacement, so a caller about to leave cannot take a
+  standing waiter's place to nothing, and behind #342's per-key bound, because that refusal has a remedy
+  somebody can apply. And the ceiling bounds *waiting* only: `_head_within_patience` clamps the wait for a
+  response head and nothing after it, so an answer an engine has begun is never truncated, which is
+  #432's structural half and explicitly out of this ruling. #473's residency hold counts toward the
+  ceiling — the caller is waiting — while the queue's own window still starts when the hold ends. The
+  ceiling is taken at the **HTTP door**; a realtime (`/v1/realtime`) turn still has only its per-window
+  bounds, which is the same sum on that surface and is tracked as its own ticket rather than quietly
+  claimed here.
+
 Refusals distinguish admission from reachability, and that distinction is a measurement surface (the
 shapes and codes a client codes against are in `docs/api.md` §7):
 
@@ -600,13 +621,17 @@ the "absurd 50–60 minute" ceiling the maintainer named, so the router still re
 rather than holding a connection forever. The consequence for anyone reading the ledger: a caller whose own
 SDK times out first leaves a row with `status 0`, and **abandonment (status 0 and `499`), not the refusal
 count, is the measure of a fleet under this policy**. What protects the router from holding thousands of
-connections is queue depth, not this timeout.
+connections is queue depth, not this timeout. The same ruling one level up is #616's `request_timeout_s`
+(`3600`): this window bounds only the queue half, and a request pays it, then #104's pause, then a head
+wait per attempt, so the sum needed its own backstop — and got one sized the same way, as the ceiling that
+catches a wait which will never end rather than a patience anyone is meant to reach (§11, SPEC-Q5).
 
 | What happened | What the caller gets | What it means downstream |
 | --- | --- | --- |
 | Queue at the cap, **and another candidate exists** | nothing — the walk moves to the next server | #314: a full queue is a hop, not an answer. Nothing was spent (no slot, no wait), so the caller never hears it unless *every* candidate was full. Since #609 the served row names the machine it hopped past (`queue_full_skipped_ids`), so the hop is countable from the ledger instead of only from the router's log. |
 | Queue at the cap on **every** candidate | `503 queue_full` + `Retry-After` **when the fleet bound spoke**, none when only the per-key bound did | One null-server refusal row (#133) with `queue_wait_ms` 0 and `queue_bound` naming which rule answered (#642). The hint is #362's drain estimate — waiters ahead × that server's recent mean served time, clamped to `[1, queue_wait_timeout_s]`. A server that has served nothing yet answers the floor of `1`, which is not guessed (#66), and since **#548** it is also left **out of the `min`** the all-candidates refusal takes: an unsampled machine no longer sets the wait against a measured machine's drain, and the floor is published only when no candidate on the walk was measured (`routing/scheduler.py::fleet_drain_retry_after`). Since #642 a walk that met only #342's per-credential bound publishes **no hint at all**: the caller is not behind a drain, and #338's clients obey hints, so a number here trained them to wait on a clock that was never blocking them. |
 | Waited `queue_wait_timeout_s` (`600`) and lost | `504 queue_timeout`, **terminal** | The row carries the wait that ended. `queue_timeout` is not retried on another server: that caller has already paid the wait on the machine it chose, and queueing elsewhere would double a wait the client may no longer have. It becomes re-dispatchable only when #315 moves the queue. Since **#805** the refusal also carries #362's drain estimate as `Retry-After` — `queue_full_hint` on the **fleet** line read after this caller's `cancel_waiter`, so the depth named is the line a retry would rejoin behind, not the one this wait stood in — because the caller that has just paid the longest wait this door gives out is the caller most entitled to know what is still in front of it; #730 measured six retries that each paid 300.0 s and got nothing back but a code. Nothing is published when the estimate is the 1-second floor (no served sample, or this caller was the whole line), which is #642's rule for a hint that is not the clock blocking you: `Retry-After: 1` at the end of `queue_wait_timeout_s` is what a client obeys, and #338 counted what following it writes to the ledger. The caller is **not** put back in the line: a retry is a new arrival at the back, per SPEC-Q1 (that was option B in #805, rejected). |
+| The request's **own ceiling** (`request_timeout_s`, `3600`) ran out | `504 request_timeout`, **terminal** | #616: one ceiling over the sum of a request's queue wait and every engine attempt it was given, where the two windows used to be free relative to each other (`queue_wait_timeout_s` 600 s + `tunnel_head_timeout_s` 300 s per attempt + #104's pause ≈ twenty minutes held on one caller's behalf). **The router ended the wait**, so the code is not `upstream_timeout` and no machine is blamed; and it carries **no `Retry-After`**, because a retry rejoins the line at the back and pays it fresh (#642's rule for a hint that is not the clock holding you). Which row it writes follows the decision, not the clock: a null-server refusal (#133) where the walk had a candidate left and no time to start it, and an attempt row naming the machine (`status` 0, `count_error=False`) where an engine really was asked and spent the time. It never cuts an answer that has begun — the clamp is on the wait for a response **head** (`_head_within_patience`), never on a body read. SPEC-Q5. |
 | The server was **switched off** while waiting | `503 server_offline`, terminal, for the waiters with no other live machine; the others stay in the line and are awarded elsewhere | #406's cut: a disable releases the callers parked on that machine at the instant of the switch, by the same rule and with the same refusal as a machine that stopped answering — see the bullet in §6 and §12 |
 | The server died while waiting | `503 server_offline`, terminal | Only the tunnel path noticed a machine dying until #406: the health loop's `degraded` flip now ends the waits of the parked callers with no other live machine in their `allowed` set, while a waiter that has a live alternative keeps waiting for #497's award. |
 | The client hung up **while queued** | `499 client_cancelled` | #169: the waiter is cancelled out of the queue immediately, so queue capacity and warm-up effort go to callers still present. No engine attempt, no pin or last-used side effect. |
@@ -1131,6 +1156,15 @@ sent nothing. A machine nobody could reach at all keeps its own answer, the 502 
 have different remedies, and a client that cannot tell them apart retries the wrong thing.
 A machine that is unreachable does not wait the window out — a dead tunnel link is reported
 by the registry's own keepalive — and a caller who walks away is noticed at `client_disconnect_poll_s`.
+**This window is per attempt, and it is not the ceiling on a request.** Three of them — wait 300 s,
+pause `failover_backoff_s`, wait 300 s again — plus a 600 s queue wait before them sum to about twenty
+minutes, and nothing in the build bounded that sum until #616. `request_timeout_s` (`3600`, §6, SPEC-Q5)
+now sits over the whole of it, so what a head wait ends at is the **earlier** of the two: the machine's own
+window, which writes `upstream_timeout` and blames no one, or the request's patience, which writes
+`request_timeout` and says the router stopped the wait (§6's row). `_head_within_patience` clamps the wait
+for the head to what the caller has left; it never touches a body read, so an answer that begins inside the
+ceiling is delivered whole and the two figures a stream is accounted by stay true of what the caller
+received.
 An answer the router must hold in memory is bounded by `max_response_body_bytes` (`67108864`, boot-only, #266) and
 refused with `502 response_too_large` rather than buffered. Health probes run every
 `health_check_interval_s` (`60`) via `GET /v1/models`; `health_failure_threshold` (`3`) consecutive
@@ -1461,6 +1495,11 @@ this section are the tie-breakers those rules trade between.
   records that judgement per chained turn (§10), and `chain_rehome_enabled` acts on it for the one case
   ruled without a price — a holder that cannot serve the turn at all. A body with nothing to replay, and
   a holder that is merely busy, both stay pinned.
+* **SPEC-Q5.** One ceiling over a request's whole life (#616, ruled 2026-12-13): `request_timeout_s`
+  bounds the **sum** of a request's queue wait and every attempt it is given, never one half against the
+  other, and it may end a wait without ever truncating an answer that has begun. The refusal says the
+  router ended it — `504 request_timeout`, no `Retry-After`, no machine blamed — and while any of the
+  ceiling remains the candidate walk runs untouched.
 * **SPEC-Q4.** No preemption of an in-flight request.
 * **SPEC-Q3.** A queue-timeout waiter is not retried on another server (§6) — and stays terminal
   **until #315**, because the caller has already paid that wait.
@@ -2025,6 +2064,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `queue_displacement_enabled` | `true` | §6 — at that bound, an arrival that outranks the weakest waiter on its line takes their place and that waiter goes to the back rather than being refused (#513, SPEC-F4); off restores the flat refusal, and stops writing the counts too |
 | `queue_per_key_depth` | `8` | §6 — how many requests **one credential** may have waiting at once (#342); `0` = off, and `ClientKey.waiting_bound` names one key's exception |
 | `queue_wait_timeout_s` | `600` | §6 — the wait a `504 queue_timeout` answers, and #362's hint ceiling. Raised from `60` by #409: the caller owns its own patience, so this is the backstop, and queue depth is what protects the router. |
+| `request_timeout_s` | `3600` | §6 — one ceiling over a request's **whole** life: its queue wait, its residency hold, #104's pause and every attempt's wait for a response head. It is what `queue_wait_timeout_s` never was, because that window bounds only the queue half and the attempt half had no bound against it (#616, SPEC-Q5). Spent, the answer is `504 request_timeout` with no `Retry-After`, and it is never a truncation of an answer that has begun. |
 | `family_affinity_max_wait_s` | `30` | §6 — #154's starvation bound |
 | `cancel_queued_on_disconnect` | `true` | §8 — #169's queue watch |
 | `cancel_inflight_on_disconnect` | `true` | §8 — #322's watch over the **dispatched engine call**; not the warm gate's wait, whose abandoned row #361 classifies as `client_cancelled` (#360 asked whether that wait should be watched, and was closed as superseded 2026-11-18) |

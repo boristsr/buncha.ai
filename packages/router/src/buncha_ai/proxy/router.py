@@ -90,6 +90,7 @@ from ..routing.conversation import (
 from ..routing.last_used import last_used_registry
 from ..routing.log_writer import enqueue_log
 from ..routing.metrics import metrics_registry
+from ..routing.patience import RequestPatience
 from ..routing.pins import pin_table
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import (
@@ -127,6 +128,7 @@ from .admission import (
     PROTOCOL,
     QUEUE_FULL,
     QUEUE_TIMEOUT,
+    REQUEST_TIMEOUT,
     ROUTE,
     SERVER_OFFLINE,
     SWAP_COOLDOWN,
@@ -1104,6 +1106,9 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
 # rather than costing a refusal its explanation.
 _TERMINAL_REFUSAL_REASONS = {
     "queue_timeout": QUEUE_TIMEOUT,      # 504: the wait ran out (docs/routing.md §6)
+    # #616: the same shape of answer from the other clock — not that machine's line, but this caller's
+    # own ceiling over its whole life. Terminal because there is no time left to try elsewhere with.
+    "request_timeout": REQUEST_TIMEOUT,
     "server_offline": SERVER_OFFLINE,    # the machine died, or was switched off (#406), mid-wait
     "client_cancelled": CANCELLED,       # #169/#322: nobody is left to answer, and nobody caused it
 }
@@ -1715,6 +1720,81 @@ async def _watched_step[T](
         poller.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await poller
+        # #616: this helper's await can now be cancelled from outside — the request's own ceiling
+        # (`request_timeout_s`) expired while its engine was still composing. `asyncio.wait` has not
+        # cancelled the engine send on the way out since 3.11, so without this the send runs on behind
+        # the closed client the patience arm is about to close: #264's orphan attempt, in a third coat.
+        # On every other path out of here the task is already settled — answered, or cancelled and
+        # drained above — so this is a no-op unless someone upstream cancelled us.
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+
+def _patience_log(ctx: _Ctx, ch: Choice, patience: RequestPatience, *, where: str,
+                  attempts: int | None = None) -> None:
+    """One operator-facing line for a request its own ceiling ended (#616), naming where it stopped.
+
+    The refusal the caller gets deliberately says nothing about which machine it was waiting on (#206),
+    so the log line is the only place a diagnosis can tell a fleet that is genuinely too slow from a
+    caller whose ceiling is too short. `where` names the phase, because the three places the ceiling is
+    asked have different remedies: `between_candidates` says the walk had a machine left and no time for
+    it, `after_warm_gate` says the load wait ate the patience, `head_wait` says the engine was asked and
+    had not begun its answer. `overdrawn_s` is how far past the ceiling the walk ran to notice, which is
+    how a window that should have been clamped would first show up.
+    """
+    log.warning("request_patience_spent", server_id=ch.server.id, server=ch.server.name,
+                model=ch.model, ceiling_s=patience.ceiling_s, where=where,
+                overdrawn_s=round(max(0.0, -patience.left_s()), 3), attempts=attempts,
+                key_id=ctx.principal.key_id)
+
+
+async def _head_within_patience[T](
+    step: Awaitable[T], *, patience: RequestPatience, ctx: _Ctx, ch: Choice,
+    resolved: str | None, start: float, client: httpx.AsyncClient, slot: Slot,
+) -> T:
+    """Await one attempt's response **head**, cut short by the request's own ceiling (#616 option A).
+
+    This is the last point in an attempt where the ceiling may act, and the boundary is the ruling's own:
+    it bounds waiting, so the instant an engine's status line and headers exist the request is being
+    *served* and nothing here ends it. Cutting a stream mid-answer would turn a served request into a
+    short one, and usage accounting for a truncated answer is the half of #432 this ruling explicitly
+    leaves out — which is also why no clamp of this kind appears on the body read that follows.
+
+    Only this ceiling can produce the `TimeoutError` caught below, which is what makes the attribution
+    safe. The engine's own windows end as httpx types: `TunnelHeadTimeout` derives from
+    `httpx.ConnectTimeout` and is answered by the walk as #432's `upstream_timeout`, and a direct-mode
+    read timeout is `httpx.ReadTimeout`; neither is a `TimeoutError`. The tunnel transport's own
+    `asyncio.wait_for` already converts its deadline into `TunnelHeadTimeout` for the same reason
+    (`tunnel/transport.py`), so nothing inside `step` raises the bare type this arm reads.
+
+    The step is run as a task the helper owns, and cancelled on the way out. That is not decoration:
+    `asyncio.wait_for` would cancel only this helper's own await, leaving `_watched_step`'s engine send
+    running on behind a closed client — an orphan attempt whose exception nobody retrieves, which is
+    #264's leaked-slot problem in a different coat. So the task is cancelled and drained here, with its
+    errors suppressed, because the caller has already been answered.
+
+    Cleanup is the disconnect arm's order (#264): close the client, then give the slot back, then record,
+    then raise — so a fault inside the bookkeeping cannot strand capacity. The row names this machine and
+    is charged to no fault column, for the reason #432 gives its own head wait: an engine that was asked
+    and had not begun answering says nothing about whether it is unwell. What is different is the answer:
+    the caller is told the router ended the wait, in its own ceiling's number, and is sent with no
+    `Retry-After` because a retry joins the line at the back and pays it fresh (#805's ruling).
+    """
+    step_task = asyncio.ensure_future(step)
+    try:
+        async with asyncio.timeout(max(0.0, patience.left_s())):
+            return await step_task
+    except TimeoutError:
+        step_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await step_task
+        await client.aclose()
+        slot.release()
+        _record_failure(ctx, ch, resolved, 0, "request_timeout", start, count_error=False)
+        _patience_log(ctx, ch, patience, where="head_wait")
+        raise patience.refusal() from None
 
 
 async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
@@ -3024,6 +3104,20 @@ def _transport_failure_error(exc: httpx.HTTPError | None) -> OpenAIAPIError:
 
 
 async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, path: str) -> Response:
+    # #616 option A (ruling 23139): one ceiling over this request's whole life in the router, taken at
+    # the door. Everything below spends from it — the queue's wait, the residency hold, each candidate's
+    # wait for its response head — so the sum #616 measured has a bound: `queue_wait_timeout_s` plus
+    # `tunnel_head_timeout_s` plus #104's pause plus a second head wait was about twenty minutes with
+    # nothing bounding it, and that sum is what `request_timeout_s` now caps.
+    #
+    # Read per request, like every other runtime setting here, so a Settings edit applies to the next
+    # request and never changes the ceiling one already in flight is held to. Taken before the body is
+    # read, because "the whole life of a request" is the ruling's scope and a caller streaming a large
+    # upload is inside it; what it does not do is refuse anything for being slow on its own — the ceiling
+    # is consulted only at a wait, so a 400 on a malformed body stays a 400 however long the body took.
+    # And it never cuts an answer: the clamp below bounds the wait for a response **head** (#432's
+    # reassembly half is explicitly out of this ruling, and its usage accounting is why).
+    patience = RequestPatience.started_now(get_settings().request_timeout_s)
     endpoint = _ENDPOINTS[path]
     wire = wire_for(endpoint.protocol)  # #192 Seam B: per-protocol wire knowledge (proxy.wire)
     engine_path = wire.upstream_path(path)  # a pass-through pair: identical to the client path
@@ -3462,11 +3556,38 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # attempt will actually run.
         backoff = get_settings().failover_backoff_s
         if backoff > 0 and attempts < _MAX_ATTEMPTS and attempts < len(choices):
-            await asyncio.sleep(backoff)
+            # #616: the pause is part of the sum the ceiling bounds, and it is the one wait that would
+            # otherwise be paid *after* a caller's patience had run out — on the way to a candidate the
+            # loop-top check below is about to refuse. Clamped rather than skipped, so a caller with half
+            # the pause left still gets the failover it was promised, and one with none left gets told
+            # now instead of a quarter-second from now.
+            await asyncio.sleep(max(0.0, patience.window_s(backoff)))
 
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
+        # #616 option A: no patience left means no candidate is started, because a candidate started past
+        # the ceiling is a caller hung up on a moment later and an engine paid for both. This is the only
+        # place the ceiling ends a request **between** candidates, and it is where the ruling's promise
+        # that failover is not shortened is kept honest: the walk stops only when the sum is spent, never
+        # to save a candidate's window. The row is a null-server refusal (#133), like the queue's own
+        # terminal refusals, because the decision is the router's; an attempt row here would name a
+        # machine for a wait it was never asked to make. `queue_wait_ms` stays NULL for the same reason —
+        # the previous candidate's wait is already on its own row, and a sum belongs to no one window.
+        if patience.spent():
+            trace.exclude(ch.server.id, REQUEST_TIMEOUT)  # #341: the candidate this walk stopped at
+            _record_refusal(
+                ctx.principal, ctx.requested, ctx.virtual_profile, status=504,
+                error_class="request_timeout",
+                model_resolved=ch.model if requested is not None else None,
+                request_priority=ctx.request_priority, streamed=stream, identity=identity,
+                admission_note=_admission_note_of(ctx.trace),
+            )
+            log.warning("request_patience_spent", server_id=ch.server.id, server=ch.server.name,
+                        model=ch.model, ceiling_s=patience.ceiling_s, where="between_candidates",
+                        overdrawn_s=round(max(0.0, -patience.left_s()), 3), attempts=attempts,
+                        key_id=ctx.principal.key_id)
+            raise patience.refusal()
         # #344: the eviction verdict belongs to *this* candidate's machine, so a previous candidate's
         # answer is cleared before anything here rules this one out. A candidate the shadow never
         # asked keeps all five NULL rather than inheriting a neighbour's verdict (#66).
@@ -3988,6 +4109,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # waiter it is looking at, which is the only fact #446's ruling needs and the queue did
                     # not have.
                     conv_id=conv.conversation_id if conv is not None else None,
+                    # #616 option A: this request's own ceiling, handed to the park so the queue half of the
+                    # sum is bounded too. The object is absolute, not a duration, so the re-entries this
+                    # `while` can make (#497's fleet award, #531's residency re-queue) spend the *same*
+                    # deadline rather than each getting a fresh allowance — which is exactly what "one
+                    # ceiling over the whole life" rules and what a duration passed per call could not hold.
+                    patience=patience,
                 )
                 # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
                 # instant a residency stand opened when there was one: #211's three windows are windows on a
@@ -4319,10 +4446,30 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             unreadable_servers.append(ch.server.name)
             continue
 
+        # #616 option A: the second place the ceiling is asked, and the last one that costs nothing to
+        # answer. The warm gate above can spend `warm_probe_timeout_s` carrying an engine through a load,
+        # so a caller can arrive here with its patience already spent — and starting an attempt at that
+        # instant is what the ruling exists to stop: the caller is hung up on a moment later and the engine
+        # pays for both. The row names this machine, unlike the refusal the walk's loop-top check writes:
+        # a slot was held here, and inside the gate real engine time went with it. `count_error=False`
+        # keeps it out of the fault aggregates for #432's reason — an engine that was asked and had not
+        # answered says nothing about whether the machine is unwell.
+        if patience.spent():
+            _record_failure(ctx, ch, resolved, 0, "request_timeout", start, count_error=False)
+            slot.release()
+            _patience_log(ctx, ch, patience, where="after_warm_gate")
+            raise patience.refusal()
+
         try:
             if stream:
                 req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
-                resp = await client.send(req, stream=True)
+                # #616: the head wait is the ceiling's, not the engine's to draw on indefinitely. Once the
+                # head exists the generator is served on its own terms — this clamp never reaches into the
+                # stream that follows (`_head_within_patience` for the boundary and the attribution).
+                resp = await _head_within_patience(
+                    client.send(req, stream=True), patience=patience, ctx=ctx, ch=ch,
+                    resolved=resolved, start=start, client=client, slot=slot,
+                )
                 if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
                     body = await _buffered_answer(resp, client, ctx, ch, resolved, start, slot)
                     await resp.aclose()
@@ -4393,9 +4540,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # Waiting for the head is the long part of most attempts, and on #321's run it is where
             # an abandoned caller held a slot for 300 s: the engine only answers when it has
             # generated, so the disconnect watch belongs here as much as on the read below.
-            resp = await _watched_step(
-                client.send(req, stream=True), ctx, ch, resolved, start, client, slot,
-                inflight_check,
+            resp = await _head_within_patience(
+                _watched_step(
+                    client.send(req, stream=True), ctx, ch, resolved, start, client, slot,
+                    inflight_check,
+                ),
+                patience=patience, ctx=ctx, ch=ch, resolved=resolved, start=start,
+                client=client, slot=slot,
             )
             if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
                 # The engine advertises this model but has no such route: fail over rather

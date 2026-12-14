@@ -1063,7 +1063,8 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
                       key_id: int | None = None,
                       waiting_bound: int | None = None,
                       stand: ResidencyStand | None = None,
-                      conv_id: str | None = None) -> Waiter:
+                      conv_id: str | None = None,
+                      patience: float | None = None) -> Waiter:
     """Enqueue one request against `server` and hand back a handle to its outcome.
 
     A granted waiter keeps its slot until the test calls `release()`, so a test controls the exact
@@ -1087,8 +1088,15 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
     `ServerScheduler.pair_waiters` can discriminate on. A test that leaves it out is asking whether a
     waiter with no conversation identity counts as contention — the ruling says it does, since it is a
     live request for this model on this machine — so the two shapes are worth parking in the same test.
+
+    `patience` (#616, SPEC-Q5) is this waiter's whole-life ceiling in **seconds**, started now, which is
+    what a real request's is: the clock begins when the request reaches the door, before the walk and
+    before the park. Pass it as a number rather than a `RequestPatience` so a design test reads as
+    "this caller had 0.3 s of patience" and the object stays an implementation detail. `None` is the
+    shape every waiter had before #616: no per-request ceiling, so only the queue's own window applies.
     """
     from buncha_ai.proxy.errors import OpenAIAPIError
+    from buncha_ai.routing.patience import RequestPatience
     from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
 
     loop = asyncio.get_running_loop()
@@ -1100,7 +1108,9 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
         try:
             slot = await acquire_slot(server, user_id, rank, model=model, allowed=allowed,
                                       key_id=key_id, waiting_bound=waiting_bound, stand=stand,
-                                      conv_id=conv_id)
+                                      conv_id=conv_id,
+                                      patience=(None if patience is None
+                                              else RequestPatience.started_now(patience)))
         except OpenAIAPIError as exc:
             if not outcome.done():
                 outcome.set_result((exc.status, exc.code))

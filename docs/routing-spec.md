@@ -162,6 +162,44 @@ defending a conversation without interrupting the turn already running. `routing
 **Proves it.** Design: `tests/test_design_inflight.py::test_a_turn_longer_than_the_residency_window_runs_out_and_the_machine_yields_after_it` — one enforced 1-slot box with a residency window **shorter than one turn** (250 ms against 600 ms), which is the ratio live traffic never shows and the planner-level witnesses cannot reach: the planner has no turn to cut. The owner earns its reply floor, runs three more turns back to back with no client-side gap — the shape #446 measured on the live fleet, 88 of 88 inter-turn gaps under 2 s — and a second conversation arrives while one of those turns is generating on the engine's own clock. The proof then reads three things off the fleet's records rather than off the router's claim about itself: the overtaken turn's engine entry has an `end` and cost a full turn (nothing interrupted it), the arrival's wait landed in `queue_wait_ms` and not `residency_wait_ms` (#446's "go and queue" behind the turn in flight), and it was served at that turn's boundary — ahead of the owner's next turn, which would otherwise spend the machine through a gap the client never created. Checked by mutation in both directions: neutralising the in-flight release branch reddens it through the residency-wait and order assertions, and shortening the owner's turns reddens it through the engine-clock assertion.
 Witness: `tests/test_residency_enforcement.py::test_an_owner_past_its_window_is_not_defended_while_it_generates`, `tests/test_residency_enforcement.py::test_the_hold_cap_is_the_starvation_floor`. This is the rule every slice ruling in `SPEC-F` collides with, and it is why a wall-clock slice shorter than a turn is not a slice.
 
+## SPEC-Q5 — one ceiling bounds a request's whole wait
+
+**Rule.** [SPEC-Q5](routing-principles.md).
+**Status:** implemented.
+**Today.** `routing/patience.py::RequestPatience` is one absolute deadline, taken at `proxy/router.py::_handle`
+entry by `started_now(settings.request_timeout_s)` and carried to every place a request may wait. It is not
+a second queue timeout: the queue's own window survives as the ceiling **and** the cause, because
+`acquire_slot` parks for `min(queue_wait_timeout_s, patience.left_s())` and only the clock that expires
+first names itself in the answer (`ran_out`). Two rules keep the ceiling out of the rulings around it. It
+refuses an already-spent arrival **before** the fleet bound, which is what keeps #513's displacement honest
+— an arrival that would be refused a moment later must not first take a standing waiter's place — and it
+stays behind #342's per-key bound, whose refusal has a remedy. And it clamps only the wait for a response
+**head** (`_head_within_patience`, on both the tunnel and direct dispatch arms), never a body read, so an
+answer an engine has begun is delivered whole and #432's usage accounting has something complete to count.
+The ledger follows the decision rather than the clock: `server_id` NULL where the walk had a candidate left
+and no time to start it, an attempt row naming the machine (`status` 0, charged to no fault column) where
+an engine was asked and spent the time. What it deliberately does **not** do: bound a stream after its
+head, add a `Retry-After`, or change #382's ruling that the client owns its own timeout — 3600 s is a
+backstop for a wait that will never end, not a patience a caller is expected to reach. Its scope today
+is the HTTP door: a realtime (`/v1/realtime`) turn walks the same queue and the same head wait without a
+patience of its own, so the sum is still open on that surface and is tracked as a separate ticket rather
+than claimed by this id.
+**Proves it.** Design: `tests/test_design_queue_shape.py::test_one_ceiling_over_a_request_s_life_leaves_the_queue_its_own_answer`
+— one full machine, and the three queue-half claims measured against it: a patience looser than
+`queue_wait_timeout_s` is still refused `queue_timeout` (the ceiling is a minimum, so it may not lengthen a
+wait or steal the queue's own answer and #805's hint with it); a patience tighter than the window is refused
+`request_timeout`; and an arrival with no patience left is refused **without displacing** anyone, proved by
+the victim's `displaced_times` still reading 0 rather than by the queue's depth, which displacement leaves
+unchanged. Request level: `tests/test_request_patience.py` boots a router with stub engines, because "the
+sum of a wait and an attempt" only exists once a request travels both — the bounded sum (one slot, a box
+that holds its head, two callers: one served, one refused at the ceiling, not at the queue's figure), the
+no-`Retry-After` rule, the null-server row for a between-candidates stop against the machine-named `status`
+0 row for a spent attempt, the refusal **before** box B is ever asked, the control that a generous ceiling
+still lands the failover, and the boundary case where a stream that begins just inside the ceiling is
+delivered token for token past it. Checked by mutation: skipping the clamp leaves the second caller served
+and the sum unbounded; always attributing to the queue reddens both the code and the hint's absence; moving
+the spent-patience check past the bound reddens the displacement victim.
+
 ## SPEC-P1 — ownership lifts a request one tier and no further
 
 **Rule.** [SPEC-P1](routing-principles.md).
@@ -1449,7 +1487,7 @@ rather than an adjective. Two measurement levels: scheduler-level (`bare_server`
 request-level (real router and fake engines under uvicorn) for pinning, residency and scores. A conversation
 must send its growing history (`chat(..., history=True)`), because that is what a prefix is.
 
-- `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-R1
+- `tests/test_design_queue_shape.py` — SPEC-Q1, SPEC-Q3, SPEC-Q5, SPEC-R1
 - `tests/test_design_inflight.py` — SPEC-Q4
 - `tests/test_design_start_now.py` — SPEC-Q2
 - `tests/test_design_residency_facts.py` — SPEC-E4
@@ -1500,7 +1538,7 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 30 rules.** Twenty-seven ids have a design-corpus test (`SPEC-Q1`–`Q4`, `SPEC-P1`–`P3`,
+**Coverage of the 31 rules.** Twenty-eight ids have a design-corpus test (`SPEC-Q1`–`Q5`, `SPEC-P1`–`P3`,
 `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
 `SPEC-H1`, `SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fifteen are read by a live guard check — the ids `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`,
 `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and thirteen have both.

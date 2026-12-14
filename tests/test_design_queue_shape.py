@@ -330,3 +330,81 @@ async def test_a_refused_waiter_stops_counting_against_the_line_it_left():
             "phantom wait here turns later callers away at a bound nobody occupies.")
     finally:
         await drop_waiters(dead)
+
+
+# --------------------------------------------------------------------------- SPEC-Q5
+async def test_one_ceiling_over_a_request_s_life_leaves_the_queue_its_own_answer():
+    """**SPEC-Q5** — one ceiling bounds the sum of a request's wait, and each clock still names itself.
+
+    Ruled on 2026-12-13 (#616 comment 23139, option A). The queue's window and the wait for an engine's
+    answer never met each other, so a request's total was the **sum** of every window it paid:
+    `queue_wait_timeout_s` (600 s since #409), then `tunnel_head_timeout_s` (300 s since #432), then
+    #104's pause, then another head wait — about twenty minutes held on one caller's behalf with nothing
+    in the build bounding the sum. One ceiling (`request_timeout_s`, 3600 s) now covers it, and the
+    ruling asks three things of the queue half specifically, which is what this rig measures:
+
+    * the ceiling is `min(queue_wait_timeout_s, what is left)`, so a patience **looser** than the
+      queue's limit changes nothing — and the caller who waits the queue out is still owed
+      `queue_timeout`, because the **queue** is what stopped it;
+    * when the caller's own patience stops the wait the answer is `request_timeout`, since that is the
+      clock that spoke. It is not `upstream_timeout`, which would blame an engine that was never
+      dialled, and it carries no `Retry-After` — a retry rejoins the line at the back and pays that
+      wait fresh (#642's rule for a hint that is not the clock holding you);
+    * a caller with no patience left never joins the line. This is the ordering #513 forces: at the
+      fleet bound a strictly higher-ranked arrival **takes the weakest waiter's place**, so an arrival
+      refused a moment later would take a seat and vacate it, and the waiter it displaced paid a push
+      for nobody.
+
+    Measured at the scheduler for the same reason SPEC-Q1's award order is: the decision lives in
+    `acquire_slot`, and a client in front of it would blur which clock is being asserted. The waits are
+    real and scaled to tenths of a second, which is enough to separate 0.3 s from 10 s. The request-level
+    half of the ruling — the sum across a wait **and** an attempt, and the boundary past an engine's
+    response head — is `tests/test_request_patience.py`, which boots stub engines for exactly that.
+    """
+    uid = _uid()
+    admin = await admin_id()
+    server = await bare_server(admin, f"specq5-{uid}", max_concurrent=1)
+    sched = scheduler_registry.get(server)
+    assert sched.try_acquire("m"), "the only slot must be taken before an arrival has to queue"
+    victims: list[Waiter] = []
+    try:
+        # 1. Looser than the queue's window: the queue answers, with its own code.
+        with patched_settings(queue_wait_timeout_s=0.3, request_timeout_s=30.0):
+            loose = await park_waiter(server, user_id=admin, rank=5, model="m", tag="looser",
+                                      patience=30.0)
+            victims.append(loose)
+            assert await loose.result(timeout=3.0) == (504, "queue_timeout"), (
+                "SPEC-Q5: the ceiling is a minimum, so a patience of 30 s against a queue window of "
+                "0.3 s must leave the queue in charge — and its refusal is `queue_timeout` with #805's "
+                "drain estimate, because that caller is behind a line a retry would rejoin.")
+
+        # 2. Tighter than the queue's window: the caller's own clock ends the wait.
+        with patched_settings(queue_wait_timeout_s=10.0, request_timeout_s=0.3):
+            tight = await park_waiter(server, user_id=admin, rank=5, model="m", tag="tighter",
+                                      patience=0.3)
+            victims.append(tight)
+            assert await tight.result(timeout=3.0) == (504, "request_timeout"), (
+                "SPEC-Q5: a caller whose patience expires inside the queue's window is refused by the "
+                "queue with `queue_timeout`, which tells it a line it never waited for ran out. The "
+                "router ended this wait, so the code has to say so.")
+
+        # 3. Spent before arriving: refused without taking, or pushing, a place.
+        with patched_settings(queue_wait_timeout_s=10.0, queue_global_depth=1,
+                              queue_displacement_enabled=True):
+            standing = await park_waiter(server, user_id=admin, rank=8, model="m", tag="standing")
+            victims.append(standing)
+            assert sched.queued == 1
+            spent = await park_waiter(server, user_id=admin, rank=1, model="m", tag="spent",
+                                      patience=0.0)
+            victims.append(spent)
+            assert await spent.result(timeout=3.0) == (504, "request_timeout"), (
+                "SPEC-Q5: an arrival with no patience left was let past the fleet bound")
+            victim = next(e for e in sched.wait_queue.waiting() if e.rank == 8)
+            assert victim.displaced_times == 0, (
+                "SPEC-Q5 with SPEC-F4: the arrival outranked the standing waiter, so admission took "
+                "its place — and then refused the arrival for having no patience, leaving the waiter it "
+                "pushed to have paid a displacement for nobody. Refuse an empty-handed caller first.")
+            assert sched.queued == 1, (
+                f"the refused caller left its own place counted in the depth ({sched.queued})")
+    finally:
+        await drop_waiters(*victims)

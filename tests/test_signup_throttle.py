@@ -563,7 +563,11 @@ def test_the_documented_rules_match_the_code():
     # quiet-period name, which is why the runtime count is unchanged. #714 moves both, to (145, 120):
     # the machine owner's residency grace is one more runtime field on the residency card, because the
     # ruling requires the number to be tweakable from the Settings page and not only from the environment.
-    assert "Of the 145 settings fields, 120 are runtime-editable" in deployment
+    # #616 moves both again, to (146, 121): one runtime field on the queueing card, the ceiling over a
+    # request's whole life that its wait ceiling never bounded — runtime because the ruling's whole point
+    # is that the router's backstop is calibrated against what clients actually wait for, which is an
+    # operator's question, not a boot-time one.
+    assert "Of the 146 settings fields, 121 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

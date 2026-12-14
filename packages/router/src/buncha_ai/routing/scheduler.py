@@ -75,6 +75,7 @@ from ..models import (
 )
 from ..proxy.errors import OpenAIAPIError, QueueDepthRefusal
 from .metrics import metrics_registry
+from .patience import RequestPatience
 from .priority import ladder_band
 from .shared_backlog import (
     REASON_FAMILY,
@@ -2182,6 +2183,7 @@ async def acquire_slot(
     key_id: int | None = None,
     waiting_bound: int | None = None,
     conv_id: str | None = None,
+    patience: RequestPatience | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -2240,9 +2242,26 @@ async def acquire_slot(
     previously give, because a waiter had no subject. None is a body with no conversation identity, which
     counts as somebody else there; see the reason written beside that method.
 
+    `patience` (#616 option A, ruling 23139) is this caller's one ceiling over its whole life in the
+    router — its wait here and every engine attempt it is later given — as the instant it ends. None is a
+    caller with nobody waiting on it: a router-authored pre-warm (#334) or a probe, which owe no promise
+    about a wait. Where it is set, three things follow. An arrival whose patience is **already spent** is
+    refused before it joins the line, and specifically before #513's displacement can hand it a place: a
+    caller about to leave must not take a standing waiter's seat to nothing. The queue's own window is then
+    shortened to what remains, `min(queue_wait_timeout_s, patience.left_s())` — never lengthened, so a
+    patience looser than the queue's limit changes nothing and the caller still gets `queue_timeout` with
+    #805's drain estimate. And when it is *this* ceiling that stops the wait, the answer is
+    `504 request_timeout`, not `queue_timeout`: the queue had more time and the caller did not, which is
+    the distinction the ruling asks a refusal to make rather than blur. #473's residency hold counts
+    towards this ceiling — the caller is waiting, and that is what the ceiling bounds — while the queue's
+    own limit still starts when the hold ends, unchanged (#473 item 1).
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
+    A wait ended by the caller's own ceiling instead raises `504 request_timeout` (#616), and travels on
+    the same `QueueRefusal` channel as every other refusal that ended a wait: #315's verdict and #513's
+    displacement facts are facts about this caller's wait, not about the clock that stopped it.
     The two depth refusals are `QueueDepthRefusal` (#642), naming the bound that spoke: the fleet's line
     publishes #362's drain estimate, and #342's per-credential share publishes none, because a caller
     refused by its own bound is not waiting on anything this estimate measures.
@@ -2274,6 +2293,15 @@ async def acquire_slot(
             503, "Too many requests waiting for this key; retry once some of them finish",
             "rate_limit_error", code=QUEUE_FULL_CLASS, bound=QUEUE_BOUND_PER_KEY,
         )
+    # #616 option A: a caller with no patience left does not join the line. Placed **before** the fleet
+    # bound below for the reason #513 makes concrete: at that bound a strictly higher-ranked arrival takes
+    # the place of the weakest waiter in this machine's line, and an arrival that is refused the instant
+    # after it would take that seat and vacate it — the waiter it displaced paid a push for nobody. Placed
+    # **after** #342's per-key bound so the more specific refusal is still what a caller over its own
+    # share hears: "you already hold this many waiters" is the answer whether or not your patience has
+    # also run out, and it is the one with a remedy somebody can apply.
+    if patience is not None and patience.spent():
+        raise patience.refusal()
     # SPEC-R1 (#393 comment 14939): the fleet bound is the only depth bound left. The per-machine
     # cap it used to share this line with is retired — see the note beside `headroom()`.
     #
@@ -2387,15 +2415,60 @@ async def acquire_slot(
             # ends, so the wait the caller pays for the pair and the wait it pays for a slot stay the two
             # separate windows §11 counts them as, and a hold never spends the queue's own ceiling.
             await hold_wait()
+        # #616 option A: the window this wait may take, and which clock will have spoken if it ends.
+        # Clamped **after** the hold above, which is what keeps #473 item 1 standing: a caller pays its
+        # residency hold from the ceiling over its whole life — it is waiting, and that is what the
+        # ceiling bounds — but the queue's own patience still starts when the hold ends rather than being
+        # spent on the hold. `queue_ends_at` is recorded before the clamp precisely so the two clocks can
+        # be told apart afterwards: whichever of them is earlier is the one that ended this wait.
+        window = settings.queue_wait_timeout_s
+        queue_ends_at = time.monotonic() + window
+        if patience is not None:
+            window = patience.window_s(window)
+
+        def ran_out() -> OpenAIAPIError:
+            """The refusal for a wait that ended at its limit, naming the limit that ended it (#616).
+
+            The caller's ceiling, when that is what expires first — including the tie, because a caller
+            whose patience runs out on the same tick as the queue's limit has still been told the truth by
+            `request_timeout`, and would have been told a half-truth by a `queue_timeout` whose remedy is
+            a shorter line. The queue's limit otherwise, with #805's projection of the line still in front
+            of a retry. The two refusals differ in that header too, and that difference is the ruling: a
+            caller cut short by its own patience is not waiting behind a drain it can outlast, so it is
+            sent with no number at all (#642's rule for a hint that is not the clock holding you).
+            """
+            if patience is not None and patience.deadline <= queue_ends_at:
+                return patience.refusal()
+            return OpenAIAPIError(
+                504, "Timed out waiting for a free slot", "server_error", code="queue_timeout",
+                # #805: the wait that ran out is the one refusal in this fleet that tells the caller
+                # nothing it can act on unless it says how long the line is. A 499 says nothing for the
+                # opposite reason: nobody is left to receive it.
+                headers=timeout_hint(),
+            )
+
+        if patience is not None and patience.left_s() <= 0:
+            # Nothing left of this caller's patience, so it is not made to wait to be told: leave the
+            # line now. The test is the caller's own clock, not the window: a fleet that sets
+            # `queue_wait_timeout_s = 0` keeps its old behaviour exactly (a zero-length `wait_for`, which
+            # still returns a future the dispatcher had already settled), because there the zero is the
+            # queue's, not the caller's. It also keeps the waits below honest — `asyncio.wait` rejects a
+            # negative timeout outright, and `wait_for` would report an overdrawn patience as a queue
+            # timeout of zero length, which is the misattribution the ruling exists to prevent. The case
+            # this reaches in practice is a residency hold that outlasted the ceiling: the caller joined
+            # with patience to spare, spent it during the hold above, and is refused at its own clock.
+            sched.cancel_waiter(entry)
+            entry.future.cancel()
+            raise refused(ran_out())
         try:
             if disconnect_check is None:
-                await asyncio.wait_for(entry.future, timeout=settings.queue_wait_timeout_s)
+                await asyncio.wait_for(entry.future, timeout=window)
             else:
                 poller = asyncio.ensure_future(
                     watch_client_disconnect(disconnect_check, entry.future)
                 )
                 done, _ = await asyncio.wait(
-                    (entry.future, poller), timeout=settings.queue_wait_timeout_s,
+                    (entry.future, poller), timeout=window,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if poller in done and poller.result() and not entry.future.done():
@@ -2412,28 +2485,19 @@ async def acquire_slot(
                 if entry.future not in done:
                     sched.cancel_waiter(entry)
                     entry.future.cancel()
-                    raise refused(OpenAIAPIError(
-                        504, "Timed out waiting for a free slot", "server_error",
-                        code="queue_timeout",
-                        # #805: the wait that ran out is the one refusal in this fleet that tells the
-                        # caller nothing it can act on unless it says how long the line is. The 499
-                        # above gets no hint for the opposite reason: nobody is left to receive it.
-                        headers=timeout_hint(),
-                    ))
+                    raise refused(ran_out())
                 # Slot granted first — it outranks a simultaneous disconnect by the rule in
                 # the docstring. .result() propagates fail_all's ConnectionError (or an
-                # external cancellation) exactly as the plain wait_for path below does.
+                # external cancellation) exactly as the plain wait_for path above does.
                 entry.future.result()
         except TimeoutError as exc:
             sched.cancel_waiter(entry)
             entry.future.cancel()
-            raise refused(OpenAIAPIError(
-                504, "Timed out waiting for a free slot", "server_error", code="queue_timeout",
-                # #805: same hint as the polled path above. Both raise sites end the same wait, and a
-                # caller that happens to arrive with `cancel_queued_on_disconnect` off would otherwise
-                # get the number only when that switch is on.
-                headers=timeout_hint(),
-            )) from exc
+            # The same refusal as the polled path above, from the same helper: both arms end one wait, and
+            # a caller that happens to arrive with `cancel_queued_on_disconnect` off would otherwise get
+            # #805's projection only when that switch is on. Which of the two clocks spoke is decided in
+            # `ran_out`, once, rather than by two copies of the comparison drifting.
+            raise refused(ran_out()) from exc
         except asyncio.CancelledError:
             sched.cancel_waiter(entry)
             raise

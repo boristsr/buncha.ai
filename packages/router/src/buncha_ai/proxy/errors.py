@@ -137,6 +137,38 @@ class QueueDepthRefusal(OpenAIAPIError):
         self.bound = bound
 
 
+def request_timeout_refusal(patience_s: float) -> OpenAIAPIError:
+    """The caller's answer when **its own** ceiling ran out (#616 option A, ruling 23139).
+
+    504, because a wait ended without an answer — the same reason `queue_timeout` and
+    `upstream_timeout` are 504 — and a code of its own, which is the whole point of the ruling: a
+    request cut short by the ceiling must not be reported as `upstream_timeout`, because that names the
+    engine's window and blames a machine that was still working. Nothing failed here. The router decided
+    this caller had waited long enough across the queue and its attempts together, and said so.
+
+    `patience_s` is the ceiling **this** request was held to, read when its clock was taken rather than
+    off `get_settings()` when the answer is rendered. #432 ruled that the figure a caller is told is the
+    one their own request was held to, and the setting is runtime-editable: an operator who lowers it
+    halfway through must not be quoted the new number against a wait that ran on the old one.
+
+    No `Retry-After`, deliberately, and it is the same rule #642 and #805 apply to the other refusals:
+    a hint has to be the clock that is blocking the caller. A retry here is not behind a drain it can
+    wait out — it joins the line at the back and pays fresh (SPEC-Q1's single order, the ruling that
+    closed #805) — so after a wait of this length the honest absence beats a number that invites
+    #338's arithmetic. What the caller *can* act on is in the message: the ceiling is a setting, and
+    the client's own timeout is shorter by rights.
+    """
+    return OpenAIAPIError(
+        504,
+        f"This request's own patience of {patience_s:g} s ran out before any server began its answer, "
+        "and the router ended the wait. That ceiling covers the request's queue wait and every engine "
+        "attempt together, so it is the router's patience and not a machine's failure: raise "
+        "`request_timeout_s` for a longer one, or set your client's own timeout below it. No "
+        "Retry-After is sent, because a retry joins the queue again at the back and pays the wait fresh.",
+        "server_error", code="request_timeout",
+    )
+
+
 def stream_failure_message(exc: BaseException) -> str:
     """What a **caller** is told when a stream died after its response had begun (#613, #650).
 

@@ -23,13 +23,13 @@ development guide: [`docs/development.md`](docs/development.md).
    maintainer (the triage rule below); when behaviour moves, this file is rewritten in the same commit
    and #309 gets a log entry.
 5. **Routing design intent — two files, one id set:**
-   [`docs/routing-principles.md`](docs/routing-principles.md) is the ruled wording: 30 principles, one to
+   [`docs/routing-principles.md`](docs/routing-principles.md) is the ruled wording: 31 principles, one to
    three sentences each, each one ending with **Decides:** naming the edge case it settles. Quote it in a
    ticket or a design discussion; it is the shortest statement of what was ruled.
    [`docs/routing-spec.md`](docs/routing-spec.md) carries what each id is worth today — status
    (`implemented` / `partial` / `not built` / `contradicted` / `decision pending`), where the mechanism
    lives, and the proofs that check it: a simulated-fleet test in `tests/test_design_*.py` and a live-fleet
-   check in `scripts/queue_guard.py`. The ids (`SPEC-Q1`–`Q4`, `SPEC-P1`–`P3`, `SPEC-M1`–`M4`, `SPEC-C1`,
+   check in `scripts/queue_guard.py`. The ids (`SPEC-Q1`–`Q5`, `SPEC-P1`–`P3`, `SPEC-M1`–`M4`, `SPEC-C1`,
    `SPEC-H1`–`H3`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`, `SPEC-E1`–`E5`) are shared by the principles,
    the corpus, the guard and `docs/routing.md` §11, so a red test, a guard verdict and a ticket all name the
    same rule (`tests/test_routing_spec_currency.py` enforces that). Not the current state: where these

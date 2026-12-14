@@ -53,6 +53,11 @@ BLACKLISTED = "blacklisted"  # #691: this caller's routing opt-out rules the ser
 QUEUE_FULL = "queue_full"  # #314: the host was at its cap and its queue
 WARMING = "warming"  # #103: held out by the warm gate — loading, or its probe just failed
 QUEUE_TIMEOUT = "queue_timeout"  # 504: the wait on that host ran out
+# #616: not the queue's clock and not the machine's — the request's own ceiling (`request_timeout_s`) ran
+# out, so the router ended the wait. Named apart from QUEUE_TIMEOUT because the two windows end walks for
+# different reasons: that one means the line never freed, this one means the caller's total patience was
+# spent, queue wait and every attempt together.
+REQUEST_TIMEOUT = "request_timeout"
 SERVER_OFFLINE = "server_offline"  # that host died, or was switched off (#406), while this waited
 # `models.CLIENT_CANCELLED` is the same string for the row's `error_class` (#322); this one is the
 # reason beside it, named apart so a reader cannot confuse the class of a row with the rule that
@@ -65,7 +70,7 @@ CANCELLED = "client_cancelled"
 _ORDER: tuple[str, ...] = (
     CAPABILITY, ROUTE, GAP_MEMORY, LOAD_FAILED, SWAP_COOLDOWN, AVAILABILITY, PROTOCOL,
     NOT_ADVERTISED, OFFLINE, OWNER_PARKED, NOT_SHARED, BLACKLISTED, QUEUE_FULL, WARMING,
-    QUEUE_TIMEOUT, SERVER_OFFLINE, CANCELLED,
+    QUEUE_TIMEOUT, REQUEST_TIMEOUT, SERVER_OFFLINE, CANCELLED,
 )
 _RANK = {reason: i for i, reason in enumerate(_ORDER)}
 

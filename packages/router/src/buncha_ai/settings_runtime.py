@@ -65,6 +65,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # default, so an operator has to be able to name it back.
     "queue_per_key_depth": (int, 0, 100_000),
     "queue_wait_timeout_s": (float, 0.0, 3600.0),
+    # #616 option A: one ceiling over a request's queue wait and every attempt. Bounded above at a day so
+    # an operator who wants "effectively never" can say it, and below at 1 s because a ceiling that
+    # answers 0 would refuse every request before it queued — `queue_wait_timeout_s` may say 0, because
+    # there that means "no waiting", and here it would mean "no requests".
+    "request_timeout_s": (float, 1.0, 86_400.0),
     # #513 (SPEC-F4's ruled half): the kill switch on rank entering the fleet depth bound — on, an
     # arrival outranking the weakest waiter in its line takes that place and the waiter goes to the
     # tail; off, the bound refuses whoever arrives next. Read per admission, like the two switches below.

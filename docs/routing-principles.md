@@ -85,6 +85,15 @@ the router interrupts it: a machine is yielded at a boundary — before a slot i
 **Decides:** a slice, a swap or a residency window may end a conversation's *run*, never its current
 *turn*; a bound shorter than one turn means "one message, whatever it costs". — #441
 
+### SPEC-Q5 — One ceiling bounds a request's whole wait
+A request carries one absolute deadline over the sum of its waiting — the queue, a residency hold, the
+pause between attempts, and each attempt's wait for an answer to begin — because the windows either side
+of it bound their own halves only and were free relative to each other.
+**Decides:** how long the router will keep working on a caller's behalf when that caller has no timeout of
+its own. The ceiling ends a *wait* and never an answer, it shortens no failover that still fits inside it,
+and the refusal says the router stopped the wait rather than naming a machine whose window ran out:
+`504 request_timeout`, no `Retry-After`, since a retry pays the line fresh. — #616 ruling (option A)
+
 ## Priority and ownership
 
 ### SPEC-P1 — Ownership lifts a request one tier and no further

@@ -415,6 +415,25 @@ class Settings(BaseSettings):
     # old 60 s the router enforced a patience it has been told is wrong. `queue_global_depth` is what
     # actually limits held connections, so the depth cap, not this timeout, protects the router.
     queue_wait_timeout_s: float = 600.0
+    # #616 option A (maintainer's ruling of 2026-12-13, comment 23139): **one ceiling on the whole life of
+    # a request** — its queue wait and every engine attempt together — rather than the two halves each
+    # being unbounded relative to the other. The shape this closes is the ticket's own arithmetic, not a
+    # hypothesis: `queue_wait_timeout_s` (600 s since #409) plus `tunnel_head_timeout_s` (300 s since
+    # #432) plus #104's failover pause plus a second head wait is ≈ 20 minutes for one request, with
+    # nothing in the build bounding the sum. This is that bound, and it is #382's ruling (comment 13367)
+    # made honest: the client owns its own timeout, and the router's cap is the deliberately absurd
+    # backstop for a wait that will never end — the order of an hour, not 2-3 minutes.
+    #
+    # It cuts the **sum**, never the failover: while any of this ceiling remains, a request still walks
+    # every candidate it may use, because the next machine may hold the model warm and answer in seconds.
+    # A candidate is passed over only once the ceiling is spent, and then the answer is
+    # `504 request_timeout` — named apart from `upstream_timeout`, because the router ended this wait and
+    # no machine failed (#613's classification question is untouched).
+    #
+    # What it bounds is *waiting*, so an answer an engine has already begun is never truncated: a
+    # generation that starts at second 3,599 finishes. Cutting a stream mid-answer is #432's structural
+    # half — out of this ruling, and its usage accounting is why.
+    request_timeout_s: float = 3600.0
     # #513 (SPEC-F4's ruled half, maintainer 2026-11-29): when the fleet's queue is at
     # `queue_global_depth`, does an arrival that **strictly outranks** the lowest-ranked waiter in its
     # line take that waiter's place? On, the weakest waiter goes back to the tail and keeps waiting — it

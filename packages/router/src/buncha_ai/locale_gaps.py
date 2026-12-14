@@ -137,7 +137,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 22_375,
+        Gap("setting help prose", ("button.tip",), 22_870,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -174,7 +174,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "has to say which side of the account boundary lengthens and which does not — otherwise an "
             "operator reads a general grace increase and wonders why their own two conversations still "
             "evict each other — and keeps the pair with `Residency borrower cap` visible, one bound in "
-            "waiting and the other in recomputation."),
+            "waiting and the other in recomputation. Measured 22,870 after #616: the queueing card gained "
+            "`Total request timeout`, and its help has to say it bounds the *sum* of the queue wait and "
+            "every attempt rather than being a third queue window — an operator who reads it as one sets it "
+            "below `Queue wait timeout` and gets a refusal they cannot attribute — and names the two things "
+            "the ruling guarantees, that a failover is never shortened and an answer that has begun is "
+            "never cut."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
