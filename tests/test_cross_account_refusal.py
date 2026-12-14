@@ -215,7 +215,8 @@ WATCHED: dict[str, tuple[str, ...]] = {
     "page_server": ("name", "display_name", "engine_url", "enabled", "status", "tunnel_token_hash",
                     "deleted_at"),
     "page_doomed": ("deleted_at",),
-    "page_key": ("revoked_at", "waiting_bound"),
+    # `priority` is watched from #823: the owner's row moves it, and the stranger's refusal must not.
+    "page_key": ("revoked_at", "waiting_bound", "priority"),
     "page_token": (None,),
     "page_profile": ("name", "strategy", "deleted_at"),
     "page_model": ("params_json", "cost_in_per_mtok", "cost_out_per_mtok", "capabilities_json"),
@@ -300,6 +301,28 @@ def _body(entry: dict, ids: dict) -> dict | None:
     return {k: (v.format(**ids) if isinstance(v, str) else v) for k, v in body.items()}
 
 
+def _unrevoke_page_key(ids: dict) -> None:
+    """Clear `page_key`'s revocation so #823's priority row can measure a real write.
+
+    The sweep drives one `page_key` through several rows in table order, and `POST /keys/{key_id}/revoke`
+    comes before `POST /keys/{key_id}/priority` — so by the time the priority row runs, the row is
+    revoked and #823's handler refuses it by design ("that key is revoked, so its priority ranks
+    nothing"). The stranger's leg is unaffected: it is bounced at the record check, before revocation is
+    read. Rather than reorder the table — where the revoke row would then meet a key some other row had
+    re-activated — the driver restores the state this row needs, which is also what the watched columns
+    assume: a refused write must leave `priority` where it was.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as s:
+            record = await s.get(ClientKey, ids["page_key"])
+            if record is not None and record.revoked_at is not None:
+                record.revoked_at = None
+                s.add(record)
+                await s.commit()
+
+    asyncio.run(_go())
+
+
 def _drive(client: TestClient, entry: dict, ids: dict) -> tuple[int, str, bool, str]:
     """(status, redirect target, error-flashed, text to search) for one sweep row.
 
@@ -309,6 +332,8 @@ def _drive(client: TestClient, entry: dict, ids: dict) -> tuple[int, str, bool, 
     """
     url = _url(entry, ids)
     assert url is not None, f"{entry['path']} has a placeholder this fixture does not fill"
+    if entry.get("needs_live_key"):
+        _unrevoke_page_key(ids)
     if entry["kind"] == "rest":
         body = _body(entry, ids)
         response = (client.request(entry["method"], url, json=body) if body is not None

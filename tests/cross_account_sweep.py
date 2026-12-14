@@ -112,6 +112,16 @@ SWEEP: list[dict] = [
     {"method": "POST", "path": "/keys/{key_id}/revoke", "kind": "page",
      "owner": 303, "stranger": (303, "redirect"), "body": {},
      "overrides": {"{key_id}": "page_key"}},
+    # #823's in-place tier edit, the same shape as #748's privacy box above. Unlike privacy the body
+    # carries a value rather than a checkbox, and `priority` is a required form field, so an empty body
+    # would answer the owner with a 422 instead of the 303 the row is here to measure. `high` is
+    # chosen deliberately: the fixture's key is seeded `medium`, so the owner's save really moves the
+    # row and the stranger's refusal is a measurement rather than a coincidence. `needs_live_key` puts
+    # the row back into the state it needs — the revoke row above leaves `page_key` revoked, and #823
+    # refuses a revoked key by design, which would otherwise answer the owner instead of writing.
+    {"method": "POST", "path": "/keys/{key_id}/priority", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"priority": "high"},
+     "overrides": {"{key_id}": "page_key"}, "needs_live_key": True},
     # #710: the waiting-bound box. Its handler refuses a plain account by **role**, like the Users
     # pages, because a bound an account lifts for itself protects nobody — so the owner here is refused
     # too, and `owner_role_refusal` says the reason is the role rather than the row's ownership. The
