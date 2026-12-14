@@ -207,10 +207,13 @@
             <td>{{ r.pin_state or '—' }}</td>
             {# #352: the shadow's verdict, the machine the pin named, and the price of leaving it.
                The name is masked to "another server" on another account's row (#206); the verdict
-               and its price stay, because they describe the router's own decision, not an identity. #}
+               and its price stay, because they describe the router's own decision, not an identity.
+               #673's outranking count rides the same line (#865): a waiter count is a shape of this
+               router's queue rather than an identity, so it is not masked with the machine either
+               (#471's line, drawn where `backlog_alt_count` draws it). #}
             <td>
               {% if r.flip_verdict %}
-                {{ r.flip_verdict }}{% if r.flip_pinned_server_name %} <span class="muted">{{ r.flip_pinned_server_name }}</span>{% endif %}{% if r.flip_cost_ms is not none %} <span class="muted">~{{ r.flip_cost_ms | nsep }} ms</span>{% endif %}
+                {{ r.flip_verdict }}{% if r.flip_pinned_server_name %} <span class="muted">{{ r.flip_pinned_server_name }}</span>{% endif %}{% if r.flip_cost_ms is not none %} <span class="muted">~{{ r.flip_cost_ms | nsep }} ms</span>{% endif %}{% if r.flip_outranking is not none %} <span class="muted" title="{{ _('How many waiters on the pinned server held a strictly better rank than this request when the verdict was weighed. On a `no_alt` verdict it is the reading that separates callers: 0 is a caller who is merely late, and a non-zero count is a starved caller with nowhere to move.') }}">{{ r.flip_outranking }} outranking</span>{% endif %}
               {% else %}
                 —
               {% endif %}

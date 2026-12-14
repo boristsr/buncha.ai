@@ -4417,6 +4417,23 @@ msgid ""
 msgstr "在其他地方重建此客户端提示词的费用，需对照迁移后可消除的队列等待时间来衡量 —— 等待时间见上方「时间统计」表。"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
+msgid "Ostranking waiters"
+msgstr "拥有更高优先级的等待者"
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
+msgid ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. An em dash means the count was never"
+" taken — a previous-response chain turn, where the answer comes before any "
+"rank question, or a row written before this was recorded. On a `no_alt` "
+"verdict the count is the reading: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
+msgstr ""
+"判定权衡时，固定服务器上有多少等待者的优先级严格高于本次请求。破折号表示该计数从未记录 "
+"—— 前一次响应的链式回合（答案先于任何优先级问题），或早于此记录写入的行。在 `no_alt` "
+"判定下，该计数即为解读：0 表示调用者只是迟到，非零计数则表示调用者饥饿却无处可去。"
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
 "Not evaluated: the switch is off, this attempt had no pin, the pinned "
 "server could start it at once, or the row was written before this was "
@@ -4950,6 +4967,16 @@ msgid ""
 " more)`. No note means nothing was ruled out, or the row is older than this"
 " record."
 msgstr ""
+
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. On a `no_alt` verdict it is the "
+"reading that separates callers: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
+msgstr ""
+"判定权衡时，固定服务器上有多少等待者的优先级严格高于本次请求。在 `no_alt` "
+"判定下，该计数正是区分调用者的读数：0 表示调用者只是迟到，非零计数则表示调用者饥饿却无处可去。"
 
 #: packages/router/src/buncha_ai/templates/server_edits.html
 msgid "Edit history"

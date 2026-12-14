@@ -5191,6 +5191,26 @@ msgstr ""
 "table above."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
+msgid "Ostranking waiters"
+msgstr "Ostranking waiters"
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
+msgid ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. An em dash means the count was never"
+" taken — a previous-response chain turn, where the answer comes before any "
+"rank question, or a row written before this was recorded. On a `no_alt` "
+"verdict the count is the reading: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
+msgstr ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. An em dash means the count was never"
+" taken — a previous-response chain turn, where the answer comes before any "
+"rank question, or a row written before this was recorded. On a `no_alt` "
+"verdict the count is the reading: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
 "Not evaluated: the switch is off, this attempt had no pin, the pinned "
 "server could start it at once, or the row was written before this was "
@@ -5857,6 +5877,18 @@ msgstr ""
 "`client_cancelled` &#8212; the caller hung up. A long list is cut with `(+N"
 " more)`. No note means nothing was ruled out, or the row is older than this"
 " record."
+
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. On a `no_alt` verdict it is the "
+"reading that separates callers: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
+msgstr ""
+"How many waiters on the pinned server held a strictly better rank than this"
+" request when the verdict was weighed. On a `no_alt` verdict it is the "
+"reading that separates callers: 0 is a caller who is merely late, and a "
+"non-zero count is a starved caller with nowhere to move."
 
 #: packages/router/src/buncha_ai/templates/server_edits.html
 msgid "Edit history"
