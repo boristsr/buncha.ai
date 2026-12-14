@@ -23,9 +23,14 @@ next turn, and is still asked to wait for the conversation that currently owns t
 puts a high-priority key in the owner's hand for that reason.
 
 The axis residency *does* keep is the conversation: the second test shows the same account paying nothing
-when its own conversation holds the pair, and a stranger paying when it does. Account and ownership are
-not inputs to `residency.hold_before_dispatch`, and this file is where that stops being an accident of
-the signature.
+when its own conversation holds the pair, and a stranger paying when it does. Two bounds on a **claim** have
+since been handed these facts to read — #632's cap on how long another account's warm claim may keep the
+machine's owner out, and #714's longer think-gap for the owner's own finished claim against a stranger — and
+neither one moves a request in a queue or excuses an owner from waiting. So the premise this file keeps is
+the narrower ruling, the one that has not moved: ownership never exempts and it never ranks. These tests are
+the tripwire on that, and they are where the two rows below — the owner paying behind a stranger, a stranger
+paying behind the owner — stay an asymmetry about **who is holding the pair** rather than about who is
+asking.
 """
 from __future__ import annotations
 
@@ -56,6 +61,14 @@ KNOBS = {
     # A short think-gap: the wait under test is the stranger's turn, and a long grace would only measure
     # the gap twice.
     "conv_residency_grace_s": 0.4,
+    # #714 gives the machine's own owner the longer gap, and every row in this file is about whose claim is
+    # held, so the ratio is kept — three times the guest's, as the shipped default is — and only the length
+    # is scaled down. The shipped 30 s against this rig's 10 s hold cap would end every stranger's wait here
+    # at `hold-cap` instead of at the resident's turn: a true consequence of #714, and the wrong thing for
+    # these witnesses to be measuring.
+    # `tests/test_residency_enforcement.py::test_the_owner_s_gap_still_pays_at_the_hold_cap` is where that
+    # ceiling is pinned, and the test at the end of this file is where a longer gap is shown on a live fleet.
+    "conv_residency_owner_grace_s": 1.2,
     "conv_residency_window_s": 30,
     # Above any wait this rig can produce, so no row here ends at the starvation floor.
     "conv_residency_hold_cap_s": 10.0,
@@ -339,3 +352,57 @@ async def test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it() -> Non
         # #765: all three relations on the one row the cap actually ended — the record that lets a
         # window count how often the cap was in play, not only how often it fired.
         assert row.residency_caller_owns_asked is True
+
+
+async def test_a_stranger_waits_the_machines_owner_s_think_gap_and_not_its_own() -> None:
+    """#714 end to end: the gap that holds a stranger off the owner's box is the **owner's** gap.
+
+    The witnesses above read the relations; the enforcement file's cases ask the planner directly. What
+    neither has shown is the acting path carrying the two accounts into that decision on a live fleet, which
+    is the difference between a rule that exists and a rule a request feels: `asked_owner_id` reaches the
+    planner from the candidate's `owner_id` (#765 added it for #632's cap) and the holder's account only
+    from what `note_dispatch` recorded at the moment the pair was taken.
+
+    The rig therefore separates the two gaps by time rather than by a column. The owner's conversation
+    answers twice and goes quiet; the stranger arrives 0.6 s later, which is **past the guest's 0.4 s** and
+    well inside the owner's 2.5 s. Before #714 that arrival walked: the claim had spent its gap, the row
+    read `grace-elapsed`, and the owner's prefix was rebuilt for a stranger's convenience — the exact
+    twenty-seconds-late knock the ruling names. It is now held, for longer than any gap a guest is given,
+    and the bound it names is `grace`.
+
+    The margins are the test. The guest's gap is 0.4 s and the wait asserted below is at least twice that, so
+    no timing jitter can turn this green by arriving early; and the owner's gap is 2.5 s against a 10 s hold
+    cap, so the answer is a measured think-gap and not the starvation floor standing in for one (which is
+    #714's accepted cost taken to its ceiling, and is pinned on its own in
+    `tests/test_residency_enforcement.py::test_the_owner_s_gap_still_pays_at_the_hold_cap`).
+    """
+    rig = _rig()
+    rig["settings"] = {**KNOBS, "conv_residency_owner_grace_s": 2.5}
+    async with sim_fleet(**rig) as fleet:
+        resid = await _assert_owner_holds_the_box(fleet)
+
+        for turn in (1, 2):
+            resp = await _ask(fleet, "boss", chain="owner", turn=turn)
+            assert resp.status_code == 200, await resp.aread()
+
+        # The owner has answered and stopped. The guest arrives inside the owner's gap and outside its own.
+        await asyncio.sleep(0.6)
+        guest = await _ask(fleet, "guest", chain="stranger", turn=1)
+        assert guest.status_code == 200, await guest.aread()
+
+        row = await _row_for(fleet, fleet.users[STRANGER])
+        assert row.residency_asked_server_id == resid, (
+            "the stranger's request was never asked about the box it was held off, so its wait cannot be "
+            "attributed to this rule")
+        assert row.residency_declined_by is None, (
+            f"the stranger was waved onto the pair ({row.residency_declined_by!r}) after the guest's own "
+            "0.4 s gap had run out: the acting path is not reading the machine owner's longer gap")
+        assert row.residency_wait_ms and row.residency_wait_ms >= 900, (
+            f"the stranger waited {row.residency_wait_ms} ms, which the guest's 400 ms gap alone explains "
+            "— #714's 2.5 s owner gap is not what held this arrival")
+        assert row.residency_wait_bound == "grace", (
+            f"the wait was bounded by {row.residency_wait_bound!r}, not the owner's remaining think-gap")
+        # And the row still identifies itself as the population: the owner's claim, a stranger's arrival.
+        assert row.residency_holder_same_account is False
+        assert row.residency_holder_owns_asked is True
+        assert row.residency_caller_owns_asked is False

@@ -2209,7 +2209,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
   fired on a field that was already right; without JavaScript it posts all 119 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **119 of the 144 settings fields**, and
+  **120 of the 145 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

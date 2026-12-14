@@ -100,6 +100,13 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # why the lower bound is 0 and not 1 like the ceiling above, whose off value would be a stall.
     "conv_residency_borrower_cap_s": (int, 0, 3600),
     "conv_residency_grace_s": (int, 0, 3600),  # #441 claim kept while the resident thinks (0 = release now)
+    # #714 (#570's second ruled clause): the owner's own grace on their own box, and the same 0..3600 span
+    # as the guest's so the two are set side by side. 0 is off in the sense the rest of this card uses it:
+    # the owner keeps a finished claim for exactly what a guest keeps, which is the behaviour before this
+    # rule existed, because the effective gap is the longer of the two settings. The upper bound is the
+    # fleet's, not a recommendation — a grace that long is a wait somebody else pays, and
+    # `conv_residency_hold_cap_s` still bounds that.
+    "conv_residency_owner_grace_s": (int, 0, 3600),
     "conv_prefill_ms_per_kchar": (float, 1.0, 100_000.0),  # #165 price of a lost prefix
     # #439: the acting half of the rule above. Read per dispatch, like the switches beside it, so a
     # Settings save takes effect on the next request with no reload. `conv_residency_enabled` is the

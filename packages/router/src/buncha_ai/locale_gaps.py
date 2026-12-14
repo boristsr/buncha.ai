@@ -137,8 +137,8 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 21_937,
-            "the 116 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
+        Gap("setting help prose", ("button.tip",), 22_375,
+            "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
             "`admission_note` and what the report reads per machine) and 26 more in commit 3 (the two windows "
@@ -169,7 +169,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "after #668: the residency reply minimum is `conv_residency_min_replies` now, and its "
             "help names the retired spelling — the one place the page tells an operator that the "
             "knob they saved under a name that no longer exists is this control — while the "
-            "window's and the grace's help cross-reference it by its longer new name."),
+            "window's and the grace's help cross-reference it by its longer new name. Measured "
+            "22,375 after #714: the residency card gained the machine owner's own think-gap, and its help "
+            "has to say which side of the account boundary lengthens and which does not — otherwise an "
+            "operator reads a general grace increase and wonders why their own two conversations still "
+            "evict each other — and keeps the pair with `Residency borrower cap` visible, one bound in "
+            "waiting and the other in recomputation."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

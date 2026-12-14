@@ -526,6 +526,26 @@ class Settings(BaseSettings):
     # need this long, which is why #211's priority keys, not this window, are what protect a person
     # typing at a prompt.
     conv_residency_grace_s: int = 10
+    # #714 (#570's second ruled clause, maintainer answer 2026-12-14 comment 24587): the **machine's own
+    # owner** keeps a finished conversation's claim on their box longer than a guest's, so the owner does
+    # not lose a warm prefix to a stranger who happens to knock during a think-gap. The maintainer's
+    # words: *"owner gets a longer period for the grace period so they don't yield so quickly and lose
+    # their prefill."* #570's ruling scopes it to the account boundary (comment 22842 ¶3): the extension
+    # fires when the resident is the box owner's conversation **and** the arrival is a different account,
+    # so two conversations of one owner still contend under `conv_residency_grace_s` like before — this
+    # is *"the owner is not made to pay for sharing"*, not *"the owner never yields"*. Read it with
+    # `conv_residency_borrower_cap_s`, which is the same principle pointed the other way: that one caps
+    # what a stranger's claim may cost the owner in **waiting**, this one caps what a stranger's arrival
+    # may cost the owner in **recomputation**. 30 s is the built default (the ruling left the number to
+    # the build): three times the guest's 10 s, so an owner's own tool round-trip that includes a build
+    # or a test run still finds its prefix, and the same order as the 20 s borrower cap beside it, which
+    # is what makes the pair readable as one policy — a stranger is allowed roughly as long to displace
+    # the owner's work as the owner is given to defend their own. It is a grace and not a licence: the
+    # wait it causes is still bounded by `conv_residency_hold_cap_s`. The owner's gap is the **longer** of
+    # this and `conv_residency_grace_s` — #714 rules one direction only — so a value below the guest's
+    # grants nothing, and 0 leaves owner and guest on one gap, which is the behaviour before this rule
+    # existed. Set it from the Settings page (Advanced → Conversation residency) or by env.
+    conv_residency_owner_grace_s: int = 30
     conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
     # Conversation residency enforcement (#439 Phase 3): the acting half of the rule above. A hold
     # happens only when BOTH this switch and the per-server `Server.residency_enabled` are on,

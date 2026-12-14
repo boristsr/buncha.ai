@@ -1490,6 +1490,200 @@ def test_a_hold_cut_by_the_borrower_deadline_says_so():
         f"the hold ran {held.waited_ms} ms past a 300 ms allowance")
 
 
+# --------------------------------------------------------------------------- owner's grace (#714)
+
+def _owner_gap(**overrides) -> dict:
+    """The enforcement knobs with the two think-gaps set far apart, so a case says which one fired.
+
+    The guest's grace is 4 s and the owner's 30 s, not the shipped 10 s and 30 s: a unit case can then
+    stand at 20 s past a finished turn and answer from the setting it was handed instead of from whichever
+    clock it happened to be near. The window is 60 s so the run's own clock never fires inside these
+    cases — every wait below is the grace and nothing else, which is what makes a wrong gap visible as a
+    wrong number rather than as a number that happens to fit.
+    """
+    return _enforce(**{"conv_residency_window_s": 60, "conv_residency_grace_s": 4,
+                       "conv_residency_owner_grace_s": 30, **overrides})
+
+
+def _finished_owner_claim(*, holder: int | None = _BOX_OWNER) -> None:
+    """A conversation that answered at 1_001.0 and is thinking, on a box owned by `_BOX_OWNER`.
+
+    One reply rather than the floor's three, because the grace is the one residency boundary that cuts
+    under `conv_residency_min_replies` by design (#664): a conversation that answered and stayed away
+    abandoned the pair itself, so the run ends there whether or not it had its minimum. One turn also
+    leaves `owner_since` at the dispatch, so the 60 s window above is demonstrably unused in every case.
+    """
+    residency_planner.note_dispatch(1, "m", _conv("resident", 40_000), account_id=holder,
+                                    now=1_000.0)
+    residency_planner.note_completion(1, "m", "resident", ok=True, latency_ms=1_000, now=1_001.0)
+
+
+def test_the_machines_owner_keeps_a_finished_claim_past_the_guest_grace():
+    """#714: on their own box the owner's think-gap is the longer one, and a stranger waits inside it.
+
+    The maintainer's words, from the 2026-12-11 feedback dump: *"owner gets a longer period for the grace
+    period so they don't yield so quickly and lose their prefill."* Ruled 2026-12-14 (comment 24587,
+    option B) with the number left to the build, and scoped by #570's ruling ¶3 to the account boundary.
+
+    The arithmetic is the whole claim: the guest's gap closed at 1_005, so before #714 an arrival at
+    1_021 went through and this box's owner lost the warm prefix of their own conversation to a stranger
+    who knocked twenty seconds late. The answer is now a hold of the remaining 10 s, bounded by `grace` —
+    the same bound name as before, because the row already carries the two holder relations that say whose
+    gap this was, and a third name in that column would be a fact derivable from the row wearing a new
+    enum.
+
+    The relations are asserted rather than trusted: `holder_owns_asked is True` with
+    `holder_same_account is False` is the population predicate, and it is the same pair of columns #632's
+    cap is sized from.
+    """
+    with _planner(**_owner_gap()):
+        _finished_owner_claim()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_021.0,
+            caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.declined_by is None, (
+            f"the box owner's finished claim was spent at {h.declined_by!r} twenty seconds after it "
+            "answered, which is the guest's grace (#714 did not reach this path)")
+        assert h.wait_ms == 10_000 and h.bound_by == HOLD_BOUND_GRACE, (
+            f"the stranger's wait is {h.wait_ms} ms bounded by {h.bound_by!r}, not the 10 s of owner's "
+            "grace left at 1_021")
+        assert h.holder_owns_asked is True and h.holder_same_account is False
+
+        # The extension is a grace, not a second window: past the owner's own gap the claim is spent, and
+        # the row names the same reason it always did.
+        spent = residency_planner.hold_before_dispatch(
+            1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_031.0,
+            caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+        assert spent is not None and spent.declined_by == HOLD_DECLINED_GRACE, (
+            "the owner's claim outlasted `conv_residency_owner_grace_s`, which turns a donor's courtesy "
+            "into a monopoly on the box they share")
+
+
+def test_the_owner_s_grace_does_not_reach_the_owner_s_own_other_conversation():
+    """#570's ruling ¶3 is the scope, and this is the case it excludes: same-owner contention is ordinary.
+
+    *"the more generous grace should obviously only apply when yielding to another persons conversation,
+    not to the same owners other conversations."* The owner's prefill is being defended against a
+    stranger's arrival, not against the owner's own next conversation — two conversations of one account
+    on one box have always contended under `conv_residency_grace_s`, and a longer owner gap would make the
+    owner's own second conversation wait behind a gap that the ruling did not lengthen for it.
+
+    So at 1_006, two seconds past the guest's grace, the arrival is waved through. The relations on the
+    answer are what keep this test honest: `holder_same_account is True` is the fact that switched the
+    extension off, and if the predicate ever loosens to read only the box's owner, this row says so.
+    """
+    with _planner(**_owner_gap()):
+        _finished_owner_claim()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("same-account-arriving", 40_000), context_length=_CTX_WINDOW, now=1_006.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.declined_by == HOLD_DECLINED_GRACE, (
+            "an arrival from the owner's own account was held by the extended gap; #570 ¶3 rules that "
+            "same-owner contention keeps the normal grace")
+        assert h.holder_owns_asked is True and h.holder_same_account is True, (
+            "the two relations that decide the extension are not being computed as stated, so this case "
+            "is no longer the case the ruling excluded")
+
+
+def test_a_guest_s_finished_claim_is_not_lengthened_for_its_machines_owner():
+    """The extension is one-directional: it lengthens the **donor's** claim, and nobody else's.
+
+    The population is the box owner's claim against a stranger's arrival. Here the two are swapped — a
+    stranger's conversation holds the pair and the machine's owner arrives — and what the owner is owed is
+    #632's cap on how long that stranger may keep them out, not a longer gap for the stranger's own claim.
+    A general grace increase would look exactly like this case passing, which is why it is written as the
+    inverse of the first one rather than left to the absence of a branch.
+    """
+    with _planner(**_owner_gap()):
+        _finished_owner_claim(holder=_THIRD)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("owner-arriving", 40_000), context_length=_CTX_WINDOW, now=1_006.0,
+            caller_account_id=_BOX_OWNER, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.declined_by == HOLD_DECLINED_GRACE, (
+            "a borrower's claim was defended past the guest's grace by a rule that exists to lengthen "
+            "the owner's")
+        assert h.holder_owns_asked is False and h.caller_owns_asked is True, (
+            f"the relations read holder {h.holder_owns_asked!r} / caller {h.caller_owns_asked!r}, which "
+            "is not the swapped pair this case is about")
+
+
+def test_the_owner_s_gap_still_pays_at_the_hold_cap():
+    """The longer gap is a grace, and the arrival's ceiling above it is unchanged (#714's cost).
+
+    The ruling accepts a caller-visible cost — a stranger now waits longer than it used to — and what
+    bounds that is the starvation floor, not this setting: the owner's gap here is 60 s and the cap 30 s,
+    and the answer is 30 s named `hold-cap`. Without this the setting would be a knob on how long one
+    account may stand another out of a pair, which is the thing `conv_residency_hold_cap_s` exists to stop
+    (#165's starvation floor), and #446's finding was that a reader has to be able to see when the cap is
+    what a wait reached.
+    """
+    with _planner(**_owner_gap(conv_residency_owner_grace_s=60, conv_residency_hold_cap_s=30)):
+        _finished_owner_claim()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+        assert h is not None and h.wait_ms == 30_000 and h.bound_by == HOLD_BOUND_CAP, (
+            f"a 58 s remaining gap produced {h.wait_ms} ms bounded by {h.bound_by!r}; the ceiling on a "
+            "wait is `conv_residency_hold_cap_s`, not how long one account's claim lasts")
+
+
+def test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody():
+    """0 means off, as it does everywhere else on this card — and so does anything under the guest's.
+
+    #714 rules one direction (*"owner gets a longer period"*), so the owner's effective gap is the longer
+    of the two settings: writing 0 asks for the owner to be released with no gap at all, which is the
+    punishment the ruling removes, and writing a value under the guest's asks for the same thing in
+    smaller letters. What an operator means by either is the pre-rule behaviour, and that is what they get:
+    the guest's 4 s on both sides of the comparison.
+
+    The two values are tested together because they are the same code path — a `max` — and what this
+    witness actually pins is that neither one shortens an owner's gap below the guest's.
+    """
+    for owner_gap in (0, 2):
+        with _planner(**_owner_gap(conv_residency_owner_grace_s=owner_gap)):
+            _finished_owner_claim()
+            held = residency_planner.hold_before_dispatch(
+                1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+                caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+            assert held is not None and held.declined_by is None, (
+                f"an owner gap of {owner_gap} released the pair during the guest's own grace: the "
+                "extension was read as a shorter gap instead of an off switch")
+            assert held.wait_ms == 3_000 and held.bound_by == HOLD_BOUND_GRACE, (
+                f"an owner gap of {owner_gap} waited {held.wait_ms} ms, not the guest's remaining 3 s")
+            spent = residency_planner.hold_before_dispatch(
+                1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_005.0,
+                caller_account_id=_THIRD, asked_owner_id=_BOX_OWNER)
+            assert spent is not None and spent.declined_by == HOLD_DECLINED_GRACE, (
+                f"an owner gap of {owner_gap} held the pair past the guest's grace: 0 is off, not a "
+                "longer gap")
+
+
+def test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace():
+    """#66 again: an unknown is not a yes. Two unknowns reach this predicate, and neither extends.
+
+    A resident first recorded by a router that did not note accounts (`account_id` None), and a caller with
+    no account of its own — a keyless request under #208, whose `user_id` is None by design — both leave one
+    side of the population unreadable. The borrower cap declines on the same grounds (`_borrower_left_ms`),
+    and the reason carries over unchanged: a rule that lengthens a stranger's wait on a fact the router
+    cannot state is a rule applied to traffic the ruling was never about, and here it is a stranger's
+    prefill being defended at the owner's rate.
+    """
+    for why, (holder, caller) in {
+            "no holder account": (None, _THIRD),
+            "no caller account": (_BOX_OWNER, None),
+    }.items():
+        with _planner(**_owner_gap()):
+            _finished_owner_claim(holder=holder)
+            h = residency_planner.hold_before_dispatch(
+                1, "m", _conv("arriving", 40_000), context_length=_CTX_WINDOW, now=1_006.0,
+                caller_account_id=caller, asked_owner_id=_BOX_OWNER)
+            assert h is not None and h.declined_by == HOLD_DECLINED_GRACE, (
+                f"{why}: the owner's gap was granted on a pair whose accounts the router cannot name")
+            assert h.holder_same_account is None or h.holder_owns_asked is None, (
+                f"{why}: the relations claim to know both accounts, which is the premise this case "
+                "exists to deny")
+
+
 # --------------------------------------------------------------------------- ownership (#141)
 
 def test_a_foreign_admin_may_switch_residency_off_but_not_on():

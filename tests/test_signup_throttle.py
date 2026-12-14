@@ -560,8 +560,10 @@ def test_the_documented_rules_match_the_code():
     # authenticated. #668 moves only the first number, to (144, 119): the retired name of the residency
     # reply minimum stays a field so startup can fold a stored value into the new key, and a field that
     # no write may name and no card shows is boot-only by this file's counting — the same shape as #478's
-    # quiet-period name, which is why the runtime count is unchanged.
-    assert "Of the 144 settings fields, 119 are runtime-editable" in deployment
+    # quiet-period name, which is why the runtime count is unchanged. #714 moves both, to (145, 120):
+    # the machine owner's residency grace is one more runtime field on the residency card, because the
+    # ruling requires the number to be tweakable from the Settings page and not only from the environment.
+    assert "Of the 145 settings fields, 120 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

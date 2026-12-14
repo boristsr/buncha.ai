@@ -359,7 +359,9 @@ class Server(SQLModel, table=True):
     # `conv_residency_hold_cap_s`, which is the starvation floor. #441 is what bounded those three,
     # and #446 is what made the run a yield: once it is spent the pair is no longer defended for that
     # conversation even while its turn still runs, so a waiting conversation takes the slot ahead of
-    # the owner's next turn.
+    # the owner's next turn. The "afterwards" is the one residency figure that asks who is waiting
+    # (#714): this server's own owner keeps a finished claim for `conv_residency_owner_grace_s` against
+    # an arrival from another account, which is #570's donor clause on the recomputation side.
     # Per-server rather than global because the economics are per-machine and measured so (#438):
     # one box in this fleet retained no prefix at all, so a hold there defends nothing and only
     # added waiting; another retains a prefix and loses it under contention, where the same hold is
@@ -991,9 +993,12 @@ class RequestLog(SQLModel, table=True):
     # #569: whose warm claim this row's residency answer was about, as two relations — never an account
     # id, for the same reason #471 ships `caller_is_owner` instead of an owner column (#206 keeps the
     # owner of a server from every viewer who is not that owner, and this ledger is read by grantees).
-    # A residency hold is owner-blind by ruling (#570 comment 16107): the box's owner waits like anybody
-    # else behind a stranger's conversation, and what was ordered instead of the router caring is a cap
-    # on a *different* account's warm claim. That ruling could not be sized from the ledger — the
+    # A residency hold is owner-blind in the sense #570 ruled (comment 16107): the box's owner waits like
+    # anybody else behind a stranger's conversation, and no request is reordered or exempted because of who
+    # owns the machine. What the router does know is two bounds on claims — #632's cap on a *different*
+    # account's warm claim, and since #714 the longer think-gap an owner's own finished claim keeps against
+    # an arrival from another account — and both are recorded here so a reader can tell which one a wait
+    # was priced by. That ruling could not be sized from the ledger — the
     # conversation id is a hash folding in the key that made it, so nothing on a row can be traced back
     # to who held the pair, and `caller_is_owner` relates the row to the **serving** machine's owner,
     # which says nothing about a hold paid against one box and served from another. #570's cost basis

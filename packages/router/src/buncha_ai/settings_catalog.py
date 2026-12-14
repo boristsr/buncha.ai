@@ -83,6 +83,11 @@ SETTING_LABELS: dict[str, str] = {
     # warm claim may cost the machine's own owner. A reader comparing the two has to be able to see that.
     "conv_residency_borrower_cap_s": "Residency borrower cap",
     "conv_residency_grace_s": "Residency grace",
+    # #714 (#570's second ruled clause): named beside the grace it extends, and with `owner` in the name
+    # for the same reason `Residency borrower cap` names the borrower — the two are the same principle
+    # pointed at opposite costs, and a reader comparing them has to be able to see whose claim each one
+    # is about.
+    "conv_residency_owner_grace_s": "Residency owner grace",
     # #439: the acting half. Named apart from the shadow switches above because it is the one that
     # can make a caller wait, and the reader has to be able to tell those two things apart.
     "conv_residency_enabled": "Residency enforcement",
@@ -291,6 +296,14 @@ ROUTING_HELP: dict[str, str] = {
     "conv_residency_borrower_cap_s": "Conversation residency: the most total time a conversation belonging to **another account** may keep the owner of a machine out of that machine. This is the one residency rule that asks who is waiting, and it asks only to cap, never to reorder — residency itself stays owner-blind, so the owner is still told to wait behind a stranger's warm claim exactly like anybody else, and no request's rank or route changes because of who owns the box. What expires is the caller's **claim to wait**, not the reply in flight: the owner then goes to the scheduler's queue behind that turn and ahead of the borrower's next one, and the row reads `borrower-cap-spent` in `residency_declined_by` with `borrower-cap` in `residency_wait_bound`. The clock is the caller's cumulative held-out time across every residency ask it has answered to, not one slice — `residency_wait_ms` already sums slices, so a per-slice bound would change nothing. 20 s is the ruled default, chosen against 24 h of this fleet (to 2026-12-07 11:03 UTC): 463 paid holds, 460 of them behind the holder's own account, and the **3** behind a different account accounting for 167.7 s — 1.3 % of the day's hold seconds. Set it to 0 to turn the bound off, which restores every population's behaviour before this rule existed rather than ending every hold against a stranger at once. It stays inside `Residency hold cap`, which remains the outer ceiling for everything.",
     # copy keep f289d #664
     "conv_residency_grace_s": "Conversation residency: how long a conversation whose reply has finished keeps its hold, while it thinks between calls — the gap from one answer arriving to its next request going out. Within that gap another conversation waits its turn; past it the claim is spent and that conversation goes through. Set it to cover your agents' tool round-trips. The first live enforcement run is what this knob exists for: a request waited 299.75 s behind a conversation that had gone quiet minutes earlier, because holding across silence was never a rule before it was measured. A person typing at a prompt is protected by priority keys, not by this window. This gap is also the one residency boundary that cuts under `Residency minimum replies`: a conversation that has answered and stays away past the gap has abandoned the pair itself, so the run ends there whether or not it had its minimum replies — and, since the yield rule became an AND, it is the earliest a run that keeps coming back can end.",
+    # copy note: Names the population this rule asks about, because every other residency knob here is
+    # deliberately blind to it: the sentence has to say which side of the account boundary lengthens and
+    # which does not, or an operator reads it as a general grace increase and wonders why their own two
+    # conversations still evict each other. It also has to keep the pair with `Residency borrower cap`
+    # visible — one number is waiting, the other is recomputation — and say what the arrival pays, since
+    # this is the residency rule that makes a stranger wait *longer* for a reason it can read off the
+    # caller's account.
+    "conv_residency_owner_grace_s": "Conversation residency: how much longer the **machine's own account** keeps a finished conversation's claim on their box than `Residency grace` gives everybody else — the owner's think-gap, defended against arrivals from other accounts. It exists because sharing a box is a donation and not a downgrade: the owner's warm prefix should not be the first thing a stranger's arrival re-prefills. It reaches across that boundary in one direction only. The claim it lengthens is one belonging to the box's owner, and only when the arrival is a different account, so two conversations of the same owner still contend at `Residency grace` exactly as before, and nobody else's claim is lengthened by it. 30 s is the built default: three times the guest's 10 s, so an owner's own tool round-trip that includes a build or a test still finds its prefix, and deliberately the same order as `Residency borrower cap`, which is the same principle pointed the other way — that one bounds what a stranger's warm claim may cost the owner in **waiting**, this one bounds what a stranger's arrival may cost the owner in **recomputation**. What the waiting stranger pays is still bounded by `Residency hold cap`, and a value below `Residency grace` grants the owner nothing. Set it to 0 for the behaviour before this rule, where an owner's finished claim and a guest's kept the pair for exactly as long.",
     # copy note: The operator's decision switch, and the only place the page says which machine shape residency pays on: a one-slot single-model box earns output tokens and pays less recomputation, a multi-slot box that already holds its models pays waiting and defends nothing. It also names the endpoints the rule is never asked of, so nobody tunes a hold expecting it to cover image or transcription traffic.
     # copy keep 841d9 #690
     "conv_residency_enabled": "Conversation residency enforcement: the switch that lets the residency rule act rather than only record. A hold is made only where this is on **and** the server's own Residency checkbox is on, because the economics differ machine by machine. What the trade is measured in is ruled: the work a machine does — output tokens per box-minute, and tokens processed per token produced — with a caller's waiting as the bound on the mechanism and never its denominator. On the shape the rule exists for, a single-slot box warm on one model, holding pays in work: 33 matched minutes on one such box (2026-12-08) measured **2,531 output tokens per minute at 18.6 tokens processed per token produced** with residency on, against **1,702 per minute at 30.3** with it off, because same-conversation continuity fell from 71 % of turns to none and every turn then recomputed its own prefix. On a box with several slots, warm on many models, that recomputes almost nothing, a hold adds waiting and defends no cache, and that box's checkbox stays off. Off by default: a deployment that touches neither switch interleaves requests exactly as it did before enforcement existed. Speech and image requests are never held: each answers one request and carries no next turn, so there is nothing for a hold to keep warm.",
@@ -606,6 +619,10 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "conv_shadow_enabled", "conv_residency_enabled", "conv_residency_floor_chars",
             "conv_residency_window_s",
             "conv_residency_min_replies", "conv_residency_grace_s",
+            # #714's owner grace sits immediately after the grace it extends: the page has to be readable
+            # as "the guest's gap, then the owner's longer one", and splitting the pair across the card is
+            # how an operator ends up tuning one and not noticing the other.
+            "conv_residency_owner_grace_s",
             "conv_residency_deficit_turns",
             "conv_residency_hold_cap_s", "conv_residency_borrower_cap_s",
             "conv_residency_enforce_ratio",
@@ -730,6 +747,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # pair is read together, and neither is a first-week knob.
     "conv_residency_min_replies",
     "conv_residency_grace_s",
+    # #714's owner grace is the same kind of number as the grace above — a tuned think-gap on one
+    # population, not a first-week knob — and it is read beside it, so it moves with it.
+    "conv_residency_owner_grace_s",
     "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
     # #632's borrower cap sits beside the ceiling it lives inside: the two are read together to judge a
     # long hold (one says the wait could not be priced, the other says it was priced and bounded), and it

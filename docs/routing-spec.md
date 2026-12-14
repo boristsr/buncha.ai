@@ -493,14 +493,25 @@ nothing. `conv_residency_hold_cap_s` is a starvation floor and
 never a service length, so a wait nothing measured is bounded by the caller's own ceiling rather than by an
 estimate: `routing/residency.py`'s invented `_turn_ms` — one re-prefill figure standing in for a whole turn —
 is removed from the acting path. #632 adds the one bound on this path that is a fact about the *people* rather
-than the machine, and it is a cap, not the exemption #570 refused: residency stays owner-blind, and
-`conv_residency_borrower_cap_s` (20 s) bounds what **another account's** warm claim may keep the machine's own
+than the machine, and it is a cap, not the exemption #570 refused: no request is reordered and no owner
+exempted, and `conv_residency_borrower_cap_s` (20 s) bounds what **another account's** warm claim may keep the machine's own
 owner out of it, counted over that caller's cumulative holds — `held_ms` carries what an earlier ask already
 made it wait, because a bound applied to each slice would change nothing. It fires only where the caller owns
 the machine asked about and the holder is a different known account (`_borrower_left_ms`, reading #569's two
 holder relations and #765's caller relation as `is False`/`is True` so an unknown is never a no); every other
 pair of accounts keeps the three bounds above unchanged. `borrower-cap-spent` on a row names the ending, and
-0 turns the bound off.
+0 turns the bound off. #714 (maintainer 2026-12-14, comment 24587) adds the second people-reading bound, on
+the think-gap rather than on the ceiling: `conv_residency_owner_grace_s` (30 s) is how long a **finished**
+claim belonging to the machine's own owner keeps the pair against an arrival from a **different** account, so
+the owner's warm prefix is not the first thing a stranger's late arrival recomputes — *"owner gets a longer
+period for the grace period so they don't yield so quickly and lose their prefill"*. #570's ¶3 is the scope:
+the extension fires only when yielding across the account boundary, so same-owner contention and every
+borrower's claim keep `conv_residency_grace_s`, and `grace-elapsed` still names the ending. `_owner_grace_s`
+is the one predicate; the value is a floor on the owner's gap and never a shorter one (the ruling is
+one-directional), an unattributable pair keeps the guest's gap (#66), and 0 leaves owner and guest on one gap
+as before the rule. What the waiting stranger pays is still bounded by `conv_residency_hold_cap_s`, which is
+what makes it a grace rather than a licence. SPEC-P1 stands unchanged: the ladder still lifts an owner one
+tier and no further, and both of these bounds end claims on clocks instead of moving a request in a queue.
 `routing/residency.py`; #446's ruling is comment 15333, #570's is comment 16107, and #664 carries the
 maintainer's reversal verbatim.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
@@ -535,7 +546,16 @@ cut wait and the three relations on one ledger row, beside the two witnesses abo
 cap selects on. Which relations those are is #765's correction: #569 shipped two, and the cap's predicate
 reads three — `tests/test_residency_enforcement.py::test_the_caller_relation_survives_an_unattributable_holder`
 holds the third one, including the case where the holder is unattributable and only the caller's side is still
-knowable. Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
+knowable. #714's owner grace is held by
+`tests/test_residency_enforcement.py::test_the_machines_owner_keeps_a_finished_claim_past_the_guest_grace`
+(a finished owner claim at 20 s still holds, bounded by `grace`, and is spent past the owner's own gap), and
+the ruling's scope by its three siblings:
+`test_the_owner_s_grace_does_not_reach_the_owner_s_own_other_conversation` is ¶3's same-owner case,
+`test_a_guest_s_finished_claim_is_not_lengthened_for_its_machines_owner` is the swapped pair the ruling does
+not reach, and `test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace` keeps #66 on the new
+predicate; `test_the_owner_s_gap_still_pays_at_the_hold_cap` is the arrival's side of the bargain, and
+`test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody` is what the knob's 0 means.
+Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
 one box, one resident, two arrivals, and the same rig run twice against `conv_residency_window_s` 15 and 5 —
 inside the window both arrivals are held and pay, past it the arrival is waved through with `window-elapsed`
 and the queue it stood in changes nothing. The ledger half is

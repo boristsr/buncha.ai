@@ -581,6 +581,11 @@ class ServerScheduler:
                 wait_s = STAND_DUE_GRACE_S
         runtime = metrics_registry.peek(self.server_id)
         turn_ms = runtime.ewma_latency_ms if runtime is not None else None
+        # The price of the turn this stand is waiting for, and the grace is only its fallback when no turn
+        # of that machine has ever been measured. It is deliberately the plain grace rather than #714's
+        # owner-aware one: the gap a claim is defended for is decided in `residency.hold_before_dispatch`,
+        # and what is asked here is a different question — whether an idle machine should hold a freed turn
+        # at all — which is not about whose claim the caller is defending.
         price_s = (turn_ms / 1000.0) if turn_ms and turn_ms > 0 \
             else get_settings().conv_residency_grace_s
         if wait_s > price_s:

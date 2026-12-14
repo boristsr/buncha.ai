@@ -39,7 +39,8 @@ measuring again, and no routing state depends on it.
 
 `hold_before_dispatch` is the acting half (#439), and since #441 it does **not** evaluate the
 §3 horizon described above. What it applies instead is one yield rule: a conversation keeps the pair
-while its turn is in flight, then for `conv_residency_grace_s` after it, and its run ends when
+while its turn is in flight, then for `conv_residency_grace_s` after it — longer for the machine's own
+owner against another account's arrival, `conv_residency_owner_grace_s` (#714) — and its run ends when
 `conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies` replies
 have both been met (#664, maintainer 2026-12-11: *"a residency should end when 60 seconds AND 3 replies
 have been met, or if grace period for follow up messages has been exceeded"*). A turn already running is
@@ -142,10 +143,13 @@ class ResidencyHold:
     contention question — nothing resident, a continuation, below the floor, over capacity.
 
     `holder_same_account` and `holder_owns_asked` (#569) say **whose warm claim the caller is behind**.
-    A residency hold is owner-blind by ruling (#570 comment 16107): the box's owner waits like anybody
-    else behind a stranger's conversation, and what was ordered instead of awareness is a cap on a
-    different account's claim. Counting the population that cap would apply to needs the holder's
-    account, and the ledger could only reach it by derivation — `caller_is_owner` (#471) is the row's
+    A residency hold is owner-blind in the sense #570 ruled: the box's owner waits like anybody else
+    behind a stranger's conversation, and nothing is reordered or exempted because of who owns the machine.
+    What the relations feed are two bounds on claims, both ruled later and both narrow — #632's cap on how
+    long another account's warm claim may keep the owner out, and #714's longer think-gap for a finished
+    claim that belongs to the owner against an arrival from elsewhere. Counting the population either
+    applies to needs the holder's account, and the ledger could only reach it by derivation —
+    `caller_is_owner` (#471) is the row's
     account against the **serving** machine's owner, so a hold paid against machine A that landed on B
     answers nothing, and the conversation id is a hash of the key that made it, so nothing on the row
     can be traced back to who held the pair. These two relations are therefore recorded where the fact
@@ -360,8 +364,10 @@ class _Resident:
     # conversation's run, and a fresh `_Resident` means a different run with a different floor to
     # report. See `_report_floor` for why the same answer may not be printed four times a second.
     floor_reported: tuple[str, str] | None = None
-    # #569: which account took the pair, recorded at dispatch. Nothing decides anything with this — the
-    # hold stays owner-blind exactly as #570's ruling says — it exists because the alternative to
+    # #569: which account took the pair, recorded at dispatch. Two bounds read it — #632's cap on another
+    # account's claim against the machine's owner, and #714's longer think-gap for the owner's own finished
+    # claim — and neither reorders a queue or exempts an owner, which is the half of #570's ruling that
+    # stands. It is recorded here too because the alternative to
     # recording it is never being able to answer the question. The conversation id is a hash that
     # includes the key that made it, so no later reader can trace a resident back to an account, and
     # the 24 h read that sized #570's cost had to reconstruct the holder by finding *other* rows served
@@ -468,7 +474,9 @@ class ResidencyPlanner:
         * **In flight, protected.** While the resident's turn is running, the arrival waits. The turn
           is never cut off mid-message — there is no engine-level cancellation to do it with.
         * **Finished, then a grace.** Once its turn completes, the resident keeps the pair for
-          `conv_residency_grace_s` while it thinks. Past that its claim is spent and the arrival goes
+          `conv_residency_grace_s` while it thinks — or for `conv_residency_owner_grace_s` when the claim
+          belongs to the owner of this machine and the arrival is a different account (#714, #570's ruling
+          ¶3: the donor's gap is the one that lengthens). Past that its claim is spent and the arrival goes
           through: holding a machine against a conversation that is not coming back defends nothing,
           and #438 measured what defending nothing costs.
         * **Ownership is capped by the window, and the window yields — with a floor under it.** A
@@ -567,6 +575,15 @@ class ResidencyPlanner:
         # spend against the owner and leaves every other pair of accounts exactly as it was.
         borrower_left_ms = _borrower_left_ms(settings, caller_account_id, asked_owner_id,
                                              holder_same, holder_owner, held_ms)
+        # #714 (#570's second ruled clause): **whose** think-gap this finished claim defends. The grace is
+        # the second residency bound that asks who is waiting, and the two are the same principle pointed
+        # at opposite costs — the bound above caps what a stranger's claim may cost the box's owner in
+        # waiting, this one caps what a stranger's arrival may cost the owner in recomputation. It is the
+        # remainder of this function's only use of an account: the window, the floor, the cap, the price
+        # and the capacity gates above are all still facts about the pair, and SPEC-P1 still holds that no
+        # request is reordered because of who owns the box. Nothing here reorders anything — it moves when
+        # a claim stops being defended, which is why `holder_owns_asked` was already on every answer.
+        grace_s = _owner_grace_s(settings, holder_same, holder_owner)
         # #446 (ruled 2026-11-29) read this count as a boundary: a pair with somebody standing for it was
         # contested, and a contested claim ended at its floor. #664 (maintainer, 2026-12-11) reversed
         # that — *"regardless of waiters, a residency should end when 60 seconds AND 3 replies have been
@@ -664,11 +681,13 @@ class ResidencyPlanner:
                                  caller_owns_asked=caller_owner,
                                  borrower_left_ms=borrower_left_ms)
 
-        grace_left_ms = (resident.finished_at + settings.conv_residency_grace_s) * 1000.0 - now * 1000.0
+        grace_left_ms = (resident.finished_at + grace_s) * 1000.0 - now * 1000.0
         if grace_left_ms <= 0:
             # The resident used the engine, finished, and has not come back. Its prefix is still warm,
             # but defending it against an arrival that is here now is the trade this fleet already
-            # refused by not arriving.
+            # refused by not arriving. Which gap ran out is not a new column: the two holder relations on
+            # this answer say whether the longer one applied (#714), so `grace-spent` after the owner's 30 s
+            # and after a guest's 10 s are told apart from the row rather than from a third name here.
             return ResidencyHold(None, None, None, HOLD_DECLINED_GRACE, pair_waiters=pair_waiters,
                                  holder_same_account=holder_same, holder_owns_asked=holder_owner,
                                  caller_owns_asked=caller_owner)
@@ -874,8 +893,9 @@ class ResidencyPlanner:
         here and nowhere else because this is the only moment the fact exists in a form that can be
         kept: the conversation id is a hash that folds in the key that made it, so once the request is
         over there is nothing to trace it back from, and `caller_is_owner` names only the *serving*
-        machine's owner. Nothing reads it to decide anything — #570 ruled a hold owner-blind and this
-        changes no answer — it exists so the ledger can say whose claim a wait was defending.
+        machine's owner. Two claim-bounds read it (#632's cap, #714's owner grace) and nothing ranks with
+        it — #570 ruled that an owner is neither exempt nor reordered, and this changes no answer beyond
+        the two bounds it names. It exists so the ledger can say whose claim a wait was defending.
         """
         # All three readers of the pair table gate this fill: #165's `decide` and #439's
         # `hold_before_dispatch` read who is resident, and #344's eviction price reads how big that
@@ -1050,6 +1070,45 @@ def _saved_ms(resident: _Resident, settings: Settings) -> int:
 # by a measured turn (`_turn_bound`), and where there is no measurement it says `hold-cap` instead of
 # naming a number it did not have. `decide` and `_horizon_ms` keep their own fallback: that is #165 §3's
 # shadow counterfactual, and its history stays comparable precisely because it did not change.
+
+
+def _owner_grace_s(settings: Settings, holder_same_account: bool | None,
+                   holder_owns_asked: bool | None) -> float:
+    """The think-gap a finished claim defends, in seconds — and since #714, whose gap it is.
+
+    #570's ruling ¶3 and #714's ruling (maintainer, 2026-12-14 comment 24587) together make the grace the
+    second residency bound that asks who is waiting. Both rulings are about the same principle — *"the
+    owner should never get punished for sharing, they are only donating idle capacity"* — and they point
+    at opposite costs: `_borrower_left_ms` bounds what a stranger's warm claim may cost the machine's
+    owner in **waiting**, and this bounds what a stranger's arrival may cost the owner in
+    **recomputation**.
+
+    The population is two facts, both read `is True` / `is False` because #66 rules that an unknown is
+    never a yes:
+
+    * `holder_owns_asked is True` — the claim being defended belongs to the owner of the machine the
+      question was asked about. This is the *donor's* claim: the lengthening protects the prefill the
+      ruling says they should not lose for sharing the box.
+    * `holder_same_account is False` — the arrival is a different account. ¶3 is explicit that *"same-owner
+      contention is unchanged"*, so two conversations of the owner's own account still contend at
+      `conv_residency_grace_s`, and the extension is not a general grace increase wearing an ownership
+      name. A guest's finished claim is likewise never lengthened: it is the arrival that gets in sooner
+      under this rule, and #632 is what bounds the other direction.
+
+    A resident nobody can attribute (first recorded before accounts were noted, a caller with no account
+    under #208, a machine whose owner is not known) keeps `conv_residency_grace_s`: this grants a longer
+    gap on a fact the router cannot state, which is the same reason #632 declines to cap one.
+
+    The value is a **floor on the owner's gap, never a shorter one**, so the answer is the `max` of the two
+    settings: #714 rules one direction only (*"owner gets a longer period"*), and an operator who writes a
+    number below the guest's grace has asked for the owner to lose their prefill sooner than a stranger's,
+    which is the punishment the ruling exists to remove. That is also what makes 0 mean what it means
+    everywhere else in this card — off: the owner keeps a finished claim for exactly what a guest keeps,
+    which is the behaviour before this rule existed.
+    """
+    if holder_owns_asked is True and holder_same_account is False:
+        return float(max(settings.conv_residency_grace_s, settings.conv_residency_owner_grace_s))
+    return float(settings.conv_residency_grace_s)
 
 
 def _borrower_left_ms(settings: Settings, caller_account_id: int | None, asked_owner_id: int | None,
@@ -1245,8 +1304,9 @@ def _slice_state(resident: _Resident, settings: Settings,
     claim, whatever number of turns that is.
 
     The third way a claim ends is not a boundary on the run at all and is applied by the caller: the
-    grace (`conv_residency_grace_s`), a conversation that finished and did not come back. That one cuts
-    under the floor deliberately — it is the conversation's own abandonment of the pair, not the router
+    grace (`conv_residency_grace_s`, or `conv_residency_owner_grace_s` for the machine owner's own claim
+    against another account's arrival — #714), a conversation that finished and did not come back. That one
+    cuts under the floor deliberately — it is the conversation's own abandonment of the pair, not the router
     taking it away.
     """
     clock_fired = owned_ms >= settings.conv_residency_window_s * 1000.0

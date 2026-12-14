@@ -1007,8 +1007,10 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         "residency_asked_server_id": ctx.residency_asked_server_id,
         "residency_reask_server_id": ctx.residency_reask_server_id,
         # #569: whose warm claim this row's residency answer was about, as two relations and never an
-        # account id. #570 ruled a hold owner-blind and this changes no admission decision — it exists
-        # because the population that ruling's 20 s cap applies to was countable only by derivation:
+        # account id. #570 ruled that no request is reordered and no owner exempted because of who they
+        # are, and these columns change no ranking — they exist because the population that ruling's 20 s
+        # cap applies to was countable only by derivation, and because the two ownership-reading bounds
+        # (#632's cap, #714's longer owner grace) have to be visible on the row they fired for:
         # the conversation id is a hash that folds in the key that made it, and `caller_is_owner`
         # (#471) relates the row to the *serving* machine's owner, so a hold paid against one box and
         # served from another answered nothing. Relations rather than an id for the same reason #471
@@ -4073,8 +4075,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 try:
                     # #569: the account is recorded here, at the moment the pair is taken, because it
                     # is the only moment the fact exists in a keepable form — nothing downstream can
-                    # trace a conversation id back to the key that hashed it. Read by nothing that
-                    # decides anything: a hold stays owner-blind exactly as #570 ruled it.
+                    # trace a conversation id back to the key that hashed it. Two bounds read it, and
+                    # both were ruled to bound a claim rather than to rank a request: #632's cap on how
+                    # long another account's warm claim may hold the machine's owner out, and #714's
+                    # longer think-gap for the owner's own finished claim. Nothing here reorders a queue
+                    # or exempts an owner, which is the half of #570's ruling that still holds.
                     residency_planner.note_dispatch(
                         ch.server.id, ch.model, conv, account_id=principal.user_id,
                     )
