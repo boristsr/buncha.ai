@@ -160,7 +160,10 @@
               {# #748: the confinement is editable after minting, so the cell carries the control the
                  way the Waiting cell carries its number box. A checkbox that posts on Save, not one
                  that submits on change: the act needs a second step, and the confirm below is that
-                 step. It is rendered **only on the private→shared direction** — a confirm that fires
+                 step. It is rendered **only on the private row** — the one state a save can widen
+                 from, since unchecking the box there is the private→shared act (#856: the first pass
+                 attached it to the shared row's form, where saving keeps or narrows, and the dialog
+                 described an act that form could not perform) — because a confirm that fires
                  on every save trains the reader to click through it, and tightening a key widens
                  nothing, so the only thing worth interrupting for is the widening. The control is the
                  **owner's** (#748's revised ruling, 2026-12-14: an administrator may not edit another
@@ -168,7 +171,7 @@
                  table, the foreign table carrying state and no box. #}
               {% if k.user_id == user.id %}
                 <form method="post" action="/keys/{{ k.id }}/privacy" class="inline key-bound"
-                      {% if not k.privacy_mode %}data-confirm="{% trans name=k.name %}Make {{ name }} shared? Any server its owner can reach may answer it, including machines other people run. The key value its clients hold does not change, so they pick this up on their next call.{% endtrans %}"{% endif %}>
+                      {% if k.privacy_mode %}data-confirm="{% trans name=k.name %}Make {{ name }} shared? Any server its owner can reach may answer it, including machines other people run. The key value its clients hold does not change, so they pick this up on their next call.{% endtrans %}"{% endif %}>
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label class="sr-only" for="key-privacy-{{ k.id }}">
                     {% trans name=k.name %}Private — own servers only, for {{ name }}{% endtrans %}</label>

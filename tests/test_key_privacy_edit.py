@@ -346,12 +346,17 @@ def _admin_page_with_csrf(client: TestClient) -> str:
 def test_the_page_offers_the_confinement_box_and_warns_on_the_widening_direction():
     """#748's second step: the warning, and it is on private→shared only.
 
-    Three things, and the third is the one a reviewer would call a bug and is not. The box exists on the
-    owner's view of the row — every row of the admin's *own* table is the admin's, and a plain account
-    sees its own rows the same way. The confirm names what the widening does — whose machine may
-    answer, and that the key value does not change — because that is the fact the reader cannot get
-    from the row. And the confirm is **absent on the narrowing direction**: a dialog that fires on every
-    save is one the reader learns to dismiss, which spends the warning on the act that needed it.
+    #856: the warning rides on the form that **can widen** — the private row's, the only state from
+    which a save can move a key to shared — not on the row whose current state is shared. The first
+    pass attached it to the shared row's form, where saving either keeps the key shared or narrows
+    it, and the dialog described an act the form could not perform; the form that performs the
+    widening — unchecking the box on a private row — carried no dialog at all. The box exists on the
+    owner's view of the row — every row of the admin's *own* table is the admin's, and a plain
+    account sees its own rows the same way. The confirm names what the widening does — whose machine
+    may answer, and that the key value does not change — because that is the fact the reader cannot
+    get from the row. And the confirm is **absent on the narrowing direction**: a dialog that fires
+    on every save is one the reader learns to dismiss, which spends the warning on the act that
+    needed it.
     """
     uid = _uid()
     shared = _mint_key_as_admin(f"privacy-page-{uid}", privacy_mode=False)
@@ -365,21 +370,23 @@ def test_the_page_offers_the_confinement_box_and_warns_on_the_widening_direction
             "the owner's view of a shared row offers no way to change its confinement")
         assert f'action="/keys/{private["id"]}/privacy"' in page
 
-        # The shared row's form carries the confirm; the private row's does not.
-        shared_form = page.split(f'/keys/{shared["id"]}/privacy', 1)[1][:900]
-        assert "data-confirm=" in shared_form, (
-            "making a key shared carries no warning, which is the act #748's ruling named as needing "
-            "one")
-        assert "other people run" in shared_form, (
-            "the warning does not say whose machine may answer, so it does not say what widens")
-        assert "does not change" in shared_form, (
-            "the warning does not say the key value stays put, which is the fact that makes the change "
-            "take effect without a client edit")
-
+        # The private row's form carries the confirm — it is the only form that can widen.
         private_form = page.split(f'/keys/{private["id"]}/privacy', 1)[1][:900]
-        assert "data-confirm=" not in private_form, (
-            "tightening a key carries the same warning as widening one, so the warning is spent on the "
-            "act that needed it")
+        assert "data-confirm=" in private_form, (
+            "unchecking a private key's box is the widening act #748's ruling named as needing the "
+            "warning, and its form carries no warning")
+        assert "other people run" in private_form, (
+            "the warning does not say whose machine may answer, so it does not say what widens")
+        assert "does not change" in private_form, (
+            "the warning does not say the key value stays put, which is the fact that makes the "
+            "change take effect without a client edit")
+
+        # The shared row's form carries no confirm: saving it keeps the key shared or narrows it,
+        # and a dialog on that form is spent on the act that needed it least.
+        shared_form = page.split(f'/keys/{shared["id"]}/privacy', 1)[1][:900]
+        assert "data-confirm=" not in shared_form, (
+            "the shared row's form cannot widen, so its dialog fires on a save that keeps or "
+            "narrows — the warning is spent on the act that needed it")
 
         # The checkbox renders the row's current state, so a private row's box comes back ticked and a
         # shared row's comes back clear. An unticked box on a private row would mean pressing Save
