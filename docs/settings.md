@@ -271,11 +271,15 @@ measured* and never as *this value is right*.
 Four controls this router once showed on the Settings page have been withdrawn, and each name is
 still read once at startup. That reading is the whole courtesy a deployment gets: a row saved under
 the old name is said out loud in the boot log and then dropped, because an operator who tuned a knob
-has to learn the knob is gone rather than infer it from behaviour that quietly changed. A name here
-has no field, no control on the page, and no write — `PUT /admin/api/v1/settings` answers
-`422 Unknown setting: <name>` for it exactly as for any key the router does not know, and a config
-document that sends one gets that row skipped with the same reason named back
-(`settings_rows_skipped_reasons`) rather than quietly ignored. The decision
+has to learn the knob is gone rather than infer it from behaviour that quietly changed. "Dropped"
+means the row is deleted in that same boot — #860 found it did not happen, so the notice repeated on
+every restart while `GET /admin/api/v1/settings` went on listing a key no field holds, a config
+export carried it back out, and the only door that cleared it was Reset-all. The deletion is logged as
+`setting_rows_deleted` naming the keys, and a second boot is silent because there is no row left to
+report. A name here has no field, no control on the page, and no write —
+`PUT /admin/api/v1/settings` answers `422 Unknown setting: <name>` for it exactly as for any key the
+router does not know, and a config document that sends one gets that row skipped with the same reason
+named back (`settings_rows_skipped_reasons`) rather than quietly ignored. The decision
 history for each is in [`routing.md` §13](routing.md); this table is here so a search for the name
 you remember lands on an answer.
 

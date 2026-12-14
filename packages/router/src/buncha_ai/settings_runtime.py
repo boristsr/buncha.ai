@@ -36,6 +36,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -1133,6 +1134,45 @@ RETIRED_SETTING_NAMES = frozenset(
     {RETIRED_QUIET_NAME, RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES,
      RETIRED_TRUST_FORWARDED, RETIRED_SLICE_FLOOR})
 
+#: The retired names whose boot line ends "this row is dropped" — the four #390 retire-and-forget
+#: shapes, minus the two renames. #860: that sentence was the only part of the promise the code kept.
+#: `load_runtime_settings` popped the name out of its in-memory map and logged, so the row survived
+#: every boot, `get_runtime_overrides` went on reporting it, a config export carried it back out, and
+#: the notice repeated forever. A rename's row is *not* in this set: #668's migration moves that one,
+#: and a database restored from a pre-rename backup is what the startup fold exists to catch.
+WITHDRAWN_SETTING_NAMES = frozenset(
+    {RETIRED_QUEUE_SWITCH, RETIRED_QUEUE_FACTOR, RETIRED_SLICE_REPLIES, RETIRED_TRUST_FORWARDED})
+
+
+async def _drop_withdrawn_rows(names: Iterable[str]) -> list[str]:
+    """Delete the stored rows under withdrawn names, returning the ones that were there (#860).
+
+    The boot log already tells the operator the row is dropped. Nothing deleted it, so the sentence
+    described a habit rather than an act: `PUT` refuses a withdrawn name as `Unknown setting`, so the
+    only door that cleared it was Reset-all — a much bigger act than deleting one stale row — and
+    until someone ran that, `get_runtime_overrides()` kept returning a key no field holds, which put
+    it in the Settings page's override map, in `GET /admin/api/v1/config`, and in the next export.
+
+    Deleting at boot rather than on a write is what makes the notice true without inventing a door.
+    The value has already been read and said out loud by the caller — this runs after the lines — so
+    nothing is lost between the two, and a second boot is silent because there is no row left to
+    report. A row that is not there is not an error: the common case after the first boot is exactly
+    that.
+    """
+    wanted = list(names)
+    if not wanted:
+        return []
+    factory = get_session_factory()
+    dropped: list[str] = []
+    async with factory() as session:
+        rows = (await session.exec(select(Setting).where(Setting.key.in_(wanted)))).all()
+        for row in rows:
+            dropped.append(row.key)
+            await session.delete(row)
+        if dropped:
+            await session.commit()
+    return sorted(dropped)
+
 
 def validate_log_level(value: Any) -> str:
     """The process's logging level, validated as a level name (#781).
@@ -1299,6 +1339,16 @@ async def load_runtime_settings() -> dict[str, Any]:
         )
     if applied:
         log.info("runtime_settings_loaded", count=len(applied))
+    # #860: the four notices above end "this row is dropped", and until now nothing dropped it — the
+    # name was popped out of this call's in-memory map and the row stayed in the table, so the notice
+    # repeated on every boot and `get_runtime_overrides` kept handing the dead key to the Settings
+    # page's override map, `GET /admin/api/v1/config` and the next export. Deleted here, after the
+    # lines have carried the value out, so the sentence means what it says and the next boot is quiet.
+    dropped = await _drop_withdrawn_rows(WITHDRAWN_SETTING_NAMES)
+    if dropped:
+        log.info("setting_rows_deleted", keys=dropped,
+                 note="rows stored under withdrawn setting names; each was announced above and "
+                      "applies to nothing")
     # #277: the switch can arrive from the environment rather than from a write, and rows stored
     # while it said `true` are still dialable. Startup is the other place it has to be enforced —
     # restarting with the guard off must not leave a fleet of loopback engines routing, or the

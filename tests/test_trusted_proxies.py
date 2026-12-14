@@ -33,6 +33,7 @@ from buncha_ai.settings_runtime import (
     RETIRED_SETTING_NAMES,
     RETIRED_TRUST_FORWARDED,
     RUNTIME_SETTINGS,
+    get_runtime_overrides,
     load_runtime_settings,
     posture_loosening,
 )
@@ -171,7 +172,12 @@ def test_the_retired_name_is_unknown_to_every_write() -> None:
 
 
 def test_a_stored_row_on_the_retired_name_is_said_at_boot_and_dropped() -> None:
-    """The one courtesy a deployment gets: the boot line names what changed and what to do."""
+    """The one courtesy a deployment gets: the boot line names what changed and what to do.
+
+    #860: the line used to end "…and this row is dropped" while no boot path deleted anything. The
+    notice is what an operator reads, so it has to describe the database as well as the log — the row
+    is gone after this returns, and the second boot is silent because there is nothing left to say.
+    """
     _store_setting(RETIRED_TRUST_FORWARDED, "true")
     try:
         with capture_logs() as logs:
@@ -182,6 +188,19 @@ def test_a_stored_row_on_the_retired_name_is_said_at_boot_and_dropped() -> None:
                  and e.get("key") == RETIRED_TRUST_FORWARDED]
         assert lines, [e.get("event") for e in logs]
         assert "trusted_proxy_cidrs" in lines[0]["note"]
+        # #860's assertion, and the half every other `setting_retired` test was missing: the row's
+        # final resting place, read back out of the database rather than inferred from the log.
+        assert _stored_row(RETIRED_TRUST_FORWARDED) is None, (
+            "the boot line says the row is dropped and the row is still there"
+        )
+        assert RETIRED_TRUST_FORWARDED not in asyncio.run(get_runtime_overrides()), (
+            "a retired name survives into the override map, the config export and the Settings page"
+        )
+        with capture_logs() as again:
+            asyncio.run(load_runtime_settings())
+        assert not [e for e in again if e.get("event") == "setting_retired"], (
+            "the notice repeats on every boot, which is what a row nobody deletes costs"
+        )
     finally:
         _clear_setting(RETIRED_TRUST_FORWARDED)
 
@@ -398,3 +417,17 @@ def _clear_setting(key: str) -> None:
                 await session.commit()
 
     asyncio.run(work())
+
+
+def _stored_row(key: str) -> Setting | None:
+    """The stored row under `key`, or None — read straight from the table, not through the runtime.
+
+    #860's whole complaint is that a notice about the database was only ever checked against the log,
+    so the check that closes it has to read the database.
+    """
+
+    async def work() -> Setting | None:
+        async with get_session_factory()() as session:
+            return (await session.exec(select(Setting).where(Setting.key == key))).first()
+
+    return asyncio.run(work())
