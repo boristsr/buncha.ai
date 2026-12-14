@@ -13,6 +13,7 @@ from sqlalchemy import or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import share_windows
 from ..auth.keys import KeyPrincipal
 from ..capabilities import stored_capabilities
 from ..models import (
@@ -327,7 +328,7 @@ async def authorized_servers(
     db: AsyncSession, principal: KeyPrincipal, *, require_live: bool = True,
     trace: AdmissionTrace | None = None,
 ) -> list[Server]:
-    """Servers a key may use: share scope × privacy mode (§6.5) × the caller's blacklist (#691).
+    """Servers a key may use: share scope × the sharing hours (#693) × privacy mode (§6.5) × the caller's blacklist (#691).
 
     `require_live=False` also returns authorized servers that are currently unavailable (offline /
     degraded / disabled). The offline-backoff path (#32) uses that to tell a model that is merely
@@ -344,6 +345,14 @@ async def authorized_servers(
     whole state, which is why reactivating the account brings back exactly the servers its owner
     had enabled and leaves the ones they switched off alone. ``require_live=False`` keeps such a
     server in the list on purpose: the refusal path has to be able to say *why* nothing routed.
+
+    #693: a share may carry a weekly schedule, and the minute is read here and nowhere else. A machine
+    whose window is shut is excluded as the scope's own ``not_shared`` (ruling 24662 ¶3 refused a new
+    code), so a caller cannot tell a shut window from a machine it was never granted — which is also
+    what keeps a model listing from revealing that a schedule exists. Only the machine's own owner is
+    exempt, at any hour. The verdict is computed per call from the wall clock: #630's caches hold rows,
+    grants and blacklists, never a sharing decision, because a cached verdict would be a clock frozen at
+    whatever minute the last write happened.
 
     #691: the caller's blacklist filters inside this envelope, never around it. A named server and
     every server of a blacklisted owner drop out of what *this caller* may use — an opt-out, so it
@@ -417,6 +426,28 @@ async def authorized_servers(
                 # account (#292), while a green row that serves nothing is the server's own state
                 # (#32/#33). Naming them apart is what makes the note actionable.
                 trace.exclude(server.id, OWNER_PARKED if not live else OFFLINE)
+            continue
+        # #693: *when* a share is in force. `share_scope` says who may use a machine; its schedule says
+        # at which minutes that answer applies, and this is the one place the minute is read — the
+        # admin card's badge, the REST field, and this door all call `share_windows.shared_now`, so a
+        # listing and a refusal cannot disagree about one stored schedule.
+        #
+        # The machine's own owner is exempt (ruling 23305 ¶1: "my box is mine overnight" is the ask, and
+        # an owner locked out of their own hardware by their sharing settings is not what was ruled). The
+        # exemption is stated as *a named account owning this row* rather than as an id comparison, because
+        # a keyless caller (#208) carries `user_id = None`: `Server.owner_id` is non-nullable today, so a
+        # bare `!=` works on every row this schema can hold, but it would read `None == None` as "is the
+        # owner" the day an ownerless row appears, and a schedule that silently exempts keyless traffic is
+        # the failure this feature exists not to have.
+        #
+        # It sits above the anonymous branch, not below the scope checks, for two reasons: a shared-with-
+        # all machine outside its window must not serve a keyless caller either, and the refusal is the
+        # scope's own `not_shared` (ruling 24662 ¶3 refused a new code) — so the order cannot change what
+        # a caller learns, which is also what stops a listing revealing that a window exists at all.
+        owner_here = principal.user_id is not None and server.owner_id == principal.user_id
+        if not owner_here and not share_windows.shared_now(server.share_windows_json):
+            if trace is not None:
+                trace.exclude(server.id, NOT_SHARED)
             continue
         if principal.is_anonymous:
             if server.share_scope != ShareScope.all:

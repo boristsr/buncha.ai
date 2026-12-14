@@ -31,7 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
-from buncha_ai.auth.keys import KeyPrincipal
+from buncha_ai.auth.keys import KeyPrincipal, anonymous_principal
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, KeyPriority, Server, ServerUser, ShareScope, User
@@ -311,15 +311,22 @@ def _seed_server(owner_id: int, windows: str, *, scope: ShareScope = ShareScope.
     return asyncio.run(_go())
 
 
-def _authorized(user_id: int, trace: AdmissionTrace | None = None) -> list[int]:
-    principal = KeyPrincipal(key_id=0, user_id=user_id, priority=KeyPriority.medium,
-                             privacy_mode=False, is_admin=False)
-
+def _authorized_as(principal: KeyPrincipal, trace: AdmissionTrace | None = None) -> list[int]:
     async def _go() -> list[int]:
         async with get_session_factory()() as s:
             return [srv.id for srv in await authorized_servers(s, principal, trace=trace)]
 
     return asyncio.run(_go())
+
+
+def _authorized(user_id: int, trace: AdmissionTrace | None = None) -> list[int]:
+    return _authorized_as(KeyPrincipal(key_id=0, user_id=user_id, priority=KeyPriority.medium,
+                                       privacy_mode=False, is_admin=False), trace)
+
+
+def _authorized_keyless(trace: AdmissionTrace | None = None) -> list[int]:
+    """What a keyless request (#208) may use: the anonymous principal, with no account to ask."""
+    return _authorized_as(anonymous_principal("203.0.113.7"), trace)
 
 
 def test_a_shared_server_is_a_candidate_inside_its_window_and_not_outside_it():
@@ -337,9 +344,36 @@ def test_a_shared_server_is_a_candidate_inside_its_window_and_not_outside_it():
     trace = AdmissionTrace()
     ids = _authorized(caller, trace)
     assert open_id in ids, "a window that is open right now must not hide the machine"
-    assert shut_id not in ids, "a window that is shut right now must"
+    assert shut_id not in ids, "a window that is shut right now must not be offered"
+    # The trace is the other half of the claim: the shut machine is excluded exactly once and by the
+    # scope's own code, and the open one is not excluded at all (so nothing here hints at a schedule).
+    assert [(sid, code) for sid, code in trace.entries if sid in {open_id, shut_id}] == [
+        (shut_id, NOT_SHARED)
+    ]
+
+
+def test_a_keyless_caller_is_bound_by_the_schedule_because_it_owns_nothing():
+    """#208's keyless tier is another account for this purpose: a closed window closes it too.
+
+    The exemption in `authorized_servers` is written as *a named account owning this row* rather than as
+    a bare `server.owner_id != principal.user_id`. `Server.owner_id` is non-nullable today, so the two
+    readings agree on every row this database can hold; the explicit `user_id is not None` is what keeps
+    the ruling true if a row without an owner ever appears (a nested-router import, a future server
+    source), because a keyless principal carries `user_id = None` and an id comparison would then read
+    equal and wave it through. What this test pins is the behaviour the ruling asks for, stated for the
+    tier where an id comparison is least able to decide it.
+
+    The second half — the same machine inside its window is offered keylessly — is what makes this the
+    clock's refusal rather than the anonymous tier's confinement to `share_scope == all`.
+    """
+    owner = _make_user(f"sxowner{uuid.uuid4().hex[:6]}")
+    shut_id = _seed_server(owner, _shut_today(), scope=ShareScope.all)
+    trace = AdmissionTrace()
+    assert shut_id not in _authorized_keyless(trace)
     assert (shut_id, NOT_SHARED) in trace.entries
-    assert all(sid != shut_id for sid, _ in trace.entries if sid == open_id)
+
+    open_id = _seed_server(owner, _open_today(), scope=ShareScope.all)
+    assert open_id in _authorized_keyless(), "an open window still shares with a keyless caller"
 
 
 def test_the_owner_routes_to_their_own_machine_whatever_its_schedule_says():
