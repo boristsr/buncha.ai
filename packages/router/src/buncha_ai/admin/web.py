@@ -2146,7 +2146,11 @@ async def leaderboard_page(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(session_scope),
 ):
-    """Who used the most, ranked on one selectable metric, over the accounts that did not opt out.
+    """Who used the most and who contributed the most, over the accounts that did not opt out.
+
+    Two of the boards rank accounts — one on what they consumed, one (#812, ruled 2026-12-14) on
+    what their machines served, whoever held the key — and the rest rank the machines, credentials
+    and models behind that traffic, each on one selectable metric.
 
     The page is admin-wide by construction: a board that showed only the viewer's own corner would
     not rank anything, and the figures it prints are counts and token totals — the same numbers the
@@ -2178,10 +2182,12 @@ async def leaderboard_page(
     window = max(1, min(window, analytics.MAX_PERIOD_HOURS))
     since = start or utcnow() - timedelta(hours=window)
     metric = analytics.parse_leaderboard_metric(metric)
-    # The four boards are named here rather than derived from the query functions, so the links on
-    # the page and the reads behind them cannot drift: an unknown `board` falls back to the first.
+    # The boards are named here rather than derived from the query functions, so the links on the
+    # page and the reads behind them cannot drift: an unknown `board` falls back to the first.
     boards: dict[str, tuple[str, Any]] = {
         "users": ("users", analytics.leaderboard_users),
+        # #812's second way to count accounts: what their machines served, whoever held the key.
+        "contributed": ("contributed", analytics.leaderboard_users_contributed),
         "servers": ("servers", analytics.leaderboard_servers),
         "keys": ("keys", analytics.leaderboard_keys),
         "models": ("models", analytics.leaderboard_models),

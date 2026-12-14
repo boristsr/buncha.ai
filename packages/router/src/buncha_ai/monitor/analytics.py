@@ -4119,6 +4119,58 @@ async def leaderboard_users(
     ]
 
 
+async def leaderboard_users_contributed(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None,
+    metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,
+) -> list[dict]:
+    """Owners ranked by what their machines served, whoever held the key. #812's board.
+
+    The maintainer's ruling of 2026-12-14 (option A) settled the scope: *contributed* is "tokens
+    their servers served, whoever held the key" — including traffic other accounts routed to a
+    machine under a shared or narrowed grant (#141). The board measures capacity contribution, not
+    personal sharing favour: a machine that serves for everyone ranks on its own work, and an owner
+    who sends nothing herself still ranks, because the question is what the account *gave* the
+    router, not what it took. That is why this groups on `Server.owner_id` and not on the request's
+    `user_id` — the users board above answers the other question.
+
+    The opt-out reads through the owner, the account being ranked here, exactly as it does on the
+    servers board: an opted-out account's machine leaves the board even for traffic it served for
+    others, because the flag says the account is off the boards. What the flag does **not** do is
+    reach back out and subtract an opted-out account's traffic from someone else's machine — the
+    footer's promise is the account's user row, its servers and its keys hidden together, and a
+    traffic subtracted from another account's total would be a second, unruled reading of it. (The
+    model board filters rows for the opposite reason: there the group is a model, and its total is
+    *made of* the requests, so leaving opted-out requests in would make "most used" false.)
+
+    #133's rule is kept with the servers board: null-server rows are door refusals, not a machine's
+    work, so they never enter this board — a refusal contributed no tokens to anyone's capacity.
+    """
+    hidden = await _leaderboard_hidden_user_ids(db)
+    conds = _leaderboard_conds([], since, until, hidden, owner_column=Server.owner_id, model=model)
+    conds.append(RequestLog.server_id.is_not(None))
+    rows = (
+        await db.exec(
+            select(
+                Server.owner_id,
+                User.username,
+                func.count(),
+                func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+                func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            )
+            .join(Server, RequestLog.server_id == Server.id)
+            .outerjoin(User, Server.owner_id == User.id)
+            .where(*conds)
+            .group_by(Server.owner_id, User.username)
+            .order_by(_LEADERBOARD_ORDER[metric].desc(), Server.owner_id)
+            .limit(limit)
+        )
+    ).all()
+    return [
+        _leaderboard_row_dict(username if username else ANONYMOUS_LABEL, uid, cnt, ptok, ctok)
+        for uid, username, cnt, ptok, ctok in rows
+    ]
+
+
 async def leaderboard_servers(
     db: AsyncSession, *, since: datetime, until: datetime | None = None,
     metric: str = DEFAULT_LEADERBOARD_METRIC, limit: int = 20, model: str | None = None,

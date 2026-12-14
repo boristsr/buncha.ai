@@ -2490,7 +2490,6 @@ msgid "Leaderboard"
 msgstr "Leaderboard"
 
 #: packages/router/src/buncha_ai/templates/base.html
-#: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "Users"
 msgstr "Users"
@@ -3495,6 +3494,14 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Board:"
 msgstr "Board:"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Usage"
+msgstr "Users by Usage"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Contributed"
+msgstr "Users by Contributed"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Rank by:"

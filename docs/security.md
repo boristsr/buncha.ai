@@ -604,15 +604,20 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   reads every name (#194).
 * **The Leaderboard is the one page carved out of that withholding** (#645, ruled 2026-12-10).
   `GET /leaderboard` ranks accounts **by name** for every signed-in account, fleet-wide rather than
-  the viewer's own corner: usernames on the users board, other accounts' server labels and key labels
+  the viewer's own corner: usernames on the two account boards (by usage, and by contributed — what
+  their machines served, #812), other accounts' server labels and key labels
   on the servers and keys boards — the very identities this issue closes everywhere else. The
   maintainer ruled the ranking is worth the exposure on the reading that a fleet here is colleagues on
   one deployment rather than tenants who do not trust each other, and recorded it on #645 rather than
   letting it be inferred from the code.
   Consent is **opt-out, not opt-in**: an account is listed until it checks *Hide me from the
   leaderboard* on its Profile page, which removes its user row, the servers it owns and the keys it
-  issued from all four boards together, across every window — the boards read the request log live
-  and keep no snapshot, so opting out also unwrites you from historical windows. Nothing else this
+  issued from all five boards together, across every window — the boards read the request log live
+  and keep no snapshot, so opting out also unwrites you from historical windows. On the contributed
+  board the flag hides the account's own machines even for traffic they served for other accounts;
+  it does not subtract the account's traffic from another account's machine, because the promise is
+  the account's row, servers and keys hidden — not its traffic unwritten from someone else's total
+  (#812's ruling). Nothing else this
   issue decided moves for it: `sees_server_detail()` still gates per-server detail, foreign request
   rows still read **another user** / **another user's key**, and withheld fields still come back
   `null`, never `0`. The accuracy half #645 left open is closed by #651 (ruled 2026-12-13): the page

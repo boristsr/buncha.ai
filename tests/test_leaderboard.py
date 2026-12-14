@@ -408,6 +408,144 @@ def _tombstone(user_id: int) -> None:
 
     _run(_go)
 
+# --------------------------------------------------------------------------- the contributed board
+def _seed_cross() -> dict:
+    """#812's fixture: machines that serve for *other* accounts, and one door refusal.
+
+    alice owns srv-a and sends nothing herself. carol's key sends two requests (100 in / 400 out
+    each) to srv-a, one request (50 / 50) to her own srv-c, and one door refusal (500 in / 0 out,
+    no server — #133's shape). bob owns srv-b and sends one request (1200 in / 0 out) to it.
+
+    The boards must disagree on this fixture, because that is what #812's board is for:
+
+    usage (`total_tokens`): carol 1600 (her refusals and her own rows all count — the users board
+      has no server filter), bob 1200, alice absent, because she sent nothing.
+    contributed (`total_tokens`): bob 1200, alice 1000 (carol's traffic on alice's machine),
+      carol 100 (her own srv-c only; the refusal is not a machine's work).
+    """
+    tag = uuid.uuid4().hex[:10]
+    names = {n: f"{n}-x-{tag}" for n in ("alice", "bob", "carol")}
+    info: dict = {"names": names, "model": f"lbc-{tag}"}
+
+    async def _go() -> None:
+        engine = get_engine()
+        async with engine.begin() as conn:
+            await conn.run_sync(models.SQLModel.metadata.create_all)
+        factory = get_session_factory()
+        async with factory() as session:
+            users: dict[str, User] = {}
+            for short, username in names.items():
+                u = User(username=username, password_hash=hash_password("passw0rd123"),
+                         is_admin=False)
+                session.add(u)
+                users[short] = u
+            await session.commit()
+            for u in users.values():
+                await session.refresh(u)
+
+            servers: dict[str, Server] = {}
+            keys: dict[str, ClientKey] = {}
+            for short, u in users.items():
+                srv = Server(owner_id=u.id, name=f"srvx-{short}-{tag}",
+                             connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:1")
+                session.add(srv)
+                servers[short] = srv
+                k = ClientKey(user_id=u.id, name=f"keyx-{short}-{tag}",
+                              key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-lb")
+                session.add(k)
+                keys[short] = k
+            await session.commit()
+            for s in servers.values():
+                await session.refresh(s)
+            for k in keys.values():
+                await session.refresh(k)
+
+            def log(requester: str, server: str | None,
+                    status: int, ptok: int, ctok: int) -> RequestLog:
+                u, k = users[requester], keys[requester]
+                return RequestLog(
+                    ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                    user_id=u.id, key_id=k.id,
+                    server_id=servers[server].id if server is not None else None,
+                    status=status, latency_ms=100, prompt_tokens=ptok, completion_tokens=ctok,
+                )
+
+            session.add_all([
+                log("carol", "alice", 200, 100, 400),
+                log("carol", "alice", 200, 100, 400),
+                log("carol", "carol", 200, 50, 50),
+                log("carol", None, 503, 500, 0),
+                log("bob", "bob", 200, 1200, 0),
+            ])
+            await session.commit()
+            info.update(
+                ids={short: users[short].id for short in users},
+                server_ids={short: servers[short].id for short in servers},
+                key_ids={short: keys[short].id for short in keys},
+            )
+
+    asyncio.run(_go())
+    return info
+
+
+def test_contributed_board_ranks_owners_of_what_their_machines_served():
+    """#812: the board counts the machine's work, whoever held the key.
+
+    carol's two requests on alice's server are alice's contribution and carol's usage, and the two
+    boards must disagree on exactly that. alice ranks on contributed while sending nothing herself
+    — the capacity a machine contributes is not the traffic its owner happens to send. And the door
+    refusal (no server) is not a machine's work: it counts on the usage board, which has no server
+    filter, and nowhere on this one.
+    """
+    info = _seed_cross()
+    since = _since()
+    total = _run(lambda s: analytics.leaderboard_users_contributed(
+        s, since=since, metric="total_tokens", limit=10, model=info["model"]))
+    out = _run(lambda s: analytics.leaderboard_users_contributed(
+        s, since=since, metric="tokens_out", limit=10, model=info["model"]))
+
+    assert [r["label"] for r in total] == [
+        info["names"]["bob"], info["names"]["alice"], info["names"]["carol"]
+    ], total
+    assert total[1]["total_tokens"] == 1000 and total[1]["count"] == 2, total[1]
+    # The metric still picks the ranking: alice's machine produced the output tokens.
+    assert [r["label"] for r in out] == [
+        info["names"]["alice"], info["names"]["carol"], info["names"]["bob"]
+    ], out
+    # And the usage board disagrees, which is the reason the board exists.
+    usage = _run(lambda s: analytics.leaderboard_users(
+        s, since=since, metric="total_tokens", limit=10, model=info["model"]))
+    assert usage[0]["label"] == info["names"]["carol"], usage
+    assert info["names"]["alice"] not in {r["label"] for r in usage}, usage
+
+
+def test_opt_out_hides_the_owner_and_only_the_owner_on_the_contributed_board():
+    """The flag hides an account's own row — the machine leaves even for traffic it served others.
+
+    The other half is what does *not* happen: carol's opt-out removes carol's row (her srv-c), but
+    the traffic her key sent to alice's machine still counts on alice's row. The flag hides the
+    account's user row, its servers and its keys together (#812's ruling, the page's footer); it
+    does not reach back out and subtract the account's traffic from someone else's machine.
+    """
+    info = _seed_cross()
+    since = _since()
+    _set_opt_out(info["ids"]["alice"], True)
+    rows = _run(lambda s: analytics.leaderboard_users_contributed(
+        s, since=since, limit=10, model=info["model"]))
+    assert info["names"]["alice"] not in {r["label"] for r in rows}, rows
+    assert info["names"]["bob"] in {r["label"] for r in rows}, rows
+
+    _set_opt_out(info["ids"]["alice"], False)
+    _set_opt_out(info["ids"]["carol"], True)
+    rows = _run(lambda s: analytics.leaderboard_users_contributed(
+        s, since=since, limit=10, model=info["model"]))
+    assert info["names"]["carol"] not in {r["label"] for r in rows}, rows
+    alice = next(r for r in rows if r["label"] == info["names"]["alice"])
+    assert alice["total_tokens"] == 1000, (
+        "carol's opt-out subtracted her traffic from the machine that served it; the flag hides "
+        "carol's row, not the work alice's machine did")
+
+
 # --------------------------------------------------------------------------- the page
 def test_page_renders_the_board_and_the_metric_links():
     info = _seed()
@@ -419,7 +557,7 @@ def test_page_renders_the_board_and_the_metric_links():
         assert info["names"]["alice"] in body
         # Every board and every metric is offered as a link, so a bookmarked board is the board it
         # was clicked to.
-        for board in ("users", "servers", "keys", "models"):
+        for board in ("users", "contributed", "servers", "keys", "models"):
             assert f"board={board}" in body, board
         for metric in ("total_tokens", "tokens_out", "requests"):
             assert f"metric={metric}" in body, metric
@@ -552,6 +690,46 @@ def test_profile_card_toggles_the_opt_out():
         assert post.status_code == 303
         admin = _run(lambda s: s.get(User, admin.id))
         assert admin.hide_from_leaderboard is False
+
+
+def test_page_offers_both_user_boards_by_their_new_names():
+    """#812's rename: the bare "Users" tab becomes "Users by Usage", beside the new board.
+
+    The rename exists to make room — once there are two ways to count accounts the bare word is
+    ambiguous — so the old label must be gone, not merely joined.
+    """
+    _seed()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/leaderboard")
+        assert r.status_code == 200, r.text
+        # Scoped to the board row: the nav bar carries its own "Users" link to the admin page,
+        # which is a different thing and keeps its name.
+        board_row = next(
+            p for p in re.findall(r"<p[^>]*>.*?</p>", r.text, re.S) if "Board:" in p
+        )
+        assert "Users by Usage" in board_row
+        assert "Users by Contributed" in board_row
+        assert ">Users</a>" not in board_row, "the ambiguous bare label survives the rename"
+        assert "board=contributed" in r.text
+
+
+def test_page_renders_the_contributed_board_when_asked():
+    info = _seed_cross()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/leaderboard?board=contributed")
+        assert r.status_code == 200, r.text
+        body = r.text.split("<tbody>")[1].split("</tbody>")[0]
+        assert body.index(info["names"]["bob"]) < body.index(info["names"]["alice"]), (
+            "bob's machine served more tokens than alice's")
+        # The ranked thing is an account, so the column header says User — the board that ranks
+        # owners does not borrow the model board's header.
+        thead = r.text.split("<thead>")[1].split("</thead>")[0]
+        assert "User" in thead and "Model" not in thead, thead
+        # The board survives the window links: clicking 24h from here stays on the contributed board.
+        link = next(h for h in re.findall(r'href="[^"]*"', r.text) if "window=24" in h)
+        assert "board=contributed" in link, link
 
 
 def test_anonymous_visitor_is_sent_to_login():

@@ -2493,7 +2493,6 @@ msgid "Leaderboard"
 msgstr "The Captain's Ledger, arrr"
 
 #: packages/router/src/buncha_ai/templates/base.html
-#: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "Users"
 msgstr "The Crew"
@@ -3496,6 +3495,14 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Board:"
 msgstr "The tally:"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Usage"
+msgstr "The Crew by Usage"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Contributed"
+msgstr "The Crew by Contributed"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Rank by:"

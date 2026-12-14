@@ -2080,7 +2080,6 @@ msgid "Leaderboard"
 msgstr "排行榜"
 
 #: packages/router/src/buncha_ai/templates/base.html
-#: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "Users"
 msgstr "用户"
@@ -2966,6 +2965,14 @@ msgstr "<strong>%(asked)s</strong> 不是本面板的排名指标 —— 改为�
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Board:"
 msgstr "面板："
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Usage"
+msgstr "按用量的用户"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Users by Contributed"
+msgstr "按贡献的用户"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Rank by:"

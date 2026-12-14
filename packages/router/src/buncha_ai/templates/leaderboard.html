@@ -1,11 +1,11 @@
 {% extends "base.html" %}
-{# The leaderboard: four boards, one selectable metric. Every user-visible string is a message id
+{# The leaderboard: five boards, one selectable metric. Every user-visible string is a message id
    (#391), and the board and metric labels are message ids too — they are the words a reader picks
    from, not data.
 
    Three shape decisions worth naming, because each is a choice about what the page says:
 
-   - **One board at a time, re-ranked in place.** Four boards × three metrics is twelve tables, and
+   - **One board at a time, re-ranked in place.** Five boards × three metrics is fifteen tables, and
      a reader comparing accounts wants one list under one heading. The metric changes the *ranking*;
      the board changes *who is ranked*. So the board is a set of links and the metric a set of links,
      and the page never renders a table it is not showing.
@@ -71,12 +71,14 @@
     {% trans %}Board:{% endtrans %}
     {# The board labels are message ids written here rather than passed in from the handler, so a
        locale translates the words a reader picks from and the keys stay the keys the query reads.
-       `users` / `servers` / `keys` / `models` are the same four names the handler's `boards` dict
-       accepts. #}
-    {% for key in ["users", "servers", "keys", "models"] %}
+       `users` / `contributed` / `servers` / `keys` / `models` are the same five names the handler's
+       `boards` dict accepts. The two user boards carry their counting rule in the label (#812):
+       once there are two ways to count accounts, the bare word *Users* is ambiguous, so the
+       usage board says so and the contributed board sits beside it. #}
+    {% for key in ["users", "contributed", "servers", "keys", "models"] %}
       <a class="{{ 'active' if key == board else '' }}"
          href="/leaderboard?{{ view_query }}&amp;board={{ key }}&amp;metric={{ metric }}{{ model_query }}"
-         >{% if key == 'users' %}{% trans %}Users{% endtrans %}{% elif key == 'servers' %}{% trans %}Servers{% endtrans %}{% elif key == 'keys' %}{% trans %}Keys{% endtrans %}{% else %}{% trans %}Models{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
+         >{% if key == 'users' %}{% trans %}Users by Usage{% endtrans %}{% elif key == 'contributed' %}{% trans %}Users by Contributed{% endtrans %}{% elif key == 'servers' %}{% trans %}Servers{% endtrans %}{% elif key == 'keys' %}{% trans %}Keys{% endtrans %}{% else %}{% trans %}Models{% endtrans %}{% endif %}</a>{% if not loop.last %} · {% endif %}
     {% endfor %}
   </p>
   <p class="muted">
@@ -118,7 +120,9 @@
       <thead><tr>
         <th>{% trans %}#{% endtrans %}</th>
         <th>
-          {% if board == 'users' %}{% trans %}User{% endtrans %}
+          {# Both account boards rank accounts — one on what they consumed, one on what their
+             machines served (#812) — so both carry the User header. #}
+          {% if board in ('users', 'contributed') %}{% trans %}User{% endtrans %}
           {% elif board == 'servers' %}{% trans %}Server{% endtrans %}
           {% elif board == 'keys' %}{% trans %}API key{% endtrans %}
           {% else %}{% trans %}Model{% endtrans %}{% endif %}
