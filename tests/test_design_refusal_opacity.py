@@ -52,7 +52,16 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.models import ShareScope, User
 from buncha_ai.proxy.eligibility import clear_owner_gate_cache
 from buncha_ai.routing.metrics import metrics_registry
-from sim_fleet import EngineSpec, KeySpec, ServerSpec, patched_settings, sim_fleet, wait_scheduler
+from buncha_ai.routing.scheduler import scheduler_registry
+from sim_fleet import (
+    EngineSpec,
+    KeySpec,
+    ServerSpec,
+    patched_settings,
+    sim_fleet,
+    wait_scheduler,
+    wait_until,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -120,6 +129,26 @@ def _two_boxes(*, guest_owner: str) -> dict:
     }
 
 
+# How long one holder may take to take a slot before the fill calls a stall. The engines' `turn_ms`
+# is 900, so a holder that is going to be admitted holds within about a second; this bounds the poll,
+# it is not the assumption that the state arrived — the state is read, never guessed (#226).
+_FILL_GATE_S = 3.0
+
+
+def _holding(fleet) -> int:
+    """How many of this fleet's machines are actively holding a slot right now."""
+    return sum(
+        1 for sid in fleet.server_ids.values()
+        if (sched := scheduler_registry.peek(sid)) is not None and sched.active == 1
+    )
+
+
+async def _wait_holding_above(fleet, floor: int, *, message: str) -> None:
+    """Wait until more than `floor` machines hold a slot — the gate that makes the next holder's
+    award see the slot this one took."""
+    await wait_until(lambda: _holding(fleet) > floor, timeout=_FILL_GATE_S, message=message)
+
+
 async def _no_room_left(fleet, key_label: str):
     """Fill every slot in the fleet, then send the arrival the fleet has no room for.
 
@@ -127,7 +156,6 @@ async def _no_room_left(fleet, key_label: str):
     #386 retired the per-machine gate, so the refusal here is the router saying *the fleet* is full —
     which is exactly the answer whose wording must not name a host.
     """
-    holders = [asyncio.create_task(fleet.chat(key_label, "m1", chain=f"hold{i}")) for i in (1, 2)]
     # The proof is about the *fleet-full* refusal, so its precondition is that no slot is free when the
     # arrival arrives — and #226 rules that a sleep cannot establish that. Engine, router and client all
     # run on this one event loop, so `sleep(0.25)` is a guess about how loaded the machine is; when the
@@ -135,6 +163,25 @@ async def _no_room_left(fleet, key_label: str):
     # (#551, measured green run alone and red inside a full run). The corpus's own answer is to poll the
     # live scheduler until the state is actually there, as `test_design_displacement.py` and
     # `test_design_queue_shape.py` do.
+    #
+    # The fill holds each holder back until the previous one *holds a slot* before sending the next
+    # (#870, measured). Two holders scored in the same instant can both be awarded to one machine — the
+    # second queues behind the first there while the other machine never gets a scheduler at all — so a
+    # simultaneous dispatch leaves "every machine holding its slot" waiting for a state the router does
+    # not always pass through: 6 rounds in 44 never reached it. Held in hand, the next arrival is scored
+    # against the taken slot and goes to the machine with headroom instead (measured 6/6).
+    holders: list[asyncio.Task] = []
+    holding = 0
+    for attempt in (1, 2):
+        holders.append(asyncio.create_task(fleet.chat(key_label, "m1", chain=f"hold{attempt}")))
+        try:
+            await _wait_holding_above(fleet, holding, message=f"holder {attempt} taking a slot")
+        except AssertionError as exc:
+            raise AssertionError(
+                f"the fill stalled at holder {attempt}: {_holding(fleet)} of "
+                f"{len(fleet.server_ids)} machines hold a slot ({exc})"
+            ) from exc
+        holding = _holding(fleet)
     await asyncio.gather(*(
         wait_scheduler(fleet.server_ids[name], lambda s: s.active == 1, message=f"{name} holding its slot")
         for name in fleet.server_ids
