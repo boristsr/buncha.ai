@@ -85,6 +85,10 @@ SWEEP: list[dict] = [
      "owner": 204, "stranger": (403, "not_mine"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/keys/{key_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
+    # #748's revised ruling: a key's privacy confinement is the **owner's** to change after minting.
+    # The body is the field that would really widen it; the stranger's 404 is the handler's record check.
+    {"method": "PATCH", "path": "/admin/api/v1/keys/{key_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"privacy_mode": True}},
     # #691's routing blacklist: one row per caller's own exclusion. The list is private state —
     # a stranger sees 404 for an entry that is not theirs, exactly as for a missing one.
     {"method": "DELETE", "path": "/admin/api/v1/blacklist/{entry_id}", "kind": "rest",
@@ -99,6 +103,11 @@ SWEEP: list[dict] = [
     # Its own rows: the REST block has already deleted the objects it drove.
     {"method": "GET", "path": "/keys/{key_id}/config", "kind": "page",
      "owner": 200, "stranger": (303, "redirect"), "body": None,
+     "overrides": {"{key_id}": "page_key"}},
+    # The page's own post for the same field (#748): the owner saves, a stranger is bounced with the
+    # page's "Key not found." flash. Absent `privacy_mode` is the owner *clearing* confinement.
+    {"method": "POST", "path": "/keys/{key_id}/privacy", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
      "overrides": {"{key_id}": "page_key"}},
     {"method": "POST", "path": "/keys/{key_id}/revoke", "kind": "page",
      "owner": 303, "stranger": (303, "redirect"), "body": {},

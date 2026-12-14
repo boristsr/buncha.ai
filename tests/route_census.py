@@ -162,7 +162,11 @@ MUST_BE_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     # #464: which build is answering. Admin-only is the ruling, not the convenience — a public build
     # string names the known-vulnerable build an unauthenticated caller is talking to.
     ("GET", "/admin/api/v1/build"),
-    ("PATCH", "/admin/api/v1/keys/{key_id}"),  # another account's key (#141: narrows, never widens)
+    # `PATCH /admin/api/v1/keys/{key_id}` is deliberately absent: #748's revised ruling (2026-12-14)
+    # made a key's privacy confinement owner-editable, so the route authenticates with
+    # `require_user` and enforces the two fields in the handler — `privacy_mode` owner-only,
+    # `waiting_bound` admin-only. It is driven by the cross-account sweep instead, which is what
+    # proves a stranger cannot reach another account's key.
 )
 
 # The SSR routes that are admin-only by the handler's own check rather than by a dependency: they
