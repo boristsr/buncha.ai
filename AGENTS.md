@@ -52,7 +52,14 @@ development guide: [`docs/development.md`](docs/development.md).
    missing. Nothing is installed on the host and nothing survives the run; sign-in, the per-card
    locator, and the kill-by-PID pattern are in the skill. Load it with the `skill` tool (id
    `ui-screenshot`) or `@ui-screenshot`.
-10. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
+10. **Debugging a routing problem (bundled skill):** [`.opencode/skills/router-debug`](.opencode/skills/router-debug/SKILL.md)
+    — the investigation order for a routing, capability or refusal problem on a live router: the
+    maintainer's ruled first step (#735) is to check whether the problem happens on the **fully
+    qualified model** or **only on the virtual model**, because that split says whether the fault is
+    in the backing engine or in the virtual-profile layer; the skill then points at where the
+    evidence lives (the requestlog's refusal reasons, `docs/routing.md` §4–§6, loadtest `probe`,
+    `queue_guard`). Load it with the `skill` tool (id `router-debug`) or `@router-debug`.
+11. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /
    `random` / `stress` / `soak` / `batchsoak` / `features` / `reasoning` / `realtime` / `secprobe` against a
    live router, plus `streamprobe` (#434 — not load: three legs on one model that decide whether an
    engine family has earned the stream-to-upstream lever, and the evidence a family default is recorded
@@ -63,14 +70,14 @@ development guide: [`docs/development.md`](docs/development.md).
    the reports and reconcile them with the requestlog, safe kill patterns, and a worked queue-stress
    example. Which mode to pick, and the rules that keep a run from damaging someone's fleet or this machine,
    are summarised in **Load testing a live fleet** below.
-11. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
+12. **Keeping the docs true:** [`docs/development.md` § Documentation currency](docs/development.md) and
    [`docs/development.md` § Releasing a version](docs/development.md) — agents are the majority authors of
    the docs in this repo, so this is your step, not a reviewer's. The derivable half is guarded
    (`tests/test_docs_currency.py`: routes, `/v1` surface, settings, MCP tools, entry points, the version
    number), so a change that moves a documented fact and does not update the doc fails the suite. Update the
    docs in the same commit as the change; run the docwriter on interface prose you rewrote; read only the
    prose your change affected.
-12. **Terminology, ruled in both directions:** [`docs/terminology.md`](docs/terminology.md) — every
+13. **Terminology, ruled in both directions:** [`docs/terminology.md`](docs/terminology.md) — every
    non-English word this project writes is decided there once, with the rejected alternatives and the
    source for each ruling. `scripts/locale/terminology.py` parses it, so the guide and the tooling cannot
    drift. Use it **English → target** when you write a catalog entry, UI copy, or a translated document; use
