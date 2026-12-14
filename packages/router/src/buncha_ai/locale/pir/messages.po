@@ -6287,6 +6287,22 @@ msgstr ""
 msgid "streams upstream"
 msgstr "flows from the source"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This server is shared only during the hours set in its Sharing settings, "
+"and they are closed right now. Its owner still routes to it; the hours "
+"decide when anyone else may."
+msgstr ""
+"This hull be shared only durin' the hours set in its Share settings, and "
+"they be shuttered right now. Its master still routes to it; the hours "
+"decide when any o' the crew may."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "not shared now"
+msgstr "nay shared now"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Shared with all: every account on this router can route to this server's "
@@ -7104,6 +7120,83 @@ msgstr "Other crew available — type a name to search"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "No other users to share with."
 msgstr "No other scallywags to share with."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Monday"
+msgstr "Moon-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Tuesday"
+msgstr "Tide-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Wednesday"
+msgstr "Wane-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Thursday"
+msgstr "Thor's-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Friday"
+msgstr "Friar's-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Saturday"
+msgstr "Sat-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Sunday"
+msgstr "Sun-day"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Inside a window, every account the scope above allows may route here. "
+"Outside it, only you can."
+msgstr ""
+"Inside a window, every account the scope above allows may route here. "
+"Outside it, only ye can."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Share only during these hours"
+msgstr "Share only durin' these hours"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Unticked, this server is shared whenever the scope above allows."
+msgstr "Unticked, this hull be shared whenever the scope above allows."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "from"
+msgstr "fra"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "to"
+msgstr "til"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Add another window"
+msgstr "Open another porthole"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in your browser's time zone, and stored in UTC."
+msgstr "Shown in yer browser's time zone, and kept in UTC."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in UTC; a browser with JavaScript shows them in your own time zone."
+msgstr "Shown in UTC; a browser wi' JavaScript shows 'em in yer own time zone."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model availability"
@@ -9814,4 +9907,22 @@ msgstr "· the owner be a ghost user"
 #~ "never triggers a warning — this "
 #~ "router handles TLS for its own crew,"
 #~ " and naught here be refused."
+
+#~ msgid "Tue"
+#~ msgstr ""
+
+#~ msgid "Wed"
+#~ msgstr ""
+
+#~ msgid "Thu"
+#~ msgstr ""
+
+#~ msgid "Fri"
+#~ msgstr ""
+
+#~ msgid "Sat"
+#~ msgstr "Yer status"
+
+#~ msgid "Sun"
+#~ msgstr ""
 

@@ -5322,6 +5322,19 @@ msgstr ""
 msgid "streams upstream"
 msgstr ""
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This server is shared only during the hours set in its Sharing settings, "
+"and they are closed right now. Its owner still routes to it; the hours "
+"decide when anyone else may."
+msgstr ""
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "not shared now"
+msgstr "当前未共享"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Shared with all: every account on this router can route to this server's "
@@ -5999,6 +6012,81 @@ msgstr "其他可用用户 —— 输入用户名进行搜索"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "No other users to share with."
 msgstr "没有其他可共享的用户。"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Monday"
+msgstr "周一"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Tuesday"
+msgstr "周二"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Wednesday"
+msgstr "周三"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Thursday"
+msgstr "周四"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Friday"
+msgstr "周五"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Saturday"
+msgstr "周六"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Sunday"
+msgstr "周日"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Inside a window, every account the scope above allows may route here. "
+"Outside it, only you can."
+msgstr ""
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Share only during these hours"
+msgstr ""
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Unticked, this server is shared whenever the scope above allows."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "from"
+msgstr "从"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "to"
+msgstr "到"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Add another window"
+msgstr "添加窗口"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in your browser's time zone, and stored in UTC."
+msgstr ""
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in UTC; a browser with JavaScript shows them in your own time zone."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model availability"
@@ -8286,4 +8374,25 @@ msgstr "· 所有者已删除的用户"
 #~ "<code>https://</code>，或者服务器应以隧道模式注册，以便其代理在本地拨号至引擎。对于 "
 #~ "<code>localhost</code> 或您局域网上的引擎不会发出警告 —— "
 #~ "此反向代理会为自己的客户端终止 TLS，且没有任何请求会被拒绝。"
+
+#~ msgid "Mon"
+#~ msgstr ""
+
+#~ msgid "Tue"
+#~ msgstr ""
+
+#~ msgid "Wed"
+#~ msgstr ""
+
+#~ msgid "Thu"
+#~ msgstr ""
+
+#~ msgid "Fri"
+#~ msgstr ""
+
+#~ msgid "Sat"
+#~ msgstr "状态"
+
+#~ msgid "Sun"
+#~ msgstr ""
 

@@ -19,7 +19,7 @@ from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import email_validation, i18n, locale_gaps, settings_catalog
+from .. import email_validation, i18n, locale_gaps, settings_catalog, share_windows
 from ..account_rules import validate_username_password
 from ..auth.account_state import (
     DISABLED_ADMIN_REFUSAL,
@@ -2961,6 +2961,14 @@ async def _render_servers(
     # it was. Computed here because the column's third state (nobody has overridden it) resolves through
     # the engine family's adapter, and reading a registry is not the template's job.
     stream_states = {s.id: stream_to_upstream_state(s) for s in servers}
+    # #693: the sharing schedule per card. Two facts, both read through the same functions the admission
+    # door reads, so a card and a refusal cannot disagree about one blob: the windows for the builder, and
+    # whether another account may route *at this instant* for the badge (ruling 23305 ¶3 — "outside it shows
+    # not-shared, so the badge never claims a sharing that is not active at the moment it is read"). The
+    # open/closed answer is deliberately not cached across requests: a schedule has no clock of its own, and
+    # a badge that lags by a page load is the wrong instrument for a rule that turns on and off all day.
+    share_hours = {s.id: share_windows.payloads_of(s.share_windows_json) for s in servers}
+    share_hours_open = {s.id: share_windows.shared_now(s.share_windows_json) for s in servers}
     # #197: the route matrix, read-only. An empty view is the state "the battery has never run here",
     # which the card renders as *not measured* rather than as a row of refusals (#239's rule for
     # protocols, carried onto the new dimension). Everything the card shows is built here from the stored
@@ -3099,6 +3107,8 @@ async def _render_servers(
         benchmark_facts=benchmark_facts,
         protocols_map=protocols_map,
         stream_states=stream_states,
+        # #693: the sharing schedule (the builder's rows) and whether it is open now (the badge).
+        share_hours=share_hours, share_hours_open=share_hours_open,
         # #626: what each live tunnel agent reported about its own build (the `agent …` tag).
         agent_builds=agent_builds,
         # #197: the route matrix's read-only view (the badge row on the card).
@@ -3430,6 +3440,25 @@ async def servers_update(
     # authority rule below additionally refuses switching it *on*: it changes how that owner's engine is
     # asked, which is their call and not an administrator's.
     stream_to_upstream: str | None = Form(default=None),
+    # #693: the sharing schedule, as the builder's rows. FastAPI binds *names*, and a card cannot declare a
+    # name per row when JavaScript adds rows, so the row number travels inside the day tick's value
+    # (`"2:1"` = row 2, Tuesday) while the two time lists arrive in document order: index *i* of each list is
+    # row *i*. `share_window_tz` and `share_window_offset` are what the browser knows about its own clock —
+    # the zone name first, and the numeric offset as the fallback when this router's tz database does not
+    # know that name (an unresolved name with no fallback would store the owner's wall-clock times as UTC and
+    # slide their hours). A browser without JavaScript sends none of the three, and its times mean UTC.
+    #
+    # `share_hours_form` is the marker saying this card *rendered* the builder. Without it an absent schedule
+    # is ambiguous between "the owner turned the hours off" and "this page was open before the feature
+    # existed", and the second reading would clear somebody's windows on a save that never mentioned them
+    # (#660's quiet success, one field later).
+    share_hours_form: str | None = Form(default=None),
+    share_hours_on: str | None = Form(default=None),
+    share_window_day: list[str] = Form(default=[]),
+    share_window_start: list[str] = Form(default=[]),
+    share_window_end: list[str] = Form(default=[]),
+    share_window_tz: str | None = Form(default=None),
+    share_window_offset: str | None = Form(default=None),
     # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
     # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
@@ -3485,7 +3514,33 @@ async def servers_update(
         return await _redirect(
             request, "/servers", category="error", message=f"Unknown share scope {scope_word!r}."
         )
-    error = await sharing_widen_check(db, server, user.id, scope_form, set(share_user_ids))
+    # #693: the schedule joins the scope and the grant list in the one #141 check below, so an edit that
+    # narrows one cannot widen another in the same save. The rows are read before anything is mutated, and a
+    # row that cannot be read is a refusal rather than a dropped window: a schedule that lost a window in
+    # transit is a machine that stops sharing hours its owner believes are open, which is the one mistake this
+    # feature cannot make (see `share_windows.windows_from_form`).
+    #
+    # `None` — no marker — means the card never rendered the builder, so the save says nothing about the
+    # schedule: same PATCH semantics the REST door uses.
+    windows_form: str | None = None
+    if share_hours_form is not None:
+        try:
+            hours = share_windows.windows_from_form(
+                share_hours_on, share_window_day, share_window_start, share_window_end
+            )
+        except share_windows.WindowError as exc:
+            return await _redirect(request, "/servers", category="error", message=str(exc))
+        # Then the clock. The owner stated these windows in their own time (ruling 24662 ¶1) and the minutes
+        # the narrowing test compares are UTC, so the shift happens *before* the gate: an administrator west
+        # of the owner could otherwise add hours to somebody else's schedule by editing in their own evening.
+        try:
+            offset_form: int | None = int(share_window_offset) if share_window_offset else None
+        except ValueError:
+            offset_form = None
+        windows_form = (share_windows.dump_windows(
+            share_windows.shift_to_utc(hours, share_window_tz, offset_minutes=offset_form)
+        ) if hours else "[]")
+    error = await sharing_widen_check(db, server, user.id, scope_form, set(share_user_ids), windows_form)
     if error is not None:
         return await _redirect(request, "/servers", category="error", message=error)
 
@@ -3555,6 +3610,10 @@ async def servers_update(
         model_selection=selection_form,
         share_scope=scope_form,
         share_user_ids=list(share_user_ids),
+        # #693: in the change set for the audit sentence (`describe` names the old and new schedule), not
+        # for the authority gate — #141's narrowing test for the hours already ran above, through the same
+        # call that judges the scope.
+        share_windows_json=windows_form,
         upstream_api_key=key_form,
     )
     refusal = await foreign_edit_refusal(db, server, user.id, changes)
@@ -3591,6 +3650,12 @@ async def servers_update(
     server.max_concurrent = max_form
     server.node_type = node_form
     server.share_scope = scope_form
+    # #693: the schedule, replaced whole (the card renders its rows on every save, which is this form's
+    # replace semantics for everything it shows). `"[]"` is the owner saying "share whenever the scope
+    # allows" and is a real write; `None` is the older card that never rendered the builder, and an edit that
+    # never mentioned the hours must not retire them.
+    if windows_form is not None:
+        server.share_windows_json = windows_form
     # #99: availability control. The selection is stored as bare engine ids; it is kept even under
     # `disabled` so switching back to blocklist/allowlist restores the previous choice.
     server.model_access_mode = mode_form

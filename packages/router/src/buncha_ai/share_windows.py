@@ -164,14 +164,82 @@ def _window_from_payload(item: Any) -> ShareWindow:
     )
 
 
+def windows_from_form(on: Any, day_values: list[str], starts: list[str],
+                      ends: list[str]) -> list[ShareWindow]:
+    """The settings form's rows as windows, in the viewer's own clock (the caller shifts them to UTC).
+
+    The form is a repeating set of rows, each one seven day ticks plus a start and an end. FastAPI binds
+    the three kinds as three lists — the tick's *value* carries its row (`"3:1"`), and the two time inputs
+    arrive in document order, so index *i* of each list is row *i*. That is why the row number travels in a
+    value rather than in a field name: `Form(...)` parameters are declared statically and a page cannot
+    declare a name per row when JavaScript adds rows.
+
+    Refuses rather than drops, which is the opposite of `parse_windows`. A form row the router cannot read
+    is a human mid-edit, not a corrupt column: dropping it would store a schedule narrower than the one the
+    owner was looking at, and a schedule that lost a window in transit is a machine that stops sharing hours
+    its owner thinks are open. (A *blank* row — no days, no times — says nothing and is skipped, because
+    every card renders one spare row for the next window.)
+
+    `on` is the card's "share only during these hours" checkbox. Unchecked means the form is saying *no
+    schedule*, which is `[]` and not `None`: the field was very much present.
+    """
+    if not on:
+        return []
+    if len(starts) != len(ends):
+        raise WindowError(
+            "Sharing hours arrived incomplete "
+            f"({len(starts)} start times against {len(ends)} end times); reload the page and try again."
+        )
+    days_by_row: dict[int, set[int]] = {}
+    for value in day_values:
+        row_text, sep, day_text = str(value).partition(":")
+        if not sep:
+            raise WindowError("Sharing hours arrived malformed; reload the page and try again.")
+        try:
+            row, day = int(row_text), int(day_text)
+        except ValueError:
+            raise WindowError("Sharing hours arrived malformed; reload the page and try again.") from None
+        if not 0 <= day <= 6:
+            raise WindowError("Sharing hours arrived malformed; reload the page and try again.")
+        days_by_row.setdefault(row, set()).add(day)
+
+    windows: list[ShareWindow] = []
+    for index, (start_text, end_text) in enumerate(zip(starts, ends, strict=True)):
+        days = sorted(days_by_row.pop(index, set()))
+        start_text, end_text = str(start_text).strip(), str(end_text).strip()
+        if not start_text and not end_text and not days:
+            continue
+        where = f"Sharing hours window {index + 1}"
+        if not days:
+            raise WindowError(f"{where} has times but no day chosen.")
+        if not start_text or not end_text:
+            raise WindowError(f"{where} has days chosen but no start and end time.")
+        windows.append(ShareWindow(
+            days=tuple(days),
+            start=_hhmm_to_minutes(start_text, field=f"row {index + 1} start"),
+            end=_hhmm_to_minutes(end_text, field=f"row {index + 1} end"),
+        ))
+    if days_by_row:
+        # Ticks on a row with neither time: the spare row, half-filled, or a hand-built form naming a row
+        # that was never rendered. Same refusal as a row missing one time — an owner who ticked Monday meant
+        # a window, and silently ignoring it is the mistake this function exists not to make.
+        raise WindowError(f"Sharing hours window {min(days_by_row) + 1} has days chosen "
+                          "but no start and end time.")
+    error = validate_windows(windows)
+    if error is not None:
+        raise WindowError(error)
+    return windows
+
+
 def validate_windows(windows: list[ShareWindow]) -> str | None:
     """A 422-ready message for a schedule that will not be accepted, or `None` when it is fine.
 
     The empty list is valid — that is "no schedule". Beyond the shape checks the parser already applies,
     only the size cap is refused. An **empty window** (`start == end`) is kept, and reads as twenty-four
     hours from its start: a wrap is what that pair means here (see `ShareWindow`), which is what makes
-    "shared all day" storable at all, and a row a builder left blank never reaches this function because
-    a window with no day selected is dropped before validation.
+    "shared all day" storable at all. A window with no day is refused by the parser rather than dropped: on
+    every surface this feature reads, a window that disappears is a schedule that shares more than its
+    author wrote (`windows_from_form` and `config_io._is_share_window_list` are the two doors).
     """
     if len(windows) > MAX_WINDOWS:
         return (
@@ -329,7 +397,8 @@ def narrowing_ok(old_raw: str | None, new_raw: str | None) -> bool:
     return (new_mask & ~old_mask) == 0
 
 
-def shift_to_utc(windows: list[ShareWindow], tz_name: str | None, *, at: datetime | None = None) -> list[ShareWindow]:
+def shift_to_utc(windows: list[ShareWindow], tz_name: str | None, *, offset_minutes: int | None = None,
+                 at: datetime | None = None) -> list[ShareWindow]:
     """Convert windows an owner stated in **their** clock into the same instants in UTC (ruling 24662 ¶1).
 
     The offset is the one that zone is on *now* (or at `at`), which is what makes a saved window a fixed
@@ -339,14 +408,26 @@ def shift_to_utc(windows: list[ShareWindow], tz_name: str | None, *, at: datetim
 
     An unknown or absent zone is not an error: a browser that reports nothing has UTC as its meaning, and
     the router must not refuse a save because a client hid its clock settings.
+
+    `offset_minutes` is the browser's own numeric offset, and it is what the settings form sends beside the
+    zone name. It is the fallback when the name cannot be resolved — and the fallback matters, because a
+    browser that reports a name this router's tz database does not know would otherwise store the wall-clock
+    times it was handed **as UTC**, moving the owner's window by hours on the next render. A saved schedule
+    that quietly slides is the failure mode #693 exists to avoid, so the second reading is kept rather than
+    the name being trusted absolutely. Offsets outside UTC±14:00 (the real range, with slack) are ignored
+    along with the name: a shift that large is a corrupted form, not a zone, and a corrupted form is not a
+    reason to move somebody's hours.
     """
-    if not tz_name or not windows:
+    if not windows:
         return windows
-    try:
-        offset = ZoneInfo(tz_name).utcoffset(at or datetime.now(UTC))
-    except (ZoneInfoNotFoundError, ValueError):
-        return windows
-    delta = int(offset.total_seconds() // 60)
+    delta: int | None = None
+    if tz_name:
+        try:
+            delta = int(ZoneInfo(tz_name).utcoffset(at or datetime.now(UTC)).total_seconds() // 60)
+        except (ZoneInfoNotFoundError, ValueError, OverflowError):
+            delta = None
+    if delta is None and offset_minutes is not None and abs(offset_minutes) <= 14 * 60:
+        delta = int(offset_minutes)
     if not delta:
         return windows
     return [_shift_window(w, delta) for w in windows]
@@ -407,12 +488,16 @@ __all__ = [
     "WindowError",
     "describe",
     "dump_windows",
+    "json_from_payload",
+    "mask_at",
     "mask_of",
     "narrowing_ok",
     "parse_window_payloads",
     "parse_windows",
+    "payloads_of",
     "shared_now",
     "shift_to_utc",
     "validate_windows",
+    "windows_from_form",
     "windows_payload_ok",
 ]

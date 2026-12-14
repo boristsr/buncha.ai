@@ -1359,6 +1359,22 @@ second writer of a sharing decision is a second thing to audit).
   same shape a widened `share_scope` already takes, and a window that cannot be parsed is refused by the
   import door whole — dropping an unreadable window would leave the *widest* value the field holds.
 
+The settings card carries it in the **Sharing** section, which is what makes a window drawable without an
+API call (ruling 23305 ¶3). A *Share only during these hours* checkbox, and per window a row of seven
+weekday boxes with the two `HH:MM` inputs it runs between: every control is a plain input, so the form is
+complete with no JavaScript at all and the server's own answer is the stored **UTC** minutes.
+`static/share-schedule.js` improves that view rather than completing it — it rewrites the row into the
+viewer's clock and stamps the zone on submit, with the browser's numeric offset beside the zone name so a
+zone this router's tz database does not know cannot silently store wall-clock times as UTC. The day ticks
+move with the times, because Tuesday 22:00–02:00 UTC is Wednesday 08:00–12:00 on a UTC+10 clock, and a row
+with days but no times is refused in a sentence instead of dropped: a schedule that lost a window in
+transit is a machine that stops sharing hours its owner believes are open. One blank row is always
+rendered — that is how a browser without JavaScript adds a window, and an empty row says nothing.
+Finally, the card's badge follows the schedule: outside every window the scope badge becomes
+`not shared now`, since a badge claiming a sharing the clock has closed is the claim that ruling refuses.
+The badge and the admission door read the same two functions, so a card and a refusal cannot disagree
+about one stored schedule.
+
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
 every reachable server's `GET /v1/models` once per `health_check_interval_s` (default **60s**), and

@@ -786,6 +786,15 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 .share-users[hidden] { display: none; }
 .share-users-label { display: block; font-size: 0.85rem; margin-bottom: 0.35rem; }
 .chip-select { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+/* #693: the sharing-hours builder — one row per window, the seven day ticks then the two times it runs
+   between. Every control is a plain input: the schedule is readable and editable with no JavaScript at all
+   (in UTC, which is what the router stores), and `share-schedule.js` only improves what a viewer sees. */
+.share-hours { margin: 0.5rem 0; }
+.share-hours-rows { display: flex; flex-direction: column; gap: 0.45rem; margin: 0.45rem 0; }
+.share-hour-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.share-hour-days { gap: 0.2rem; }
+.share-hour-time { font-size: 0.85rem; white-space: nowrap; }
+.share-hour-time input { margin-left: 0.25rem; }
 .chip-check {
   display: inline-flex; align-items: center; gap: 0.4rem;
   padding: 0.3rem 0.7rem; border-radius: 999px; cursor: pointer;

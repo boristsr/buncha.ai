@@ -42,7 +42,8 @@ static datacenter behind it.
   rotation immediately — new requests stop going there no matter how healthy it is, while
   in-flight streams finish gracefully. Flip it back on in the morning and it rejoins the pool.
 - **Pooling hardware with friends or teammates?** Share scopes (owner-only, specific people, or
-  everyone), per-key priorities, and owner-priority routing mean you can contribute your GPU to a
+  everyone), the *hours* a share is in force when you would rather your box were yours overnight
+  (#693), per-key priorities, and owner-priority routing mean you can contribute your GPU to a
   shared pool without ever losing control of it — and everyone sees their own usage analytics.
 - **Running it for a business?** Give each project, team, or client its own client key with its
   own priority and privacy mode, cap each engine's concurrency, tag boxes as fast or slow nodes,

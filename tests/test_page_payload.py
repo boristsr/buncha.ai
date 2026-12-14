@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 216 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 232 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
@@ -182,6 +182,17 @@ REVIEW_BUDGETS: dict[str, int] = {
     # engine family's probe result is invisible behaviour unless the card says where it came from, which
     # is #255's rule carried onto a flag with three positions.
     # 216 KB = 221,184 leaves ~7 KB.
+    #
+    # #693 adds the **sharing-hours builder** to the sharing section of every owned card: the checkbox
+    # with the tooltip saying a window binds other accounts and not its owner, one hint line, and per
+    # window a row of seven weekday checkboxes plus the two `HH:MM` inputs it runs between — and one spare
+    # blank row, because that row is how a browser with no JavaScript adds a window at all. Measured on
+    # this fixture: 214,053 bytes before it, 231,014 after (+16,961 on six cards, ~2,830 each), and the
+    # cost is the fourteen checkboxes rather than the prose: #814 already holds every hint on this page to
+    # one line, so the copy is two sentences and a tooltip. Nothing was shortened to fit. A `<select
+    # multiple>` would be cheaper, and was not used because a schedule you cannot see the shape of is a
+    # schedule you cannot trust, and the plain checkboxes are what make the form work with no script.
+    # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 278 * KB,  # #616 raised this 275 → 278 KB: the queueing card gained `request_timeout_s`,

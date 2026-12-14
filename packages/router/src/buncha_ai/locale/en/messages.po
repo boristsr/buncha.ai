@@ -6301,6 +6301,20 @@ msgstr "streams upstream"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"This server is shared only during the hours set in its Sharing settings, "
+"and they are closed right now. Its owner still routes to it; the hours "
+"decide when anyone else may."
+msgstr ""
+"This server is shared only during the hours set in its Sharing settings, "
+"and they are closed right now. Its owner still routes to it; the hours "
+"decide when anyone else may."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "not shared now"
+msgstr "not shared now"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Shared with all: every account on this router can route to this server's "
 "models. Only the owner can narrow it."
 msgstr ""
@@ -7104,6 +7118,70 @@ msgstr "Other users available — type a username to search"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "No other users to share with."
 msgstr "No other users to share with."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Monday"
+msgstr "Monday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Tuesday"
+msgstr "Tuesday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Wednesday"
+msgstr "Wednesday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Thursday"
+msgstr "Thursday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Friday"
+msgstr "Friday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Saturday"
+msgstr "Saturday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Sunday"
+msgstr "Sunday"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Inside a window, every account the scope above allows may route here. "
+"Outside it, only you can."
+msgstr ""
+"Inside a window, every account the scope above allows may route here. "
+"Outside it, only you can."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Share only during these hours"
+msgstr "Share only during these hours"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Unticked, this server is shared whenever the scope above allows."
+msgstr "Unticked, this server is shared whenever the scope above allows."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "from"
+msgstr "from"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "to"
+msgstr "to"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Add another window"
+msgstr "Add another window"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in your browser's time zone, and stored in UTC."
+msgstr "Shown in your browser's time zone, and stored in UTC."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Shown in UTC; a browser with JavaScript shows them in your own time zone."
+msgstr "Shown in UTC; a browser with JavaScript shows them in your own time zone."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model availability"
@@ -9823,4 +9901,13 @@ msgstr "· owner deleted user"
 #~ "never warned about — this router "
 #~ "terminates TLS for its own clients, "
 #~ "and nothing here is refused."
+
+#~ msgid "Wed"
+#~ msgstr "Wed"
+
+#~ msgid "Thu"
+#~ msgstr "Thu"
+
+#~ msgid "Sat"
+#~ msgstr "Sat"
 

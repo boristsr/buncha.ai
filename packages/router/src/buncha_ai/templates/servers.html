@@ -257,8 +257,22 @@
              first draft printed "accounts **you** chose" about a list the admin never touched. The
              sharing state is the owner's decision and the wording says so; an admin reading it gets
              the same fact without being told they picked it. #}
+          {# #693: a sharing schedule turns a server's sharing on and off with the clock, so the badge has to
+             follow it (ruling 23305 ¶3). Outside the hours the scope badges are replaced by `not shared
+             now`: leaving "shared with all" on a card whose machine refuses every other account right now is
+             exactly the claim the ruling forbids. Inside the hours — or with no schedule, which is every
+             server that has never had a window — the card reads exactly as it did before the feature. #}
+          {% set hours = share_hours.get(s.id) or [] %}
           {% if mine %}
-            {% if s.share_scope.value == 'all' %}
+            {% if hours and not share_hours_open.get(s.id, true) %}
+              <span class="tag" title="{% trans trimmed %}This server is shared only during the hours set in its Sharing settings, and they are closed right now. Its owner still routes to it; the hours decide when anyone else may.{% endtrans %}">
+                <svg class="tag-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/>
+                  <path d="M8 4.6V8l2.4 1.6" fill="none" stroke="currentColor" stroke-width="1.4"
+                        stroke-linecap="round"/>
+                </svg>{% trans %}not shared now{% endtrans %}
+              </span>
+            {% elif s.share_scope.value == 'all' %}
               <span class="tag tag-shared tag-shared-all" title="{% trans trimmed %}Shared with all: every account on this router can route to this server's models. Only the owner can narrow it.{% endtrans %}">
                 <svg class="tag-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
                   <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -851,6 +865,56 @@
                       <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
                     {% endif %}
                   </div>
+                  {# #693: the sharing schedule. Plain inputs only, so the form works with no JavaScript at
+                     all: the server renders the stored UTC times, a browser runs `share-schedule.js` and
+                     shows them in the viewer's own zone (ruling 24662 ¶1), and what comes back is the same
+                     three lists either way. One spare blank row is always rendered — that is how a browser
+                     without JavaScript adds a window (and a row with no day ticked and no times says nothing,
+                     so it is not a window). Days travel as `row:weekday` values and the two time lists are
+                     positional, because this form's field names are bound by the framework and cannot be
+                     declared per row; `share-schedule.js` renumbers the ticks when it appends a row. #}
+                  {# The weekday words are the full names rather than `Mon`/`Tue`: a locale that has no
+                     three-letter convention (and the machine author that fills the pilot locale refuses an
+                     abbreviation it can only echo) reads the whole name, and the chip's CSS is what decides
+                     how wide a day is. #}
+                  {% macro day_label(n) %}{% if n == 0 %}{% trans %}Monday{% endtrans %}{% elif n == 1 %}{% trans %}Tuesday{% endtrans %}{% elif n == 2 %}{% trans %}Wednesday{% endtrans %}{% elif n == 3 %}{% trans %}Thursday{% endtrans %}{% elif n == 4 %}{% trans %}Friday{% endtrans %}{% elif n == 5 %}{% trans %}Saturday{% endtrans %}{% else %}{% trans %}Sunday{% endtrans %}{% endif %}{% endmacro %}
+                  <div class="share-hours span-all" data-share-hours>
+                    <input type="hidden" name="share_hours_form" value="1">
+                    {# #814's rule applies here as everywhere on this page: a hint is one line, and what
+                       does not fit goes into a tooltip. The hint says what the unchecked box means, which
+                       is the state an owner has to recognise before they tick it; the tooltip on the box
+                       says what a window does to *other* accounts and to its owner, which is only asked
+                       once a window is being drawn. #}
+                    <label class="checkbox">
+                      <input type="checkbox" name="share_hours_on" value="1" {% if hours %}checked{% endif %}
+                             title="{% trans trimmed %}Inside a window, every account the scope above allows may route here. Outside it, only you can.{% endtrans %}">
+                      {% trans %}Share only during these hours{% endtrans %}
+                    </label>
+                    <p class="hint">{% trans %}Unticked, this server is shared whenever the scope above allows.{% endtrans %}</p>
+                    <div class="share-hours-rows" data-hours-rows>
+                      {% for row in hours + [{'days': [], 'start': '', 'end': ''}] %}
+                        {% set row_index = loop.index0 %}
+                        <div class="share-hour-row" data-hour-row>
+                          <span class="chip-select share-hour-days">
+                            {% for n in range(7) %}
+                              <label class="chip-check">
+                                <input type="checkbox" name="share_window_day" value="{{ row_index }}:{{ n }}"
+                                       {% if n in row.days %}checked{% endif %}>{{ day_label(n) }}</label>
+                            {% endfor %}
+                          </span>
+                          <label class="share-hour-time">{% trans %}from{% endtrans %}
+                            <input type="time" name="share_window_start" value="{{ row.start }}"
+                                   data-hours-utc="{{ row.start }}"></label>
+                          <label class="share-hour-time">{% trans %}to{% endtrans %}
+                            <input type="time" name="share_window_end" value="{{ row.end }}"
+                                   data-hours-utc="{{ row.end }}"></label>
+                        </div>
+                      {% endfor %}
+                    </div>
+                    <button type="button" class="btn small" data-hours-add>{% trans %}Add another window{% endtrans %}</button>
+                    <p class="hint muted" data-hours-note-local hidden>{% trans %}Shown in your browser's time zone, and stored in UTC.{% endtrans %}</p>
+                    <p class="hint muted" data-hours-note-utc>{% trans %}Shown in UTC; a browser with JavaScript shows them in your own time zone.{% endtrans %}</p>
+                  </div>
                 </fieldset>
               </details>
 
@@ -1132,6 +1196,11 @@
   {% endif %}
   {# #140: the card's controls need no page-local script — the shared tooltip and the
      subsection-state wiring are mounted for every page in `base.html` (#219), and the share
-     picker is the only script this page owns. #}
+     picker is the only script this page owns.
+     #693 adds the second one: the sharing-hours builder. It is a separate file rather than extra
+     lines in `share-picker.js` because the two bind different markup and the picker is already the
+     larger script on the page; both are optional in the same way — with either one missing, the
+     card's form still submits a complete, correct sharing state. #}
   <script src="/static/share-picker.js"></script>
+  <script src="/static/share-schedule.js"></script>
 {% endblock %}
