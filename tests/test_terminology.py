@@ -537,6 +537,20 @@ def test_every_name_shaped_id_has_its_own_row() -> None:
     )
 
 
+def test_the_owner_id_pair_is_not_a_name_shaped_id() -> None:
+    """#822's containment view adds `owner_id`/`owner_username` to `TokenOut` — schema fields, not
+    message ids — so the name-shaped guard above never sees them, and this pins that it should not:
+    a field name is an identifier the API prints, the *key, env name or code* shape, and the page's
+    rendered column is the ruled `Owner` header, which the extractor already finds. If a future change
+    ever puts an `id`-shaped word into template copy itself, the guard above catches it; this test
+    exists so the day it does not, the reason is written down."""
+    ids = _corpus_ids()
+    assert not [one for one in ids if "owner_id" in one or "owner_username" in one], (
+        "an owner field name reached template copy — schema fields stay in schemas/admin.py, and the "
+        "page renders the ruled `Owner` header"
+    )
+
+
 def test_a_bare_host_name_is_an_address_and_no_dotted_token_is() -> None:
     """#561's question 2: `localhost` in prose is an address-shaped fact, so the *figure or instant*
     license covers it — the two servers.html ids that say an engine "on your LAN or on localhost is

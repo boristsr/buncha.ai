@@ -91,12 +91,16 @@ replacement and revoke the old row.
 - Mint on the **Tokens** page (`/tokens`, #347), or with `POST /admin/api/v1/tokens`
   (`admin/api.py:50-83`). `expires_in_days` is optional — omit it and the token never expires; the page
   pre-fills 30 days so an agent credential is time-boxed unless the operator deliberately clears it.
-  `user_id` mints a token that acts as **another** user and is admin-only (#60, the dedicated-operator
-  least-privilege pattern); `created_by` records the minter. On the panel that hand-out is *Mint agent
-  token* on the account's row on the Users page — a personal page cannot mint for somebody else (#206).
+  **Tokens are minted for the caller only** (#822): a `user_id` naming another account is refused `403`
+  for any caller, administrators included — an admin never holds a credential that speaks as another
+  account. The dedicated-operator pattern is that the operator account signs in and mints its **own**
+  time-boxed token, then hands it over out of band; `created_by` still records the minting account.
+  An administrator's `GET /tokens` and Tokens page list **every** account's rows with an Owner column
+  (#822's containment view) and can revoke any of them — visibility, never proxy.
 - Minting is a create, so a **deactivated account cannot mint** (#292, and #356 for this route):
   `POST /tokens` takes `require_active_account` and answers `403` with the standard suspension
-  sentence, whether the caller is minting for itself or an admin is minting for a parked target.
+  sentence. (#822 subsumes the old parked-target rule: a `user_id` naming another account is
+  refused for any caller whatever that account's state, with the containment sentence.)
   Revoking is the other half of the posture and stays open — `DELETE /tokens/{id}` takes
   `require_user`, so an account that is suspended can still cut a credential it no longer wants.
   Tokens minted *before* the suspension keep resolving (#292's rule: a suspension retires nothing);

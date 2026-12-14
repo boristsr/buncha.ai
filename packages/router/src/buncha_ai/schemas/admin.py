@@ -136,14 +136,21 @@ class TokenCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     # #60: optional hard expiry — the token is rejected after this many days (None = never).
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
-    # #60: admin-only — mint the token for another user (e.g. a dedicated operator account).
-    # The token then acts as that user; `created_by` records who minted it.
+    # #822: a `user_id` that is not the caller's own is refused 403 on every surface — an admin never
+    # holds a credential that speaks as another account. The field stays so a client still sending it
+    # (the pre-#822 operator recipe) gets the rule's sentence rather than a silent ignore; the only
+    # value accepted is the caller's own id, which is the ordinary mint.
     user_id: RowIdBody | None = None
 
 
 class TokenOut(BaseModel):
     id: int
     name: str
+    # #822: whose credential this is. An ordinary account's list answers its own rows, so the owner
+    # is always itself there; an administrator's list is every account's (#822's containment view),
+    # and the owner column is what makes a leaked row stoppable — and attributable.
+    owner_id: int
+    owner_username: str | None = None
     created_at: datetime
     last_used_at: datetime | None = None
     created_by: int | None = None

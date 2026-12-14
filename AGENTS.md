@@ -226,8 +226,11 @@ Pick the mode by the question being asked, not by how hard you want to push:
 - **Ownership is enforced** (owner-or-admin) on every object; an admin acting on someone else's
   server may **narrow** sharing but never widen it (#141). A normal-user token is
   already blocked from users/settings/invites — use a dedicated operator account for
-  least privilege. An admin mints that operator's token with `user_id` + `expires_in_days`
-  so it is scoped and time-boxed (expired tokens are rejected at auth).
+  least privilege. **No surface mints a token as another account** (#822): every mint route
+  refuses a `user_id` that is not the caller's own, admins included. The operator pattern is
+  that the operator account signs in, mints its **own** time-boxed token (`expires_in_days`) on
+  its Tokens page (or via `POST /tokens` with its own session), and hands it over out of band.
+  Admins keep see-and-revoke over every account's tokens — visibility, never proxy.
 - **Names** (server/username/profile) are slugs `[A-Za-z0-9_.-]`, unique among active
   entries **case-insensitively** (#677): `GPU1` and `gpu1` are one name, so a second account
   cannot shadow an existing one by spelling it differently. The stored spelling is what the

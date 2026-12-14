@@ -439,7 +439,9 @@ def test_a_confirmation_is_markup_and_one_handler_answers_it():
         # says the agent dies on its next call, minting says the value prints once.
         "/tokens": ("Revoke ",),
         "/servers": ("Delete server ", "Rename "),
-        "/users": ("Disable ", "Delete ", "Mint an agent token for "),
+        # #822 removed the mint form from this page with the hand-out, so its confirmation left
+        # too; the two destructive acts here still ask.
+        "/users": ("Disable ", "Delete "),
         "/settings": ("Reset all settings to their environment defaults?",
                       "Sign every browser session out?"),
     }

@@ -80,18 +80,24 @@ Both resolve to a `User`. Authorization is role- and ownership-based:
   them: `GET`/`POST /admin/api/v1/config/account` answers any active account on its own rows
   only (#336, §6a).
 
-**Least privilege for an agent.** A token acts as the user whose `user_id` it carries.
-The recommended pattern is a **dedicated operator account**: create a non-admin user, mint
-a token *for that user* (`user_id`), and give the agent only that token. A normal-user
-token is already blocked from the `require_admin` routes (users, settings, invite codes),
-so the operator can manage servers/keys/profiles but nothing admin-only.
+**Least privilege for an agent.** A token acts as the user whose `user_id` it carries, and
+**tokens are minted for the caller only** (#822): every mint route refuses a `user_id` that is
+not the caller's own, administrators included — an admin never holds a credential that speaks as
+another account. The recommended pattern is a **dedicated operator account**: create a non-admin
+user, have that account sign in and mint its **own** time-boxed token (`expires_in_days`), and
+give the agent only that token, handed over out of band. A normal-user token is already blocked
+from the `require_admin` routes (users, settings, invite codes), so the operator can manage
+servers/keys/profiles but nothing admin-only. An administrator sees **every** account's tokens
+(`GET /tokens`, the Tokens page) with their owners named, and can revoke any of them —
+visibility and containment, never proxy.
 
 ### Getting the first token
 
 The web panel is the primary path (#347): sign in at `/login` as the bootstrap admin and mint on
 **Tokens** (`/tokens`). The value appears once, in the flash, and nowhere else — the router keeps only
 its SHA-256 hash (#247) — so copy it out of the page, and re-mint if it is lost. Any account can mint
-its own token, and the page lists only the caller's own rows (#206); *Valid for (days)* is pre-filled
+its own token — and only its own (#822) — and the page lists the caller's own rows (#206) while an
+administrator's lists every account's with an **Owner** column; *Valid for (days)* is pre-filled
 with 30, because an agent credential that outlives the agent is the common accident (#60).
 
 There is still no headless command to mint a token, so a **headless bootstrap** mints the first one
@@ -123,32 +129,46 @@ The bootstrap admin is created on first boot from `BUNCHA_AI_BOOTSTRAP_ADMIN_USE
 neither is set, a password is generated and printed once to the console.
 
 `POST /tokens` fields: `name` (label), optional `expires_in_days` (1–3650; omit for a
-non-expiring token), and — admin only — `user_id` to mint the token **for another user**
-(the operator pattern). A target that is unknown or deleted is `404`; a **deactivated** target is
-`403` (#292) — minting a credential is creating something, and a token for an account whose creates
-and enables all refuse would only look like a delegation. `GET /tokens` lists your own tokens with
-`created_by`, `created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
+non-expiring token), and `user_id` — which **must be the caller's own** (#822). A value naming
+another account is `403` for any caller, administrators included: an admin never holds a credential
+that speaks as another account, so the field is refused rather than silently ignored, and the
+refusal names the operator pattern (the operator account mints its own time-boxed token and hands
+it over out of band). `GET /tokens` lists the caller's own tokens — or, for an administrator,
+every account's, each row carrying `owner_id`/`owner_username` — with `created_by`,
+`created_by_username`, `expires_at`, and a computed `expired` flag; an expired token is
 rejected by the auth layer (401). Mint a least-privilege operator token like this:
 
 ```bash
-# create the operator account, capture its id, then mint a token scoped to it
+# create the operator account, then have IT mint its own time-boxed token (#822's pattern)
 OP=$(curl -s -b jar -X POST "$BASE/admin/api/v1/users" \
   -H "Content-Type: application/json" \
   -d '{"username":"gpu-operator","password":"<strong-pass>","is_admin":false}' \
   | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])')
 
-curl -s -b jar -X POST "$BASE/admin/api/v1/tokens" \
+# sign in AS the operator (fresh cookie jar), then mint for yourself
+curl -s -c opjar -b opjar "$BASE/login" \
+  | sed -n 's/.*name="csrf_token" value="\([^"]*\)".*/\1/p' > opcsrf.txt
+curl -s -c opjar -b opjar -X POST "$BASE/login" \
+  --data-urlencode "username=gpu-operator" \
+  --data-urlencode "password=<strong-pass>" \
+  --data-urlencode "csrf_token=$(cat opcsrf.txt)"
+curl -s -b opjar -X POST "$BASE/admin/api/v1/tokens" \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"gpu-agent\",\"user_id\":$OP,\"expires_in_days\":30}"
-# hand the returned `token` to the agent — it acts as gpu-operator, not as admin
+  -d '{"name":"gpu-agent","expires_in_days":30}'
+# hand the returned `token` to the agent over a channel of the operator's — it acts as
+# gpu-operator, not as admin, and no admin ever holds it
 ```
 
 The same acts are pages, since #347: **Tokens** (`/tokens`) mints for the signed-in account and revokes
-with `POST /tokens/{id}/revoke`, lists the caller's own rows in two tables (live, and past-expiry — a
-revoked row is gone, since there is no `revoked_at` to keep), and marks a row **retired** when a
-`require_reauthentication` password change cut it (#288) so the page and a 401 cannot disagree. Every
-row on the **Users** page carries *Mint agent token*, which is `user_id` with `created_by` recorded.
-Both forms go through `validate_csrf` like every other one on the panel, and neither can show a secret
+with `POST /tokens/{id}/revoke`, lists rows in two tables (live, and past-expiry — a
+revoked row is gone, since there is no `revoked_at` to keep), and marks a row **retired** when the
+**owning** account's `require_reauthentication` password change cut it (#288) so the page and a 401
+cannot disagree — for an administrator's all-account list the stamp read is each owner's, not the
+reader's. An administrator's list carries an **Owner** column and reaches every account's rows;
+revoking another account's token is owner-or-admin on both the page and `DELETE /tokens/{id}`.
+The **Users** page no longer carries a mint form (#822 removed the hand-out with the act), and
+`POST /users/{user_id}/mint-token` answers an administrator with the containment sentence. Both
+forms go through `validate_csrf` like every other one on the panel, and neither can show a secret
 twice. A browser session may also call these REST routes directly — Swagger at `/docs` works while you
 are signed in, and the cookie recipe above is the same credential from curl — and that changes nothing
 about the CSRF posture: `auth/csrf.py` guards the SSR forms, while `SameSite=Lax` is what protects the

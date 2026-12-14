@@ -16,7 +16,6 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import buildinfo
-from ..auth.account_state import account_may_route
 from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
@@ -70,6 +69,18 @@ from .config_io import (
 from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
+
+# #822's containment rule, one sentence for every door: no surface mints a token as another
+# account. An admin never holds a credential that speaks as another account; the operator pattern
+# is that the operator account mints its own time-boxed token and hands it over out of band. The
+# web door (``POST /users/{user_id}/mint-token``) answers this same sentence to an administrator
+# after its role check, so the refusal is not a surface's opinion but the project's rule.
+TOKEN_MINT_REFUSAL = (
+    "Tokens are minted for the caller only: a `user_id` naming another account is refused, "
+    "administrators included. An admin never holds a credential that speaks as another account. "
+    "The operator pattern is for the operator account to mint its own time-boxed token "
+    "(expires_in_days) and hand it over out of band."
+)
 
 
 @router.get("/me", response_model=MeOut)
@@ -142,39 +153,18 @@ async def create_token(
     rather than a surface that disagrees with it. Revoking is the other half of the posture and
     stays open — see :func:`revoke_token`.
 
-    `user_id` mints the token **for another account** (#60's least-privilege operator pattern): the
-    token then acts as that user, while `created_by` records who minted it. Only an admin may do
-    that — a normal caller gets 403 — and an unknown or deleted target gets 404. A **deactivated**
-    target gets 403 instead (#292): minting a credential is creating something, and a token for an
-    account whose creates all refuse would only look like a delegation. An admin
-    minting its own token without `user_id` is the ordinary path. Undo with
-    ``DELETE /tokens/{token_id}``.
+    #822's containment rule: `user_id` must be the caller's own (or absent — the ordinary mint).
+    A value naming another account is refused with :data:`TOKEN_MINT_REFUSAL` for **any** caller,
+    administrators included, because an admin never holds a credential that speaks as another
+    account. The operator pattern is the replacement shape: the operator account mints its own
+    time-boxed token here and hands it over out of band. Undo with ``DELETE /tokens/{token_id}``.
     """
-    # #60: an admin may mint a token for a *different* user (the dedicated-operator
-    # least-privilege pattern). The token acts as the target user; created_by records the minter.
-    target_user_id = user.id
-    if payload.user_id is not None:
-        if not user.is_admin:
-            raise HTTPException(status_code=403, detail="Only admins can mint a token for another user")
-        target = await db.get(User, payload.user_id)
-        if target is None or target.deleted_at is not None:
-            raise HTTPException(status_code=404, detail="Target user not found")
-        if not account_may_route(target):
-            # #292: minting is a create, and this target is parked rather than absent. Its existing
-            # tokens still resolve — a suspension keeps identity — so a *new* one would authenticate
-            # into an account whose every write refuses: a credential that can do nothing, handed out
-            # by somebody who then believes they delegated something. Say which state blocks it.
-            raise HTTPException(
-                status_code=403,
-                detail=f"'{target.username}' is deactivated, so no token can be minted for it: its "
-                       "credential resolves but every create, mint and enable refuses (#292). "
-                       "Reactivate the account first.",
-            )
-        target_user_id = target.id
+    if payload.user_id is not None and payload.user_id != user.id:
+        raise HTTPException(status_code=403, detail=TOKEN_MINT_REFUSAL)
     raw = generate_admin_token()
     expires_at = utcnow() + timedelta(days=payload.expires_in_days) if payload.expires_in_days else None
     record = AdminApiToken(
-        user_id=target_user_id,
+        user_id=user.id,
         created_by=user.id,
         name=payload.name,
         token_hash=hash_token(raw),
@@ -184,10 +174,10 @@ async def create_token(
     await db.commit()
     await db.refresh(record)
     return TokenCreated(
-        id=record.id, name=record.name, created_at=record.created_at,
-        last_used_at=record.last_used_at, created_by=record.created_by,
-        created_by_username=user.username, expires_at=record.expires_at,
-        expired=False, token=raw,
+        id=record.id, name=record.name, owner_id=record.user_id, owner_username=user.username,
+        created_at=record.created_at, last_used_at=record.last_used_at,
+        created_by=record.created_by, created_by_username=user.username,
+        expires_at=record.expires_at, expired=False, token=raw,
     )
 
 
@@ -196,31 +186,35 @@ async def list_tokens(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[TokenOut]:
-    """The tokens issued to the calling account — metadata only, never a secret.
+    """Admin API tokens — metadata only, never a secret.
 
     Nothing in a row can be replayed: name, created_at, `last_used_at` (stamped on every bearer
-    call), the minting account and its username, `expires_at`, and a convenience `expired` flag.
-    The filter is the calling account, so an admin sees only its own tokens rather than every
-    credential in the instance — a token minted for an operator sits in that operator's list, which
-    is what makes the least-privilege pattern auditable (#60). Rows past their expiry are listed
-    with `expired: true`, because a stale credential somebody is still trying to use is worth
-    seeing.
+    call), the owning account and its username, the minting account and its username, `expires_at`,
+    and a convenience `expired` flag.
+
+    The filter is #822's containment shape: an ordinary account sees only its own rows (#206, kept
+    for everyone else), while an **administrator sees every account's** — each row naming its owner
+    — so a leaked or abandoned credential under any account is visible and stoppable. Visibility is
+    containment, not proxy: the same ruling that gives an admin this list refuses it a credential
+    that speaks as another account (:func:`create_token`). Rows past their expiry are listed with
+    `expired: true`, because a stale credential somebody is still trying to use is worth seeing.
     """
-    rows = (
-        await db.exec(
-            select(AdminApiToken).where(AdminApiToken.user_id == user.id).order_by(AdminApiToken.id)
-        )
-    ).all()
-    creator_ids = {r.created_by for r in rows if r.created_by}
-    names: dict[int, str] = {}
-    if creator_ids:
-        creators = (await db.exec(select(User).where(User.id.in_(creator_ids)))).all()
-        names = {u.id: u.username for u in creators}
+    stmt = select(AdminApiToken).order_by(AdminApiToken.id)
+    if not user.is_admin:
+        stmt = stmt.where(AdminApiToken.user_id == user.id)
+    rows = (await db.exec(stmt)).all()
+    people = {u.id: u for u in (await db.exec(
+        select(User).where(User.id.in_({r.user_id for r in rows} | {r.created_by for r in rows
+                                                              if r.created_by}))
+    )).all()}
     now = utcnow()
     return [
         TokenOut(
-            id=r.id, name=r.name, created_at=r.created_at, last_used_at=r.last_used_at,
-            created_by=r.created_by, created_by_username=names.get(r.created_by),
+            id=r.id, name=r.name, owner_id=r.user_id,
+            owner_username=people[r.user_id].username if r.user_id in people else None,
+            created_at=r.created_at, last_used_at=r.last_used_at,
+            created_by=r.created_by,
+            created_by_username=people[r.created_by].username if r.created_by in people else None,
             expires_at=r.expires_at,
             expired=(r.expires_at is not None and r.expires_at <= now),
         )

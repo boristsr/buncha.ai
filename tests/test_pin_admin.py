@@ -278,14 +278,22 @@ def test_both_pin_routes_are_admin_only():
         created = client.post("/admin/api/v1/users",
                               json={"username": username, "password": "passw0rd123"}, headers=admin)
         assert created.status_code == 201, created.text
-        uid = created.json()["id"]
         assert created.json()["is_admin"] is False
-        token = client.post("/admin/api/v1/tokens", json={"name": "operator", "user_id": uid},
-                            headers=admin)
-        assert token.status_code == 201, token.text
-        user = {"authorization": f"Bearer {token.json()['token']}"}
+        # #822: the admin hand-out is gone — the account signs in and mints its own bearer,
+        # which is the operator pattern the mint refusal exists to enforce.
+        client.get("/login")
+        r = client.post("/login",
+                        data={"username": username, "password": "passw0rd123",
+                              "csrf_token": client.cookies.get("lr_csrf")},
+                        follow_redirects=False)
+        assert r.status_code == 303, r.text
+        minted = client.post("/admin/api/v1/tokens", json={"name": "operator"})
+        assert minted.status_code == 201, minted.text
+        user = {"authorization": f"Bearer {minted.json()['token']}"}
 
         assert client.get("/admin/api/v1/pins", headers=user).status_code == 403
         assert client.post("/admin/api/v1/pins/clear", headers=user).status_code == 403
-        # The admin half of the same pair still works, so the refusal is the account and not the route.
+        # The admin half of the same pair still works, so the refusal is the account and not the
+        # route. Bearer beats the session cookie on every request, so the user's sign-in above
+        # does not shadow the admin's header here.
         assert client.get("/admin/api/v1/pins", headers=admin).status_code == 200

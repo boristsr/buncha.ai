@@ -1,9 +1,10 @@
-"""#60: admin API token metadata (name, created_by, expiry) + least-privilege minting.
+"""#60: admin API token metadata (name, created_by, expiry) + #822's least-privilege minting.
 
 Locks the contract an AI agent relies on:
 - a token records who minted it and can carry a hard expiry that the auth layer enforces;
-- an admin can mint a token for a dedicated *operator* account, giving an agent
-  owner-scoped server-management access without admin privileges.
+- the operator pattern is the account minting its **own** time-boxed token (#822's replacement
+  shape): the token gives an agent owner-scoped server-management access without admin privileges,
+  and no surface mints a token as another account.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
+from buncha_ai.admin.api import TOKEN_MINT_REFUSAL
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import AdminApiToken, utcnow
@@ -109,16 +111,29 @@ def test_expired_token_is_rejected():
         assert row["expired"] is True
 
 
-def test_admin_can_mint_least_privilege_operator_token():
+def test_the_operator_mints_its_own_least_privilege_token():
+    """#822's operator pattern: the account mints for itself, time-boxed, and hands it over out of
+    band. The old admin-minted `user_id` door answers the rule's sentence, and the token the operator
+    mints itself acts as the operator — blocked from admin-only routes, reaching owner-scoped ones."""
     with TestClient(app) as c:
         _login(c)
         op = _create_user(c, "opmeta1")
-        created = c.post(
+        refused = c.post(
             "/admin/api/v1/tokens",
             json={"name": "operator-token", "user_id": op["id"], "expires_in_days": 30},
+        )
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == TOKEN_MINT_REFUSAL
+
+    with TestClient(app) as o:
+        _login_as(o, "opmeta1", "operpass123")
+        created = o.post(
+            "/admin/api/v1/tokens",
+            json={"name": "operator-token", "expires_in_days": 30},
         ).json()
         raw = created["token"]
-        assert created["created_by_username"] == ADMIN_USER
+        assert created["owner_username"] == "opmeta1"
+        assert created["created_by_username"] == "opmeta1"
 
     # The token acts as the operator (non-admin)...
     with TestClient(app) as api:
@@ -140,3 +155,4 @@ def test_non_admin_cannot_mint_for_another_user():
         _login_as(o, "opmeta3", "operpass123")
         r = o.post("/admin/api/v1/tokens", json={"name": "sneaky", "user_id": target["id"]})
         assert r.status_code == 403
+        assert r.json()["detail"] == TOKEN_MINT_REFUSAL

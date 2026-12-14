@@ -27,33 +27,8 @@
 {% block content %}
   <h1>{% trans %}Users{% endtrans %}</h1>
 
-  {# #347: an agent token minted here acts as somebody else's account, so the secret is shown on this
-     page and nowhere else — its owner sees only the row, never the value (#247/#123). This is the same
-     shown-once treatment the Keys page gives a new client key. #}
-  {% if minted %}
-    <div class="flash flash-success">
-      {% trans trimmed name=minted.name, account=minted.username %}New agent token <strong>{{ name }}</strong> for <strong>{{ account }}</strong>.
-      Copy it now — it will not be shown again:{% endtrans %}
-    </div>
-    <pre class="cmd">{{ minted.secret }}</pre>
-    <p class="hint">
-      {% if minted.expires_at %}
-        {% trans trimmed expires=minted.expires_at.strftime('%Y-%m-%d %H:%M') %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
-        acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
-        on <em>their</em> Tokens page, while <code>created_by</code> keeps recording that you minted
-        it. It stops authenticating on {{ expires }} UTC (the <code>expires_in_days</code> setting), and
-        their Tokens page then lists the row as expired. Hand the value to the operator over a channel of
-        theirs, not through this page again: nobody can read it back.{% endtrans %}
-      {% else %}
-        {% trans trimmed %}It authenticates <code>/admin/api/v1</code> as <code>Authorization: Bearer &lt;token&gt;</code>, and
-        acts as that account — with its rights over the servers and keys it owns, not yours. The row appears
-        on <em>their</em> Tokens page, while <code>created_by</code> keeps recording that you minted
-        it. It has no expiry: it authenticates until they revoke it — a time-boxed token is the safer
-        thing to hand to a program. Hand the value to the operator over a channel of theirs, not through this
-        page again: nobody can read it back.{% endtrans %}
-      {% endif %}
-    </p>
-  {% endif %}
+  {# #822: the shown-once minted block that used to live here is gone with the hand-out form — the
+     Users page no longer mints tokens for another account, so it has no secret to render. #}
 
   {# #160: the create-user form is collapsed by default — the same click-to-reveal details
      pattern as the server page (#140). Fields and validation are unchanged. #}
@@ -102,7 +77,7 @@
           <th title="{% trans trimmed %}Optional, and only ever what they typed themselves: the router sends no mail, so an address here proves nothing about who controls the account. An em dash means none was given.{% endtrans %}">{% trans %}Email{% endtrans %}</th>
           <th title="{% trans trimmed %}Whether this account can see and change everything — every server, every account's settings, the Users page itself. An admin acting on somebody else's server may narrow what is shared but never widen it. The last active admin cannot be demoted.{% endtrans %}">{% trans %}Admin{% endtrans %}</th>
           <th title="{% trans trimmed %}Whether the account may produce work. A disabled account still signs in and still manages its own servers, keys and profile — what it loses is routing: its servers are out of candidacy, its client keys are refused, it cannot create or enable anything new, and its administrative authority is suspended with it. Nothing is written to its servers, so reactivating the account brings back exactly the servers its owner had enabled. Its keys stop authenticating within 60 seconds on workers other than the one that acted. The last active admin cannot be disabled.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
-          <th title="{% trans trimmed %}Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password — that is the privacy path, and a disabled account can reach it. Mint agent token hands out an admin API token that acts as this account: its value prints once and nobody can read it back, and afterwards only that account sees the row, while `created_by` records that you minted it.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
+          <th title="{% trans trimmed %}Toggle admin, and toggle active. Neither deletes anything: an account's servers, keys and request history survive a disable, and deletion is a separate action on the same row. Only an active admin holds the re-enable lever, which is why disabling can never strand the router. An account can also erase itself, from its own Profile page, where it has to re-enter its password — that is the privacy path, and a disabled account can reach it. Every account's agent tokens are listed, with their owners named, on the Tokens page, where an administrator can also revoke them.{% endtrans %}">{% trans %}Actions{% endtrans %}</th>
         </tr>
       </thead>
       <tbody>
@@ -150,25 +125,11 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="link">{% if u.is_active %}{% trans %}disable{% endtrans %}{% else %}{% trans %}enable{% endtrans %}{% endif %}</button>
               </form>
-              {# #347: #60's least-privilege hand-out, clickable rather than curl-only. A `<details>` in
-                 the cell is the same row-level reveal the dashboard's stats table uses (`.stats-more`),
-                 because a mint needs two fields and a table row has no room for a form that is always
-                 open. The confirm names what the click prints, since that value exists once (#247). A
-                 disabled account is refused below — minting is a create, and #292 parks its creates. #}
-              <details class="stats-more">
-                <summary title="{% trans trimmed %}Mint an admin API token for this account: the token acts as them, and only they can list the row afterwards. An account marked disabled is refused.{% endtrans %}">{% trans %}agent token{% endtrans %}</summary>
-                <form method="post" action="/users/{{ u.id }}/mint-token" class="inline"
-                      data-confirm="{% trans name=u.username %}Mint an agent token for {{ name }}? Its value is shown once and cannot be read back. It acts as that account, with its rights over the servers and keys it owns.{% endtrans %}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <label>{% trans %}Name{% endtrans %} <input name="name" value="agent" maxlength="80" required></label>
-                  <label>{% trans %}Days{% endtrans %}
-                    <input type="number" name="expires_in_days" value="{{ default_days }}" min="1"
-                           max="3650" step="1"
-                           title="{% trans %}1 to 3650 days; blank means no expiry{% endtrans %}">
-                  </label>
-                  <button type="submit">{% trans %}Mint{% endtrans %}</button>
-                </form>
-              </details>
+              {# #822: the #347 "Mint agent token" hand-out is gone from this page. No surface mints a
+                 token as another account — an admin never holds a credential that speaks as another
+                 account — so the form that offered it must not be offered either. The operator pattern
+                 is the operator account minting its own time-boxed token on its Tokens page; what an
+                 administrator keeps here is see-and-revoke over every account's rows on /tokens. #}
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
                       data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored.{% endtrans %}">

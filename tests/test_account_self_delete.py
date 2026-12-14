@@ -215,10 +215,20 @@ def _key_status(raw: str) -> int:
 
 
 def _token_for(user_id: int) -> str:
-    with TestClient(app) as admin:
-        _login_admin(admin)
-        r = admin.post("/admin/api/v1/tokens",
-                       json={"name": f"t-{uuid.uuid4().hex[:6]}", "user_id": user_id})
+    """An admin API token for the account behind `user_id`, minted **by that account itself** —
+    #822's rule that no surface mints as another account makes the account's own session the only
+    hand-out path, and these tests are about what the account's own credentials do to the account."""
+    async def _go() -> str:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = (await session.exec(select(User).where(User.id == user_id))).first()
+            assert row is not None
+            return row.username
+
+    username = asyncio.run(_go())
+    with TestClient(app) as c:
+        _login(c, username, USER_PASS)
+        r = c.post("/admin/api/v1/tokens", json={"name": f"t-{uuid.uuid4().hex[:6]}"})
         assert r.status_code == 201, r.text
         return r.json()["token"]
 

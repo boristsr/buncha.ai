@@ -324,8 +324,8 @@ row that shows why a slash there has to mean a slash.
 |---|---|---|---|
 | `Agent Tokens` | 代理令牌 | `token` | the page's own name: admin-API credentials [entra-token] |
 | `Agent tokens` | 代理令牌 | `token` | the same name in a sentence rather than a heading |
-| `agent token` | 代理令牌 | `token` | the same name in lower case, e.g. "your agent token" |
 | `Your tokens` | 你的令牌 | `token` | credential sense |
+| `All tokens` | 所有令牌 | `token` | the administrator's heading for the whole fleet's tokens (#822); the same credential sense as `Your tokens` |
 | `Tokens` | 令牌 | `token` | the nav item for that page, not the unit |
 | `Mint a token` | 签发令牌 | `token` | 签发 is what Chinese docs write for issuing a credential |
 | `Mint token` | 签发令牌 | `token` | the button form of the same action |

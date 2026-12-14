@@ -16,9 +16,10 @@ What this file pins, in the order the page presents it:
   past its expiry lists as expired while answering 401.
 * **The #292 asymmetry** (#356 documents it for the REST route): a suspended account cannot mint — that
   is a create — but keeps the right to revoke what it already holds.
-* **#206 and #60 together**: minting for another account is an administrator's act on the Users page,
-  and afterwards the row belongs to the target's list, not the minter's, while `created_by` still names
-  who produced it.
+* **#822's containment**: no surface mints a token as another account — the rule's sentence answers
+  both doors for any caller — while an administrator gains see-and-revoke over every account's rows.
+  The operator pattern is the replacement shape: the operator account mints its **own** time-boxed
+  token here and hands it over out of band.
 * **The browser-session path stays usable** (`POST /admin/api/v1/tokens` with the cookie alone), because
   that is what documenting `/docs` rests on; `validate_csrf` guards the SSR forms and `SameSite=Lax` is
   what protects the API path, so the two postures do not leak into each other.
@@ -39,6 +40,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+from buncha_ai.admin.api import TOKEN_MINT_REFUSAL
 from buncha_ai.auth.account_state import DISABLED_ACCOUNT_REFUSAL
 from buncha_ai.auth.tokens import hash_token
 from buncha_ai.db import get_session_factory
@@ -337,8 +339,10 @@ def test_an_expired_token_lists_as_expired_and_authenticates_nothing():
 
 # --------------------------------------------------------------------------- minting for somebody else
 def test_a_normal_account_cannot_mint_for_another_one():
-    """Both doors refuse: the form sits on an administrator's page, and the REST body needs `is_admin`.
-    Neither leaves a credential behind."""
+    """Both doors refuse, and #822 makes the rule one sentence on either side: the REST body answers
+    the containment sentence for *any* caller — a non-admin was never able to do it and an admin never
+    may — while the form door still bounces a non-admin by role before it could reach a mint. Neither
+    leaves a credential behind."""
     uid = uuid.uuid4().hex[:8]
     caller, target = f"op347g-{uid}", f"op347h-{uid}"
     target_id = _create_user(target)
@@ -350,78 +354,124 @@ def test_a_normal_account_cannot_mint_for_another_one():
                          follow_redirects=True).text
         assert "Admin access required" in _flash(refused)
         assert _tokens_of(target_id) == []
-        assert c.post("/admin/api/v1/tokens",
-                      json={"name": "taken", "user_id": target_id}).status_code == 403
+        rest = c.post("/admin/api/v1/tokens",
+                      json={"name": "taken", "user_id": target_id})
+        assert rest.status_code == 403 and rest.json()["detail"] == TOKEN_MINT_REFUSAL
 
 
-def test_an_admin_mints_for_an_operator_and_only_that_account_sees_the_row():
-    """#60's least-privilege hand-out made clickable. The secret prints once, on the Users page; it
-    authenticates as the target; and afterwards only the target's own list shows the row (#206) while
-    `created_by` still records who produced it (#60's audit trail)."""
+def test_an_admin_cannot_mint_for_another_account_on_either_door():
+    """#822's containment, the ruling's own words: an admin never holds a credential that speaks as
+    another account. Both doors answer the rule's sentence, no row is left for the target, and the
+    Users page's mint card is gone with the act — a form that cannot succeed must not be offered."""
     uid = uuid.uuid4().hex[:8]
     operator = f"op347i-{uid}"
     operator_id = _create_user(operator)
     with TestClient(app) as admin:
         _login(admin)
-        assert f'action="/users/{operator_id}/mint-token"' in admin.get("/users").text
+        rest = admin.post("/admin/api/v1/tokens",
+                          json={"name": f"gpu-agent-{uid}", "user_id": operator_id,
+                                "expires_in_days": 30})
+        assert rest.status_code == 403 and rest.json()["detail"] == TOKEN_MINT_REFUSAL
 
-        minted = admin.post(f"/users/{operator_id}/mint-token",
-                            data={"name": f"gpu-agent-{uid}", "expires_in_days": "30",
-                                  "csrf_token": _csrf(admin)}, follow_redirects=True)
-        assert minted.status_code == 200, minted.text
-        secret = _secret(minted.text)
-        assert operator in minted.text and "will not be shown again" in minted.text
+        page = admin.post(f"/users/{operator_id}/mint-token",
+                          data={"name": f"gpu-agent-{uid}", "expires_in_days": "30",
+                                "csrf_token": _csrf(admin)}, follow_redirects=True).text
+        assert TOKEN_MINT_REFUSAL in _flash(page)
+        assert _tokens_of(operator_id) == []
+        assert f'action="/users/{operator_id}/mint-token"' not in admin.get("/users").text
 
-        me = admin.get("/admin/api/v1/me", headers={"Authorization": _BEARER + secret})
+        # A `user_id` that is the caller's own is the rule's only exception — it is the ordinary
+        # mint, so it still answers 201 rather than refusing the caller's own identity.
+        own = admin.post("/admin/api/v1/tokens",
+                         json={"name": f"own-{uid}", "user_id": _user_id(ADMIN_USER)})
+        assert own.status_code == 201, own.text
+
+
+def test_the_operator_pattern_is_minting_your_own():
+    """#822's replacement shape, end to end: the operator account signs in, mints its own time-boxed
+    token and hands it over out of band. It authenticates as the operator with operator rights, and
+    the admin's list shows the row under the operator's name — containment, not proxy."""
+    uid = uuid.uuid4().hex[:8]
+    operator = f"op347q-{uid}"
+    operator_id = _create_user(operator)
+    with TestClient(app) as op:
+        _login(op, operator, USER_PASS)
+        secret = _mint(op, f"gpu-agent-{uid}")
+        me = op.get("/admin/api/v1/me", headers={"Authorization": _BEARER + secret})
         assert me.status_code == 200 and me.json()["username"] == operator
         assert me.json()["is_admin"] is False
 
-        # The minter's own page lists its own credentials only (#206), and never a value.
-        minters_page = admin.get("/tokens").text
-        assert f"gpu-agent-{uid}" not in minters_page and _SECRET_RE.search(minters_page) is None
+    token = _token_by_secret(secret)
+    assert token.user_id == operator_id and token.created_by == operator_id
 
-        token = _token_by_secret(secret)
-        assert token.user_id == operator_id
-        assert token.created_by == _user_id(ADMIN_USER)
-
-    with TestClient(app) as op:
-        _login(op, operator, USER_PASS)
-        page = op.get("/tokens").text
+    with TestClient(app) as admin:
+        _login(admin)
+        rows = admin.get("/admin/api/v1/tokens").json()
+        row = next(t for t in rows if t["id"] == token.id)
+        assert row["owner_username"] == operator and row["owner_id"] == operator_id
+        page = admin.get("/tokens").text
         assert f"gpu-agent-{uid}" in page
-        assert _row_cells(page, f"gpu-agent-{uid}")[4] == ADMIN_USER  # "Minted by: admin"
-        assert _SECRET_RE.search(page) is None
+        # The Owner column (#822's visibility half) names the account the credential speaks as.
+        assert _row_cells(page, f"gpu-agent-{uid}")[1] == operator
 
 
-def test_a_deactivated_account_cannot_be_minted_for():
-    """#292 on the administrator's side: a credential for an account whose every write refuses would
-    look like a delegation, so the refusal names the state instead of failing quietly."""
+def test_only_an_admin_sees_the_whole_list():
+    """#822's visibility half against #206's filter, kept for everyone else: the admin's list is
+    every account's rows with their owners named; an ordinary account's list — page and REST alike —
+    stays its own."""
     uid = uuid.uuid4().hex[:8]
-    operator = f"op347k-{uid}"
-    operator_id = _create_user(operator)
-    _set_active(operator_id, False)
+    first, second = f"op347r-{uid}", f"op347s-{uid}"
+    _create_user(first)
+    _create_user(second)
+    with TestClient(app) as c:
+        _login(c, first, USER_PASS)
+        first_secret = _mint(c, f"tok-{uid}-a")
+    with TestClient(app) as c:
+        _login(c, second, USER_PASS)
+        second_secret = _mint(c, f"tok-{uid}-b")
+    first_token_id = _token_by_secret(first_secret).id
+    second_token_id = _token_by_secret(second_secret).id
+
     with TestClient(app) as admin:
         _login(admin)
-        page = admin.post(f"/users/{operator_id}/mint-token",
-                          data={"name": "parked", "expires_in_days": "30",
-                                "csrf_token": _csrf(admin)}, follow_redirects=True).text
-        assert "is deactivated, so no token can be minted for it" in _flash(page)
-        assert _tokens_of(operator_id) == []
+        rows = {t["id"]: t for t in admin.get("/admin/api/v1/tokens").json()}
+        assert rows[first_token_id]["owner_username"] == first
+        assert rows[second_token_id]["owner_username"] == second
+        page = admin.get("/tokens").text
+        assert f"tok-{uid}-a" in page and f"tok-{uid}-b" in page
+
+    with TestClient(app) as c:
+        _login(c, first, USER_PASS)
+        own = {t["id"] for t in c.get("/admin/api/v1/tokens").json()}
+        assert own == {first_token_id}, "an ordinary account's list grew somebody else's row"
+        page = c.get("/tokens").text
+        assert f"tok-{uid}-a" in page and f"tok-{uid}-b" not in page
 
 
-def test_a_deleted_target_is_not_found_rather_than_minted_for():
-    """REST answers 404 for an unknown or deleted target (#60); the page answers the same sentence and
-    mints nothing."""
+def test_the_refusal_is_not_state_aware():
+    """#822's rule covers the two state sentences this door used to answer (#292's parked target,
+    #60's 404-for-deleted) with one sentence, because no target is reached at all: a deactivated or
+    deleted account does not earn a different refusal — every other-account mint gets the rule's."""
     uid = uuid.uuid4().hex[:8]
-    victim = f"op347p-{uid}"
-    victim_id = _create_user(victim)
+    parked, gone = f"op347k-{uid}", f"op347p-{uid}"
+    parked_id = _create_user(parked)
+    gone_id = _create_user(gone)
+    _set_active(parked_id, False)
     with TestClient(app) as admin:
         _login(admin)
-        assert admin.delete(f"/admin/api/v1/users/{victim_id}").status_code == 204
-        page = admin.post(f"/users/{victim_id}/mint-token",
-                          data={"name": "ghost", "expires_in_days": "30",
-                                "csrf_token": _csrf(admin)}, follow_redirects=True).text
-        assert "User not found" in _flash(page)
-        assert _tokens_of(victim_id) == []
+        assert admin.delete(f"/admin/api/v1/users/{gone_id}").status_code == 204
+
+        for target_id in (parked_id, gone_id):
+            rest = admin.post("/admin/api/v1/tokens",
+                              json={"name": "x", "user_id": target_id})
+            assert rest.status_code == 403 and rest.json()["detail"] == TOKEN_MINT_REFUSAL
+            page = admin.post(f"/users/{target_id}/mint-token",
+                              data={"name": "x", "expires_in_days": "30",
+                                    "csrf_token": _csrf(admin)}, follow_redirects=True).text
+            flash = _flash(page)
+            assert TOKEN_MINT_REFUSAL in flash, flash
+            assert "deactivated" not in flash and "not found" not in flash.lower()
+        assert _tokens_of(parked_id) == [] and _tokens_of(gone_id) == []
 
 
 def test_a_normal_account_cannot_revoke_another_accounts_token():
@@ -459,6 +509,54 @@ def test_an_admin_can_revoke_another_accounts_token():
                           follow_redirects=True).text
         assert "Token revoked" in _flash(page)
         assert _tokens_of(owner_id) == []
+
+
+def test_an_admin_can_revoke_another_accounts_token_over_rest():
+    """The same containment lever over REST: `DELETE /tokens/{id}` reaches another account's row and
+    the row is gone, so a leaked credential under any account can be stopped from a script."""
+    uid = uuid.uuid4().hex[:8]
+    owner = f"op347t-{uid}"
+    owner_id = _create_user(owner)
+    with TestClient(app) as o:
+        _login(o, owner, USER_PASS)
+        secret = _mint(o, f"leaked-{uid}")
+        token_id = _token_by_secret(secret).id
+    with TestClient(app) as admin:
+        _login(admin)
+        assert admin.delete(f"/admin/api/v1/tokens/{token_id}").status_code == 204
+        assert _tokens_of(owner_id) == []
+    with TestClient(app) as c:
+        assert c.get("/admin/api/v1/me",
+                     headers={"Authorization": _BEARER + secret}).status_code == 401
+
+
+def test_retired_follows_the_owner_in_an_admin_list():
+    """#288's stamp is the owner's, and #822's admin list must not tell a different story from the
+    owner's own: when the owner's password change retires a token, the row reads retired on the
+    admin's page too — the list and the 401 agree for whichever reader is holding it."""
+    uid = uuid.uuid4().hex[:8]
+    owner = f"op347u-{uid}"
+    owner_id = _create_user(owner)
+    with TestClient(app) as o:
+        _login(o, owner, USER_PASS)
+        secret = _mint(o, f"before-{uid}")
+
+    with TestClient(app) as admin:
+        _login(admin)
+        changed = admin.patch(f"/admin/api/v1/users/{owner_id}",
+                              json={"password": "newpassw0rd123",
+                                    "require_reauthentication": True})
+        assert changed.status_code == 200 and changed.json()["tokens_invalidated"] == 1
+        # Admin's list: Owner column first, status reads retired from the owner's stamp.
+        cells = _row_cells(admin.get("/tokens").text, f"before-{uid}")
+        assert cells[1] == owner and cells[6] == "retired", cells
+        assert admin.get("/admin/api/v1/me",
+                         headers={"Authorization": _BEARER + secret}).status_code == 401
+
+    with TestClient(app) as o:
+        _login(o, owner, "newpassw0rd123")
+        cells = _row_cells(o.get("/tokens").text, f"before-{uid}")
+        assert cells[5] == "retired", cells  # the owner's own list says the same thing
 
 
 # --------------------------------------------------------------------------- what the panel points at

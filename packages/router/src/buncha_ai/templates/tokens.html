@@ -64,10 +64,11 @@
     </form>
   </details>
 
-  <h2>{% trans %}Your tokens{% endtrans %}</h2>
-  {# #206: this list is filtered to the calling account. A token an administrator minted for an
-     operator account appears in THAT account's list, not the administrator's — which is what makes
-     the least-privilege hand-out (#60) auditable from the page rather than only from the database. #}
+  <h2>{% if user.is_admin %}{% trans %}All tokens{% endtrans %}{% else %}{% trans %}Your tokens{% endtrans %}{% endif %}</h2>
+  {# #822's containment view: an administrator's list is every account's rows, each naming its owner,
+     so a leaked or abandoned credential under any account is visible and stoppable from here. An
+     ordinary account's list stays its own (#206) — and no account's list ever carries another
+     account's *mint*: tokens are minted for the caller only, on this very page's form. #}
   {% set live_tokens = tokens | rejectattr('expired') | list %}
   {% set dead_tokens = tokens | selectattr('expired') | list %}
 
@@ -76,11 +77,12 @@
       <thead>
         <tr>
           <th title="{{ _('The label you gave the token. The token itself is shown once, at mint, and cannot be read back.') }}">{% trans %}Name{% endtrans %}</th>
+          {% if user.is_admin %}<th title="{{ _('The account this token authenticates as, with its rights over the servers and keys that account owns. Tokens are minted for the caller only, so this is normally the account whose name appears in Minted by; a difference here is a historical hand-out — a token minted for another account, from the days when that was allowed.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
           <th title="{{ _('When the token was minted, in UTC; your browser shows local time once JavaScript runs.') }}">{% trans %}Created{% endtrans %}</th>
           <th title="{{ _('The last admin API call that authenticated with this token. &#8220;never&#8221; means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
           <th title="{{ _('When it stops authenticating. &#8220;never&#8221; means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
-          <th title="{{ _('Which account minted this token. &#8220;you&#8221; is the ordinary case; a username here means an administrator minted it for you, which is the dedicated-operator pattern the admin guide recommends, and the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
-          <th title="{{ _('Whether the token still authenticates. &#8220;active&#8221; means its expiry has not passed. &#8220;retired&#8221; means the account changed its password while ticking &#8220;Require all clients to log in again&#8221;, which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
+          <th title="{{ _('Which account minted this token. Every token is minted by the account it authenticates as, so this column reads &#8220;you&#8221; on your own list and names the owner on an administrator&#8217;s list; a username that differs from the Owner is a historical hand-out from when tokens could be minted for another account, kept visible because the audit trail survives.') }}">{% trans %}Minted by{% endtrans %}</th>
+          <th title="{{ _('Whether the token still authenticates. &#8220;active&#8221; means its expiry has not passed. &#8220;retired&#8221; means the owning account changed its password while ticking &#8220;Require all clients to log in again&#8221;, which stops every credential minted before that change — the row is kept so you can see the credential that is failing rather than only reading a 401 in somebody\'s log. An expired token is listed below instead.') }}">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
       </thead>
@@ -88,6 +90,7 @@
         {% for t in live_tokens %}
           <tr>
             <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
+            {% if user.is_admin %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
             <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>
@@ -134,10 +137,11 @@
       <thead>
         <tr>
           <th title="{{ _('The label the token had.') }}">{% trans %}Name{% endtrans %}</th>
+          {% if user.is_admin %}<th title="{{ _('The account this token authenticated as.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
           <th title="{{ _('When it was minted, in UTC.') }}">{% trans %}Created{% endtrans %}</th>
           <th title="{{ _('The last call that authenticated with it, in UTC. A &#8220;never&#8221; here means the token was never used at all.') }}">{% trans %}Last used{% endtrans %}</th>
           <th title="{{ _('The moment it stopped authenticating.') }}">{% trans %}Expired{% endtrans %}</th>
-          <th title="{{ _('Which account minted it.') }}">{% trans %}Minted by{% endtrans %}</th>
+          <th title="{{ _('Which account minted it. Every token is minted by the account it authenticates as.') }}">{% trans %}Minted by{% endtrans %}</th>
           <th title="{{ _('Expired: the token answers 401, and only revoking this row clears it from the list.') }}">{% trans %}Status{% endtrans %}</th>
           <th></th>
         </tr>
@@ -146,6 +150,7 @@
         {% for t in dead_tokens %}
           <tr>
             <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
+            {% if user.is_admin %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
             <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>
@@ -174,9 +179,10 @@
     change your password on <a href="/profile">Profile</a> — that refuses every session issued before the
     change, and ticks <em>Require all clients to log in again</em> to retire the tokens and keys
     issued before it as well, which is when this page becomes the place you get the replacements.{% endtrans %}
-    {% if not user.is_admin %}
-      {% trans trimmed %}Minting a token for <em>another</em> account is an administrator's action,
-      offered on the Users page.{% endtrans %}
-    {% endif %}
+    {% trans trimmed %}Tokens are minted for <strong>the caller only</strong> — on no surface, for no
+    other account, and an administrator is no exception: an admin never holds a credential that speaks
+    as another account. To hand the router to an operator, have the operator account sign in here and
+    mint its own time-boxed token; to stop a credential under any account, an administrator revokes it
+    in the list above.{% endtrans %}
   </p>
 {% endblock %}

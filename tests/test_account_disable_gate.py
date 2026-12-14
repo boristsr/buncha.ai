@@ -43,6 +43,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.schema import CreateIndex, CreateTable
 from sqlmodel import select
 
+from buncha_ai.admin.api import TOKEN_MINT_REFUSAL
 from buncha_ai.auth.account_state import (
     DISABLED_ACCOUNT_REFUSAL,
     DISABLED_ADMIN_REFUSAL,
@@ -235,13 +236,25 @@ def _key_id(user_id: int) -> int:
     return asyncio.run(_go())
 
 
+def _username_of(user_id: int) -> str:
+    async def _go() -> str:
+        async with get_session_factory()() as session:
+            row = (await session.exec(select(User).where(User.id == user_id))).first()
+            assert row is not None
+            return row.username
+
+    return asyncio.run(_go())
+
+
 def _token_for(user_id: int) -> str:
-    """An admin API token for `user_id`, minted **while the account is live** — #292's posture is
-    that a suspension does not retire the credentials an account already holds."""
-    with TestClient(app) as admin:
-        _login_admin(admin)
-        r = admin.post("/admin/api/v1/tokens",
-                       json={"name": f"t-{uuid.uuid4().hex[:6]}", "user_id": user_id})
+    """An admin API token for the account behind `user_id`, minted **by that account itself while it
+    is live** — #292's posture is that a suspension does not retire the credentials an account
+    already holds, and #822 is that no surface mints as another account, so the hand-out path is the
+    account's own session cookie (the same one Swagger's recipe documents)."""
+    username = _username_of(user_id)
+    with TestClient(app) as c:
+        _login(c, username, USER_PASS)
+        r = c.post("/admin/api/v1/tokens", json={"name": f"t-{uuid.uuid4().hex[:6]}"})
         assert r.status_code == 201, r.text
         return r.json()["token"]
 
@@ -636,23 +649,22 @@ def test_a_suspended_admin_keeps_its_own_pages_and_loses_the_operators_ones():
 
 
 def test_a_parked_account_cannot_be_handed_a_new_admin_token():
-    """#60's least-privilege mint refuses a parked target with 403 rather than minting a credential
-    that authenticates into an account whose every write refuses. A deleted target is still 404:
-    absent and parked are different facts."""
+    """#822 covers #292's parked-target rule and #60's 404-for-deleted rule with one sentence: no
+    surface hands a credential to another account, whatever state that account is in — the refusal
+    is the rule's, not a state's, and no row is left behind either way."""
     uid = _create_user(f"gate-mint-{uuid.uuid4().hex[:8]}")
     _set_state(uid, active=False)
     with TestClient(app) as admin:
         _login_admin(admin)
         r = admin.post("/admin/api/v1/tokens", json={"name": "late", "user_id": uid})
-        assert r.status_code == 403 and "deactivated" in r.json()["detail"]
+        assert r.status_code == 403 and r.json()["detail"] == TOKEN_MINT_REFUSAL
 
     doomed = _create_user(f"gate-mint2-{uuid.uuid4().hex[:8]}")
     with TestClient(app) as admin:
         _login_admin(admin)
         assert admin.delete(f"/admin/api/v1/users/{doomed}").status_code == 204
-        assert admin.post(
-            "/admin/api/v1/tokens", json={"name": "x", "user_id": doomed}
-        ).status_code == 404
+        r = admin.post("/admin/api/v1/tokens", json={"name": "x", "user_id": doomed})
+        assert r.status_code == 403 and r.json()["detail"] == TOKEN_MINT_REFUSAL
 
 
 def test_a_parked_account_cannot_mint_an_admin_token_for_itself():
@@ -1153,8 +1165,10 @@ def test_the_documented_rules_match_the_code():
     admin_api = (root / "docs" / "admin-api.md").read_text(encoding="utf-8")
     assert "No server row is touched" in admin_api
     assert "account_disabled" in admin_api and "account_enabled" in admin_api
-    # A parked target is refused a mint rather than given a credential it cannot use.
-    assert "403` (#292)" in admin_api
+    # #822 subsumes #292's parked-target rule: a `user_id` naming another account is refused a mint
+    # for any caller whatever that account's state, with the containment sentence instead.
+    assert "**must be the caller's own** (#822)" in admin_api
+    assert "403` for any caller" in admin_api
     # #356's asymmetry, stated where an operator reads it: minting refuses, revoking does not.
     auth_doc = (root / "docs" / "authentication.md").read_text(encoding="utf-8")
     assert "deactivated account cannot mint" in " ".join(auth_doc.split())
