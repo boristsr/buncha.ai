@@ -1074,6 +1074,12 @@ are answered by the per-key bound and by `queued` staying what it always was: a 
 the **drain**, read by #362's `Retry-After`, #344's eviction price and #314's startability, just no
 longer a gate. The name keeps no card and takes no write; a deployment with a stored row gets it read
 at boot and logged `setting_retired` (`settings_runtime.py`), the way #494 treats the award switch.
+What the bound refuses with has since been tightened twice, and neither moved the bound: #642 takes the
+`Retry-After` away from a per-key refusal, and #548 (ruling of 2026-12-13, option B) narrows the
+all-candidates refusal's `Retry-After` to the **measured** candidates — the depth stays `global_queued()`,
+but a full machine with no served-time sample is left out of the `min` instead of voting with its
+1-second floor, and the floor answers only when nothing on the walk was measured, which is #66's rule
+applied to the aggregation rather than to a single machine.
 **Proves it.** `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
 — drives a one-slot machine's queue to 12, deeper than the retired cap allowed, and asserts every
 waiter is admitted; then drives to the fleet bound and asserts the `503 queue_full` arrives there.
@@ -1097,7 +1103,13 @@ that read reports, including the two ways it is blind — a router that carried 
 fleet with residency off, where the depth sample was never taken — and pins that a lopsided distribution
 is **never** a `gap` on its own, because no ruling has admitted a per-model bound. What #641 still needs
 is the decision: whether an admission bound belongs there at all, and whether it counts a model fleet-wide
-or a model on one machine.
+or a model on one machine. #548's half lives here too, on the same refusal:
+`tests/test_queue_full_hint.py::test_an_unmeasured_candidate_does_not_answer_for_a_fleet_that_has_one`
+drives a mixed fleet — machine A warmed by the model only it advertises, machine B still inside its first
+turn — and asserts the all-candidates `Retry-After` is A's ~4 s drain rather than B's 1-second floor, and
+the three `fleet_drain_retry_after` cases in the same file pin the aggregation directly (a measured
+candidate wins against an unsampled one, an all-unsampled walk still answers the floor, a walk that
+collected nothing publishes no header).
 
 ## SPEC-R2 — a cold load is waited out, and a doomed load is paid once
 

@@ -15,6 +15,11 @@ The fleet-wide rig pins the two things that number is measured against — a ser
 candidate, and an arrival schedule that fixes the queue depth — because #547 showed that a rig pinning
 neither answers `Retry-After: 1` under load, which is indistinguishable from the defect this module exists
 to catch.
+#548 then ruled what the fleet-wide refusal may average: a candidate the router has never measured is
+left out of the `min`, and the 1-second floor answers only when no candidate was measured at all. So the
+module has the arithmetic, the floors, the aggregation's provenance (`fleet_drain_retry_after`), and two
+fleet rigs that differ in exactly one respect — the one above warms both boxes, the one at the end of the
+file warms one and asks who is allowed to speak for the fleet.
 """
 from __future__ import annotations
 
@@ -34,7 +39,12 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.models import ConnectMode, Server, ServerModel
 from buncha_ai.proxy.errors import OpenAIAPIError
 from buncha_ai.routing.metrics import metrics_registry
-from buncha_ai.routing.scheduler import acquire_slot, queue_full_retry_after, scheduler_registry
+from buncha_ai.routing.scheduler import (
+    acquire_slot,
+    fleet_drain_retry_after,
+    queue_full_retry_after,
+    scheduler_registry,
+)
 
 # Long set (#354): 15.6 s measured — the tests wait on real router timers and stub-engine latency, and the
 # fleet-wide rig (#547) pays two extra engine turns to put a served-time sample on each candidate.
@@ -103,6 +113,36 @@ def test_a_server_that_has_served_nothing_answers_the_floor_not_a_guess() -> Non
         assert queue_full_retry_after(sched) == 1
     with _busy_server(9705, queued=12, mean_ms=0.0) as (_server, sched):
         assert queue_full_retry_after(sched) == 1
+
+
+# ----------------------------------------------------------------- across candidates (#548)
+def test_an_unmeasured_candidate_is_left_out_of_the_fleet_min() -> None:
+    """#548: a box with no served sample does not set the wait a caller is told.
+
+    The fleet-wide refusal takes the soonest candidate drain, and while the depth is shared (SPEC-R1)
+    the served-time half is each machine's own — so an unsampled box, which `queue_full_hint` answers
+    with the floor, used to win every `min` it stood in. The floor stays a valid answer for the machine
+    that has nothing to measure (#66); what #548 takes away is its vote.
+    """
+    assert fleet_drain_retry_after([(45, True), (1, False)]) == 45
+    # Two measured candidates still take the earliest, exactly as before: an honest short drain from a
+    # fast machine is not what this ruling is about (#547's comment 15852 lists it as case 3).
+    assert fleet_drain_retry_after([(45, True), (3, True)]) == 3
+
+
+def test_a_fleet_with_no_measurement_at_all_still_answers_the_floor() -> None:
+    """An all-unsampled fleet is #66's case, not #548's: the floor, never an invented drain."""
+    assert fleet_drain_retry_after([(1, False), (1, False)]) == 1
+
+
+def test_a_refusal_that_collected_no_hint_publishes_no_header() -> None:
+    """#642's absence survives the aggregation: no candidate contributed, so no number is owed.
+
+    Named separately because both of these functions answer "what does the header say", and the empty
+    list used to be indistinguishable from the floor here — `min(hints, default=1)` published `1` for a
+    caller refused by its own share, whose remedy is not a wait at all.
+    """
+    assert fleet_drain_retry_after([]) is None
 
 
 async def test_acquire_slot_carries_the_computed_hint() -> None:
@@ -214,8 +254,10 @@ async def test_the_fleet_wide_refusal_repeats_the_soonest_candidate_drain() -> N
       as "not guessed (#66)" — and `min` let that floor override the other box's measured drain. Warming with
       two profile requests put both warm runs on one machine, leaving the other unmeasured. Each box is now
       warmed on the model only *it* advertises, which is the only way to ask a specific box for a sample.
-      Whether an unmeasured box should get that vote at all is #548; this test only makes sure the floor is
-      not the answer by accident.
+      Whether an unmeasured box should have that vote at all became #548's ruling (no, 2026-12-13), so the
+      floor can no longer win even by accident — but this test keeps warming both boxes, because pinning the
+      arithmetic and asking who may vote are different questions, and the second one is
+      `test_an_unmeasured_candidate_does_not_answer_for_a_fleet_that_has_one`.
     * **The depth is read live** (`scheduler_registry.global_queued()` at the moment the candidate is
       skipped), so a schedule that drains mid-flight answers a different number. The arrivals are staged so
       the depth is known: `queue_global_depth` bounds the waiters across the whole fleet, so two arrivals take
@@ -230,12 +272,12 @@ async def test_the_fleet_wide_refusal_repeats_the_soonest_candidate_drain() -> N
     (client, key, profile, server_a, server_b, processes) = await sta._fleet(uid, slow_a=2.0, slow_b=2.0)
     try:
         # Warm **each machine**, not just the fleet. A request for the profile can run on either box, so two
-        # profile requests left one box with no served-latency memory — and a box with no sample votes the
+        # profile requests left one box with no served-latency memory — and a box with no sample answered the
         # 1-second floor (`queue_full_retry_after` answers `measured=False` for it, the answer
         # `docs/routing.md` records as "not guessed (#66)"), which `min` then let win the fleet-wide header.
-        # Asking each box by the model only *it* advertises is the only way to put a sample on both.
-        # Whether an unmeasured box should have that vote at all is #548; here the point is that it is not
-        # what produced the number by accident.
+        # Asking each box by the model only *it* advertises is the only way to put a sample on both. #548 has
+        # since ruled that an unsampled box does not get that vote at all, so this rig warms both to measure
+        # the arithmetic; the ruling's own case is the mixed fleet at the end of the file.
         model_a, model_b = await _advertised_model(server_a), await _advertised_model(server_b)
         warmed = await asyncio.gather(sta._chat(client, key, model_a), sta._chat(client, key, model_b))
         assert [r.status_code for r in warmed] == [200, 200], [r.text for r in warmed]
@@ -273,3 +315,54 @@ async def test_the_fleet_wide_refusal_repeats_the_soonest_candidate_drain() -> N
     # rows that waited. A third waited row would mean the global bound admitted more than the rig set.
     waited = [r for r in rows if r.status == 200 and r.queue_wait_ms]
     assert len(waited) == 2, [(r.server_id, r.queue_wait_ms) for r in rows if r.status == 200]
+
+
+async def test_an_unmeasured_candidate_does_not_answer_for_a_fleet_that_has_one() -> None:
+    """#548's mixed fleet on the wire: one box that has been serving, one that has not.
+
+    The ruling's whole subject is a fleet in this state — "one engine that has been serving, one that
+    just joined or just failed to warm" — and the sibling test above cannot show it because it warms
+    **both** boxes, which is the right thing for pinning the arithmetic and the wrong thing for asking
+    who is allowed to vote. So: warm machine A alone, by the model only it advertises, then fill both
+    boxes and refuse the fifth arrival. A's drain is ~4 s (two waiters, the engine's own 2 s per turn);
+    B has no served-latency memory at the moment the refusal is built, because its first turn is still
+    inside the engine's sleep.
+
+    Before #548 the header here was `1`, B's floor beating A's measurement in the `min`. That is
+    #362's defect arriving through an absence rather than through a bad estimate: a client that obeys
+    the header (#182) re-issues into the back of the line A was describing, and #338 counted what
+    follows. The number the caller is told now comes from a machine the router observed.
+
+    SPEC-R1 is the id this sits under — same refusal, same shared fleet depth (`global_queued()`), and
+    the ruling leaves the depth half exactly as #393 left it. What moved is which candidates' served-time
+    memory may be read at all: #66's "an unmeasured value is not guessed", applied to the aggregation.
+    """
+    uid = uuid.uuid4().hex[:8]
+    (client, key, profile, server_a, _server_b, processes) = await sta._fleet(
+        uid, slow_a=2.0, slow_b=2.0)
+    try:
+        model_a = await _advertised_model(server_a)
+        warmed = await sta._chat(client, key, model_a)
+        assert warmed.status_code == 200, warmed.text  # a sample on A only
+
+        # Same staged schedule as the sibling test, so the depth the header is measured against is
+        # pinned at two: two arrivals take the two slots, two more queue, the fifth is refused while
+        # both engines are still inside their 2 s sleep.
+        with sta._settings(queue_global_depth=2):
+            held = [asyncio.create_task(sta._chat(client, key, profile)) for _ in range(2)]
+            await asyncio.sleep(0.2)
+            waiters = [asyncio.create_task(sta._chat(client, key, profile)) for _ in range(2)]
+            await asyncio.sleep(0.2)
+            refused = await sta._chat(client, key, profile)
+            served = await asyncio.gather(*held, *waiters)
+
+        assert refused.status_code == 503, refused.text
+        assert refused.json()["error"]["code"] == "queue_full"
+        assert [r.status_code for r in served] == [200, 200, 200, 200], [r.text for r in served]
+        hint = int(refused.headers["retry-after"])
+        # Two waiters ahead, priced at A's measured ~2 s turn. The lower bound is the assertion that
+        # carries #548: an unsampled B's floor would answer 1, and 4 is what A alone says.
+        assert 4 <= hint <= 6, refused.headers
+    finally:
+        await client.aclose()
+        await sta._shutdown(*processes)

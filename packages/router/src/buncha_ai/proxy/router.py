@@ -106,8 +106,8 @@ from ..routing.scheduler import (
     ResidencyStand,
     Slot,
     acquire_slot,
+    fleet_drain_retry_after,
     queue_full_hint,
-    queue_full_retry_after,
     scheduler_registry,
     watch_client_disconnect,
 )
@@ -3429,7 +3429,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # #362: the drain estimate each full candidate offered, so the refusal below can repeat a number
     # the router actually measured on those machines instead of the `1` it used to invent. Names stay
     # private (#206); a hint is a duration, which says nothing about which server is loaded.
-    queue_full_hints: list[int] = []
+    # Each entry keeps its provenance (`measured`) with it, because #548 rules that a candidate the
+    # router has never measured does not get to set the wait: `fleet_drain_retry_after` takes the soonest
+    # of the measured ones and answers the floor only when nothing was measured at all.
+    queue_full_hints: list[tuple[int, bool]] = []
     # #642: which depth bound spoke at each candidate that refused admission. Both bounds answer the
     # caller's one `queue_full` code, so the walk has to remember the difference itself: the terminal
     # refusal below repeats the soonest hint it saw, and #642 rules that a refusal raised by the
@@ -4116,8 +4119,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # for the hint is `global_queued()`. Reading the candidate's `queued` here answered
                 # the floor whenever a caller was refused on a box whose line happened to be empty
                 # while 255 waited elsewhere, which is #362's defect wearing the retirement's coat.
+                # `queue_full_hint` rather than `queue_full_retry_after`: #548 needs to know whether a
+                # candidate's number was measured before it may join the `min` below, so the
+                # provenance is collected with the figure instead of being thrown away here.
                 if full_sched is not None and depth_bound != QUEUE_BOUND_PER_KEY:
-                    queue_full_hints.append(queue_full_retry_after(
+                    queue_full_hints.append(queue_full_hint(
                         full_sched, depth_ahead=scheduler_registry.global_queued()))
                 continue
             # queue_timeout (504) / server_offline (503) / client_cancelled
@@ -4744,15 +4750,20 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             503, "Every server that could take this request has a full queue; try again shortly",
             "rate_limit_error", code=QUEUE_FULL_CLASS,
             # #362: the soonest any of the full candidates may open, from the drains the router
-            # measured on them — `min` because "a slot may be free" is the earliest of them, and a
-            # candidate with no served sample yet contributes the 1-second floor rather than a guess.
+            # measured on them — `min` because "a slot may be free" is the earliest of them. #548 rules
+            # which candidates that `min` is taken over: a machine with no served sample is left out
+            # rather than voting with the 1-second floor, and the floor is published only when no
+            # candidate was measured at all (#66 — nothing to measure is not a guess about).
             #
             # #642: no hint when the walk collected none, which is the case a per-key refusal leaves.
             # The floor used to be `1` here even on an empty list, so a caller refused by its own share
             # was told to come back in a second by a refusal whose remedy is not a wait at all — and
             # #338's discipline is that clients obey hints. Absence is the answer the ruling chose: this
             # refusal is about the caller's share of the line, and nothing about it was measured.
-            headers=({"retry-after": str(min(queue_full_hints))} if queue_full_hints else None),
+            headers=(
+                {"retry-after": str(hint)}
+                if (hint := fleet_drain_retry_after(queue_full_hints)) is not None else None
+            ),
         )
     if missing_endpoint:
         if path == _COUNT_TOKENS and payload is not None:

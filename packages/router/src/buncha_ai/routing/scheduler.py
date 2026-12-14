@@ -60,7 +60,7 @@ import asyncio
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1993,6 +1993,39 @@ def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = Non
     never less than what this refusal answered before (#66: an unmeasured value is not guessed).
     """
     return queue_full_hint(sched, depth_ahead)[0]
+
+
+def fleet_drain_retry_after(hints: Iterable[tuple[int, bool]]) -> int | None:
+    """#548: the wait a fleet-wide `queue_full` publishes is the soonest **measured** candidate drain.
+
+    The terminal refusal of the candidate walk (#314's "every server that could take this request has a
+    full queue") used to answer the `min` over every full candidate's hint. Since the depth is shared
+    (SPEC-R1: every candidate is asked with `global_queued()`), only each machine's mean served time
+    differs per candidate — which leaves exactly three ways a `1` enters the list, and #548 separates
+    them: a genuinely short drain (honest, and it stays), a depth that drained between the bound firing
+    and the read (a transient, unchanged either way), and **a machine the router has never measured**
+    voting with the floor. Only the third is excluded here.
+
+    That is #66's rule applied to the aggregation rather than to a single machine: an absent sample is
+    left out of the `min`, not estimated into it. Left in, it was #362's defect arriving through the
+    floor instead of through a bad estimate — on a mixed fleet (one engine that has been serving, one
+    that just joined or just failed to warm) the caller was told 1 second because a box with no idea
+    what a request costs here had a smaller number than a box that does, and #182/#338's discipline is
+    that clients obey hints: they re-issue into the back of the line the measured box was describing.
+
+    The floor is still the answer when **no** candidate was measured — an all-unsampled fleet is #66's
+    case, not #548's, and inventing a drain there is the original defect. And `None` stays the answer
+    when no candidate contributed a hint at all, which is #642's rule for a caller refused by its own
+    share of the line: a refusal whose remedy is not a wait publishes no wait.
+
+    `hints` is what the walk gathered, `(hint, measured)` pairs from `queue_full_hint`; returning the
+    header's number here rather than at the raise site is #227's rule that one place decides what a
+    number means.
+    """
+    measured = [hint for hint, was_measured in hints if was_measured]
+    if measured:
+        return min(measured)
+    return 1 if hints else None
 
 
 def key_waiting_bound(waiting_bound: int | None) -> int:
