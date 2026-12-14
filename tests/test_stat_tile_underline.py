@@ -1,16 +1,18 @@
-"""#808: the Unsupported routes tile draws a persistent underline it does not earn.
+"""#808: the Unsupported routes tile's underline is hover-only, and the UA default cannot reach it.
 
-The dashboard's stat tiles are boxes, and one of them is a link: #762 made the whole Unsupported
-routes tile a click target. The stylesheet sets `text-decoration: none` on the anchor and a hover rule
-that underlines `.stat-value`, but the user agent's default underline on `a` reaches descendants those
-two rules never mention — the line in the maintainer's screenshot sits under `.stat-label`, a `<span>`
-the stylesheet decorates by nothing, and there is no global `a` reset on the page to stop it. The tile
-reads as inline prose that happens to sit in a box instead of a statistic that happens to be clickable.
+The dashboard's stat tiles are boxes, and one of them is a link: #762 made the whole Unsupported routes
+tile a click target. The tile drew a persistent underline under its label, and the mechanism the ticket
+body proposed was wrong. A real Chromium measured the shipped tile and reported `a.stat-link -> none,
+label -> none`: the anchor's `text-decoration: none` (#762) already cancels the user agent's default
+across the whole subtree, because a text decoration propagates from the ancestor rather than being
+inherited by a child. What reproduces the screenshot is a stale stylesheet — one that loses the tile's
+`display: flex` as well, which is what puts the value and the label on a single line.
 
-Pinned here is the stylesheet contract the ticket's acceptance asks for, in the static shape this
-repo's layout tests already write: the cancel rule covers the descendants, the hover underline exists,
-and it has a keyboard twin — a link whose only affordance appears under the pointer is invisible to a
-keyboard user. How it *looks* in a browser is a screenshot check, not this file.
+So what is pinned here is the contract the tile owes its readers, in the static shape this repo's layout
+tests already write: the anchor cancels decoration and the cancel is repeated on the descendants as a
+defence against a future rule that re-decorates one of them, the hover underline exists, and it has a
+keyboard twin — a link whose only affordance appears under the pointer is invisible to a keyboard user.
+How it *looks* in a browser is a screenshot check, not this file.
 """
 from __future__ import annotations
 
@@ -49,17 +51,32 @@ def test_the_dashboard_still_serves_the_linked_tile():
 
 
 def test_the_ua_underline_cannot_reach_a_descendant_of_the_stat_tile():
-    """The cancel rule must name the descendants, not just the anchor.
+    """The cancel is repeated on the descendants; the anchor's own rule is what does the work.
 
-    `text-decoration: none` on `a.stat-link` alone is what shipped and failed: the UA default reaches
-    the tile's spans, which no rule mentioned. A rule that cancels decoration on every descendant is
-    the one that keeps the line from coming back.
+    Chromium measured this tile and the label span already reports `text-decoration-line: none`, because
+    the anchor's `text-decoration: none` propagates to the subtree rather than being inherited. This rule
+    is therefore a defence, not a repair: it cancels decoration a second time, so a future rule that
+    re-decorates one of these spans cannot bring the line back. The assertion below pins that the
+    selector still names the descendants — the anchor's own rule is a separate line, checked elsewhere.
     """
     css = _css()
     rule = [line for line in css.splitlines()
             if line.startswith("a.stat-link, a.stat-link *")]
     assert rule, "no descendant-cancel rule for the stat tile's decoration"
     assert "text-decoration: none" in rule[0], rule[0]
+
+
+def test_the_anchor_still_cancels_its_own_decoration():
+    """The rule that actually does the work, pinned separately.
+
+    Measured in Chromium on the shipped tile: the anchor reports `none`, and so does its label span. The
+    descendant-cancel rule beside it is a defence against a future re-decoration; this one is what keeps
+    the UA's default link underline off the tile today. Losing it is what would put the line back.
+    """
+    css = _css()
+    rule = [line for line in css.splitlines()
+            if line.startswith("a.stat-link {") and "text-decoration: none" in line]
+    assert rule, "the stat tile's anchor no longer cancels its own decoration"
 
 
 def test_the_hover_underline_exists_and_has_a_keyboard_twin():
