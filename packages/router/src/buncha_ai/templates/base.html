@@ -1,4 +1,5 @@
 <!doctype html>
+{% from "_icons.html" import flag_au, flag_cn %}
 {# #353: the document says which language it speaks. `locale` is what the render seam resolved for this
    request (`admin/web.py:render` → `i18n.resolve_locale`), so `<html lang>` cannot claim English to a
    screen reader or a browser translation service while the page is showing another language. #}
@@ -47,6 +48,11 @@
              name is what it is called in the language you are reading the selector in, and translating
              "Pirate English" would make the control claim a language its catalog is not (#353). #}
           <span class="locale-current">{{ LOCALE_LABELS.get(locale, locale) }}</span>
+          {# #813: the marker follows the resolved locale — the language actually on screen, including
+             the Automatic state, where this span already names the resolved language and the flag
+             must not imply a choice was made or missed. A locale the ruling gave no flag gets no
+             marker rather than a guessed one. #}
+          {% if LOCALE_FLAGS.get(locale) == "au" %}{{ flag_au() }}{% elif LOCALE_FLAGS.get(locale) == "cn" %}{{ flag_cn() }}{% endif %}
         </summary>
         <form method="post" action="/locale" class="locale-panel">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

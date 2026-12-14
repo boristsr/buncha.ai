@@ -82,6 +82,15 @@ SUPPORTED_LOCALES: tuple[str, ...] = (SOURCE_LOCALE, PSEUDO_LOCALE, ZH_HANS_LOCA
 LOCALE_LABELS: dict[str, str] = {SOURCE_LOCALE: "English", PSEUDO_LOCALE: "Pirate English",
                                   ZH_HANS_LOCALE: "简体中文"}
 
+# #813's ruling (2026-12-14, comments 24461 and 24462): the topbar marker beside the language name
+# is a real flag, on the maintainer's mapping — English to the Australian flag (he reads the UI in
+# en-AU), Pirate English to the same flag (the pirate flag "won't be immediately obvious", and a joke
+# glyph in the one control that says "unexpected language" undercuts it), zh-Hans to the PRC flag.
+# A locale with no entry gets no marker: the ruling gives future locales "the correct or most
+# recognisable flag" for the people who read them, which is a decision for the ticket that adds the
+# locale, not a guess made here.
+LOCALE_FLAGS: dict[str, str] = {SOURCE_LOCALE: "au", PSEUDO_LOCALE: "au", ZH_HANS_LOCALE: "cn"}
+
 
 def locale_label(locale: str) -> str:
     """The name to show a person for a locale tag, falling back to the tag itself."""

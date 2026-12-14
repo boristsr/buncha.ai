@@ -573,6 +573,7 @@ router = APIRouter()
 # more than it can be stored on `ui_locale` or the Profile page.
 templates.env.globals["LOCALE_OPTIONS"] = i18n.locale_options()
 templates.env.globals["LOCALE_LABELS"] = i18n.LOCALE_LABELS
+templates.env.globals["LOCALE_FLAGS"] = i18n.LOCALE_FLAGS
 
 
 def set_locale_cookie(response: Response, locale: str) -> None:

@@ -38,3 +38,35 @@
    presentation attribute loses to any selector. #}
 <svg class="roll-icon" width="16" height="16" aria-hidden="true" focusable="false"><use href="#icon-roll"/></svg>
 {%- endmacro %}
+{# #813: the topbar's language marker. The ruling is real flags on the maintainer's mapping — en and
+   pir wear the Australian flag, zh-Hans the PRC flag — so these are drawn in the flags' own colours,
+   not in the single-weight `currentColor` idiom the other icons use: a flag that is not the flag's
+   colours is not recognisable at a glance, which is the whole job. Hand-drawn inline SVG because the
+   app ships no icon font and loads no CDN (#281, #687), and a flag emoji is whichever picture the
+   operator's platform draws (#796). The square viewBox holds the 4:3 flag inset at y=2..14 so the
+   intrinsic `width`/`height` attributes stay uniform with the other icons (#810). #}
+{% macro flag_au() -%}
+<svg class="locale-flag" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+  <rect x="0" y="2" width="16" height="12" fill="#00247d"/>
+  <path d="M0 2 L8 8 M8 2 L0 8" stroke="#ffffff" stroke-width="1.8"/>
+  <path d="M0 2 L8 8 M8 2 L0 8" stroke="#cf142b" stroke-width="0.7"/>
+  <path d="M4 2 V8 M0 5 H8" stroke="#ffffff" stroke-width="1.8"/>
+  <path d="M4 2 V8 M0 5 H8" stroke="#cf142b" stroke-width="0.9"/>
+  <circle cx="4" cy="10.6" r="1" fill="#ffffff"/>
+  <circle cx="12" cy="4" r="0.8" fill="#ffffff"/>
+  <circle cx="14.2" cy="6.4" r="0.8" fill="#ffffff"/>
+  <circle cx="11.6" cy="8.8" r="0.8" fill="#ffffff"/>
+  <circle cx="13.4" cy="11" r="0.8" fill="#ffffff"/>
+  <circle cx="12.7" cy="6.7" r="0.5" fill="#ffffff"/>
+</svg>
+{%- endmacro %}
+{% macro flag_cn() -%}
+<svg class="locale-flag" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+  <rect x="0" y="2" width="16" height="12" fill="#de2910"/>
+  <path d="M4.5 3.6 L5.02 5.09 L6.59 5.12 L5.34 6.07 L5.79 7.58 L4.5 6.68 L3.21 7.58 L3.66 6.07 L2.41 5.12 L3.98 5.09 Z" fill="#ffde00"/>
+  <circle cx="8.3" cy="3.8" r="0.7" fill="#ffde00"/>
+  <circle cx="9.7" cy="4.8" r="0.7" fill="#ffde00"/>
+  <circle cx="9.7" cy="6.4" r="0.7" fill="#ffde00"/>
+  <circle cx="8.3" cy="7.4" r="0.7" fill="#ffde00"/>
+</svg>
+{%- endmacro %}

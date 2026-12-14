@@ -347,6 +347,10 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   width: 0.8em; height: 0.8em; margin-right: 0.28em;
   vertical-align: -0.1em; flex: none;
 }
+/* #813: the language marker beside the current-language name in the topbar summary. The flag is 4:3
+   inside a square icon box (the viewBox insets it at y=2..14), so this box is a touch wider than
+   `.roll-icon`'s square to keep the flag at a readable height beside the name. */
+.locale-flag { width: 1.15em; height: 1.15em; flex: none; }
 /* #760: a virtual model is marked two ways at once in the request log and the dashboard — a
    distinct text colour and a glyph prefix — so the mark survives a colour-blind reader and a
    monochrome print. Violet is a hue no state family uses: the red/amber/green/grey families on
