@@ -184,7 +184,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 271 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.
+    "/settings": 275 * KB,  # #714 raised this 271 → 275 KB: the residency card gained one runtime field.
+    # `conv_residency_owner_grace_s` renders its label and its help twice (#543's `title` and `data-tip`),
+    # and the help cannot be shorter than it is: the knob is one of two numbers with the same job, so the
+    # page has to say which side of the account boundary lengthens and which does not — otherwise an
+    # operator reads a general grace increase and wonders why their own two conversations still evict each
+    # other — and has to say what the waiting stranger pays. Measured on this fixture: 280,158 bytes
+    # against the 277,504 this line carried (+2,654). 275 KB = 281,600 leaves ~1.4 KB, so this stays the
+    # tightest budget here. Nothing was shortened to fit.
+    # #718 raised this line 257 → 260 KB, for help prose its two commits added.
     # #668 raised it 270 → 271 KB, for a rename's copy. `conv_residency_slice_floor_replies` is
     # `conv_residency_min_replies`, because #664 retired the slice's other half and left a label asking
     # what the floor was the floor of: the label is one word longer, and the help now names the old
