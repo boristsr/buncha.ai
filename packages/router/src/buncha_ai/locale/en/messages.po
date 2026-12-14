@@ -2539,12 +2539,12 @@ msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "Some of this page is still English: that copy has no translation yet."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "admin (all activity)"
-msgstr "admin (all activity)"
+msgid "Admin (all activity)"
+msgstr "Admin (all activity)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "your activity"
-msgstr "your activity"
+msgid "Your activity"
+msgstr "Your activity"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Metrics below cover the last 24 hours."

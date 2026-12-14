@@ -2542,12 +2542,12 @@ msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "Some o' this parchment be still in English: that ink ain't been inked yet."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "admin (all activity)"
-msgstr "admin (all the ruckus)"
+msgid "Admin (all activity)"
+msgstr "Admin (all the ruckus)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "your activity"
-msgstr "yer own ruckus"
+msgid "Your activity"
+msgstr "Yer own ruckus"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Metrics below cover the last 24 hours."

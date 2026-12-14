@@ -2125,11 +2125,11 @@ msgid "Some of this page is still English: that copy has no translation yet."
 msgstr "本页部分内容仍为英文：该部分尚未翻译。"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "admin (all activity)"
+msgid "Admin (all activity)"
 msgstr "管理员（全部活动）"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "your activity"
+msgid "Your activity"
 msgstr "你的活动"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html

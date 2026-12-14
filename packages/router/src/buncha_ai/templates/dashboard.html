@@ -13,9 +13,11 @@
      message id containing an element they might break. Merging them into one message with the name
      passed as a `trans` variable is the follow-up that costs a byte change. #}
   {# #640: the line opens with the scope, not a greeting — the maintainer ruled the
-     `Welcome,` clause out after auditing the page against an external LLM-UI-smells list. #}
+     `Welcome,` clause out after auditing the page against an external LLM-UI-smells list.
+     #809: the clause carries its capital, because a paragraph directly under the page title
+     reads as the start of one; the msgid stays a clause (#353), capitalised with it. #}
   <p class="muted">
-    {% if user.is_admin %}{% trans %}admin (all activity){% endtrans %}{% else %}{% trans %}your activity{% endtrans %}{% endif %}: <strong>{{ user.username }}</strong>.
+    {% if user.is_admin %}{% trans %}Admin (all activity){% endtrans %}{% else %}{% trans %}Your activity{% endtrans %}{% endif %}: <strong>{{ user.username }}</strong>.
     {% trans %}Metrics below cover the last 24 hours.{% endtrans %}
   </p>
 
