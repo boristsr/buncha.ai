@@ -328,6 +328,17 @@ class EngineAdapter:
     # `scripts/loadtest/streamprobe.py` is the measurement, and it prints the sentence this field holds.
     stream_to_upstream_default: ClassVar[bool] = False
     stream_to_upstream_evidence: ClassVar[str | None] = None
+    # True where this family answers a streamed request with its **first token before prefill has
+    # finished** (#620's ruling 23071, question 2). Such a `ttft_ms` is a first-token time — real, and
+    # worth publishing as one — but it is not the interval the prompt's computation took, so a rate built
+    # on it is not a prefill speed. #620 measured that on three Strata hosts the first token does not move
+    # with the prompt at all (`box-anon` correlation -0.165 across 97 streamed rows the engine said it
+    # computed in full: 7,765 ms of first token on a 2k-token prompt, 681 ms on a 128k one), and that
+    # non-Strata hosts do behave like a prefill clock (`box-anon` correlation 0.922). The statement is per family
+    # and it is a measurement, like `route_knowledge` and `stream_to_upstream_evidence`: `True` says this
+    # family's first token failed the prompt-vs-TTFT test on a named machine, and the surfaces that price
+    # prefill report the figure as unavailable there rather than publishing it with a footnote.
+    stamps_first_token_before_prefill: ClassVar[bool] = False
 
     async def detect(self, probe: ProbeCache, model_entries: list) -> Match | None:
         """Claim the endpoint with this family's native probes; None defers to the next adapter."""
@@ -489,6 +500,37 @@ def infers_residency_for(engine_value: str | None) -> bool:
 def residency_inferring_engines() -> set[str]:
     """Engine values whose adapter states the #375 inference — derived, never hand-maintained."""
     return {a.engine.value for a in _REGISTRY if infers_last_served_residency(a)}
+
+
+def first_token_is_prefill_clock(adapter: EngineAdapter) -> bool:
+    """True when this family's `ttft_ms` bounds the prompt's computation (#620's ruling 23071).
+
+    The inverse of a stated flag, because the statement #620's measurement supports is a negative one:
+    "this family answers with its first token before prefill completes". A family that states nothing is
+    not a family that failed a measurement, so it keeps the clock — see :func:`prefill_clock_for` for why
+    absence of a statement must not remove a published figure.
+    """
+    return not bool(getattr(type(adapter), "stamps_first_token_before_prefill", False))
+
+
+def prefill_clock_for(engine_value: str | None) -> bool:
+    """Whether a stored ``Server.engine_type`` gives a prefill clock, i.e. whether a prefill rate built
+    from its rows answers the question its name asks (#620).
+
+    ``None`` — a server nobody fingerprinted, which is every hosted OpenAI-compatible endpoint — keeps
+    the clock. The ruling withdraws the instrument where the first token was **measured** to arrive early,
+    and an unmeasured engine is not a failed one: refusing on absence would take `prefill_tps` from every
+    hosted machine on a statement the ticket does not make, which is the opposite of the ruling's reason
+    (an instrument that answers a different question says so, not an instrument nobody has read).
+    """
+    adapter = adapter_for(engine_value)
+    return adapter is None or first_token_is_prefill_clock(adapter)
+
+
+def prefill_clockless_engines() -> set[str]:
+    """Engine values that have stated their first token is not a prefill clock — derived, never a
+    hand-maintained list, so a family cannot opt out in prose while the arithmetic still prices it."""
+    return {a.engine.value for a in _REGISTRY if not first_token_is_prefill_clock(a)}
 
 
 def states_knowledge(adapter: EngineAdapter) -> bool:

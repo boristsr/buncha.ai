@@ -127,7 +127,14 @@ def test_routing_by_model_effectiveness_and_breakdown():
     assert entry["avg_ttft_ms"] == 350.0        # (200 + 500) / 2
     assert entry["avg_decode_ms"] == 800.0      # only the streamed row has a decode window
     assert entry["avg_latency_ms"] == 750.0     # (1000 + 500) / 2
-    assert entry["avg_prefill_tps"] == 300.0    # (100/0.2 + 50/0.5) / 2 = (500 + 100) / 2
+    # #620's ruling 23071: only the streamed row is a prefill sample. The other row was answered in one
+    # piece, so its `ttft_ms` is its `latency_ms` and its "rate" is 50 tokens over a window that contains
+    # the reply — the number #436 measured at 302.3 tok/s fleet-wide against 17,726.3 for streamed rows.
+    # The refusal is counted, so a dash here says the traffic was there and the window was not.
+    assert entry["avg_prefill_tps"] == 500.0    # 100 tokens over the streamed row's 200 ms
+    assert entry["prefill_samples"] == 1
+    assert entry["prefill_refused_non_streamed"] == 1
+    assert entry["prefill_refused_no_clock"] == 0
     assert entry["avg_decode_tps"] == 1000.0    # 800 / 0.8 (streamed row only)
     assert entry["avg_output_tps"] == 500.0     # (800/1.0 + 100/0.5) / 2 = (800 + 200) / 2
 
@@ -217,7 +224,13 @@ def test_recent_requests_joins_names_and_derives_rates():
     renewed = next(r for r in mine if r["pin_state"] == "renewed")
     assert renewed["decode_ms"] is None  # non-streaming: ttft == latency, no decode window
     assert renewed["decode_tps"] is None
-    assert renewed["prefill_tps"] == 100.0
+    # #620's ruling 23071: that same row has no prefill window either. Its `ttft_ms` is the whole
+    # attempt, so 50 tokens over it is not a prefill rate, and `prefill_ms` goes with the rate because
+    # a duration is the same claim in milliseconds. What the row still says honestly is its first-token
+    # time and its end-to-end rate.
+    assert renewed["prefill_ms"] is None
+    assert renewed["prefill_tps"] is None
+    assert renewed["ttft_ms"] == 500, "a first token is a real first token on any engine"
     assert renewed["output_tps"] == 200.0
 
     errored = next(r for r in mine if r["status"] == 502)

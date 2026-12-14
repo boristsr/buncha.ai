@@ -44,6 +44,7 @@ from ..models import (
     User,
     utcnow,
 )
+from ..proxy.engines import prefill_clock_for
 from ..proxy.realtime_sessions import live_sessions_per_key
 from ..proxy.route_gaps import GAP_ERROR_CLASSES
 from ..routing.displacement import (
@@ -1068,7 +1069,8 @@ async def recent_activity(
     remembered here.
     """
     stmt = (
-        select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id)
+        select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
+               Server.engine_type)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -1081,8 +1083,9 @@ async def recent_activity(
         _request_row(
             log, key_name=key_name, username=username, server_name=server_name,
             pinned_name=None, server_owner_id=server_owner_id, user_id=user_id,
+            engine_type=engine_type,
         )
-        for log, key_name, username, server_name, server_owner_id
+        for log, key_name, username, server_name, server_owner_id, engine_type
         in (await db.exec(stmt)).all()
     ]
 
@@ -1454,8 +1457,16 @@ _ROUTING_COLS = (
     # only the tokens it had to compute. Appended, so every existing index constant still points
     # at the same column.
     RequestLog.cached_tokens,
+    # #436: and the same again for what the prefill denominator actually is. A streamed attempt has a
+    # first token the router timed; a non-streamed one has no such boundary at all (its `ttft_ms` is its
+    # `latency_ms`), so the two kinds of sample are only comparable if a surface can tell them apart.
+    RequestLog.streamed,
+    # #620 (ruling 23071): the hosting family, because on a family that stamps the first token before
+    # prefill completes there is no prefill clock to build a rate from at all. Appended, as ever, so the
+    # indices above still name the columns they always did.
+    Server.engine_type,
 )
-_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT, _ERRCLS, _CACHED = range(10)
+_ST, _LAT, _TTFT, _QUEUE, _PROMPT, _COMPL, _PIN, _MSTAT, _ERRCLS, _CACHED, _STREAMED, _ENGINE = range(12)
 
 
 def _mean(values: list[float]) -> float | None:
@@ -1575,6 +1586,7 @@ def _uncached_prompt(prompt_tokens: int | None, cached_tokens: int | None) -> in
 
 def _derived(
     *, latency_ms, ttft_ms, queue_wait_ms, prompt_tokens, completion_tokens, cached_tokens=None,
+    streamed: bool | None = None, engine_type: str | None = None,
 ) -> dict:
     """Derived per-request timings and rates from the primitives we reliably capture.
 
@@ -1583,18 +1595,27 @@ def _derived(
     (first token → last token). Rates are only produced when their inputs exist, so a
     stream that omits usage simply leaves the token-based rates as ``None``.
 
-    A non-streamed attempt has no first token for the router to time, and the ledger writes its
-    ``ttft_ms`` as its ``latency_ms``: this function therefore reports the whole request as
-    ``prefill_ms`` and no ``decode_ms`` at all (#436). That figure is a floor on the rate, not a
-    throughput measurement — its denominator contains the reply — which is why ``speed_report`` counts
-    those samples apart (`prefill_streamed_samples`) instead of letting a mixed rate read as one kind of
-    number. Whether such a sample may enter the rate at all is the ruling #436 opened, not this function's
-    choice.
+    A prefill figure needs a window that really is the prompt's computation, and #620's ruling 23071
+    says two things break that. A non-streamed attempt has no first token for the router to time, and
+    the ledger writes its ``ttft_ms`` as its ``latency_ms``, so the window contains the reply and the
+    reply's length sits in the denominator (#436). And on a family that answers with its first token
+    before prefill has completed — Strata, on #620's measurement — the window closes before the work
+    does. Either way the rate is fiction rather than a small number, so **neither figure is reported**:
+    ``prefill_ms`` goes with ``prefill_tps`` because a duration is the same claim in milliseconds, and
+    what remains honest is ``ttft_ms``, the row's own first-token time. Decode has refused one-piece
+    rows all along; this is that rule applied to the denominator, whose numerator #486 had already
+    fixed twice.
 
     The prefill rate is measured on ``_uncached_prompt`` (#486), not on the reported prompt, so
     a request whose prompt was mostly cache reads as the short computation it was.
+
+    ``streamed=None`` means the caller does not know which shape the request was, and keeps the figures
+    rather than refusing them: an unknown shape is not a measured failure. Every surface that reads a
+    ledger row passes the column, so on the admin surfaces this branch is only what a hand-built call
+    gets.
     """
-    prefill_ms = ttft_ms
+    prefill_clock = streamed is not False and prefill_clock_for(engine_type)
+    prefill_ms = ttft_ms if prefill_clock else None
     decode_ms = None
     if latency_ms is not None and ttft_ms is not None and latency_ms > ttft_ms:
         decode_ms = latency_ms - ttft_ms
@@ -1641,6 +1662,33 @@ def _routing_metrics(rows: list[tuple]) -> dict:
             warm[r[_MSTAT]] += 1
     prior_pin = pin["hit"] + pin["renewed"]  # requests that had a pin at dispatch
     warm_total = sum(warm.values())
+    # #486: the numerator is the prompt minus what the engine served from its own prefix cache, so this
+    # answers "how fast did it compute the tokens it had to", not "how many tokens were named". A request
+    # whose whole prompt was cached contributes nothing: there was no prefill to measure, and its first
+    # token is a cache lookup.
+    #
+    # #620 (ruling 23071) is the denominator's turn, and it refuses two kinds of row. A request answered
+    # in one piece has no first token the router timed — its `ttft_ms` is its `latency_ms`, so its rate is
+    # the prompt over a window that contains the reply (question 1; #436 measured those rows at a fleet
+    # mean of 302.3 tok/s against 17,726.3 for streamed rows of the same prompts). And on a family that
+    # stamps the first token before prefill completes the window closes before the work does, so no row
+    # from that machine is a prefill sample at all (question 2). Both refusals are counted rather than
+    # dropped, because a rate that silently loses coverage reads as a sound measurement of less traffic
+    # — and this report carried no basis count of any kind before it.
+    prefill_vals: list[float] = []
+    refused_non_streamed = 0
+    refused_no_clock = 0
+    for r in served:
+        computed = _uncached_prompt(r[_PROMPT], r[_CACHED])
+        if not (computed and r[_TTFT] and r[_TTFT] > 0):
+            continue
+        if not r[_STREAMED]:
+            refused_non_streamed += 1
+            continue
+        if not prefill_clock_for(r[_ENGINE]):
+            refused_no_clock += 1
+            continue
+        prefill_vals.append(computed / (r[_TTFT] / 1000.0))
     return {
         "requests": len(rows),
         "served": len(served),
@@ -1672,16 +1720,13 @@ def _routing_metrics(rows: list[tuple]) -> dict:
             for r in served
         ]),
         "avg_latency_ms": _mean([r[_LAT] for r in served]),
-        # #486: the numerator is the prompt minus what the engine served from its own prefix
-        # cache, so this answers "how fast did it compute the tokens it had to", not "how many
-        # tokens were named". A request whose whole prompt was cached contributes nothing: there
-        # was no prefill to measure, and its first token is a cache lookup.
-        "avg_prefill_tps": _mean([
-            (u / (r[_TTFT] / 1000.0)) if (
-                (u := _uncached_prompt(r[_PROMPT], r[_CACHED])) and r[_TTFT] and r[_TTFT] > 0
-            ) else None
-            for r in served
-        ]),
+        # #486 fixed the numerator (the uncached prompt); #620 rules the denominator, and the loop above
+        # this dict is where the two refusals happen. `prefill_samples` is what entered the mean, and the
+        # two refusal counts say what did not and why, so a dash here is never mistaken for a slow machine.
+        "avg_prefill_tps": _mean(prefill_vals),
+        "prefill_samples": len(prefill_vals),
+        "prefill_refused_non_streamed": refused_non_streamed,
+        "prefill_refused_no_clock": refused_no_clock,
         # Generation rates honour the text floor (#216): a served request that answered with one
         # token contributes nothing here, so a fleet of probe-shaped replies reports no rate rather
         # than a scheduling number dressed up as throughput.
@@ -1703,7 +1748,11 @@ async def _routing_rows(
     db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None,
 ) -> list[tuple]:
     conds = _window([], since, user_id, until)
-    return list((await db.exec(select(*_ROUTING_COLS).where(*conds))).all())
+    # #620: the join is here because `Server.engine_type` is now one of the columns — the fleet total
+    # has to know which machines stamped their first token early, not only the per-server rows.
+    return list((await db.exec(
+        select(*_ROUTING_COLS).outerjoin(Server, RequestLog.server_id == Server.id).where(*conds)
+    )).all())
 
 
 async def routing_report(
@@ -1786,7 +1835,13 @@ async def routing_by_model(
 ) -> list[dict]:
     """Per-model routing report: pin hit rate, warm-model rate, throughput."""
     conds = _window([], since, user_id, until)
-    rows = (await db.exec(select(RequestLog.model_requested, *_ROUTING_COLS).where(*conds))).all()
+    # #620: joined for `Server.engine_type`, because a model that runs on both a Strata host and a
+    # llama.cpp host has prefill samples on one of them and none on the other.
+    rows = (await db.exec(
+        select(RequestLog.model_requested, *_ROUTING_COLS)
+        .outerjoin(Server, RequestLog.server_id == Server.id)
+        .where(*conds)
+    )).all()
     groups: dict[str, list[tuple]] = defaultdict(list)
     for row in rows:
         groups[row[0]].append(row[1:])
@@ -2937,8 +2992,12 @@ _SPEED_COLS = (
     # first token the router timed; a non-streamed one has no such boundary at all (its `ttft_ms` is its
     # `latency_ms`), so the two kinds of sample are only comparable if a surface can tell them apart.
     RequestLog.streamed,
+    # #620 (ruling 23071): the hosting family, because on a family that stamps the first token before
+    # prefill completes there is no prefill clock to build a rate from at all. Appended, as ever, so the
+    # indices above still name the columns they always did.
+    Server.engine_type,
 )
-_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED, _SP_ERRCLS, _SP_STREAMED = range(8)
+_SP_ST, _SP_LAT, _SP_TTFT, _SP_PROMPT, _SP_COMPL, _SP_CACHED, _SP_ERRCLS, _SP_STREAMED, _SP_ENGINE = range(9)
 
 
 def _speed_metrics(
@@ -2966,21 +3025,28 @@ def _speed_metrics(
     whole prompt over TTFT, the pre-#486 figure, and the page has to say so rather than quietly
     mixing two kinds of number.
 
-    #436 adds the third thing this rate depends on, and it is a denominator fact: `prefill_streamed_samples`
-    is how many requests **in the rate** arrived on a streaming request, i.e. had a first token the router
-    could time. The rest were answered in one piece, and on those the ledger's `ttft_ms` *is* its
-    `latency_ms` — the whole attempt, generation included — so their contribution is the prompt over a
-    window that contains the reply. `prefill_samples - prefill_streamed_samples` says how much of a rate
-    was measured on samples that had no first-token boundary at all. The rate itself is untouched: whether
-    such samples belong in it is a ruling (#436's open half, #620), and a count is the part that can ship
-    before the answer — the same shape #486 took, where `prefill_cached_reported` made a mixed basis
-    legible before anyone decided the mixed basis was wrong.
+    #436 measured the third thing this rate depends on, and #620's ruling 23071 decided it. It is a
+    # denominator fact: a request answered in one piece has no first token for the router to time, and
+    # the ledger writes its `ttft_ms` as its `latency_ms`, so its "prefill window" contains the reply and
+    # the reply's length is in the denominator. Such a row is now **refused from the rate**, exactly as
+    # decode has always refused it — `prefill_refused_non_streamed` says how many, and on the live fleet
+    # that was 241 of 6,682 served rows, a fleet mean of 302.3 tok/s against 17,726.3 for the streamed
+    # rows of the same prompts. `prefill_streamed_samples` is kept and now equals `prefill_samples`: every
+    # sample in the rate was timed to a first token, which is the invariant a caller can assert.
+    #
+    # The ruling's second half refuses a whole machine. On an engine family that stamps the first token
+    # before prefill completes (Strata, on #620's measurement) the token is a real first-token time and
+    # not a prefill clock, so its rows go to `prefill_refused_no_clock` and `prefill_tps` is None rather
+    # than a number three orders of magnitude wrong. A per-model group can span machines of different
+    # families, so the test is per row: a strata host contributes nothing here while a llama.cpp host
+    # serving the same model still does, and the refusal counts say which of the two happened.
     """
     served = [r for r in rows if _is_served(r[_SP_ST], r[_SP_ERRCLS])]
     prefill_vals: list[float] = []
     prefill_measured = 0
     prefill_cached_reported = 0
-    prefill_streamed_samples = 0
+    refused_non_streamed = 0
+    refused_no_clock = 0
     decode_vals: list[float] = []
     output_vals: list[float] = []
     for r in served:
@@ -2991,9 +3057,14 @@ def _speed_metrics(
                 prefill_cached_reported += 1
             computed = _uncached_prompt(ptok, r[_SP_CACHED])
             if computed:
-                prefill_vals.append(computed / (ttft / 1000.0))
-                if r[_SP_STREAMED]:
-                    prefill_streamed_samples += 1
+                # The two refusals in the order a reader asks them: did this row have a first token the
+                # router timed at all, and was that token a prefill clock on the machine that answered?
+                if not r[_SP_STREAMED]:
+                    refused_non_streamed += 1
+                elif not prefill_clock_for(r[_SP_ENGINE]):
+                    refused_no_clock += 1
+                else:
+                    prefill_vals.append(computed / (ttft / 1000.0))
         if ctok and ctok >= min_text_tokens and lat is not None and ttft is not None and lat > ttft:
             decode_vals.append(ctok / ((lat - ttft) / 1000.0))
         if ctok and ctok >= min_text_tokens and lat and lat > 0:
@@ -3011,7 +3082,11 @@ def _speed_metrics(
         "output_samples": len(output_vals),
         "prefill_measured": prefill_measured,
         "prefill_cached_reported": prefill_cached_reported,
-        "prefill_streamed_samples": prefill_streamed_samples,
+        # Equal to `prefill_samples` since #620 refused the rows without a first token: the field is what
+        # #436 published to make the mixture visible, and it stays so a caller can assert it is gone.
+        "prefill_streamed_samples": len(prefill_vals),
+        "prefill_refused_non_streamed": refused_non_streamed,
+        "prefill_refused_no_clock": refused_no_clock,
         "prefill_tps": rate(prefill_vals),
         "decode_tps": rate(decode_vals),
         "output_tps": rate(output_vals),
@@ -3252,6 +3327,7 @@ async def server_rollup(
 def _request_row(
     log: RequestLog, *, key_name: str | None, username: str | None, server_name: str | None,
     pinned_name: str | None, server_owner_id: int | None, user_id: int | None,
+    engine_type: str | None = None,
 ) -> dict[str, Any]:
     """One ledger row as the dict every per-request surface shows, with #206's masking applied.
 
@@ -3263,12 +3339,15 @@ def _request_row(
     The caller supplies the joined names (`recent_requests` joins them, and a detail read joins the
     same tables); everything else is read off the row itself. `server_owner_id` is the one fact the
     join adds for #471, and only the id — no owner name reaches here, so this function cannot name a
-    stranger's account even by accident.
+    stranger's account even by accident. `engine_type` (#620) is the other fact the join adds: the
+    hosting family decides whether this row's first token is a prefill clock, so a prefill figure that
+    would be fiction on that machine is not derived at all.
     """
     derived = _derived(
         latency_ms=log.latency_ms, ttft_ms=log.ttft_ms, queue_wait_ms=log.queue_wait_ms,
         prompt_tokens=log.prompt_tokens, completion_tokens=log.completion_tokens,
         cached_tokens=log.cached_tokens,
+        streamed=log.streamed, engine_type=engine_type,
     )
     # Cached vs uncached input (#66): uncached is only known when the engine reported a
     # cached count; otherwise it stays None (unknown), distinct from a genuine 0. That is a
@@ -3728,7 +3807,7 @@ async def recent_requests(
         conds.append(or_(*match))
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
-               PinnedServer.name)
+               PinnedServer.name, Server.engine_type)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -3738,12 +3817,13 @@ async def recent_requests(
         .limit(limit)
     )
     out: list[dict] = []
-    for log, key_name, username, server_name, server_owner_id, pinned_name in (
+    for log, key_name, username, server_name, server_owner_id, pinned_name, engine_type in (
         await db.exec(stmt)
     ).all():
         out.append(_request_row(
             log, key_name=key_name, username=username, server_name=server_name,
             pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
+            engine_type=engine_type,
         ))
     return out
 
@@ -3780,7 +3860,7 @@ async def request_detail(
     row = (
         await db.exec(
             select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
-                   PinnedServer.name)
+                   PinnedServer.name, Server.engine_type)
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .outerjoin(User, RequestLog.user_id == User.id)
             .outerjoin(Server, RequestLog.server_id == Server.id)
@@ -3790,10 +3870,11 @@ async def request_detail(
     ).first()
     if row is None:
         return None
-    log, key_name, username, server_name, server_owner_id, pinned_name = row
+    log, key_name, username, server_name, server_owner_id, pinned_name, engine_type = row
     return _request_row(
         log, key_name=key_name, username=username, server_name=server_name,
         pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
+        engine_type=engine_type,
     )
 
 

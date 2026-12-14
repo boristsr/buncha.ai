@@ -1928,7 +1928,11 @@ that *applies* a capability entry naming it (#243's strict answer vs #273's) —
   observation > floor) and the hosting server's `engine_type` (#87). Each row also carries a speed
   profile (#86) — `prefill_tps` / `decode_tps` / `output_tps` / `ewma_tps` over `window` (default
   `24h`) with the `samples` behind each rate — so an agent can rank models by speed from the same
-  call it uses to discover them. `owned_by_caller` (#435) separates the two halves of an admin's view —
+  call it uses to discover them. `prefill_tps` is `null` on a model whose machine gives the router no
+  prefill clock to measure — a request answered in one piece has no first token to time, and a **Strata**
+  host stamps that token before the prompt has finished computing (#620) — and it is `null` for too-few
+  samples too, so a caller ranks on the rate only where `prefill_samples` says there is a rate under it.
+  `owned_by_caller` (#435) separates the two halves of an admin's view —
   a model on your own machine from a model on somebody else's machine you are allowed to edit because you
   are an admin — which matters because the overlay and default writes this page feeds are recorded on the
   hosting server and announced to its owner (#243 D).
@@ -2548,6 +2552,19 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `relay_transport_failure` line keeps naming the machine and route in stdout, from the same reading of
   the same failure. Withheld from a viewer who does not own the server, like every windowed
   field (#206).
+- **Which rows may be a prefill sample** (#620, ruling 23071): `avg_prefill_tps` on the three routing
+  reports — and `prefill_tps` everywhere else — is built only from rows whose first token the router
+  actually timed, on a machine whose family stamps that token at the end of prefill. Two counts come back
+  beside it so a dash is never read as a slow machine: `prefill_refused_non_streamed` (requests answered
+  in one piece, whose `ttft_ms` is their `latency_ms` — 241 of 6,682 served rows on the live fleet, and
+  their rates averaged 302.3 tok/s against 17,726.3 for streamed rows of the same prompts) and
+  `prefill_refused_no_clock` (every row on a family with no prefill clock, which today means **Strata**).
+  `prefill_samples` is what entered the mean. The routing reports carried no basis count of any kind
+  before this, so an operator comparing two machines had nothing to compare their coverage with.
+  `avg_ttft_ms` keeps every row: a first token is a real first token on any engine, and it is only the
+  claim "this is how fast it prefills" that is withdrawn. The per-request `prefill_ms` / `prefill_tps`
+  pair on the Requests page follows the same rule, and `prefill_streamed_samples` on `/analytics/speed`
+  now always equals `prefill_samples` — the invariant, rather than the mixture #436 published it to show.
 - **A fixed period instead of a look-back** (#351): every windowed route above also takes `from` and
   `to`, absolute bounds written as UTC instants — `2026-11-05T13:00`, `2026-11-05T13:00:00+00:00`, or a
   bare `2026-11-05` for that day from midnight. A stamp carrying no offset is read as UTC, because that
@@ -2782,13 +2799,23 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   host that only ever sees Chat Completions traffic reads blind on every door its clients use;
   **oMLX** and **Strata** report a cached count on the doors tested and never carry the badge. A
   cold server (no measured prefill) carries no badge either — an absent reading is not a blind
-  one. The denominator has a split of its own (#436): a non-streamed attempt has no first token the router could time, and its
-  ledger row carries `ttft_ms` equal to `latency_ms`, so its `prefill_ms` is the **whole request** and
-  its rate is the prompt over a window that contains the reply. `prefill_streamed_samples` is how many
-  of `prefill_samples` were timed to a first token, and `prefill_samples - prefill_streamed_samples` is
-  how much of the rate came from samples with no first-token boundary at all — read it before comparing
-  two machines' `prefill_tps`. Whether those samples belong in the rate at all is the ruling #436
-  opened, so the rate itself is unchanged by this field. Both gates are echoed
+  one. The denominator has a rule of its own now (#436 measured it, #620's ruling 23071 decided it): a
+  request answered in one piece has no first token for the router to time — its ledger row carries
+  `ttft_ms` equal to `latency_ms`, so its "prefill window" is the **whole request** and its rate is the
+  prompt over a window that contains the reply — and such a row is **refused from the rate**, exactly as
+  decode has always refused it. `prefill_refused_non_streamed` counts those rows.
+  `prefill_streamed_samples` therefore equals `prefill_samples` always: every sample in the rate was
+  timed to a first token, which is the invariant to assert rather than a share to read.
+  The ruling's second half refuses a **whole engine family**. A family whose first token arrives before
+  prefill has completed has no prefill clock, so its rows go to `prefill_refused_no_clock` and its
+  `prefill_tps` is `null` — **`prefill_tps` is unavailable on Strata**, not published with a caveat
+  (#620 measured the prompt bands inverting on `box-anon`: 7,765 ms of first token on prompts
+  under 2,000 tokens against 681 ms on prompts over 128,000, ρ = −0.165 across 97 rows the engine said it
+  computed in full, while non-Strata hosts in the same window moved with the prompt at ρ = 0.922). The
+  test is per row, so a model that runs on both a Strata host and a llama.cpp host reports the rate on
+  the second and nothing on the first. `avg_ttft_ms` and the row's own `ttft_ms` are unaffected: a first
+  token is a real first-token time on every family, and it is only the prefill claim that goes away.
+  Both gates are echoed
   in the response (`min_samples`, `min_text_tokens`), so a caller can tell "too little traffic" apart
   from "traffic that generated nothing measurable".
 - `GET /analytics/dashboard?minutes=60` — the composite payload the live dashboard page polls every
@@ -2840,7 +2867,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   cost a reader: every band was empty (that server reports no cached count on any row), `rebuilt_turns`
   read 0, and the ratio read 1,721×, because every interrupted residency-sized return there re-entered at
   the chain size it left — the disagreement #621 closed by ruling that the priced set **is** the counted
-  set. Nothing on these paths enforces anything. `engine_type`
+  set. Two figures here are a first-token time wearing a prefill name, and #620's ruling withdraws that
+  name where the clock does not exist: `cold_prefill_ms_per_kchar` / `warm_prefill_ms_per_kchar` — the
+  observed calibration material behind `conv_prefill_ms_per_kchar`, built from cold turns' time to first
+  token over their chain size — report `null` for a server whose engine family stamps its first token
+  before the prompt has finished computing (today: **Strata**), because on those machines that time does
+  not move with the prompt and the calibration would price a prefix the engine never finished; the measured
+  route (`POST /servers/{id}/benchmark`'s `prefill_ms_per_kchar`, #417) is the figure to use there.
+  `rebuild_ttft_ms_per_kchar` and `continue_ttft_ms_per_kchar` keep their values, because their names say
+  *time to first token* and every family measures that honestly. Nothing on these paths enforces anything. `engine_type`
   is a label rather than a grouping: the verdict stays per server, as Phase 3 intends,
   plus `single_model_mode`, the load seconds the server
   paid overall (`gate_ms`, of

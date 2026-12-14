@@ -65,6 +65,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import RequestLog, Server
+from ..proxy.engines import prefill_clock_for
 from ..routing.warm_wait import VERDICT_UNPRICED, VERDICT_WAIT_CHEAPER
 from ..routing.warm_wait import VERDICTS as WARM_WAIT_VERDICTS
 from .analytics import _is_served, _mean, _window
@@ -214,11 +215,21 @@ def _analyze_pair(rows: list[tuple]) -> dict:
         lat, ttft, chars = r[_LAT], r[_TTFT], r[_CHARS]
         if lat is not None:
             (cold_lat if cold else warm_lat).append(float(lat))
-        if ttft is not None and chars and chars >= _PREFILL_MIN_CHARS:
+        if (ttft is not None and chars and chars >= _PREFILL_MIN_CHARS
+                and prefill_clock_for(r[_ENGINE])):
             # Observed prefill cost per 1k canonical characters — the `conv_prefill_ms_per_kchar`
             # calibration material (cold turns are full-prefill by construction). Measured only
             # on residency-sized chains: a short turn's TTFT is overhead-dominated, so mixing it
             # in would overstate the per-kchar rate the residency saving is estimated with.
+            #
+            # Skipped on a family with no prefill clock (#620's ruling 23071): this figure is TTFT per
+            # 1k characters wearing a prefill unit, and on Strata the first token does not move with the
+            # prompt at all, so the calibration would read as a machine that prefills 100k tokens in 3.4
+            # s. An absent reading is the honest answer (#66), and the measured route is where a prefill
+            # cost should come from on those engines: #417's benchmark reports `prefill_ms_per_kchar`
+            # from a press that says the model was already resident, which is a prefill and not a
+            # first-token time. `wasted_ms` above is untouched — it prices a lost cache in milliseconds,
+            # and a first token is a real first token on every family.
             (cold_per_kchar if cold else warm_per_kchar).append(ttft * 1000.0 / chars)
         if not cold:
             if ttft is not None:

@@ -303,6 +303,19 @@ this is the one act in discovery that writes a model nobody listed. An id it ret
 cycle that answers. This hook is the exception to the seam's usual no-migration rule: recording provenance
 needed a column, which is migration `e5b7d3a9c4f2`.
 
+**A statement about the router's own clock (#620, ruling 23071).** `stamps_first_token_before_prefill` is
+a per-family flag, and the only one on an adapter that is about an instrument rather than about the engine:
+`True` says this family answers a streamed request with its first token **before the prompt has finished
+computing**, so its `ttft_ms` is a first-token time and cannot be read as a prefill duration.
+`prefill_clock_for(engine_value)` is the read every prefill figure in the router goes through
+(`monitor/analytics.py`'s rates and `monitor/thrash.py`'s per-kilochars calibration), and
+`prefill_clockless_engines()` is the derived set. Here the default is deliberately *not* a statement of
+absence, unlike `route_knowledge` and `infers_residency`: a family that states nothing keeps its prefill
+figures, because the alternative would take `prefill_tps` from every hosted OpenAI-compatible endpoint — no
+adapter, so no flag to read — on a measurement nobody made. Withdrawing an instrument is done on evidence,
+not on a gap. Strata is the only family that has stated it, and the sentence on the class names the hosts,
+the window, and the prompt-versus-first-token correlation that earned it.
+
 **A template fact beside the capability floor (#501, stored by #502).** `enrich()` may also return
 `template_caps`: the engine's `chat_template_caps`, normalized in `base.py` and scoped by
 `read_template_caps` to the model the engine's `/props` actually describes. It is a separate key, not

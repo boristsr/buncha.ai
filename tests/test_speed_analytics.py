@@ -512,40 +512,56 @@ def _streamed_models() -> dict:
     return {m["model"]: m for m in _report()["models"]}
 
 
-def test_a_one_piece_answer_measures_prefill_over_the_whole_request():
-    """The row a non-streamed completion writes: `ttft_ms` is `latency_ms`, so prefill gets no window."""
+def test_a_one_piece_answer_is_refused_from_the_prefill_rate():
+    """#620's ruling 23071, question 1: a request answered in one piece has no prefill window."""
     seed = asyncio.run(_seed_streamed())
     models = _streamed_models()
 
     streamed = models[seed["streamed"]]
-    assert streamed["prefill_tps"] == 4000.0 and streamed["prefill_streamed_samples"] == 3
+    assert streamed["prefill_tps"] == 4000.0 and streamed["prefill_samples"] == 3
+    assert streamed["prefill_streamed_samples"] == 3 and streamed["prefill_refused_non_streamed"] == 0
 
     one_piece = models[seed["one-piece"]]
-    assert one_piece["prefill_tps"] == 833.3, "1,000 tokens over the 1,200 ms the whole request took"
-    assert one_piece["prefill_samples"] == 3 and one_piece["prefill_streamed_samples"] == 0, (
-        "three samples in the rate, none of them timed to a first token"
+    assert one_piece["prefill_tps"] is None, "no first token, so no prefill rate to publish"
+    assert one_piece["prefill_samples"] == 0 and one_piece["prefill_streamed_samples"] == 0
+    assert one_piece["prefill_refused_non_streamed"] == 3, (
+        "the refusals are counted: a dash must not read as a slow machine"
     )
-    # Decode is refused on these rows and prefill is not: the asymmetry, stated as numbers.
+    # What a one-piece row *can* say: it was measured (it had a prompt and a first-token stamp, the
+    # ledger just wrote that stamp as the whole attempt), it generated nothing measurable, and its
+    # end-to-end rate is the one figure whose denominator the shape does not corrupt.
+    assert one_piece["prefill_measured"] == 3
     assert one_piece["decode_samples"] == 0 and one_piece["decode_tps"] is None
-    assert one_piece["output_tps"] == 416.7, "the one rate a one-piece request can honestly carry"
+    assert one_piece["output_tps"] == 416.7
 
-    # `_derived` is where the figure is built, so the same shape is visible on one row.
+    # `_derived` is where the figure is built, so the same shape is visible on one row: the duration
+    # goes with the rate, because `ms` is the same claim in milliseconds, and `ttft_ms` is untouched.
     row = analytics._derived(latency_ms=1_200, ttft_ms=1_200, queue_wait_ms=0,
-                             prompt_tokens=1_000, completion_tokens=500, cached_tokens=0)
-    assert row["prefill_ms"] == 1_200 and row["decode_ms"] is None
-    assert row["prefill_tps"] == 833.3
+                             prompt_tokens=1_000, completion_tokens=500, cached_tokens=0,
+                             streamed=False)
+    assert row["prefill_ms"] is None and row["prefill_tps"] is None
+    assert row["decode_ms"] is None and row["output_tps"] == 416.7
+    # A caller that does not say which shape the request was keeps the figures (#620 refuses a measured
+    # shape, not an unknown one), which is what a hand-built call without the column gets.
+    unknown = analytics._derived(latency_ms=1_200, ttft_ms=1_200, queue_wait_ms=0,
+                                 prompt_tokens=1_000, completion_tokens=500, cached_tokens=0)
+    assert unknown["prefill_ms"] == 1_200 and unknown["prefill_tps"] == 833.3
 
 
-def test_a_mixed_prefill_rate_says_how_much_of_it_had_a_first_token():
-    """A window with both kinds of sample must not read as one measurement averaged cleanly."""
+def test_refusing_one_piece_rows_can_take_a_rate_below_its_sample_gate():
+    """The cost of the ruling, stated as a number rather than left to be discovered on the page.
+
+    A model with one streamed row and two one-piece rows used to report a prefill rate of 1,888.9 tok/s
+    — the mean of 4,000 and 833.3 twice, two different windows averaged as one measurement. It now
+    reports nothing, because one honest sample is below `min_samples`. This is the ruling working: the
+    refusal counts are what tell the reader that the traffic was there and the *measurement* was not.
+    """
     seed = asyncio.run(_seed_streamed())
     entry = _streamed_models()[seed["mixed"]]
 
-    assert entry["prefill_samples"] == 3 and entry["prefill_streamed_samples"] == 1
-    assert entry["prefill_tps"] == 1888.9, "mean of 4,000 / 833.3 / 833.3 — two denominators, one number"
-    assert entry["prefill_samples"] - entry["prefill_streamed_samples"] == 2, (
-        "the reader's measurement of how much of this rate was not a prefill window"
-    )
+    assert entry["prefill_samples"] == 1 and entry["prefill_refused_non_streamed"] == 2
+    assert entry["prefill_tps"] is None, "1 sample against the `min_samples` gate of 3"
+    assert entry["prefill_measured"] == 3, "the traffic was real; only the window is missing"
 
 
 def test_the_streamed_split_rides_every_speed_surface():

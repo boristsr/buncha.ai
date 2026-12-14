@@ -1438,10 +1438,11 @@ msgid ""
 "back from its own prefix cache are left out, since computing them cost "
 "nothing; an engine that reports no cached count is measured on the whole "
 "prompt. Measured on the prompt, so how long the reply was does not affect "
-"it."
+"it. A request answered in one piece is left out, since it had no first "
+"token to time, and so is any request on a machine whose first token arrives"
+" before its prompt has finished computing — today that means Strata, where "
+"this figure is a dash rather than a slow number."
 msgstr ""
-"每个已服务请求自身的平均预填充速率：即引擎必须计算的提示词 Token 数除以首个 Token 时间。从其自身的前缀缓存中返回的 Token "
-"会被排除在外，因为计算它们不产生费用；若引擎未报告缓存计数，则按整个提示词进行测量。基于提示词进行测量，因此回复长度不会对其产生影响。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -4780,11 +4781,16 @@ msgid "Cached / Uncached in"
 msgstr "缓存命中 / 缓存未命中 输入"
 
 #: packages/router/src/buncha_ai/templates/requests.html
+#, fuzzy
 msgid ""
 "This request's own prefill rate: the prompt tokens the engine had to "
 "compute, over its time to first token. Tokens it served back from its own "
 "prefix cache are left out, since computing them cost nothing; when the "
-"engine reports no cached count, this is the whole prompt."
+"engine reports no cached count, this is the whole prompt. An em dash means "
+"this row has no prefill window: the answer came back in one piece, so there"
+" was no first token to time, or this machine stamps that token before its "
+"prompt has finished computing. Its time to first token is real, and is "
+"shown beside it."
 msgstr ""
 "本次请求的自有预填充速率：引擎必须计算的输入 Tokens 除以其首个 Token "
 "时间。从其前缀缓存中返回的令牌不计入在内，因为计算它们不产生消耗；当引擎未报告缓存计数时，则为全部输入 Tokens。"
