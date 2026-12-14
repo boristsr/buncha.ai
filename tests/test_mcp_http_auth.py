@@ -89,6 +89,35 @@ async def _post(url: str, *, headers: dict[str, str] | None = None,
         )
 
 
+async def _initialize(url: str, *, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
+    """An `initialize` POST's status, response headers and first SSE `data:` payload.
+
+    #862: this transport answers `initialize` with `text/event-stream` and **no** `Content-Length` —
+    the response headers go out as soon as the response starts (`sse.py:401`) and the events follow.
+    A non-streaming `client.post()` buffers until the stream ends and hands back `.text`, so an
+    assertion on that string cannot tell a stream that produced nothing from one that was cut short:
+    both read as `''`, and the failure printed `assert ('serverInfo' in '')` with nothing in it.
+
+    Reading one event at a time under a bound is what separates them. A stream that ends with no
+    event says the server sent headers and nothing else; a stream that never ends raises httpx's own
+    read timeout, which names the client giving up. Either way the evidence below carries the status,
+    the content type and the byte count rather than an empty string.
+    """
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        async with client.stream(
+            "POST", url, json=INITIALIZE,
+            headers={"content-type": "application/json",
+                     "accept": "application/json, text/event-stream", **(headers or {})},
+        ) as response:
+            status, seen = response.status_code, dict(response.headers)
+            event = ""
+            async for line in response.aiter_lines():
+                if line.startswith("data:"):
+                    event = line[len("data:"):].strip()
+                    break
+            return status, seen, event
+
+
 def _inner_app(status: int = 200):
     """A stand-in for the SDK app, so a middleware test can see whether it was entered."""
     async def app(scope, receive, send):
@@ -312,9 +341,14 @@ async def test_the_streamable_http_endpoint_answers_only_for_a_credentialed_call
         anonymous = await _post(url)
         assert anonymous.status_code == 401, anonymous.text
 
-        init = await _post(url, headers=AUTH)
-        assert init.status_code == 200, init.text
-        assert "serverInfo" in init.text and "buncha-ai-admin" in init.text
+        status, seen, event = await _initialize(url, headers=AUTH)
+        # #862: the evidence travels with the assertion, so a failure names which side went quiet
+        # instead of printing an empty string.
+        evidence = (f"status={status} content-type={seen.get('content-type')} "
+                    f"content-length={seen.get('content-length')} "
+                    f"mcp-session-id={seen.get('mcp-session-id')} event={event[:160]!r}")
+        assert status == 200, evidence
+        assert "serverInfo" in event and "buncha-ai-admin" in event, evidence
 
         foreign_host = await _post(url, headers={**AUTH, "host": "evil.example"})
         assert foreign_host.status_code == 421, foreign_host.text
