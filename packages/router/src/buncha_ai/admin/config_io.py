@@ -371,6 +371,10 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         # that climbed out of the route and out of `main.py`'s lifespan.
         "single_model_mode": _bool_flag,
         "residency_enabled": _bool_flag,
+        # #434: the same switch guard, because a quoted `"false"` is a word and `bool()` would read it as
+        # on. The field has a third position (`null` = hand the decision back to the engine family), which
+        # the door skips as "the entry says nothing" and `_entry_changes` reads off the key's presence.
+        "stream_to_upstream": _bool_flag,
         "allow_nested_router": _bool_flag,
         "model_selection": _name_list,
         # #788: text the typed door bounds and this door read unbounded. `name` is the first half of
@@ -808,6 +812,10 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
             # restores with the same machines holding conversations, and the #243 rule still
             # refuses an admin turning it *on* for somebody else's server.
             "residency_enabled": s.residency_enabled,
+            # #434: the lever round-trips including its third position — `null` in a document is the
+            # family default, so an exported fleet restores with "nobody has overridden this" wherever
+            # that is what the row held, and a machine the operator switched on stays on.
+            "stream_to_upstream": s.stream_to_upstream,
             # #139: the nested-router opt-in round-trips too — an exported fleet that
             # deliberately routes through another router must restore with the gate open.
             "allow_nested_router": s.allow_nested_router,
@@ -1185,6 +1193,15 @@ def _entry_changes(entry: dict[str, Any], name: str, log) -> ServerChanges:
             _bool_flag(entry["residency_enabled"])
             if entry.get("residency_enabled") is not None else None
         ),
+        # #434: the lever, in the column's three states rather than two. A key naming a boolean is the
+        # operator's override; a key whose value is `null` is the statement "hand it back to the engine
+        # family", which is the only spelling that reaches NULL; a key the entry does not carry is not a
+        # proposal at all, so an export written before #434 re-imports without touching anybody's lever.
+        stream_to_upstream=(
+            _bool_flag(entry["stream_to_upstream"])
+            if entry.get("stream_to_upstream") is not None
+            else ("default" if "stream_to_upstream" in entry else None)
+        ),
         allow_nested_router=(
             _bool_flag(entry["allow_nested_router"])
             if entry.get("allow_nested_router") is not None else None
@@ -1351,6 +1368,14 @@ async def _apply_servers(
                 # #439: residency enforcement at creation (default False = today's fair
                 # interleaving). No ownership stamp, because nothing is ever inferred here.
                 residency_enabled=_bool_flag(entry.get("residency_enabled")),
+                # #434: the lever at creation. An entry that names a boolean is the operator's override;
+                # an entry that omits the key, or says `null`, leaves the column NULL, which is the state
+                # ruling 23215 wants of a machine nobody has decided about — the engine family's statement
+                # decides, and today that is off for every family until a probe earns it.
+                stream_to_upstream=(
+                    _bool_flag(entry["stream_to_upstream"])
+                    if entry.get("stream_to_upstream") is not None else None
+                ),
                 # #99: availability control on create (mode defaults to blocklist, selection empty).
                 model_access_mode=ModelAccessMode(
                     entry.get("model_access_mode") or ModelAccessMode.blocklist.value
@@ -1447,6 +1472,15 @@ async def _apply_servers(
             # *off*; turning them on for somebody else's machine is refused before it gets here.
             if allowed.residency_enabled is not None:
                 existing.residency_enabled = allowed.residency_enabled
+            # #434: declarative like the flags above — a key naming a boolean writes that override, a key
+            # saying `null` writes the column's third state (the engine family decides), and an absent key
+            # leaves the row alone. `split_import_changes` has already run this through the reduce-only
+            # gate, resolving `null` against the server's own engine family first, so on a foreign row
+            # these two lines can only ever take the lever off.
+            if allowed.stream_to_upstream is not None:
+                existing.stream_to_upstream = (
+                    None if allowed.stream_to_upstream == "default" else allowed.stream_to_upstream
+                )
             # #207: declarative like the flags above — a present label applies, "" clears it back
             # to none, an absent key leaves the server's label alone (an import of an older export
             # must not strip a label the instance has since acquired). Renaming is a lever an admin

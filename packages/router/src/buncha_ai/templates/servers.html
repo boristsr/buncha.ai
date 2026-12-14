@@ -225,6 +225,12 @@
           {% if owned and s.single_model_mode %}<span class="tag" title="{% trans trimmed %}Single-model mode: this server only runs concurrent requests for one model; requests for other models queue until the served model drains.{% endtrans %}">{% trans %}single-model{% endtrans %}</span>{% endif %}
           {# #439: residency spends other callers' waiting time, so a fleet view that let you miss which machines run it would be worse than having it off. The tooltip carries the second half of the condition, because a box ticked here holds nothing until the Settings switch is on too. #}
           {% if owned and s.residency_enabled %}<span class="tag" title="{% trans trimmed %}Conversation residency: a long conversation keeps this server's model pair while its reply runs, briefly after it, and only up to the residency window; a request from another conversation waits for that, never past the hold cap. Only active while Residency enforcement is on in Settings.{% endtrans %}">{% trans %}residency{% endtrans %}</span>{% endif %}
+          {# #434: worth a badge for the same reason residency is — it changes what the caller's wait
+             measures, and a fleet view where you could miss it on one machine is worse than not having
+             it. Shown when the lever is *in effect*: the operator's override, or the engine family's
+             measured default. #}
+          {% set stream_on, stream_why = stream_states.get(s.id) or (false, "") %}
+          {% if owned and stream_on %}<span class="tag" title="{% trans trimmed %}Stream upstream: a caller that asked for one complete answer gets this engine's stream, reassembled by the router into that one body, so the caller's wait stops depending on whether the engine sends its response headers before its answer exists.{% endtrans %}">{% trans %}streams upstream{% endtrans %}</span>{% endif %}
           {# #687: the sharing state was only readable inside the collapsed "Sharing settings" block,
              so an owner scanning their own fleet could not tell which machines were offered to anyone
              without opening every card. Two badges, one per shape of sharing, because they mean
@@ -649,6 +655,39 @@
                                title="{% trans trimmed %}A long conversation keeps this machine's model pair while it is answering and briefly after; other conversations wait for that, up to a ceiling. Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
                      </div>
                     <p class="hint">{% if s.residency_enabled %}{% trans %}Conversation residency: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Conversation residency: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
+                  {% endif %}
+                  {# #434: the stream-and-reassemble lever — a select rather than a box, because its third
+                     state is an answer. "Engine family's default" hands the decision to what a probe
+                     measured for this engine's family (off until one has), and On/Off are the operator's
+                     override in either direction. The line under it says which of those is in force and
+                     why: a default nobody can see is indistinguishable from a bug (#255's rule). #}
+                  {% if mine %}
+                    <div class="subcheck-row">
+                      <label>{% trans %}Stream upstream for non-streamed calls{% endtrans %}
+                        <select name="stream_to_upstream">
+                          <option value="family"{% if s.stream_to_upstream is none %} selected{% endif %}>{% trans %}Engine family's default{% endtrans %}</option>
+                          <option value="on"{% if s.stream_to_upstream is true %} selected{% endif %}>{% trans %}On{% endtrans %}</option>
+                          <option value="off"{% if s.stream_to_upstream is false %} selected{% endif %}>{% trans %}Off{% endtrans %}</option>
+                        </select>
+                      </label>
+                      <button type="button" class="tip"
+                              data-tip="{% trans trimmed %}Ask this engine to stream an answer the caller did not ask to stream, then put the stream back together into the one body the caller expects. The caller cannot tell which happened; what changes is its wait, which no longer depends on whether the engine sends its response headers before the answer exists. Off is the default for any engine family nobody has probed, because reassembly is where an unfamiliar engine can differ — an answer that comes back short, or without the usage numbers the ledger prices from.{% endtrans %}"
+                              title="{% trans trimmed %}A non-streamed caller gets this engine's stream, reassembled by the router into one body.{% endtrans %}">?</button>
+                    </div>
+                    <p class="hint">{% if stream_on %}{% trans reason=stream_why %}On — {{ reason }}.{% endtrans %}{% else %}{% trans reason=stream_why %}Off — {{ reason }}.{% endtrans %}{% endif %}</p>
+                  {% else %}
+                     {# #671's shape again: the setting reads on a foreign card, greyed, and the prose under
+                        it says whose it is. #141's reduce-only rule means neither direction is offered. #}
+                    <div class="subcheck-row">
+                      <label>{% trans %}Stream upstream for non-streamed calls{% endtrans %}
+                        <select name="stream_to_upstream" disabled>
+                          <option value="family"{% if s.stream_to_upstream is none %} selected{% endif %}>{% trans %}Engine family's default{% endtrans %}</option>
+                          <option value="on"{% if s.stream_to_upstream is true %} selected{% endif %}>{% trans %}On{% endtrans %}</option>
+                          <option value="off"{% if s.stream_to_upstream is false %} selected{% endif %}>{% trans %}Off{% endtrans %}</option>
+                        </select>
+                      </label>
+                    </div>
+                    <p class="hint">{% if stream_on %}{% trans %}Streams upstream: <strong>on</strong> — its owner's setting.{% endtrans %}{% else %}{% trans %}Streams upstream: <strong>off</strong> — its owner's setting.{% endtrans %}{% endif %}</p>
                   {% endif %}
                   {# #139: the nesting opt-in lives where the engine URL lives — the engine badge
                      on the card says when the detection fired, and this box decides its verdict. #}

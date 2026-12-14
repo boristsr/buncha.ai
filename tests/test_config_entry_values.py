@@ -817,7 +817,7 @@ def _literal_key(node) -> str | None:
 # `data/config.yaml` answered `ERROR: Application startup failed. Exiting.` (the `TypeError` from
 # `for x in 5` is not a `ValueError`), and `single_model_mode: "false"` answered 200 while storing
 # `true` — which also stamps #255's ownership marker, so the fingerprint cycle never corrects it.
-SWITCH_FIELDS = ["single_model_mode", "residency_enabled", "allow_nested_router"]
+SWITCH_FIELDS = ["single_model_mode", "residency_enabled", "allow_nested_router", "stream_to_upstream"]
 SWITCH_WORDS = ["false", "no", "off", "true", "yes", "0", "1", 2, -1, [1], {}, {"a": 1}]
 LIST_FIELDS = [("servers", "model_selection"), ("virtual_profiles", "entries")]
 LIST_SCALARS = [5, "abc", 0, True, {"model": "qwen"}, 1e999]

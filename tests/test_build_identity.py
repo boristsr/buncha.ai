@@ -42,6 +42,7 @@ from buncha_ai.auth.tokens import generate_admin_token, hash_token
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import AdminApiToken, User
+from buncha_ai.schema_gate import head_revision
 from buncha_ai.schemas.admin import BuildInfo
 from buncha_ai.security import hash_password
 
@@ -329,14 +330,21 @@ def test_the_route_names_the_revision_the_database_is_stamped_at(tmp_path):
     pointed at is another revision, and that difference is what an operator is chasing when a deploy
     "succeeded" and a page still 500s. Created here by hand — the suite's database is built from the
     models rather than migrated, so it carries no revision row until a test puts one there.
+
+    The stamp is read from the chain rather than written out as a literal: #257's boot gate refuses a
+    database stamped behind this build, so a pinned revision id would make every new migration break this
+    test for a reason that has nothing to do with the build route. What is under test is that the field
+    names the row the database holds, whatever that row says.
     """
     _stamp(tmp_path, {"git_commit": A_COMMIT})
-    _create_revision_row("f3b6d8a2c4e1")
+    stamped = head_revision()
+    assert stamped is not None, "the revision chain has no head to stamp"
+    _create_revision_row(stamped)
     _normal_token, admin_token = asyncio.run(_seed_users())
     with TestClient(app) as client:
         body = client.get("/admin/api/v1/build",
                           headers={"Authorization": f"Bearer {admin_token}"}).json()
-    assert body["db_revision"] == "f3b6d8a2c4e1"
+    assert body["db_revision"] == stamped
     assert body["git_commit"] == A_COMMIT, "the build half and the schema half must both be answerable"
 
 

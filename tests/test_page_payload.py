@@ -106,7 +106,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 208 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 216 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
@@ -170,6 +170,18 @@ REVIEW_BUDGETS: dict[str, int] = {
     # it, which is the distinction the ruling exists to make visible. Nothing was shortened to fit: a
     # column whose whole job is to be noticed cannot be priced by hiding what it means.
     # 208 KB = 212,992 leaves ~7 KB.
+    #
+    # #434 adds the **stream-and-reassemble lever**: a three-way select on every owned card (Engine
+    # family's default / On / Off — the third position is an answer and a checkbox cannot submit it), the
+    # tooltip saying the caller cannot tell which happened and what does change, the sentence under it
+    # naming *whose* verdict is in force (`your setting`, or the family's default stated as probed or
+    # unprobed), the same setting as a disabled control plus `its owner's setting` on a foreign card
+    # (#671's shape), and a `streams upstream` chip on the card head whenever the lever is in effect:
+    # 206,244 bytes on this fixture before it, 214,282 after (+8,038). Nothing was shortened to fit. The
+    # verdict sentence is the expensive part and the part that cannot go: a default that comes from an
+    # engine family's probe result is invisible behaviour unless the card says where it came from, which
+    # is #255's rule carried onto a flag with three positions.
+    # 216 KB = 221,184 leaves ~7 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
     "/settings": 268 * KB,  # #718 raised this line 257 → 260 KB, for help prose its two commits added.

@@ -6,7 +6,7 @@ import json
 import math
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
@@ -117,6 +117,7 @@ from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.stream_upstream import stream_to_upstream_state
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
@@ -2593,6 +2594,23 @@ def _checked(value: str | None) -> bool:
     return (value or "").strip().lower() in {"on", "true", "1", "yes"}
 
 
+def _tri_state(value: str | None) -> bool | Literal["family"]:
+    """One of the three positions of a lever that has a family default: on, off, or "family".
+
+    A select, not a checkbox: an unchecked box cannot say "hand it back", and the third position is the
+    one every server row starts in (#434 — ruling 23215 makes the default per engine family, not one
+    value for the fleet). Anything the form did not render reads as "family", which is harmless on the
+    only surface that ignores it: a foreign server's disabled select submits nothing, and the save route
+    treats that as *not touching the owner's column* rather than as a reset.
+    """
+    word = (value or "").strip().lower()
+    if word in {"on", "true", "1", "yes"}:
+        return True
+    if word in {"off", "false", "0", "no"}:
+        return False
+    return "family"
+
+
 def _enum_choice(enum, value: str | None, label: str) -> tuple[Any, str | None]:
     """The enum member a submitted form field names, or the sentence refusing the one that names none.
 
@@ -2731,6 +2749,10 @@ async def _render_servers(
     # "never protocol-probed", which the card and the settings section say out loud. Nothing here is
     # editable: discovery's fingerprint cycle is the only writer of that column.
     protocols_map = {s.id: sorted(stored_protocols(s.protocols_json)) for s in servers}
+    # #434: the stream-and-reassemble lever per card — the verdict in effect and the sentence naming whose
+    # it was. Computed here because the column's third state (nobody has overridden it) resolves through
+    # the engine family's adapter, and reading a registry is not the template's job.
+    stream_states = {s.id: stream_to_upstream_state(s) for s in servers}
     # #197: the route matrix, read-only. An empty view is the state "the battery has never run here",
     # which the card renders as *not measured* rather than as a row of refusals (#239's rule for
     # protocols, carried onto the new dimension). Everything the card shows is built here from the stored
@@ -2868,6 +2890,7 @@ async def _render_servers(
         # #413: measured costs, in their own column beside the observed ones above.
         benchmark_facts=benchmark_facts,
         protocols_map=protocols_map,
+        stream_states=stream_states,
         # #626: what each live tunnel agent reported about its own build (the `agent …` tag).
         agent_builds=agent_builds,
         # #197: the route matrix's read-only view (the badge row on the card).
@@ -3193,6 +3216,12 @@ async def servers_update(
     # authority rule below additionally refuses switching it *on*: it spends that owner's other
     # callers' waiting time.
     residency_enabled: str | None = Form(default=None),
+    # #434: the stream-and-reassemble lever, a select rather than a checkbox because its third state is
+    # an answer — `family` hands the decision back to what the engine family's probe measured, and
+    # `on`/`off` are the operator's override in either direction. Owner-only on a foreign server, where the
+    # authority rule below additionally refuses switching it *on*: it changes how that owner's engine is
+    # asked, which is their call and not an administrator's.
+    stream_to_upstream: str | None = Form(default=None),
     # There is no protocol field on this form (#239): what the engine speaks is reported, not set.
     # A crafted POST naming `protocols` therefore binds to nothing and cannot write the column.
     # #243: the marker saying this POST came from the full settings form. An admin editing someone
@@ -3295,6 +3324,15 @@ async def servers_update(
     nested_wanted = _checked(allow_nested_router) if full else server.allow_nested_router
     # #439: same replace semantics, and same inertness on a foreign server's reduced form.
     residency_form = _checked(residency_enabled) if full else server.residency_enabled
+    # #434: replace semantics like the boxes above, but with the third position a checkbox cannot express.
+    # On a foreign server the select is disabled and submits nothing, so nothing is proposed and the
+    # owner's column is left exactly as it was; on the owner's own card the select always submits one of
+    # the three positions. The authority gate is given `"default"` as a proposal in its own right, because
+    # handing the decision back can switch the lever on for a family a probe has turned on.
+    stream_choice = _tri_state(stream_to_upstream)
+    stream_wanted: bool | Literal["default"] | None = (
+        None if not full else ("default" if stream_choice == "family" else stream_choice)
+    )
     changes = ServerChanges(
         name=name_form,
         display_name=label_form,
@@ -3303,6 +3341,7 @@ async def servers_update(
         node_type=node_form,
         single_model_mode=single_form,
         residency_enabled=residency_form,
+        stream_to_upstream=stream_wanted,
         allow_nested_router=nested_wanted,
         model_access_mode=mode_form,
         model_selection=selection_form,
@@ -3366,6 +3405,12 @@ async def servers_update(
     # applies only to `single_model_mode`). Enforcement still requires the fleet-wide
     # `conv_residency_enabled`, so ticking this box on a server cannot on its own make anything wait.
     server.residency_enabled = residency_form
+    # #434: the lever, replace semantics like the three flags above, and with the same inertness on a
+    # foreign save (`stream_wanted` is None there, so the owner's column is not written at all). Nothing
+    # is inferred into it, so there is no ownership stamp for a Save to retire; the next dispatch reads the
+    # column and that is the only thing that has to notice.
+    if stream_wanted is not None:
+        server.stream_to_upstream = None if stream_wanted == "default" else stream_wanted
     # #192/#239: nothing here writes `protocols_json` any more. The owner's form used to store what
     # was ticked on every save — which meant that pressing Save wiped a probed set back to
     # "never probed", and that "Refresh models" quietly replaced a pin nobody could see. The column

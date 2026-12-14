@@ -6116,6 +6116,24 @@ msgstr ""
 "Single-model mode: this hull only runs concurrent requests for one model; "
 "requests for other models queue 'til the served model drains, yarrr"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+msgstr ""
+"Flow from the source: a caller demandin' a single whole answer gets this "
+"engine's flow, patched together by the router into one body, so the "
+"caller's waitin' no longer depends on if the engine sends its headers afore"
+" the answer be ready."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "streams upstream"
+msgstr "flows from the source"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Shared with all: every account on this router can route to this server's "
@@ -6225,12 +6243,12 @@ msgid ""
 "stamp: that is what an image built outside this project's own publish "
 "workflow looks like."
 msgstr ""
-"The agent container on that deck tells us what it be runnin' when its"
-"tunnel hails in — build %(src)s, agent version %(ver)s. That host writes"
-"this about its own self, so the router can show it but can't prove it,"
-"and nothin' in routin' or admittin' uses it. When the tag can't name a"
-"build, the image carries no build stamp: that be what an image built"
-"away from this project's own publish workflow looks like."
+"The agent container on that deck tells us what it be runnin' when itstunnel"
+" hails in — build %(src)s, agent version %(ver)s. That host writesthis "
+"about its own self, so the router can show it but can't prove it,and "
+"nothin' in routin' or admittin' uses it. When the tag can't name abuild, "
+"the image carries no build stamp: that be what an image builtaway from this"
+" project's own publish workflow looks like."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
@@ -6672,6 +6690,77 @@ msgstr "Conversation residency: <strong>on</strong> — as the Captain ordered."
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "Conversation residency: <strong>off</strong> — as the Captain ordered."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Stream upstream for non-streamed calls"
+msgstr "Flow from the source for calls that don't stream"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Engine family's default"
+msgstr "The fleet's standard way"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "On"
+msgstr "Aye"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Off"
+msgstr "Darkened"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+msgstr ""
+"Tell this engine to flow an answer even if the caller didn't ask for a "
+"flow, then patch the flow back into the single body the caller expects. The"
+" caller won't know the difference; only its waitin' changes, which no "
+"longer depends on if the engine sends its headers afore the answer be "
+"ready. Nay is the standard for any engine family no one has tested, 'cause "
+"patchin' things back together be where an unknown engine can go wrong — an "
+"answer that comes back short, or without the booty counts the ledger needs "
+"for the price."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+msgstr ""
+"A caller not askin' for a flow gets this engine's flow, patched together by"
+" the router into one body."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "On — %(reason)s."
+msgstr "Aye — %(reason)s."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "Off — %(reason)s."
+msgstr "Nay — %(reason)s."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>on</strong> — its owner's setting."
+msgstr "Streams flowin' from: <strong>on</strong> — the master's decree."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>off</strong> — its owner's setting."
+msgstr "Streams flowin' from: <strong>off</strong> — the master's decree."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

@@ -365,6 +365,16 @@ class Server(SQLModel, table=True):
     # added waiting; another retains a prefix and loses it under contention, where the same hold is
     # worth ~16.6 s a turn. Default False: nothing about this build changes a running deployment.
     residency_enabled: bool = False
+    # Stream-and-reassemble lever (#434, rulings 23210 / 23215): where on, a caller that asked for a
+    # *non-streamed* completion is sent upstream as `stream: true` and the router reassembles the answer
+    # into one JSON body, so the caller's wait stops depending on whether this engine starts its response
+    # before its answer exists (#432 measured the same 18 s of engine work as 0.9 ms or 18.2 s of silence).
+    # Three-valued rather than a plain bool because the ruling's default is not one number:
+    # `None` means "the engine family's statement decides" — on for families a probe has measured, off for
+    # families nobody has — and True/False are the operator's override **in either direction**. The family
+    # statement is `EngineAdapter.stream_to_upstream_default` beside the probe that earned it;
+    # `proxy/stream_upstream.py` is the one place the two are read together.
+    stream_to_upstream: bool | None = None
     # Nested-router override (#139): discovery refuses a server whose engine endpoint
     # fingerprints as another Buncha.AI (nested queues/timeouts, doubled health checks,
     # `server/model` ids inside model ids). False = refused (models tombstoned, server held

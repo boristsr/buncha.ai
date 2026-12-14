@@ -6134,6 +6134,22 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+msgstr ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "streams upstream"
+msgstr "streams upstream"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Shared with all: every account on this router can route to this server's "
 "models. Only the owner can narrow it."
 msgstr ""
@@ -6689,6 +6705,66 @@ msgstr "Conversation residency: <strong>on</strong> — its owner's setting."
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "Conversation residency: <strong>off</strong> — its owner's setting."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Stream upstream for non-streamed calls"
+msgstr "Stream upstream for non-streamed calls"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Engine family's default"
+msgstr "Engine family's default"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "On"
+msgstr "On"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Off"
+msgstr "Off"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+msgstr ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+msgstr ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "On — %(reason)s."
+msgstr "On — %(reason)s."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "Off — %(reason)s."
+msgstr "Off — %(reason)s."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>on</strong> — its owner's setting."
+msgstr "Streams upstream: <strong>on</strong> — its owner's setting."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>off</strong> — its owner's setting."
+msgstr "Streams upstream: <strong>off</strong> — its owner's setting."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

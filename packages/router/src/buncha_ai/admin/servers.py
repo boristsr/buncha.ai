@@ -53,6 +53,7 @@ from ..proxy.route_matrix import (
     stored_matrix,
 )
 from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.stream_upstream import stream_to_upstream_state
 from ..routing import benchmark
 from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
@@ -129,6 +130,9 @@ def _to_out(
     routable = bool(
         owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
     )
+    # #434: the lever's stored value, what it means in effect, and whose verdict that was — computed once
+    # here so the API, the page and the proxy cannot disagree about a row.
+    stream_effective, stream_reason = stream_to_upstream_state(server)
     return ServerOut(
         id=server.id,
         name=server.name,
@@ -168,6 +172,13 @@ def _to_out(
         # fields: unlike #255's inferred flag, nothing here is ever inferred, so the value is the
         # whole story and a reader does not need to be told who set it.
         residency_enabled=server.residency_enabled,
+        # #434: the lever, its effect, and where the effect came from. `stream_to_upstream` is the row's
+        # own value and `None` is a real answer — nobody has overridden it, so the engine family decides —
+        # which is why the reader is also given `effective` (what the next non-streamed request will get)
+        # and the sentence naming whose verdict it was.
+        stream_to_upstream=server.stream_to_upstream,
+        stream_to_upstream_effective=stream_effective,
+        stream_to_upstream_reason=stream_reason,
         # #255: the flag's provenance. `single_model_inferred` is the readable form of "nobody
         # owns this value yet" — a human stamp outranks an inference forever, so the marker, not
         # the timestamp, decides which is true. The evidence sentence is reported whenever a cycle
@@ -373,6 +384,11 @@ async def create_server(
         # interleaving). No ownership stamp: nothing is inferred here, so there is no value an
         # inference could later overwrite.
         residency_enabled=payload.residency_enabled,
+        # #434: the stream-to-upstream lever. An omitted field is the column's third state — the engine
+        # family's statement decides, which is off until a probe turns that family on — and naming a
+        # boolean is the operator's override in that direction. The column has no default of its own
+        # precisely so "nobody said anything" stays distinguishable from "somebody said off".
+        stream_to_upstream=payload.stream_to_upstream,
         # #255: who owns that flag. Naming the field in the create payload — either value — is a
         # human decision, so it is stamped and inference never runs here. Omitting it leaves the
         # marker NULL, which is the opposite answer: "the router may decide once, at the first
@@ -658,7 +674,9 @@ async def update_server(
     server = await _get_owned(server_id, user, db)
     # #243: everything an admin may not do to someone else's server is refused BEFORE any column is
     # touched, so a partly-valid payload writes nothing at all. Sharing is checked separately below
-    # (#141 owns that rule and its wording).
+    # (#141 owns that rule and its wording). The #434 lever needs no pre-resolution here: `ServerChanges`
+    # carries its three states as they are, and the authority gate resolves `"default"` against this
+    # server's engine family before judging it.
     changes = ServerChanges(
         name=payload.name.strip() if payload.name is not None else None,
         display_name=payload.display_name,
@@ -667,6 +685,7 @@ async def update_server(
         node_type=payload.node_type,
         single_model_mode=payload.single_model_mode,
         residency_enabled=payload.residency_enabled,
+        stream_to_upstream=payload.stream_to_upstream,
         allow_nested_router=payload.allow_nested_router,
         model_access_mode=payload.model_access_mode,
         model_selection=payload.model_selection,
@@ -750,6 +769,15 @@ async def update_server(
         # unlike #255's flag nothing here is ever inferred. It takes effect on the next dispatch:
         # residency is consulted per request, so no cache or background cycle has to notice.
         server.residency_enabled = payload.residency_enabled
+    if payload.stream_to_upstream is not None:
+        # #434: written after the gate above, like every other field. `"default"` writes NULL — the
+        # column's third state, and the only spelling that reaches it, because two booleans cannot say
+        # "the engine family decides". No ownership stamp is needed: unlike #255's inferred flag there is
+        # no later inference here that a save could retire, and the lever is read per request, so the next
+        # dispatch is the only thing that has to notice.
+        server.stream_to_upstream = (
+            None if payload.stream_to_upstream == "default" else payload.stream_to_upstream
+        )
     # #192/#239: there is no protocol write here any more. `protocols` is refused by the request
     # schema before this handler runs, because a hand-set dialect could only ever be overwritten by
     # the next re-probe — and a forced refresh that quietly replaces it was the bug #239 removed.

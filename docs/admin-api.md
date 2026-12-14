@@ -372,6 +372,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `model_selection` | list of bare engine ids | `[]` | the ids the mode acts on (#99); `blocklist` + `[]` = everything available |
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
 | `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, bounded by #441, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair while it is in flight, across `conv_residency_grace_s` of thinking time, and until it has owned the pair for `conv_residency_window_s` in one run; an arrival from a different conversation waits **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
+| `stream_to_upstream` | bool \| null | `null` | the stream-and-reassemble lever (#434, see 4.4i): `true` asks this engine to stream an answer the caller did not ask to stream and reassembles it into one body, `false` asks for the body directly, **and omitting it is neither** — `null` is the third state, where the engine family's statement decides. That statement is `off` for every family today, because no family has been measured for reassembled usage yet; `docs/routing.md` §11 says what the lever does once it is on |
 | `allow_nested_router` | bool | `false` | accept an engine URL that is another Buncha.AI instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest. **Either connect mode** (#429): direct mode the router presents it to the engine; tunnel mode the router attaches it to each request and the agent relays it to the local engine, so the key is never given to the agent and never stored on the tunnel host. Rotating it is a router-side edit that needs no agent redeploy |
 
@@ -437,6 +438,8 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false, "single_model_inferred": false, "single_model_evidence": null,
   "residency_enabled": false,
+  "stream_to_upstream": null, "stream_to_upstream_effective": false,
+  "stream_to_upstream_reason": "this engine has not been fingerprinted yet, so no family default applies",
   "allow_nested_router": false,
   "insecure_transport": false,
   "protocols": [],
@@ -494,7 +497,7 @@ picked the filter, or a deleted row reads as a server that went missing.
 
 | Action | Endpoint | Body / effect |
 |---|---|---|
-| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
+| Edit fields | `PATCH /servers/{id}` | `ServerUpdate`: `name`, `display_name` (#207, see 4.1a; `null` leaves it, `""` clears it), `engine_url`, `max_concurrent`, `node_type`, `share_scope`, `enabled`, `share_user_ids`, `model_access_mode`, `model_selection`, `single_model_mode`, `residency_enabled` (#439, see 4.4h), `stream_to_upstream` (#434: `true`/`false` set the operator's override and the string `"default"` hands the decision back to the engine family — the third state, which a JSON `null` cannot express because `null` is this API's "leave it unchanged"; see 4.4i), `allow_nested_router` (#139, see 4.4c), `upstream_api_key` (partial; `null` leaves unchanged). `protocols` is not editable (#239, see 4.4d) — sending it is a 422, not a silent no-op. Neither is `route_matrix` (#197, see 4.4e), for the same reason. **An accepted edit that could have moved the engine's answers re-runs the full re-probe inside the request** (#328, see 4.5): `engine_url`, `upstream_api_key` set, replaced or cleared, `max_concurrent`, `single_model_mode`, the #99 mode and its model set, `allow_nested_router`, and switching the server back on. A label, a share grant, and a save whose values already match the row ask the engine nothing — the comparison is against the saved row, not against which fields were sent |
 | List models with availability | `GET /servers/{id}/models` | each discovered model as `{model_id, public_id, status, available, source}` (#99, #523). `source` is `advertised` when the engine listed the id on `GET /v1/models` and `inferred` when it refused that route and a detected engine family named it elsewhere — the distinction tells you where to fix a catalog you do not like: an inferred id is corrected by giving the engine a model list, never by editing the row |
 | Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` (**only for a run whose `start_state` says the model was already resident** — a press that had to load pays the load inside `first`, and a load-dominated number wearing a prefill unit is how #381's ceiling gets set wrong, #417) and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. **Disable cuts** (#406, reversing #124's drain, ruled 2026-12-13): nothing new is admitted, callers parked in this machine's queue are released — awarded another server that can serve them where one exists, ended with `503 server_offline` where none is — and its conversation residency ends. The single thing preserved is the request already running: it keeps its slot and finishes without an error, and the slot it frees goes to nobody. An enable reverses the flag and re-admits nothing, since each released waiter was answered at the instant of the switch. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail **every** queued waiter with 503, including those another server could have served — gone fails all, switched off releases what can still be served. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
@@ -567,11 +570,16 @@ settings form, and a `POST /admin/api/v1/config` entry:
   goes into the record below rather than happening silently.
 - **An admin may only reduce.** Accepted on a foreign server: a lower `max_concurrent`, a `node_type`
   moved down the `fast → auto → slow` preference scale, `single_model_mode` on, `allow_nested_router`
-  closed (#139), `residency_enabled` off (#439), `enabled: false`, and an availability change (#99)
+  closed (#139), `residency_enabled` off (#439), `stream_to_upstream` off (#434, see 4.4i),
+  `enabled: false`, and an availability change (#99)
   that hides models. Refused with `403`, each offending field named, and nothing written: a higher
   cap, a more preferred node, `single_model_mode` off, the nesting gate opened, `residency_enabled`
   on (#439: the holds spend the owner's other callers' waiting time, so switching a foreign
-  machine to enforced is not an administrator's call), or a hidden model made routable. Wire
+  machine to enforced is not an administrator's call), `stream_to_upstream` on (#434: that lever
+  changes how the owner's engine is asked to answer, and which answer suits a machine is its owner's
+  judgement — a `null` handed back to a family whose default is on is refused exactly like `true` is,
+  because the gate judges the verdict the save would leave, not the word sent), or a hidden model made
+  routable. Wire
   protocols are not on either list: they are what the engine's own probe reports and nobody can
   set them (#239), so there is nothing for this rule to judge — see 4.4d. `max_concurrent: 0` is
   **no limit at all** (#697), so it reads as the widest value this field can hold: putting a number
@@ -1231,7 +1239,68 @@ enforcement existed. Turning it on for a server you do not own answers 403 — s
 in 4.4.
 
 
-### 4.5 Model discovery cadence + manual refresh (#81)
+### 4.4i Stream upstream for a non-streamed caller (`stream_to_upstream`, #434)
+
+A caller that asks for one complete answer (`stream: false`) gets one body back, and how long it waits
+for the first byte of it depends on the engine: some send their response headers as soon as the request
+is accepted and hold the body until the answer exists, and some send the headers when the first token is
+ready. The lever decides which of those this router asks for, per machine, and puts the streamed answer
+back together so the caller still receives the single JSON body it asked for. It is invisible to that
+caller by ruling — #159's rule that a router-side convenience must not change the contract — and it is
+a **server** flag rather than a global one because the trade is per-machine: on an engine that streams
+promptly it removes a wait, and on one whose stream is unusual it is a place an answer can come back
+short or without the usage numbers the ledger prices from.
+
+The flag has three states, and they are not two booleans wearing a hat:
+
+| Stored | What the next non-streamed request does |
+|---|---|
+| `null` | the engine family's statement decides — on only for a family a probe has measured, off for a family nobody has measured |
+| `true` | the operator's override: stream and reassemble, whatever the family says |
+| `false` | the operator's override: ask for the body, whatever the family says |
+
+Every adapter currently ships `stream_to_upstream_default = False` with no evidence, which is the
+conservative half of ruling 23215: *"enable it for the engine families you already probe … for unknown
+families, keep the old behaviour until a probe proves it"*. No family has been measured for
+**reassembled usage** — that a streamed answer puts back together into a body carrying the same `id`,
+the whole text, every tool call and the same token counts — so nothing ships on, and a registered host
+reaches the mechanism only when its owner turns it on. A family earns its default by measurement rather
+than by claim: an adapter that turns one on has to carry the measurement that earned it in
+`stream_to_upstream_evidence` (machine, version and date, #329's discipline), because the alternative is
+a fleet-wide default nobody can audit. `tests/test_stream_to_upstream_flag.py` enforces that pairing.
+
+The lever says nothing about doors that have no chunk→body mapping: reassembly is defined for
+`POST /v1/chat/completions` and `POST /v1/completions`. A flag on a server changes nothing for
+`/v1/responses` or `/v1/messages`, whose streams are documents rather than chunks; those go upstream
+exactly as they do today.
+
+What the row reports, and who decided it:
+
+| Field | Meaning |
+|---|---|
+| `stream_to_upstream` | the row's own value — `null` is an answer, "nobody has overridden it" |
+| `stream_to_upstream_effective` | what the next non-streamed request will actually get |
+| `stream_to_upstream_reason` | the sentence naming whose verdict that was: `your setting`, the family's measured default **with its evidence**, or the family's unprobed default stated as an absence |
+
+The third field exists because a default that comes from a probe nobody can see reads like a bug
+(#255's rule, carried onto a three-valued flag). Nothing is inferred into this column, so unlike
+`single_model_mode` there is no ownership stamp to retire.
+
+`PATCH /servers/{id}` takes `true`, `false`, or the string `"default"` — the only spelling that returns
+a row to the family's statement, since a JSON `null` is this API's "leave it unchanged". On a foreign
+server the reduce-only rule (#243 C3) applies to the **resolved** verdict: an administrator may turn
+someone else's lever off, and `"default"` is judged as what it would leave in place rather than as the
+word the caller sent, so handing a machine back to a family whose default is on is refused exactly like
+`true` is. Turning it on changes how the owner's engine is asked, which is the owner's call, not a
+capacity reduction.
+
+The settings card holds a three-way select for the owner — *Engine family's default / On / Off* — with
+the sentence naming the verdict under it, a `streams upstream` badge on the card whenever the lever is
+in effect, and the same read-only line a foreign card shows for `residency_enabled` (#671). The config
+document carries the field in `servers[].stream_to_upstream`, round-tripping `null` as the family state,
+and a word in it (`"false"`, `no`) is refused at the import door as #787 rules rather than stored as
+`true`.
+
 
 Model discovery is not a separate poller — it rides on the health check. A background loop probes
 every reachable server's `GET /v1/models` once per `health_check_interval_s` (default **60s**), and
@@ -3188,7 +3257,8 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
     (a typo in one server row says nothing about the file's other rows), logs
     `config_seed_entry_skipped` naming section, entry, field and the value found, and boots.
   - **the fields whose cast cannot fail are refused against a written rule** (#787):
-    `servers[].{single_model_mode,residency_enabled,allow_nested_router}`, `servers[].model_selection`
+    `servers[].{single_model_mode,residency_enabled,allow_nested_router,stream_to_upstream}`,
+    `servers[].model_selection`
     and `virtual_profiles[].entries`. `bool()` answers True for `"false"`, so a quoted boolean — or one
     interpolated from an env file, where every value is a string — turned `single_model_mode: "false"`
     into the flag being ON and stamped #255's ownership marker, which means the fingerprint cycle never

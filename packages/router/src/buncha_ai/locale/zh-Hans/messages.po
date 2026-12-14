@@ -5176,6 +5176,18 @@ msgstr "单模型模式：此服务器仅运行单个模型的并发请求；对
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Stream upstream: a caller that asked for one complete answer gets this "
+"engine's stream, reassembled by the router into that one body, so the "
+"caller's wait stops depending on whether the engine sends its response "
+"headers before its answer exists."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "streams upstream"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Shared with all: every account on this router can route to this server's "
 "models. Only the owner can narrow it."
 msgstr ""
@@ -5270,8 +5282,8 @@ msgid ""
 "stamp: that is what an image built outside this project's own publish "
 "workflow looks like."
 msgstr ""
-"由代理容器在隧道连接时自行上报 —— 构建 %(src)s，代理版本"
-"%(ver)s。这是该主机对自己的描述，路由器可以显示但无法证实，路由与准入决策都不会使用它。标签说不出构建时，说明该镜像没有构建戳：未经本项目发布流程构建的镜像就是这种情况。"
+"由代理容器在隧道连接时自行上报 —— 构建 "
+"%(src)s，代理版本%(ver)s。这是该主机对自己的描述，路由器可以显示但无法证实，路由与准入决策都不会使用它。标签说不出构建时，说明该镜像没有构建戳：未经本项目发布流程构建的镜像就是这种情况。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
@@ -5625,6 +5637,57 @@ msgstr "会话保持：<strong>开启</strong> —— 其所有者的设置。 (
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>off</strong> — its owner's setting."
 msgstr "会话保持：<strong>关闭</strong> —— 其所有者的设置。 (, )"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Stream upstream for non-streamed calls"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Engine family's default"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "On"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Off"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Ask this engine to stream an answer the caller did not ask to stream, then "
+"put the stream back together into the one body the caller expects. The "
+"caller cannot tell which happened; what changes is its wait, which no "
+"longer depends on whether the engine sends its response headers before the "
+"answer exists. Off is the default for any engine family nobody has probed, "
+"because reassembly is where an unfamiliar engine can differ — an answer "
+"that comes back short, or without the usage numbers the ledger prices from."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A non-streamed caller gets this engine's stream, reassembled by the router "
+"into one body."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "On — %(reason)s."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "Off — %(reason)s."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>on</strong> — its owner's setting."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Streams upstream: <strong>off</strong> — its owner's setting."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
