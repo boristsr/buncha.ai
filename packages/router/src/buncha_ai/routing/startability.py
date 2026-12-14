@@ -332,6 +332,23 @@ class LoadStateMirror:
                 out[model] = fact.state
         return out
 
+    def held_claims(self, server_id: int) -> dict[str, float]:
+        """This machine's live `held` claims as `model → deadline` (#333, read for the dispatcher since #499).
+
+        The award-side mirror of `quiet_claims`, and deliberately narrower: a claim with no deadline is
+        not reported, because the dispatcher's whole job with this read is to wait *until* something. A
+        deadline-less `held` has no producer — warmth writes it only with `model_swap_cooldown_s`
+        computed — so returning one would mean inventing a horizon here for a fact the guard never set
+        (#66), and a caller that armed no wake for it would idle a machine with a waiter standing there.
+        """
+        now = time.monotonic()
+        out: dict[str, float] = {}
+        for model, pair in self._by_server.get(server_id, {}).items():
+            fact = pair.fact
+            if fact is not None and fact.state == START_HELD and fact.until is not None and fact.until > now:
+                out[model] = fact.until
+        return out
+
     def quiet_claims(self, server_id: int) -> dict[str, float | None]:
         """This machine's live `quiet` claims as `model → deadline` (#400).
 

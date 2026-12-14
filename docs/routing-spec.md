@@ -329,13 +329,23 @@ default).
 ## SPEC-M3 — an unworthy swap is declined before the slot, and never starves a waiter
 
 **Rule.** [SPEC-M3](routing-principles.md).
-**Status:** partial — the rule is built, its boundary is an open decision (#403).
+**Status:** implemented — the rule binds at both doors; one axis of it reaches the walk only, named below.
 **Today.** `routing/warmth.py` declines a swap in the candidate walk: the ping-pong hold releases to a
 waiter that has already waited as long as the hold has left, the rate cap releases when the machine has
 served nothing for a whole window, and `pin_table.holds` keeps a pinned resident model from counting as
-unused (#344). It does **not** reach a request already parked on that machine — the guard is consulted in
-the walk only, so a parked waiter is granted the swap the walk would have refused (#403).
-**Proves it.** Witness: `tests/test_warm_guard.py::test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for`, `tests/test_eviction_shadow.py::test_a_resident_still_in_flight_is_not_unused`. Live: `scripts/queue_guard.py` SPEC-C1 and SPEC-H1 read the holds these guards produce.
+unused (#344). Since #499 it binds the **award** too, which is what #403's ruling decided: the dispatcher
+reads the live `held` claim off #397's projection (`ServerScheduler.guard_holds`) and adds it to the same
+exclusion set as #400's quiet period, so a slot freed on a machine declines a waiter for a model that
+machine's own guard holds off — including a waiter that parked elsewhere and won the slot by #497's
+fleet award, which is the case #403 was opened for. A declined waiter is **queued, not refused** (#165):
+the pair's deadline wakes the dispatcher, so the wait ends when the hold does rather than when the
+caller's patience does. #333's starvation floor is part of the award read, computed against the same
+quantity the walk uses — the **remaining** hold, whose sizing #478 still asks. Two limits are ruled in
+rather than overlooked: the floor is the hold that is left to run, and only the **ping-pong hold** binds
+the award, because it is the only axis with a per-pair claim in the projection — the *rate* cap is a
+count of swaps in a window with no pair attached, so it stays a walk rule and
+`ServerScheduler.guard_holds` is where that asymmetry is written down.
+**Proves it.** Witness: `tests/test_warm_guard.py::test_the_swap_rate_cap_gives_way_to_a_machine_nobody_is_waiting_for`, `tests/test_eviction_shadow.py::test_a_resident_still_in_flight_is_not_unused`, `tests/test_swap_guard_award.py::test_the_fleet_award_asks_the_granting_machines_guard`, `tests/test_swap_guard_award.py::test_a_waiter_that_has_waited_the_hold_out_is_awarded_anyway`, `tests/test_warm_guard.py::test_a_queued_request_for_a_just_evicted_model_waits_the_hold_and_is_still_served`. Live: `scripts/queue_guard.py` SPEC-C1 and SPEC-H1 read the holds these guards produce.
 
 ## SPEC-M4 — a model's lease beats the ping-pong
 
@@ -1375,7 +1385,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 |---|---|---|
 | #475 | Is waiting one turn on a warm machine ever cheaper than starting now on a machine that must re-prefill? | SPEC-Q2's blind spot, and the price #480's slice boundary pays. #438 and #466 are the measurements it needs: the shadow charges a hold three turns and credits one re-prefill, and `conv_residency_enforce_ratio` is 0.0 live |
 | #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3 — **answered (comment 15147, 2026-11-28)**: keep the three records, share only the bounded-claim primitive, and a supplied parent is corroborating evidence for identity rather than proof or a claim. The identity half shipped as #514; what the ticket carries now is the primitive build, which is code work |
-| #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — making it bind turns a refusal the caller could have had into a queue wait |
+| #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — **answered (on #499, comment 24613, 2026-12-14, option A)**: the guard binds the award as well as the walk, and a waiter it declines **waits the hold** rather than being refused (#165), with #333's starvation floor carried across. Built in the same commit as that ruling; the ticket stays open only as the record of the decision |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered (comment 13434)**: option 2, yield only when the conversation can be reconstructed, judged from the request in hand and never from anything the router kept. The reading half and the **forced** move — holder unable to serve the turn at all — are built; what the ticket carries now is the priced swap off a holder that is up but busy, which needs #414 |
@@ -1464,8 +1474,9 @@ one the engine never taught the router about).
 `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and thirteen have both.
 The three with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
 witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
-is met and whose boundary is still an open decision (#403), so a rig built today would be measuring a bound that
-does not exist yet. The other two are read live and not by a rig: `SPEC-H2` and `SPEC-H3`, because what they rule
+is met; #403's ruling of 2026-12-14 settled its boundary, so a rig built today would be measuring a bound that
+now exists, and #375's owed rotation proofs are what a rig would have to say about it. The other two are read
+live and not by a rig: `SPEC-H2` and `SPEC-H3`, because what they rule
 on is what a hold costs under real traffic, which a simulated fleet cannot say. `SPEC-H1` left that list when
 #723 wrote `tests/test_design_thrash_interleaving.py`: one delay per run of service, and a run that ends at the
 window and the reply floor together, are countable on a box that bills itself for changing its prefix — which is

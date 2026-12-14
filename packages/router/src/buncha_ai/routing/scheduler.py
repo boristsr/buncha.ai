@@ -523,7 +523,8 @@ class ServerScheduler:
         applies bounds:
 
         * **Capability first**, the same gates the pops apply (#98's model gate, #103's probe window, #400's
-          quiet period, and the busy single-model branch's in-flight-model rule). A held waiter this machine
+          quiet period, #333's ping-pong hold (#499), and the busy single-model branch's in-flight-model
+          rule). A held waiter this machine
           could not start even when ready is not the slot's candidate, and holding a slot for it would be the
           #393 inversion the ladder exists to prevent.
         * **Rivalry:** if a waiter with no hold outranks the held one on the ladder, this is not the held
@@ -536,7 +537,13 @@ class ServerScheduler:
           idle a machine for a ceiling nobody ruled as machine idleness.
         """
         now = time.monotonic()
-        blocked = set(self.probing) | set(excluded or ())
+        # #499: #333's hold is a capability gate like the probe window, so it belongs in the same set
+        # rather than only in the `excluded` the dispatcher hands down — `_outranked_by_stand` calls this
+        # with no argument, and a held waiter that answers "yes, that turn is owed" here while the pops
+        # refuse it is a machine waiting its freed slot on a swap it will not make. The dispatcher's call
+        # already carries the holds in `excluded`, read once per dispatch with the floor applied, so the
+        # read is made only for a caller that has no set to hand.
+        blocked = set(self.probing) | set(excluded if excluded is not None else self.guard_holds())
         busy = self.single_model_mode and bool(self.active_by_model)
         best: QueueEntry | None = None
         best_key: tuple[Any, ...] | None = None
@@ -617,23 +624,28 @@ class ServerScheduler:
     def _may_take(self, model: str) -> bool:
         """Could this machine admit a waiter for `model` right now, on its own admission rules?
 
-        #98's model gate, #103's probe window and #400's quiet period — the *capability* half of #315's
-        "can this machine serve this waiter right now". Capacity is deliberately not asked: the only
-        caller is `SchedulerRegistry.shared_backlog_pick`, reached from inside `_dispatch_next`, which
-        has a free slot by construction. Engine-side load state (#305's third axis) is not here either:
-        it is `SchedulerRegistry.startability`, which reads the one-way projection `routing/startability`
-        keeps and never reaches into `routing/warmth`. The two answers are different questions and stay
-        separate — this one is "do my rules permit it", that one is "is it actually here" — and a
-        dispatcher needs both, which is what #397 exists to make possible.
+        #98's model gate, #103's probe window, #400's quiet period and #333's ping-pong hold (#499) — the
+        *capability* half of #315's "can this machine serve this waiter right now". Capacity is
+        deliberately not asked: the only caller is `SchedulerRegistry.shared_backlog_pick`, reached from
+        inside `_dispatch_next`, which has a free slot by construction. Engine-side load state (#305's
+        third axis) is not here either: it is `SchedulerRegistry.startability`, which reads the one-way
+        projection `routing/startability` keeps and never reaches into `routing/warmth`. The two answers
+        are different questions and stay separate — this one is "do my rules permit it", that one is "is it
+        actually here" — and a dispatcher needs both, which is what #397 exists to make possible.
 
         #400's quiet period belongs here rather than in the startability read for the same reason #103's
         probe window does: it is a rule about what this machine may *begin*, and it has to bind at the
         dispatch as well as at the candidate walk, or a waiter that reached this machine's queue before
-        the rule had anything to say about it walks straight into the eviction.
+        the rule had anything to say about it walks straight into the eviction. #333's hold now joins it
+        for exactly that reason: the ruling of 2026-12-14 (#499) is that the guard binds the award, and an
+        award that skipped this predicate would take the slot in `try_acquire` and never reach the
+        selection at all.
         """
         if model in self.probing:
             return False
         if self._quiet_left(model) > 0:
+            return False
+        if self._guard_left(model) > 0:
             return False
         return not (self.single_model_mode and self._model_gate_closed(model))
 
@@ -650,6 +662,25 @@ class ServerScheduler:
             return 0.0
         return max(0.0, fact.until - time.monotonic())
 
+    def _guard_left(self, model: str) -> float:
+        """Seconds left on #333's ping-pong hold for this pair, or 0 when nothing holds it (#499).
+
+        The single-model form of `guard_holds`, for the predicates that ask about one pair: same
+        projection, same starvation floor, one queue scan instead of a dictionary of them. Cheap on the
+        common path — a live hold means this machine swapped recently, and everything before the scan is a
+        dictionary lookup.
+        """
+        fact = scheduler_registry.load_states.claim(self.server_id, model)
+        if fact is None or fact.state != START_HELD or fact.until is None:
+            return 0.0
+        now = time.monotonic()
+        left = fact.until - now
+        if left <= 0:
+            return 0.0
+        if self._starved_holds({model: left}, now):
+            return 0.0
+        return left
+
     def quiet_models(self) -> set[str]:
         """The models this machine is currently being kept off (#400). Empty on the common path.
 
@@ -659,6 +690,59 @@ class ServerScheduler:
         """
         claims = scheduler_registry.load_states.quiet_claims(self.server_id)
         return set(claims) if claims else set()
+
+    def guard_holds(self) -> dict[str, float]:
+        """#333's ping-pong holds that bind this machine's **award**, as `model → seconds left` (#499).
+
+        The ruling of 2026-12-14: SPEC-M3's "declined before the slot" is not only a candidate-walk rule,
+        so #497's fleet award asks it too. Before this, a slot freed on machine A could be handed to a
+        waiter that parked on B for a model A holds off — a swap A's own guard would have refused for that
+        same request, committed without A's guard ever being asked. The waiter's treatment is #400's, which
+        the line above already implements: it **waits the hold**, it is not refused (#165).
+
+        Only the ping-pong hold is available here, and only it is honoured. `held` is the state #397's
+        projection keeps; #333's *rate* cap is a budget across models with no per-pair claim, so the
+        projection carries nothing for the dispatcher to read, and inventing one from a counter the mirror
+        does not hold would be a second notion of the guard — the thing #397's one-way boundary exists to
+        prevent. What that leaves is honest and documented in `docs/routing.md`: the walk applies both of
+        #333's axes, the award applies the one the projection carries.
+
+        #333's starvation floor carries across, as the ruling requires: a pair whose hold has less left on
+        it than an eligible waiter has already waited is dropped from this read, so the award proceeds and
+        the guard never becomes the refusal. `warmth._starving` makes the same comparison at the walk,
+        against the same quantity — the **remaining** hold, not the whole `model_swap_cooldown_s`, which is
+        #478's open sizing question and is deliberately not re-decided here.
+        """
+        claims = scheduler_registry.load_states.held_claims(self.server_id)
+        if not claims:
+            return {}
+        now = time.monotonic()
+        left = {model: until - now for model, until in claims.items() if until > now}
+        if not left:
+            return {}
+        starved = self._starved_holds(left, now)
+        return {model: secs for model, secs in left.items() if model not in starved}
+
+    def _starved_holds(self, left: dict[str, float], now: float) -> set[str]:
+        """Which of these holds an eligible waiter has already waited out (#333's floor, #499).
+
+        One pass over the fleet's queue for every held pair, rather than a scan per pair: the population is
+        the waiters this machine could actually award (`_may_award`), which after #497 is the whole queue
+        filtered by the allowed-set, and the waiter that earns the floor is usually not the one that parked
+        here — that is the case the ruling names. Cheaper than `warmth._starving`'s backlog read and asks
+        the same question of the live line rather than of the aggregate.
+
+        Called only when this machine has a live hold, which is the rare case; most machines most of the
+        time answer `{}` above and never reach here.
+        """
+        oldest: dict[str, float] = {}
+        for entry in self.wait_queue.waiting():
+            if entry.model not in left or not self._may_award(entry):
+                continue
+            seen = oldest.get(entry.model)
+            if seen is None or entry.enqueue_time < seen:
+                oldest[entry.model] = entry.enqueue_time
+        return {model for model, waited in oldest.items() if now - waited >= left[model]}
 
     def oldest_wait_s(self, model: str, *, now: float | None = None) -> float | None:
         """The longest live wait on **this machine** targeting `model`, or None when nothing waits.
@@ -687,8 +771,9 @@ class ServerScheduler:
         rather than the fleet's.
 
         Waiters parked on *other* machines are deliberately not here. Under #497's fleet award one of them
-        can win a slot on this machine and commit this machine to a swap — whether the lease should reach
-        that far is #499's open question, not something this read decides.
+        can win a slot on this machine and commit this machine to a swap; #499 ruled on 2026-12-14 that
+        #333's guard binds that award, and it did not reach this read — whether the **lease** should extend
+        across machines is still open, so this stays a per-machine fact.
         """
         out: set[str] = set()
         for entry in self.wait_queue.waiting(self.server_id):
@@ -772,6 +857,8 @@ class ServerScheduler:
         if model in self.probing:
             return False
         if self._quiet_left(model) > 0:
+            return False
+        if self._guard_left(model) > 0:
             return False
         if self.single_model_mode and self._model_gate_closed(model):
             return False
@@ -889,10 +976,16 @@ class ServerScheduler:
         nor a guess: `realtime.py` and the hand-built test waiters pass none, so they stay bound to the
         machine they parked on instead of becoming candidates for machines eligibility never spoke about.
 
-        Capability is deliberately not asked here. #98's model gate, #103's probe window and #400's quiet
-        period are enforced by the busy/idle branch and the `exclude` sets of `_dispatch_next`, ahead of any
-        order — #393's invariant that no rung of the ladder can reach a waiter this machine cannot start,
-        which a fleet award makes more important, not less.
+        Capability is deliberately not asked here. #98's model gate, #103's probe window, #400's quiet
+        period and #333's ping-pong hold (#499) are enforced by the busy/idle branch and the `exclude`
+        sets of `_dispatch_next`, ahead of any order — #393's invariant that no rung of the ladder can
+        reach a waiter this machine cannot start, which a fleet award makes more important, not less.
+        They are enforced there rather than in this predicate because this predicate answers a second
+        question too: `outranking_waiters` (#352) counts the waiters standing ahead of a caller, and
+        `_displace_for` (#513) picks a victim from the same population. A hold is a *when*, not a *who* —
+        the waiter ahead of you on a held pair is still ahead of you, and will be served when the hold
+        lifts — so a hold that entered this predicate would quietly change what those two report to the
+        operator and to the displacement rule, which no ruling asked for.
         """
         return entry.server_id == self.server_id or self.server_id in entry.allowed
 
@@ -1201,7 +1294,13 @@ class ServerScheduler:
         # eviction — #400's original finding, that on a one-slot machine with a queue the cap bounded
         # nothing that mattered. Read once per dispatch, not per pop: nothing inside this loop can move
         # a quiet deadline, because nothing inside it serves anything.
-        held = self.quiet_models()
+        quiet = self.quiet_models()
+        # #499: #333's ping-pong hold joins it by the maintainer's ruling of 2026-12-14, for the same
+        # reason and with the same treatment. Two reads because the two claims are separate states that
+        # warmth clears apart (`clear_held` / `clear_quiet`); one set handed down, because the dispatcher's
+        # question is only "may this machine begin this model", and both answers are no.
+        holds = self.guard_holds()
+        held = quiet | set(holds)
         # #697: an unlimited machine dispatches until its line is empty — there is no count to
         # stop at. The loop stays bounded by the queue draining: every grant pops one entry, and
         # the holds inside (quiet period, residency, the model gate) break it as before.
@@ -1242,8 +1341,9 @@ class ServerScheduler:
                 if held:
                     # #400: the slot is empty because of a deadline, not because of an empty queue, and
                     # no future event is coming to fill it — the machine is idle, so nothing will release,
-                    # and no new arrival may be assumed. The quiet deadline itself wakes the dispatcher.
-                    self._arm_quiet_wake()
+                    # and no new arrival may be assumed. The quiet deadline itself wakes the dispatcher,
+                    # and since #499 so does #333's hold: same trap, same remedy.
+                    self._arm_hold_wake(holds)
                 break
             if alt is not None:
                 self._note_backlog_shadow(entry, alt, self._pick_reason(entry, head, busy=busy))
@@ -1267,18 +1367,30 @@ class ServerScheduler:
             # dispatch there. A single-model server that just drained can grant several
             # same-model waiters at once — they must run concurrently, not one per release.
 
-    def _arm_quiet_wake(self) -> None:
-        """Wake the dispatcher when this machine's earliest quiet deadline runs out (#400).
+    def _arm_hold_wake(self, guard_holds: dict[str, float]) -> None:
+        """Wake the dispatcher when this machine's earliest hold deadline runs out (#400, #499).
 
         A machine held at its own drain point has no next event: nothing in flight to release, nothing
         arriving to enqueue. Without this the waiter would sleep to `queue_wait_timeout_s` for a hold
         that ended seconds ago, which is the guard becoming the refusal #165 says it must never be.
+        #333's ping-pong hold falls into the same trap once the award honours it (#499), so it is armed
+        here too rather than beside it: one handle, and the earliest of the two deadlines is the one that
+        matters.
 
         One handle per machine, replaced rather than stacked, and cancelled whenever the machine stops
         existing: a timer that outlives `registry.drop` would grant a slot on a scheduler nothing routes
         to any more, for waiters that still sit in the fleet's one queue.
+
+        `guard_holds` is the read the dispatch already made — the seconds it carries are the ones this
+        dispatch decided to wait, floor applied, so the wake cannot arm against a hold the dispatch
+        already waived. The quiet half is re-read: `_quiet_left` is a dictionary lookup, and the quiet
+        deadline is allowed to move between two dispatches in a way the guard's is not.
         """
-        left = min((self._quiet_left(model) for model in self.quiet_models()), default=0.0)
+        left = min(
+            [self._quiet_left(model) for model in self.quiet_models()]
+            + list(guard_holds.values()),
+            default=0.0,
+        )
         if self._wake is not None:
             self._wake.cancel()
             self._wake = None

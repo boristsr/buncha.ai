@@ -377,10 +377,13 @@ forward body for that machine, §5), and `_unpark` decrements the **parking** ma
 what #362's `Retry-After` reads. An empty `allowed` means no rule was recorded, and #66
 makes that a bound rather than a wildcard: `realtime.py` and every hand-built waiter pass none, so those
 waiters stay on the machine they parked on. What stays per-machine is the **capability** half of the
-selection — #98's model gate, #103's probe window, #400's quiet period, all enforced in the predicate's
+selection — #98's model gate, #103's probe window, #400's quiet period, and since #499 #333's
+ping-pong hold, all enforced in the predicate's
 `where` half ahead of any order — and each machine's own depth: `wait_facts` and `oldest_wait_s` still
 price the waiters parked here, because "what may be served here" and "what is waiting here" are
-different questions. Depth as a **refusal** is no longer one of those per-machine facts: SPEC-R1
+different questions. The hold follows the machine **freeing the slot**, which is the only reading that
+keeps it a per-pair rule: a waiter parked on B and allowed on A asks A's guard, not B's, and is held off
+A alone (#499's ruling, and `tests/test_swap_guard_award.py` pins both halves). Depth as a **refusal** is no longer one of those per-machine facts: SPEC-R1
 ruled the machine's own cap away (below, and §11), so `queue_global_depth` (`256`) is the fleet-wide
 refusal cap checked at admission and `queue_per_key_depth` (`8`) is the per-credential one (#342).
 
@@ -469,14 +472,18 @@ Queue bounds and drain order:
   selection **predicate** enforces, ahead of any order, is #98's model gate (`_model_gate_closed`),
   #103's probe window (`model in self.probing`) and #400's quiet period (`_quiet_left`), so no priority
   and no ownership reaches a machine that cannot start the model (#393's invariant, and why the ladder
-  cannot raise router-caused swaps). **#333's swap guard is not in that predicate** — it lives only in
-  `routing/warmth.swap_guard_holds`, consulted by the candidate walk before a slot is taken, and the
-  projection keeps its `held` state for a dispatcher to *ask* about, which nothing on the dispatch path
-  does. A waiter already parked on a machine is therefore admitted by rules that never ask whether the
-  swap it is about to cause is one the router has decided not to cause. #400 put its own guard into the
-  predicate for exactly this reason ("a waiter that reached this machine's queue before the rule had
-  anything to say about it walks straight into the eviction"); #333 has the same hole and does not have
-  the fix. Logged as #403.
+  cannot raise router-caused swaps). **#333's swap guard is not in that predicate either** — the rule
+  lives in `routing/warmth.swap_guard_holds` and #397's projection keeps its `held` state — but since
+  #499 the dispatch path *does* ask it, by the maintainer's ruling of 2026-12-14: the dispatcher reads
+  the live holds once per dispatch (`ServerScheduler.guard_holds`, the same one-read the quiet period
+  uses) and folds them into the exclusion set it hands the drain point and the busy branch, and
+  `_may_take` and `try_acquire` consult them per pair. A waiter parked on a machine whose guard is
+  holding a model off therefore **waits the hold** rather than being granted the swap the candidate walk
+  would have declined, and #333's starvation floor is applied to the same read so the guard cannot
+  starve a waiter that has already waited the hold out (#165). It stays out of the *predicate* for a
+  reason: `_may_award` also answers `outranking_waiters` (#352) and picks #513's displacement victim, and
+  a hold is a **when**, not a **who** — the waiter ahead of you on a held pair is still ahead of you.
+  The rate-cap axis of #333 has no per-pair claim in the projection, so it remains a walk rule.
 * **Single-model gate** (#98): while a `single_model_mode` server is busy, a freed slot goes only to
   waiters for an **in-flight model**. Other-model waiters stay queued until that model has fully
   drained.
@@ -1480,10 +1487,13 @@ this section are the tie-breakers those rules trade between.
 * **SPEC-M3.** A swap the router can show is not worth it is declined before the slot, and never
   starves a real waiter (#333). Both axes say nothing when the load evicts nothing; the ping-pong
   hold releases to a waiter that has already waited as long as the hold has left, the rate cap
-  releases when the machine has served nothing for a whole window. **This rule does not currently
-  reach a request already queued on that machine** — the guard is consulted in the candidate walk
-  only, so a parked waiter is granted the swap the walk would have refused (#403, open as a
-  decision: making it bind means turning a refusal the caller could have had into a queue wait).
+  releases when the machine has served nothing for a whole window. **The rule reaches the dispatch
+  as well as the candidate walk** (ruled 2026-12-14 on #499, option A): the dispatcher reads the live
+  `held` claim from #397's projection once per dispatch and declines a freed slot for that pair, so a
+  parked waiter — or one that won the slot from another machine under #497's fleet award — **waits the
+  hold instead of being refused** (#165), on the same starvation floor the walk applies. The hole
+  #403 recorded is closed; what the ruling left as it found it is the rate-cap axis, which has no
+  per-pair claim to mirror and so still binds the walk only.
 * **SPEC-M1 — a loaded model is loaded *for* a bounded slice, and a model with no traffic for it yields
   early (#400 landed 2026-11-13; bounded by the maintainer's ruling of 2026-11-26, #478):**
   `model_lease_s` (`180`) and `model_lease_idle_release_s` (`60`) — *"When a model is loaded, it is loaded

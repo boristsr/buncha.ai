@@ -799,7 +799,14 @@ async def test_warm_traffic_queues_behind_a_load_and_rechecks_on_the_drain():
         # traffic queued behind it, drain re-verifies — is the shape it exists to pin, and a cold
         # arrival one request after a serve would now wait out the quiet period before the parked load
         # was even offered to the engine.
-        with _settings(model_lease_idle_release_s=0.0):
+        #
+        # #333's ping-pong hold is off for the same reason one rule later: since #499 the drain asks it,
+        # and this test's warm request parked behind the load is exactly a queued waiter for the model the
+        # cold swap just evicted, so it would wait the cooldown rather than be served on the drain. What
+        # this test exists to pin is that the drain re-verifies a stale `LOADED` instead of answering 500
+        # (#180, #226); the hold binding at the drain is `tests/test_swap_guard_award.py` and the
+        # end-to-end twin below.
+        with _settings(model_lease_idle_release_s=0.0, model_swap_cooldown_s=0.0):
             r0 = await _chat(client, key, warm)   # resident model: served, verdict learned
             assert r0.status_code == 200, r0.text
             task_cold = asyncio.create_task(_chat(client, key, cold))
@@ -823,6 +830,66 @@ async def test_warm_traffic_queues_behind_a_load_and_rechecks_on_the_drain():
             ], events
             assert not [ev for ev in events if ev[1] == "real" and ev[2] >= 400], events
             # Client traffic never landed in the swap window — the guard's whole contract.
+    finally:
+        await _teardown(client, engine, router)
+
+
+async def test_a_queued_request_for_a_just_evicted_model_waits_the_hold_and_is_still_served():
+    """#499 end to end: the drain asks #333's guard, and what it does is wait, not refuse.
+
+    The rig is the one above, with the ping-pong hold left on at a short length. A request for `warm` is
+    queued behind a parked cold load; the load completes, which evicts `warm` and opens the hold; the
+    freed slot is then offered to that queued request. Before #499 it took it, and the router swapped
+    straight back to the model it had dropped seconds ago — the behaviour #499 was opened for. Now the
+    slot is declined for that pair until the hold runs out.
+
+    Two things had to be true for that to be a ruling rather than a new way to lose a request, and both
+    are asserted here: the caller is **answered** (the ruling's `not a refusal`, #165), and it is answered
+    *late* rather than never — the hold's own deadline wakes the dispatcher, so no second arrival is
+    needed. The engine's own order is asserted too: nothing reaches the engine for `warm` until the hold
+    has run, so the swap the guard refuses is genuinely not made.
+
+    An elapsed assertion is the point here, where the test above deliberately avoids one: without it, a
+    build that dispatched the request straight from the drain would pass.
+    """
+    uid = uuid.uuid4().hex[:8]
+    warm, cold = f"c1h-{uid}", f"c1g-{uid}"
+    events: list[tuple[str, str, int]] = []
+    holding = asyncio.Event()
+    entered = asyncio.Event()
+    engine_app = _make_jit_engine(
+        {warm: 0.02, cold: 0.02}, events, kind="lmstudio", initial_loaded={warm},
+        park_load={cold: holding}, park_entered=entered,
+    )
+    engine, router, key, _sid, client = await _boot(engine_app, max_concurrent=2)
+    hold_s = 1.2
+    try:
+        with _settings(model_lease_idle_release_s=0.0, model_swap_cooldown_s=hold_s):
+            r0 = await _chat(client, key, warm)
+            assert r0.status_code == 200, r0.text
+            task_cold = asyncio.create_task(_chat(client, key, cold))
+            await asyncio.wait_for(entered.wait(), timeout=20)
+            task_warm = asyncio.create_task(_chat(client, key, warm))
+            holding.set()                      # the cold load completes, which is the eviction
+            started = time.monotonic()
+            r_cold, r_warm = await asyncio.gather(task_cold, task_warm)
+            waited = time.monotonic() - started
+
+            assert r_cold.status_code == 200, r_cold.text
+            assert r_warm.status_code == 200, (
+                f"the held waiter got {r_warm.status_code}: the guard became the refusal (#165) — body "
+                f"{r_warm.text}")
+            assert waited > hold_s * 0.6, (
+                f"the warm request was answered after {waited:.2f}s against a {hold_s}s hold: the drain "
+                "took the swap #333 refuses")
+            assert _kinds(events) == [
+                (warm, "real"),    # resident before anything else arrived
+                (cold, "probe"),   # the parked load, then the eviction
+                (cold, "real"),
+                (warm, "probe"),   # only after the hold: the drain re-verifies, as #226 requires
+                (warm, "real"),
+            ], events
+            assert not [ev for ev in events if ev[1] == "real" and ev[2] >= 400], events
     finally:
         await _teardown(client, engine, router)
 
