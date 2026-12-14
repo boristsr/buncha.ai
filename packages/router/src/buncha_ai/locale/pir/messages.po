@@ -5182,7 +5182,7 @@ msgstr ""
 "Timings table above."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
-msgid "Ostranking waiters"
+msgid "Outranking waiters"
 msgstr "Souls outrankin' it"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html

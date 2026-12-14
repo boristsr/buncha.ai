@@ -254,7 +254,7 @@
         </td>
       </tr>
       <tr>
-        <th>{% trans %}Ostranking waiters{% endtrans %}</th>
+        <th>{% trans %}Outranking waiters{% endtrans %}</th>
         <td>{{ row.flip_outranking | nsep }}
           <div class="hint">{% trans trimmed %}How many waiters on the pinned server held a strictly better rank than this request when the verdict was weighed. An em dash means the count was never taken — a previous-response chain turn, where the answer comes before any rank question, or a row written before this was recorded. On a `no_alt` verdict the count is the reading: 0 is a caller who is merely late, and a non-zero count is a starved caller with nowhere to move.{% endtrans %}</div>
         </td>

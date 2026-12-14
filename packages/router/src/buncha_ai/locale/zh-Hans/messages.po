@@ -4417,7 +4417,7 @@ msgid ""
 msgstr "在其他地方重建此客户端提示词的费用，需对照迁移后可消除的队列等待时间来衡量 —— 等待时间见上方「时间统计」表。"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
-msgid "Ostranking waiters"
+msgid "Outranking waiters"
 msgstr "拥有更高优先级的等待者"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html

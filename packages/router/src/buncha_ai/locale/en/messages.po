@@ -5191,8 +5191,8 @@ msgstr ""
 "table above."
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
-msgid "Ostranking waiters"
-msgstr "Ostranking waiters"
+msgid "Outranking waiters"
+msgstr "Outranking waiters"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
