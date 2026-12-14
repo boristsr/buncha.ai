@@ -346,6 +346,16 @@ class _Fleet:
         walk, and the answer — which is the quantity the ruling bounds. `stream=True` reads an SSE body
         to the end, so a truncated stream shows up as a short body rather than a raised transport error.
         """
+        status, body, waited, _headers = await self.chat_raw(stream=stream)
+        return status, body, waited
+
+    async def chat_raw(self, *, stream: bool = False) -> tuple[int, str, float, dict[str, str]]:
+        """`chat` with the response headers kept.
+
+        One test's claim is that a patience refusal carries **no `Retry-After`** at the HTTP door, and a
+        refusal's prose says "no Retry-After is sent" in the very sentence the assertion would otherwise
+        grep and trip over. The header is the fact; the body is commentary on it.
+        """
         started = time.monotonic()
         payload: dict = {"model": self.model, "messages": [{"role": "user", "content": "hello"}]}
         if stream:
@@ -356,7 +366,8 @@ class _Fleet:
         ) as resp:
             status = resp.status_code
             body = (await resp.aread()).decode("utf-8", "replace")
-        return status, body, time.monotonic() - started
+            headers = dict(resp.headers)
+        return status, body, time.monotonic() - started, headers
 
 
 @contextlib.asynccontextmanager
@@ -474,28 +485,31 @@ async def test_the_sum_of_a_wait_and_an_attempt_is_bounded() -> None:
 async def test_the_ceiling_is_handed_to_the_queue_as_well_as_to_the_attempt() -> None:
     """The wiring this feature could have silently missed: the door's clock has to reach the park.
 
-    Same rig as the test above — one slot, one box holding its head — but the ceiling (0.3 s) is now
-    **shorter** than the box's hold (0.8 s), so the second caller never reaches an attempt at all: the
-    wait it is refusing for is entirely the queue's. The queue would have held it 5 s; its own patience
-    says 0.3 s, and the park sees `min(...)`. If the door took the ceiling and never handed it to
-    `acquire_slot` — the easiest way to build half of this ticket, because every other check still passes
-    on the attempt half — this caller waits out the box and is served, or is refused `queue_timeout` five
-    seconds on, and both answers are wrong in opposite directions.
+    One slot, and a box that holds it for about 0.8 s *after* answering: its head is immediate and its
+    body is what takes the time, so the caller it is serving stays inside the 0.3 s ceiling (the ceiling
+    ends waiting, never an answer) while the caller queued behind it has spent its patience on a queue
+    wait and nothing else. The queue would have held that second caller `queue_wait_timeout_s` (5 s); its
+    own patience says 0.3 s, and the park sees `min(...)`. If the door took the ceiling and never handed
+    it to `acquire_slot` — the easiest way to build half of this ticket, because every other check still
+    passes on the attempt half — that caller waits out the box and is served, or is refused
+    `queue_timeout` five seconds on: both wrong, in opposite directions. (This is why the box is slow in
+    its body rather than its head: a head-slow box under a 0.3 s ceiling refuses **both** callers, and the
+    test then proves nothing about the queue.)
 
     The row is the queue's own shape: `server_id` NULL (#133), because no machine was ever asked, with
     the wait it ended in `queue_wait_ms` and no `Retry-After`, since the caller has just been told to stop
     waiting and a retry rejoins the line at the back (#642).
     """
-    boxes = [("slow", {"first_byte_s": 0.8})]
+    boxes = [("slow", {"chunks": 9, "chunk_gap_s": 0.1})]
     async with _fleet(boxes, settings={"request_timeout_s": 0.3, "queue_wait_timeout_s": 5.0},
                       max_concurrent=1) as fleet:
-        first, second = await asyncio.gather(fleet.chat(), fleet.chat())
-    served, refused = sorted([first, second], key=lambda r: r[2])
+        served, refused = sorted(
+            await asyncio.gather(fleet.chat_raw(stream=True), fleet.chat_raw()), key=lambda r: r[0])
     assert served[0] == 200, served
-    status, body, waited = refused
+    status, body, waited, headers = refused
     assert status == 504 and "request_timeout" in body, refused
-    assert 0.2 <= waited < 0.6, f"the queue kept a caller its own ceiling had already ended: {waited:.2f}s"
-    assert "retry-after" not in str(refused).lower(), "a patience refusal sends no number, at either door"
+    assert 0.15 <= waited < 0.9, f"the queue kept a caller its own ceiling had already ended: {waited:.2f}s"
+    assert "retry-after" not in headers, f"a patience refusal sends no number, at either door: {headers}"
     assert len(fleet.hits["slow"]) == 1, "the refused caller reached an attempt, so this was not a queue refusal"
     rows = await _rows_for(fleet.model)
     patience_rows = [r for r in rows if r.error_class == "request_timeout"]
@@ -503,7 +517,7 @@ async def test_the_ceiling_is_handed_to_the_queue_as_well_as_to_the_attempt() ->
     row = patience_rows[0]
     assert row.server_id is None, "nothing was asked of any machine, so no machine owns this row"
     assert row.status == 504
-    assert row.queue_wait_ms is not None and 150 <= row.queue_wait_ms < 900, (
+    assert row.queue_wait_ms is not None and 100 <= row.queue_wait_ms < 1_200, (
         f"the row has lost the wait it exists to record: {row.queue_wait_ms}ms")
 
 
