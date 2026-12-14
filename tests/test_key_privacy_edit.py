@@ -14,7 +14,7 @@ What is pinned here, in the order the risk sits:
   the page writes it too. A field the schema advertises but no door writes is the failure this file
   exists to catch, because the docstring now claims a property the code would not have.
 * **The door is the owner's.** The 2026-12-14 revision (#748's second ruling, in the maintainer's
-  words: *"Admins may not edit another persons key … is owner only"*) made the confinement owner-only:
+  words: *"Admins may not edit another person's key — is owner only"*) made the confinement owner-only:
   the owner changes their own key in both directions, and an administrator may not change another
   account's key. The waiting bound next to it did not move — it stays admin-only (#710), and opening
   the route to owners must not leak it.
