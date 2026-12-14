@@ -3024,6 +3024,18 @@ msgid "Last used"
 msgstr "Last time used, arrr"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Queue priority for %(name)s"
+msgstr "Queue rank fer %(name)s"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "Hoist it"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "own only"
 msgstr "fer yer eyes only"
 
@@ -3046,13 +3058,6 @@ msgstr ""
 #, python-format
 msgid "Private — own servers only, for %(name)s"
 msgstr "Private — yer own fleet only, for %(name)s"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "Hoist it"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "inherits"

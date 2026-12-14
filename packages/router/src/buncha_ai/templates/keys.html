@@ -154,7 +154,7 @@
              than none. Row identity is the name and `#id` the Name column already carries, and the
              REST surface still exposes `key_prefix` for a caller that needs it — this is a page rule,
              not a schema change. #}
-          <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6).">{% trans %}Priority{% endtrans %}</th>
+          <th title="The queue priority carried by requests that authenticate with this key (high / medium / low): it decides who is admitted first when a server's slots are contended, not which server they are routed to (§6). The key's owner can change it here after minting (#823's ruling): the edit writes the tier on the existing key, so the value its clients hold does not change and no remint is needed.">{% trans %}Priority{% endtrans %}</th>
           <th title="Whether this key can reach servers shared with it. `own only` routes it solely to servers its owner owns — never to a shared server, and never to another user's (§6). No key records prompt or completion text, private or not. The key's owner can change it here after minting (#748's ruling, revised owner-only 2026-12-14): switching a key to `shared ok` widens where its requests may be answered, and does not change the key value its clients hold.">{% trans %}Private{% endtrans %}</th>
           {# #710: `waiting_bound` has been writable through `PATCH /admin/api/v1/keys/{id}` since #342
              and this table never showed it, so an exception an admin named at minting could not be seen,
@@ -171,7 +171,31 @@
         {% for k in active_keys %}
           <tr>
             <td>{{ k.name }} <span class="muted">#{{ k.id }}</span></td>
-            <td>{{ k.priority.value }}</td>
+            <td>{{ k.priority.value }}
+              {# #823: the tier is editable after minting, so the cell carries the control the way
+                 the Private cell below carries its box (#748/#832). The three options are the wire
+                 values (`high` / `medium` / `low`), untranslated for the same reason as the mint
+                 form's select: they are the same words as data. No confirm dialog: the direction
+                 depends on the selected option, which a static attribute cannot know, and the repo
+                 refuses a confirm that fires on every save — the read-back names the direction
+                 instead (#823's ruling did not name a warning; the route's flash is the
+                 compensating control). The control is the **owner's** (#748's revised ruling: an
+                 administrator may not edit another person's key), so it renders on the reader's own
+                 rows; the foreign tables (#821) carry state and no box. #}
+              {% if k.user_id == user.id %}
+                <form method="post" action="/keys/{{ k.id }}/priority" class="inline key-bound">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <label class="sr-only" for="key-priority-{{ k.id }}">
+                    {% trans name=k.name %}Queue priority for {{ name }}{% endtrans %}</label>
+                  <select id="key-priority-{{ k.id }}" name="priority">
+                    <option value="high" {% if k.priority.value == "high" %}selected{% endif %}>high</option>
+                    <option value="medium" {% if k.priority.value == "medium" %}selected{% endif %}>medium</option>
+                    <option value="low" {% if k.priority.value == "low" %}selected{% endif %}>low</option>
+                  </select>
+                  <button type="submit" class="link">{% trans %}Save{% endtrans %}</button>
+                </form>
+              {% endif %}
+            </td>
             <td>{% if k.privacy_mode %}{% trans %}own only{% endtrans %}{% else %}{% trans %}shared ok{% endtrans %}{% endif %}
               {# #748: the confinement is editable after minting, so the cell carries the control the
                  way the Waiting cell carries its number box. A checkbox that posts on Save, not one

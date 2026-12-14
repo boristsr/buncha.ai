@@ -1591,14 +1591,17 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 router-wide number — and `privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting
 and the 2026-12-14 revision made **owner-only**: the key's owner writes it in both directions, an
 administrator may not write another account's key, and `waiting_bound` stays admin-only; an absent
-field changes nothing, so one PATCH writes one field without clearing the other. The queue tier stays
-fixed at minting, and the available-models allowlist is parked as a future idea, so neither is
-writable). The **Keys** page prints the bound as `inherits` / `unbounded` / a number and an
-administrator can set or clear it there (`POST /keys/{key_id}/bound`, #710); the confinement rides on
-the owner's own rows as a checkbox (`POST /keys/{key_id}/privacy`, #748), warned on the
-private→shared direction because that is the act that widens, and an administrator sees another
-account's confinement as state with no box. Both drop the key's cached principal, so a change answers
-on the key's next call rather than after the lookup cache ages out.
+field changes nothing, so one PATCH writes one field without clearing the other). The available-models
+allowlist is parked as a future idea, so it is not writable). The **Keys** page prints the bound as
+`inherits` / `unbounded` / a number and an administrator can set or clear it there
+(`POST /keys/{key_id}/bound`, #710); the confinement rides on the owner's own rows as a checkbox
+(`POST /keys/{key_id}/privacy`, #748), warned on the private→shared direction because that is the
+act that widens, and an administrator sees another account's confinement as state with no box. The
+queue tier rides on the owner's own rows as a three-option select (`POST /keys/{key_id}/priority`,
+#823): the edit writes the tier on the existing key, so the value its clients hold does not change
+and no remint is needed; an administrator sees another account's tier as state with no box. Both
+drop the key's cached principal, so a change answers on the key's next call rather than after the
+lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
 `GET /admin/api/v1/keys/{key_id}/snippets` (#123's ready-to-paste client configs, #350's model list),
 `POST /admin/api/v1/keys/identify` (#793's paste-a-key lookup: the body carries the whole pasted

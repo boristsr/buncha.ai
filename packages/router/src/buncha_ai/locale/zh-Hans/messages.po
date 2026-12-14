@@ -2559,6 +2559,18 @@ msgid "Last used"
 msgstr "最近使用"
 
 #: packages/router/src/buncha_ai/templates/keys.html
+#, python-format
+msgid "Queue priority for %(name)s"
+msgstr "%(name)s 的队列优先级"
+
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/model_costs.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Save"
+msgstr "保存"
+
+#: packages/router/src/buncha_ai/templates/keys.html
 msgid "own only"
 msgstr "仅本人"
 
@@ -2578,13 +2590,6 @@ msgstr ""
 #, python-format
 msgid "Private — own servers only, for %(name)s"
 msgstr "私有 —— 仅限自有服务器，适用于 %(name)s"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/model_costs.html
-#: packages/router/src/buncha_ai/templates/model_params.html
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Save"
-msgstr "保存"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "inherits"

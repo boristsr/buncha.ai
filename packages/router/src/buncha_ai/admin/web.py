@@ -4373,6 +4373,92 @@ async def keys_privacy(
     return await _redirect(request, "/keys", category="success", message=message)
 
 
+@router.post("/keys/{key_id}/priority")
+async def keys_priority(
+    request: Request,
+    key_id: RowId,
+    # #823: the select always sends a value, unlike #832's checkbox — but a crafted post can still
+    # name a fourth, so the server applies the mint door's rule rather than trusting the form.
+    priority: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Change one key's queue priority after minting, from the page (#823's ruling).
+
+    The ask: *"Keys and tokens should be editable by the owner, to change priority ... To avoid
+    having to remint and carry secrets around."* Changing a key's tier used to mean revoking it and
+    minting another — a brand-new `sk-lr-…` every client must carry — for an attribute that could
+    just as well be written on the existing row. The ruling (2026-12-14, comment 24435) re-screened
+    the ticket: build as described, the key's **attributes** editable in place, its **secret value**
+    un-editable and un-re-readable per #675's rule. This handler writes the tier and touches nothing
+    else on the row; the key hash is byte-identical after the edit.
+
+    The shape is #832's privacy edit, because that is the pattern this repo settled on for editable
+    key properties:
+
+    - **Owner-only** (#748's revised ruling, the axis the sibling answer on #748 settled): the
+      owner sets their own key's tier, and an administrator may not change another account's key.
+      The foreign table (#821) shows the tier and no control.
+    - The **mint door's validation**, not the form's: three mintable priorities, and #208's keyless
+      tier is not one of them (#292-era rule, applied at the door that writes).
+    - A **revoked key is refused** rather than flashed "updated" — it authenticates nothing, so
+      there is no queue this box could move it in, and #660's rule is that a quiet success reads to
+      the operator as a save that happened.
+    - The key's cached principal is **evicted** after the write: `KeyPrincipal.priority` is read
+      from it, so a change that waited out the 60 s lookup TTL would look like it had not worked
+      (#342, and #449's rule that only this key's entry goes).
+
+    **No confirm dialog, deliberately.** #832's warning exists because #748's ruling named it as the
+    compensating control for the widening direction, and the repo refuses a confirm that fires on
+    every save (#832's test: it trains the reader to click through it). A priority form's direction
+    depends on the selected option, which a static attribute cannot know; a value-compare confirm
+    would be new JS for an act this ruling did not name. The read-back is the compensating control
+    here: it names the tier and the direction the key moved, so a raise reads back as a raise.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    record = await db.get(ClientKey, key_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        return await _redirect(request, "/keys", category="error", message="Key not found.")
+    if record.user_id != user.id:
+        # An admin on another account's key: #821's table shows the row, and the admin may still
+        # revoke it, but the tier is the owner's to set (#748's revised owner-only rule). The
+        # refusal names the door that is open — the owner's own table.
+        return await _redirect(request, "/keys", category="error",
+                               message="Only the key's owner may change its priority.")
+    if record.revoked_at is not None:
+        return await _redirect(request, "/keys", category="error",
+                               message="That key is revoked, so its priority ranks nothing.")
+    try:
+        wanted = KeyPriority(priority)
+    except ValueError:
+        return await _redirect(request, "/keys", category="error",
+                               message="Priority must be high, medium or low.")
+    if wanted is KeyPriority.anonymous:
+        return await _redirect(request, "/keys", category="error",
+                               message="Anonymous is the keyless queue tier and cannot be given "
+                                       "to a key.")
+    if wanted is record.priority:
+        # Not an error and not a success: the row already read the way the form reads, so the
+        # read-back says so rather than flashing a save that moved nothing.
+        return await _redirect(request, "/keys", category="success",
+                               message=f"{record.name} was already {wanted.value}.")
+    previous = record.priority
+    record.priority = wanted
+    db.add(record)
+    await db.commit()
+    evict_client_key(record.key_hash)
+    _rank = {"low": 1, "medium": 2, "high": 3}
+    moved = "raised" if _rank[wanted.value] > _rank[previous.value] else "lowered"
+    message = (f"{record.name} is {wanted.value} now, {moved} from {previous.value}: its requests "
+               f"{'rank higher' if moved == 'raised' else 'yield first'} when a server's slots are "
+               f"contended. The key value does not change, so clients pick this up on their next "
+               f"call.")
+    return await _redirect(request, "/keys", category="success", message=message)
+
+
 @router.get("/keys/{key_id}/config")
 async def keys_config(
     request: Request,
