@@ -3568,8 +3568,17 @@ still a **section** flag, 1 when a scoped caller is refused the whole section an
 which is why the row counter is named apart from it rather than sharing the key. And a credential is
 never reported as unchanged: its write stores fresh ciphertext for the same secret (#247), so
 "did this move" cannot be answered from the rows, and a refusal sentence for a credential names the
-rule and quotes no value (#325). Whether `settings` itself should stop counting an unchanged row is a
-decision this change deliberately did not make (#782's remaining half).
+rule and quotes no value (#325).
+
+**`settings` counts every row whose write did not raise, rewritten or not (#784).** That is the answer
+to #782's remaining half, and it is the deliberate opposite of #372's rule at the other door. The
+Settings page and `PUT /settings` answer *what moved*, so a key that already holds the sent value is not
+written again; this door answers *is everything in this document now in effect*, which is the question an
+operator importing actually asks, and its headline figure is that confirmation — a row that already
+matched is written and counted, and `settings_unchanged` beside it is what keeps "I imported twelve rows
+and ten were already right" distinguishable from "I imported twelve rows and moved twelve". The accepted
+cost is one `UPDATE` per unchanged row on a re-import, `updated_at` moving with identical content, and
+#277's guard reconciliation running for a switch whose value did not change.
 
 Settings are applied **before** the server entries on purpose: an imported engine URL is validated
 against the SSRF guard as it stands, so forcing `allow_private_engine_urls` on is what lets a

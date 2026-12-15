@@ -1143,7 +1143,11 @@ async def _apply_settings(
     field-by-field shape #243's reduce-only rule uses on servers below. Forcing it applies the row
     and records the move with its old and new values, which `apply_config` then logs and notifies.
 
-    Tightening is never refused, and a row whose value already matches this router is a no-op: both
+    Tightening is never refused, and a row whose value already matches this router is still written and
+    still counted (#784): the headline figure is the answer to "is every row of this document now in
+    force?", so skipping the write while keeping the count would report a confirmation the call did not
+    deliver. That is this door's answer, deliberately — #372's rule that a value which did not move is
+    not rewritten stays a Settings-page and single-key rule, because those answer "what moved?". Both
     are what keep one document usable as a hardening tool and re-importable as an idempotent one.
 
     Two counters say what this loop left alone (#782). A row the write refused — an unknown key, a

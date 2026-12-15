@@ -8,9 +8,7 @@ answered `settings: 3` and said nothing about the nine. That is the opposite of 
 refusal here reports, and the worst case is the one #666 measured: a document full of values this
 router refuses is indistinguishable from a document that changed nothing.
 
-Two counters are added, and both are *beside* the existing numbers rather than inside them, which is
-why the ticket's other half — whether `settings` should stop counting a row that changed nothing —
-stays a decision rather than arriving here:
+Two counters are added, and both are *beside* the existing numbers rather than inside them:
 
 * `settings_rows_skipped` / `settings_rows_skipped_reasons` — rows the write refused, each with the
   sentence that refused it. Named so rather than `settings_skipped`, because that key is #336's
@@ -234,6 +232,42 @@ def test_a_row_that_lands_on_the_value_already_in_force_is_reported_as_unchanged
         assert (again["settings"], again["settings_unchanged"]) == (2, 2), again
         assert again["settings_rows_skipped"] == 0
         assert _overrides()[NUMERIC] == 77
+
+
+def test_an_unchanged_row_is_still_written_so_the_count_means_in_effect(monkeypatch):
+    """#784's ruling, on the half no response field can show.
+
+    `settings` counting an unchanged row is the confirmation it promises — *every setting in this
+    document is now in force* — only while the row really was written. A later change that skipped the
+    write and kept the count would leave every response byte identical, and the re-import assertions
+    above would still pass, because they read the counters. So this checks the write. The ruling accepts
+    what that costs (one `UPDATE` per unchanged row, `updated_at` moving with identical content, and
+    #277's guard reconciliation running for a switch that did not move), which is precisely the cost an
+    optimisation would come back to remove.
+    """
+    _ensure_admin()
+    _clean()
+    from buncha_ai.admin import config_io
+
+    written: list[str] = []
+    real = config_io.set_runtime_setting
+
+    async def spy(key, value, **kwargs):
+        written.append(key)
+        return await real(key, value, **kwargs)
+
+    monkeypatch.setattr(config_io, "set_runtime_setting", spy)
+    with TestClient(app) as client:
+        _login(client)
+        _import(client, {"settings": {NUMERIC: 42, SWITCH: True}})
+        written.clear()
+        again = _import(client, {"settings": {NUMERIC: 42, SWITCH: True}})
+
+    assert (again["settings"], again["settings_unchanged"]) == (2, 2), again
+    assert sorted(written) == sorted([NUMERIC, SWITCH]), (
+        f"the re-import wrote {written}: an unchanged row has to reach the write, or `settings` reports "
+        "a confirmation this door did not deliver (#784)"
+    )
 
 
 def test_a_row_written_onto_its_env_default_is_still_only_unchanged():

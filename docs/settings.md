@@ -252,7 +252,10 @@ re-creating rows for values that had not changed. With JavaScript the page posts
 actually edited, and its flash names them — `Saved: updated server_name`, or `No changes.` when the
 Save bar fired on a field that was already correct; without JavaScript every field is posted and the
 router still writes only what moved. An override row is therefore only ever present for a value you
-chose, which is what makes the `overridden` tag beside a row mean something.
+chose, which is what makes the `overridden` tag beside a row mean something. The config importer is the
+one door that does **not** follow this rule: it rewrites a row that already matches, because its
+`settings` figure is the confirmation that every imported row is in force rather than a report of what
+moved (#784).
 
 ## Choosing a cooldown value
 
