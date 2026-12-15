@@ -1599,7 +1599,7 @@ allowlist is parked as a future idea, so it is not writable). The **Keys** page 
 act that widens, and an administrator sees another account's confinement as state with no box. The
 queue tier rides on the owner's own rows as a three-option select (`POST /keys/{key_id}/priority`,
 #823): the edit writes the tier on the existing key, so the value its clients hold does not change
-and no remint is needed; an administrator sees another account's tier as state with no box. Both
+and no remint is needed; an administrator sees another account's tier as state with no box. All three
 drop the key's cached principal, so a change answers on the key's next call rather than after the
 lookup cache ages out.
 `DELETE /admin/api/v1/keys/{key_id}` (revokes rather than deletes, 204),
