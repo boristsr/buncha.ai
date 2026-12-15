@@ -267,17 +267,34 @@ def test_a_tripped_machine_sorts_below_its_own_stale_ewma():
         (slow, slow_sm), (dead, dead_sm)]
 
 
-def test_best_and_custom_still_ignore_the_trip():
-    """#557's boundary, unchanged by this half of the fact.
+def test_best_and_custom_step_over_a_tripped_machine():
+    """#557 option B on the trip half: an owner orders the machines that can answer.
 
-    An owner's curated pool order is theirs to break, and the ruling that split that question out is not
-    this code's to answer from the other direction either.
+    #556's outage is precisely this shape — the machine answered the probe, so #32's window never
+    opened and it was the dispatch path that learned it was useless — and the profile that ate it was
+    `custom`, whose order was returned unchanged. So the hour the first test of this file describes
+    continued on every ordered pool: one of two attempts spent per request, for 65 minutes. One
+    reading answers both strategies: `routing/reachability.py`.
     """
     dead, dead_sm = _mk(1)
     live, live_sm = _mk(2)
     _fail(1, TRIP_FAILURES)
     for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
-        assert [s.id for s, _ in order_pool([(dead, dead_sm), (live, live_sm)], strategy)] == [1, 2]
+        assert order_pool([(dead, dead_sm), (live, live_sm)], strategy) == [
+            (live, live_sm), (dead, dead_sm)]
+
+
+def test_a_tripped_machine_is_stepped_over_by_an_owners_order_and_not_dropped():
+    """The same demote-is-not-delete rule, on the strategy where dropping looks most tempting.
+
+    A pool whose only machine has tripped comes back unchanged: it is still tried, it still serves, and
+    its own traffic stays the probe that learns it recovered. Removing it would turn "the router has a
+    bad feeling about the only machine that has this model" into a refusal.
+    """
+    dead, dead_sm = _mk(1)
+    _fail(1, TRIP_FAILURES * 2)
+    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+        assert order_pool([(dead, dead_sm)], strategy) == [(dead, dead_sm)]
 
 
 def test_the_trip_demotes_a_candidate_it_does_not_delete_it():

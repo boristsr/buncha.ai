@@ -294,18 +294,62 @@ def test_virtual_a_closed_backoff_window_costs_nothing():
     assert [s.id for s, _ in ordered] == [2, 1]
 
 
-def test_virtual_best_and_custom_ignore_reachability():
-    """#557's boundary, held in place: an owner's curated pool order is not this code's to break.
+def test_virtual_best_and_custom_step_over_a_machine_being_avoided():
+    """#557 option B: an owner orders the machines that can answer, not the ones being avoided.
 
-    The strategy's whole meaning is "try them in the order I wrote down", and whether the router may
-    step over that order to avoid a machine it is currently avoiding is a ruling, not an
-    implementation detail — so it is #557's to make, and this test is what stops it being made by
-    accident from either direction.
+    Ruled 2026-12-13 after #556's measured hour: a `custom` profile whose first entry was unreachable
+    sent every request there for 65 minutes, each one spending one of its two dispatch attempts
+    (`_MAX_ATTEMPTS`) learning what the health cycle already knew. The owner's ordering decides who is
+    tried first; it decides among machines that can answer.
     """
     dead, dead_sm = _mk(1, backoff_until=_down())
     live, live_sm = _mk(2)
     for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
-        assert [s.id for s, _ in order_pool([(dead, dead_sm), (live, live_sm)], strategy)] == [1, 2]
+        assert [s.id for s, _ in order_pool([(dead, dead_sm), (live, live_sm)], strategy)] == [2, 1]
+
+
+def test_virtual_best_and_custom_keep_the_order_everywhere_else():
+    """The step-over is the only thing `best`/`custom` lose, and it is stable.
+
+    Without stability the change would be a re-ranking wearing a ruling's clothes: the owner wrote an
+    order, and everything the router still believes in has to come back in exactly that order, with
+    the stepped-over machines behind it in theirs.
+    """
+    first, first_sm = _mk(1)
+    dead, dead_sm = _mk(2, backoff_until=_down())
+    third, third_sm = _mk(3)
+    fourth, fourth_sm = _mk(4, backoff_until=_down())
+    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+        ordered = order_pool([(first, first_sm), (dead, dead_sm), (third, third_sm),
+                              (fourth, fourth_sm)], strategy)
+        assert [s.id for s, _ in ordered] == [1, 3, 2, 4]
+
+
+def test_virtual_best_and_custom_never_empties_a_pool_of_avoided_machines():
+    """Everyone being unreachable changes nothing: the owner's order is all the router has left.
+
+    This is the demote-does-not-delete rule, on the side of the split where dropping a candidate is
+    most tempting. Eligibility's exclusion removes a candidate and answers the #32 refusal; this layer
+    may not, or a fleet-wide outage becomes a refusal with no machine left to probe the recovery.
+    """
+    first, first_sm = _mk(1, backoff_until=_down())
+    second, second_sm = _mk(2, backoff_until=_down())
+    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+        assert [s.id for s, _ in order_pool([(second, second_sm), (first, first_sm)], strategy)] == [2, 1]
+
+
+def test_virtual_best_and_custom_serve_again_when_the_window_closes():
+    """A window that has passed is a fact that stopped being true — for the owner's order too.
+
+    Same rule as `any` above: #32's backoff lasts until the server is healthy again, so ranking the
+    machine last after its window expired would route on a dead fact. The owner gets their first
+    entry back without waiting for anything but the clock.
+    """
+    recovered, recovered_sm = _mk(
+        1, backoff_until=datetime.now(UTC) - timedelta(seconds=1))
+    live, live_sm = _mk(2)
+    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+        assert [s.id for s, _ in order_pool([(recovered, recovered_sm), (live, live_sm)], strategy)] == [1, 2]
 
 
 # --------------------------------------------------------------------------- §6.4 pins

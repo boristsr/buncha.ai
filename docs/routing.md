@@ -100,8 +100,26 @@ its slot in a tenth of a second, so the corpse looked the *least* loaded thing i
 reads a stored verdict that survived the outage because nothing had disproved it, and throughput carries
 a pre-outage EWMA that a failed attempt never clears. It sits below the capability tier, which is a fact
 about the endpoint surface, and above warmth, because a residency claim about a machine that is not
-answering is a claim it cannot honour. `best` and `custom` never see the term: stepping over an owner's
-curated pool order to avoid an unreachable machine is a ruling, and it is #557's to make.
+answering is a claim it cannot honour.
+
+`best` and `custom` apply the same step-over (#557, ruling option B) and add nothing else: **the owner's
+order decides who is tried first among the machines the router currently believes can answer.** The sort
+is stable, so every believed-in member keeps the place eligibility handed it and the stepped-over ones
+keep their own order behind them; a pool that is unreachable all the way down comes back untouched,
+because then the owner's ranking is the only ranking there is and dropping a candidate would strand
+traffic the least-bad machine could have served. What this reads is `routing/reachability.py`, the same
+one reading `any`/`fastest` use — #32's window or a dispatch-path trip. It is not a verdict on the
+owner's judgement: the stepped-over machine is still tried when it is the only one left, and real
+traffic stays its re-test.
+
+What this does **not** read is a status, and that is deliberate. The health loop's `degraded` mark —
+which #553 made routing-consequential for both connect modes — already removes the machine from
+eligibility (§4), so no ordering ever sees it to step over. A **direct** row that says `offline` does
+arrive here, because eligibility keeps it on purpose: `offline` is that column's default, so a machine
+the router has never probed looks exactly like a machine that has stopped answering, and #32's design is
+to try it and let real traffic find out. The belief the ordering acts on is therefore the *window* the
+health cycle opens when it decides to stop asking — which is why an `offline` machine whose window has
+closed is back at the top of its owner's order, taking the probe it needs to recover.
 
 Two facts make a machine avoided (`routing/reachability.py`), and both are things the router wrote
 rather than judgements layered on top of its own measurements:
