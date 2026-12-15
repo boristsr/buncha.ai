@@ -63,7 +63,15 @@ pytestmark = pytest.mark.slow
 # #400's idle release is off on purpose: that lease also defers a second model, and a proof leaning on
 # it would be measuring the wrong rule. #98's model gate is the one under test, and it defers without
 # a timer — which is why the deferred caller here waits and is served rather than refused.
-KNOBS = {"queue_wait_timeout_s": 5.0, "model_lease_idle_release_s": 0.0}
+#
+# #499's swap guard is that trap again with a timer of its own: it keeps a just-pushed-out model out of
+# service for `model_swap_cooldown_s`, whose default is minutes — here 60 s against the 5 s of patience
+# two lines above. So the deferred caller reached its own ceiling and was answered 504 at 5001 ms, and
+# the forced-cycle proof read as a failure of #98's gate while proving #333's guard instead. Off for the
+# same reason the lease is off, and the same reason four other design suites zero it: a proof should
+# measure the rule in its title (#894).
+KNOBS = {"queue_wait_timeout_s": 5.0, "model_lease_idle_release_s": 0.0,
+         "model_swap_cooldown_s": 0.0}
 
 
 def _rig(*, publishes_state: bool = True) -> dict:
