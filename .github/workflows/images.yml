@@ -17,6 +17,11 @@
 # credential to rotate, for no extra capability. The one credential a human must create is the
 # `read:packages` **classic** token Coolify pulls with — a fine-grained token cannot authorise a GHCR pull,
 # because its permission list has no packages entry that does. See docs/deployment.md §4 and §5.
+#
+# One optional secret exists, and it is still not configured: `PACKAGE_READ_TOKEN`, taken up only if the
+# release guard's `GITHUB_TOKEN` turns out not to be able to *read* the package it can write (#625's
+# ruling chose that trade in advance over a guard that quietly never runs). The guard prefers the secret and
+# falls back to the run's own token, so this file behaves exactly as above while the secret is absent.
 
 name: publish images
 
@@ -485,3 +490,217 @@ jobs:
             echo "personal access token with \`read:packages\`, and \`docker login ghcr.io\` with it before the"
             echo "pull will succeed. Fine-grained tokens cannot authorise a GHCR pull."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------- the release is whole? ---------
+  #
+  # Nothing above can see whether the registry received anything. The two guards in the build job ask the
+  # metadata action what it decided to call the image, which is exactly the right question for "the entry
+  # did not mean what it said" (#423's `prefix_pattern=v`, #525's missing `id`) and no help at all with
+  # the other half of the same class: a push that was refused or lost after an otherwise green build.
+  # That half has a second reason to be checked here rather than per leg — this is a two-image matrix
+  # with `fail-fast: false`, so "router published, agent did not" is a GREEN run today, and the pair is
+  # the failure that costs someone: a host that pulls `buncha-ai:v0.3.0` and then cannot bring a tunnel
+  # up because `buncha-ai-agent:v0.3.0` was never written. #418 publishes the two from one run precisely
+  # so a release cannot ship half of a pair; this step is what notices when it did anyway.
+  #
+  # Ruling 23344 chose this shape — one job that needs both legs and checks both packages once — over a
+  # step at the end of each leg, because a step cannot see the other leg and so cannot answer the
+  # question that matters. The same ruling chose the evidence: the registry's own tag list, not the
+  # action's claim. The action's claim is what the guards above already trust, and it cannot see a push
+  # that never arrived.
+  #
+  # A matrix job's step outputs are per-leg and unreadable from another job, so this job derives the tag
+  # names the way the metadata steps do, from the ref that triggered the run. `FAMILY_BY_BRANCH` in the
+  # script below is therefore the family table a second time, and `tests/test_ci_gates.py` goes red if
+  # the two copies ever disagree. The alternative — hoisting the family decision into a fourth job that
+  # both of these `needs` — would put a new dependency in front of the step that decides what `:dev`
+  # means, which is the one place in this file where a mistake rolls the deployed router back through an
+  # Actions run nobody deployed. Duplicating two lines and testing the copy is the cheaper risk.
+  #
+  # The credential is #625's trade taken in the open rather than discovered at 03:00. Reading a private
+  # package is a pull-scope token exchange at GHCR's token endpoint, and the run's own `GITHUB_TOKEN`
+  # under `packages: read` is expected to authorise the read of a package the build job writes. If it
+  # turns out not to, the ruling pre-authorises the fallback instead of letting the guard be deleted for
+  # being awkward: create a `read:packages` **classic** PAT as the repository secret
+  # `PACKAGE_READ_TOKEN` and this step uses it. So the header's "no registry secret is configured
+  # anywhere" is still true — the expression below falls back to the run's own token when the secret is
+  # absent — and the branch that would end that state is written down, in the wording of the failure that
+  # would prompt it.
+  #
+  # What a red run here means, because the honest version is uncomfortable: the images are already in the
+  # registry, so failing cannot undo anything. This job reports; it does not roll back and it deletes
+  # nothing. The packages that did publish are what every existing puller needs, and a tag is the
+  # maintainer's to re-cut (#423). The value is that "the release is half-published" arrives as a red run
+  # naming the package, rather than as a bug report from someone's inference host.
+  published:
+    name: the registry has both packages
+    needs: image
+    runs-on: ubuntu-latest
+    # The smallest grant that can ask the question — `read`, not the build job's `write`.
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Both packages answer for the tags this run pushed
+        env:
+          OWNER: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          # Empty when the secret is absent, which is the state this repository is in on purpose.
+          REGISTRY_TOKEN: ${{ secrets.PACKAGE_READ_TOKEN || github.token }}
+          USING_FALLBACK: ${{ secrets.PACKAGE_READ_TOKEN != '' }}
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, sys, urllib.error, urllib.parse, urllib.request
+
+          OWNER, TOKEN = os.environ["OWNER"], os.environ["REGISTRY_TOKEN"]
+          ACTOR = os.environ["ACTOR"]
+          # The two names the matrix above can write. A third image joins this guard by joining the matrix:
+          # `tests/test_ci_gates.py` compares the two lists rather than trusting either.
+          PACKAGES = ("buncha-ai", "buncha-ai-agent")
+          # The family table above, copied for the reason in the job's comment. Do not "fix" this by importing
+          # it from there: the file has no module to import from, and keeping the copy is what keeps this job's
+          # dependency graph out of the build job's. The test that compares the two is the anti-drift.
+          FAMILY_BY_BRANCH = {"devnext": "dev", "dev-prevstable": "prevstable"}
+
+          # Which spellings of this run's tags prove the push landed. The release triple is what every document
+          # and compose file names; on a branch the moving tag proves the family moved and `<family>-<sha>` is the
+          # immutable handle, the name to point a rollback at. The `<family>-<stamp>` tag is deliberately not
+          # required: demanding it would put a second copy of metadata-action's date template in this file, and a
+          # guard that is wrong about a date is worse than a guard that asks one question fewer.
+          if os.environ["REF_TYPE"] == "tag":
+              release = os.environ["REF_NAME"]
+              minor = ".".join(release.removeprefix("v").split(".")[:2])
+              wanted = [release, f"v{minor}", "latest"]
+          else:
+              family = FAMILY_BY_BRANCH.get(os.environ["REF_NAME"])
+              if family is None:
+                  print(f"::error::{os.environ['REF_NAME']} has no tag family, so no tag name can be derived for "
+                        "the registry check. The build job's family step refuses this run too; if both tables are "
+                        "missing the branch, that is the one edit to make.")
+                  sys.exit(1)
+              wanted = [family, f"{family}-{os.environ['SHA'][:7]}"]
+
+
+          def get(url, headers):
+              request = urllib.request.Request(url, headers=headers)
+              return urllib.request.urlopen(request, timeout=60)
+
+
+          def explain(code, pkg, body):
+              """Every way this read can be refused, worded so the operator knows which one it is."""
+              lines = [f"::error::GHCR refused the tag list of `{OWNER}/{pkg}` (HTTP {code})."]
+              if code in (401, 403):
+                  if os.environ["USING_FALLBACK"] == "true":
+                      lines += [
+                          "  The `PACKAGE_READ_TOKEN` secret was offered and refused. It has to be a **classic**",
+                          "  token with `read:packages` — a fine-grained token has no packages permission that",
+                          f"  authorises a GHCR pull — and it has to belong to the account that owns the package",
+                          f"  (`{OWNER}`), not to whoever pushed the ref."]
+                  else:
+                      lines += [
+                          "  This is the credential trade #625's ruling took in advance: the run's own",
+                          "  `GITHUB_TOKEN` cannot read what the build job writes. The ruling's answer is to take",
+                          "  the trade rather than drop the guard — create a `read:packages` **classic** PAT as",
+                          "  the repository secret `PACKAGE_READ_TOKEN` and re-run this job. Nothing else in the",
+                          "  workflow changes: the step prefers the secret and falls back to the run token when",
+                          "  the secret is absent, which is why the repository still ships with no registry",
+                          "  secret of its own.",
+                          "  (The username half of the exchange is the ref's author, which is the package owner",
+                          "  for every ref that reaches this job. If a machine account starts publishing, the",
+                          "  secret's owner and that account have to be the same account.)"]
+              elif code in (404, 405, 406):
+                  lines += [
+                      "  The name, not the credential: GHCR has no package with that name under this account.",
+                      "  That is the #582 rename shape — packages cannot be renamed, so a matrix name that has",
+                      "  never been published lists nothing and every tag check fails. Publish it once (a branch",
+                      "  push does that) or revert the name."]
+              else:
+                  lines.append("  Not a refusal this step knows how to explain; the first 400 characters:")
+                  lines.append("  " + (body or "").replace("\n", " ")[:400])
+              return "\n".join(lines)
+
+
+          def refuse(pkg, error):
+              print(explain(error.code, pkg, error.read().decode("utf-8", "replace")))
+              print("::error::no tag list could be read, so this run cannot say whether its own push landed. That "
+                    "is a failure to report, and it is not a green release.")
+              sys.exit(1)
+
+
+          def bearer(pkg):
+              """GHCR's OCI token exchange: one pull-scope token for one package name."""
+              scope = urllib.parse.quote(f"repository:{OWNER}/{pkg}:pull", safe="")
+              auth = base64.b64encode(f"{ACTOR}:{TOKEN}".encode()).decode()
+              try:
+                  with get(f"https://ghcr.io/token?service=ghcr.io&scope={scope}",
+                           {"Authorization": f"Basic {auth}"}) as response:
+                      return json.load(response)["token"]
+              except urllib.error.HTTPError as error:
+                  refuse(pkg, error)
+
+
+          def next_link(link):
+              """The `rel=\"next\"` URL of an OCI list response, or None."""
+              for part in link.split(","):
+                  if 'rel="next"' in part:
+                      return part.split(";")[0].strip().strip("<>")
+              return None
+
+
+          def tag_list(pkg, token):
+              """Every tag the package has, following pagination rather than trusting the first page."""
+              url = f"https://ghcr.io/v2/{OWNER}/{urllib.parse.quote(pkg, safe='')}/tags/list"
+              found, pages = set(), 0
+              while url and pages < 25:
+                  pages += 1
+                  try:
+                      with get(url, {"Authorization": f"Bearer {token}"}) as response:
+                          body = json.load(response)
+                          link = response.headers.get("Link", "")
+                  except urllib.error.HTTPError as error:
+                      refuse(pkg, error)
+                  found.update(body.get("tags") or [])
+                  url = next_link(link) if link else None
+              return found
+
+
+          rows, missing = [], []
+          for pkg in PACKAGES:
+              have = tag_list(pkg, bearer(pkg))
+              absent = [tag for tag in wanted if tag not in have]
+              missing += [(pkg, tag, len(have)) for tag in absent]
+              rows.append((pkg, len(have), absent))
+              print(f"{pkg}: {len(have)} tags listed; "
+                    + ", ".join(f"{tag} {'yes' if tag in have else 'MISSING'}" for tag in wanted))
+
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as handle:
+                  handle.write("## The registry has both packages (#625)\n\n"
+                               f"Asking GHCR for the tags `ref {os.environ['REF_NAME']}` should have left in both "
+                               "packages: " + ", ".join(f"`{tag}`" for tag in wanted) + "\n\n"
+                               "| package | tags listed | result |\n|---|---|---|\n")
+                  for pkg, count, absent in rows:
+                      verdict = ("every checked tag present" if not absent
+                                 else "**missing " + ", ".join(f"`{tag}`" for tag in absent) + "**")
+                      handle.write(f"| `{pkg}` | {count} | {verdict} |\n")
+                  handle.write("\nThe release is whole: every tag this run claims is in both packages.\n"
+                               if not missing else
+                               "\nHalf-published. The run's error annotation names the package to re-run.\n")
+
+          if missing:
+              print("::error::the release is half-published: GHCR does not have every tag this run claims, so "
+                    "without this step the run would be green over a release that is not whole.")
+              for pkg, tag, count in missing:
+                  print(f"  `{pkg}` does not list `{tag}` — that package lists {count} tags. Re-run the `image` "
+                        f"job's `{pkg}` leg (Actions → this run → Re-run failed jobs), or re-push the ref to "
+                        "publish both again.")
+              print("  This job reports; it does not roll back. Nothing here deletes or moves a tag: the packages "
+                    "that did publish are what existing pullers still need, and re-cutting a tag is the "
+                    "maintainer's call (#423).")
+              sys.exit(1)
+          print(f"both packages carry {', '.join(wanted)} — the release is whole")
+          PY

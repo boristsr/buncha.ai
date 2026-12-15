@@ -35,6 +35,15 @@ by breaking — it is by quietly stopping:
   the unprefixed `0.1.1` twice that way. The last three tests read the entries against the action's own
   attribute list, assert the release spelling is the `v`-prefixed one the documents name, and hold both
   publish paths to a step that checks the resolved tag list before the image is built.
+- **a release that is half-published.** Those steps trust the action's own output, which is the right
+  thing to trust about a tag spelling and blind to a push that never landed, and the build matrix runs
+  with `fail-fast: false` — so a release where `buncha-ai` published and `buncha-ai-agent` did not is a
+  green run. #625's ruling adds a job after the matrix that asks GHCR for both packages' tag lists, and
+  the tests after it hold the shape that makes it worth having: it `needs` the build job, it checks every
+  name the matrix publishes, it asks the registry rather than the action, it duplicates the family table
+  only because a matrix job's outputs are unreadable across jobs (so the two copies are asserted equal),
+  it reports without un-publishing anything, and it prefers the run's own token so the guard cannot
+  become a release blocked behind a secret nobody has created.
 
 The gate covers the branches that ship, read off the publish job's family table rather than restated: a
 branch with no tag family publishes nothing, and gating it would be a run nobody acts on.
@@ -50,6 +59,7 @@ knowing: GitHub's `on:` key is YAML's boolean `true`, so the trigger block lives
 from __future__ import annotations
 
 import re
+import textwrap
 from pathlib import Path
 
 import yaml
@@ -120,6 +130,14 @@ def publish_families() -> dict[str, str]:
     table = re.search(r"FAMILIES\s*=\s*\{(.*?)\}", text, re.S)
     assert table, "the publish job's family table is gone: the gate's branch list has no source to follow"
     return dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', table.group(1)))
+
+
+def matrix_packages() -> list[str]:
+    """The images one release run publishes, in matrix order — the list a half-release hides against."""
+    include = (workflow(PUBLISH).get("jobs") or {})["image"]["strategy"]["matrix"]["include"]
+    names = [entry["name"] for entry in include]
+    assert names, "the publish job's matrix declares no images"
+    return names
 
 
 # --------------------------------------------------------------------------- the gate exists ---------
@@ -419,3 +437,161 @@ def test_both_publish_paths_guard_the_tags_they_claim():
         assert "sys.exit(1)" in guard.get("run", ""), f"{guard.get('name')} cannot fail the run"
     # And the two guards are for different triggers, or one of them is dead code.
     assert {g.get("if") for g in guards} == {"github.ref_type == 'tag'", "github.ref_type != 'tag'"}
+
+
+# ------------------------------------------------- the release is whole, according to the registry ----
+
+# #625's half of the same class. The guards above trust the metadata action's resolved output, which is
+# the right thing to trust for "the entry did not mean what it said" and blind to "the push did not
+# land". Ruling 23344 chose the shape — one job that needs both matrix legs and checks both packages
+# once, against the registry's own tag list — because the failure that matters is the pair: a
+# two-image matrix with `fail-fast: false` reports router-published/agent-missing as a green run, and
+# a deployment that pulls one half of a release cannot start a tunnel with the other half.
+#
+# These tests read the job the way the ones above read the build job: about its shape, because the way
+# a CI guard fails is not by breaking but by quietly stopping being asked. Package list, needs-edge,
+# the credential's precedence, and the copy that tells an operator which refusal they hit are each the
+# thing that would go missing first.
+
+GUARD_STEP_NAME = "Both packages answer for the tags this run pushed"
+
+
+def registry_guard() -> tuple[str, dict, dict]:
+    """The job that asks the registry, its name, and its one step."""
+    for name, job in (workflow(PUBLISH).get("jobs") or {}).items():
+        for step in job.get("steps") or []:
+            if str(step.get("name", "")) == GUARD_STEP_NAME:
+                return name, job, step
+    raise AssertionError(
+        "the publish workflow has no job that asks the registry after the matrix. #625's ruling is that "
+        "one step per leg cannot see the other leg, so a half-published release is green today; the "
+        "guard has to be a job that `needs: image` and checks both packages once.")
+
+
+def guard_script() -> str:
+    """The guard step's embedded Python, dedented back into something that compiles."""
+    _, _, step = registry_guard()
+    raw = str(step.get("run") or "")
+    assert "<<'PY'" in raw, "the guard step no longer runs a Python heredoc"
+    return textwrap.dedent(raw.split("<<'PY'", 1)[1].rsplit("PY", 1)[0])
+
+
+def literal_mapping(name: str) -> dict[str, str]:
+    """One `NAME = {"a": "b", ...}` literal from the guard's own script."""
+    table = re.search(rf"{name}\s*=\s*\{{(.*?)\}}", guard_script(), re.S)
+    assert table, f"the registry guard no longer states {name}, so nothing ties its copy to the build job's"
+    return dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', table.group(1)))
+
+
+def guard_packages() -> list[str]:
+    """The package names the guard asks about, from its `PACKAGES` literal."""
+    table = re.search(r"PACKAGES\s*=\s*\((.*?)\)", guard_script(), re.S)
+    assert table, "the registry guard no longer states which packages it checks"
+    return re.findall(r'"([^"]+)"', table.group(1))
+
+
+def test_a_job_after_the_matrix_asks_the_registry_about_every_package():
+    """The guard is a second job, needs the build job, and covers the matrix's full package list.
+
+    `needs` is the whole point of the shape: a step at the end of a leg cannot see the other leg, and the
+    run the ruling names as the cost is exactly the one where one leg published. Reading the package list
+    off the matrix rather than restating it is what makes adding a third image to the release a red test
+    here rather than a package nobody checks — the same derivation #525's branch list uses.
+    """
+    name, job, step = registry_guard()
+    assert name != "image", "the registry guard has to be a second job, not a step in the build job"
+    needs = job.get("needs")
+    assert "image" in ([needs] if isinstance(needs, str) else list(needs or [])), (
+        f"{name} does not need the build job, so it can report a release before anything was pushed")
+    assert guard_packages() == matrix_packages(), (
+        "the registry guard checks "
+        f"{guard_packages()} but the matrix publishes {matrix_packages()}: a released package nobody "
+        "asks the registry about is the hole #625 was filed for")
+    assert "python3" in str(step.get("run", "")) and "sys.exit(1)" in guard_script(), (
+        "the registry guard is a log line; it has to fail the run")
+
+
+def test_the_registry_guard_reads_the_registry_and_not_the_action():
+    """Ruling 23344's evidence choice: the package's tag list, not the metadata step's claim.
+
+    The action's output is already trusted by the two guards above, and a step cannot read another job's
+    step outputs anyway; the check that can see a lost push asks GHCR what the package has. Asserting the
+    endpoint and the absence of a `steps.meta-` reference is what keeps a future "simplification" from
+    quietly turning this back into a duplicate of the guard that already existed.
+    """
+    script = guard_script()
+    assert re.search(r'f"https://ghcr\.io/v2/.*?/tags/list', script), (
+        "the guard no longer builds the OCI tag-list URL, so it is not asking the registry what the "
+        "package has — which is the one question #625 was filed to get asked")
+    assert "ghcr.io/token" in script, (
+        "the pull-scope token exchange is gone; a private package answers the tag list with 401, and a "
+        "guard that cannot read reports nothing at all")
+    assert "steps.meta-" not in script and "steps.bake" not in script, (
+        "the registry guard reads another job's step outputs — which it cannot do — rather than the "
+        "registry's answer")
+    _, _, step = registry_guard()
+    for env_name in ("OWNER", "REF_TYPE", "REF_NAME", "SHA"):
+        assert env_name in (step.get("env") or {}), (
+            f"{env_name} is missing, so the guard cannot derive the tag names this ref publishes")
+
+
+def test_the_guard_script_is_python_and_the_family_copy_matches_the_build_job():
+    """Two shapes that break silently: the heredoc's indentation, and a second family table.
+
+    `run: |` plus a quoted heredoc is YAML block scalar whose content is Python, and the one edit that
+    ruins it is an indent — so the test compiles what the runner would run. The family table exists twice
+    in this file on purpose (a matrix job's step outputs are unreadable from another job, and hoisting the
+    decision into a fourth job would put a dependency in front of the step that decides what `:dev`
+    means); duplication with a test is the cheap option, and without the test it is a drift.
+    """
+    compile(guard_script(), "images.yml registry guard", "exec")
+    assert literal_mapping("FAMILY_BY_BRANCH") == publish_families(), (
+        "the registry guard's family table disagrees with the build job's, so a branch build is checked "
+        "against the wrong tag names — and the build job's table is the one that decides what to publish")
+
+
+def test_the_registry_guard_reports_and_does_not_roll_back():
+    """A red run after a push cannot un-publish, so the wording is part of the design (#625 §4).
+
+    The ruling asks that a failure name the missing package, and say what to re-run, and be honest that
+    it is a report rather than a rollback. The deletion half is asserted mechanically: an un-publish
+    feature would arrive as a DELETE against the registry API, and the packages that did publish are what
+    every existing puller still needs — re-cutting a tag is the maintainer's call (#423).
+    """
+    script = guard_script()
+    assert "DELETE" not in script, (
+        "the registry guard now calls a registry delete; #625 rules it a report, and the packages that "
+        "did publish are what every existing puller still needs")
+    for phrase in ("does not list", "Re-run the `image`", "Re-run failed jobs", "does not roll back"):
+        assert phrase in script, (
+            f"the failure wording has lost {phrase!r}: a missing tag has to name its package and the leg "
+            "to re-run, and say plainly that nothing is being un-published")
+    assert "GITHUB_STEP_SUMMARY" in script, (
+        "a red X with no summary table is what the ticket called 'a red X that tells nobody anything "
+        "actionable'")
+
+
+def test_the_registry_read_offers_the_run_token_first_and_records_the_trade():
+    """The credential decision is in the file, so nobody has to discover it during a release (#625 §3).
+
+    `secrets.PACKAGE_READ_TOKEN || github.token` is the whole trade: the run's own token first, the
+    long-lived read-only PAT only if the maintainer creates it. So the repository's "no registry secret is
+    configured anywhere" story in this file's header stays true, and the guard works either way. Pinned
+    here because the two failure states are silent in opposite directions — a secret made *required*
+    breaks every release until someone creates it, and a guard that quietly stops being able to read
+    reports nothing at all.
+    """
+    _, job, step = registry_guard()
+    env = step.get("env") or {}
+    assert "secrets.PACKAGE_READ_TOKEN || github.token" in str(env.get("REGISTRY_TOKEN")), (
+        "the registry read no longer prefers the run's own token with the secret as an optional "
+        "fallback; making the secret required would hold every release until somebody creates it")
+    assert (job.get("permissions") or {}).get("packages") == "read", (
+        "the read-only job asks for something other than `packages: read`; the build job's `write` is "
+        "not this job's to hold")
+    script = guard_script()
+    for wording in ("PACKAGE_READ_TOKEN", "read:packages", "classic"):
+        assert wording in script, f"the refusal wording lost {wording!r}, which is the trade's record"
+    # And the trade is still the only optional secret in the file. A second one is a different decision.
+    secrets_used = set(re.findall(r"secrets\.[A-Z_]+", PUBLISH.read_text(encoding="utf-8")))
+    assert secrets_used == {"secrets.GITHUB_TOKEN", "secrets.PACKAGE_READ_TOKEN"}, secrets_used

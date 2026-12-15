@@ -1039,7 +1039,11 @@ gate that refuses a tag nobody has yet produced would be written against a versi
 6. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 4 and 5, push it,
    then build and publish `Dockerfile.router` and `Dockerfile.agent` (`docs/deployment.md` §1 and §5).
    Images built from a different commit than the tag make the version in the footer a claim about code
-   nobody shipped.
+   nobody shipped. The publish run does not stop at building: a job after the matrix asks GHCR whether
+   **both** packages received the tag, because a two-image matrix with `fail-fast: false` reports
+   router-published/agent-missing as a green run, and the pair is what a tunnel host needs (#625). A red
+   **the registry has both packages** job is a report, not a rollback (§5 says what it means and what to
+   re-run).
 7. **Say what changed.** Release notes written from the milestone's tickets, and the tickets themselves
    carry the commit hash and `done`. A release whose notes are a file diff is a release nobody can
    upgrade against.

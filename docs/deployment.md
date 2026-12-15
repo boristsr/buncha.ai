@@ -824,6 +824,21 @@ curl -s -H "Authorization: Bearer <classic read:packages token>" \
   https://ghcr.io/v2/<owner>/buncha-ai/tags/list
 ```
 
+The publish run asks itself that question now, so a human does not have to remember to (#625). A second
+job runs after the matrix, derives the tag names this ref should have left, and reads that same endpoint
+for **both** packages: `vX.Y.Z`, `vX.Y` and `latest` on a release, the family's moving tag and
+`<family>-<sha>` on a branch. It exists because the question the metadata guards ask — "is the tag list you
+just computed the one you wanted?" — cannot see a push that never arrived, and because the matrix runs with
+`fail-fast: false`: router-published, agent-missing was a green run, and half a pair is the failure that
+costs an inference host, which has the router's image and nothing to tunnel with. A red
+**the registry has both packages** job therefore means *the release is half-published*, not *the release
+failed*: the images that landed stay in the registry, nothing is rolled back or deleted — those packages are
+what existing pullers need, and re-cutting a tag is the maintainer's call — and the job's own output names
+the package and the leg to re-run. It reads the registry with the run's own `GITHUB_TOKEN`; if that is ever
+refused, the fallback the maintainer approved in advance is a `read:packages` **classic** token as the
+repository secret `PACKAGE_READ_TOKEN`, which the step prefers and works without. So the repository still
+ships with no registry secret configured, and the guard does not depend on one existing.
+
 The packages carry the product's name, and the rename **created new packages rather than moving the old
 ones** (#582) — GHCR has no rename operation. Two things a puller needs to know about that. `ghcr.io/OWNER/llm-router`
 and `ghcr.io/OWNER/llm-router-agent` still exist and still pull, but nothing publishes to them any more, so a
