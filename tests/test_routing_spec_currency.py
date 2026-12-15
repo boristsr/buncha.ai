@@ -94,6 +94,15 @@ IDLESS_POLICIES = (
     # `tests/test_api_surface.py::test_upstream_rejection_is_forwarded_without_pin_or_verdict` on the other
     # half of the ruling: the engine's own size refusal reaches the caller in the engine's own words.
     "* **The router never asks whether a request fits the machine it is about to send it to (#573, ruled by",
+    # #504's ruling of 2026-12-13 (23312): whether the router judges a thinking level is a rule about what
+    # the router may weigh at all before it forwards a request, not about how a queue orders machines, so
+    # there is no queue behaviour to prove. Its proof is `tests/test_reasoning_effort_authority.py` — a
+    # pinned level the engine refuses still arrives at that engine, a caller asking for an undeclared one
+    # is answered by the engine rather than the router, and #502's declared level list changes nothing about
+    # the body that leaves — with
+    # `tests/test_client_config.py::test_a_model_this_router_would_refuse_for_thinking_offers_no_menu` on
+    # the half the ruling leaves alone: the `reasoning` capability is still a door the router answers.
+    "* **A thinking level is the engine's to accept or refuse, never the router's to judge (#504, ruled by the",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).

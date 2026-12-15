@@ -95,6 +95,19 @@ requests; embeddings, image, audio, and moderation bodies are forwarded with no 
 warm-up probes never carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`,
 `stream`, `previous_response_id`) cannot carry a default at all.
 
+**Nothing judges what one of those fields says (#504).** The router treats the values as opaque: a stored
+`reasoning_effort` is not checked against the model's declared thinking levels (#502) or against anything
+else this router knows, and an engine that answers `unknown reasoning effort 'default': use none, low,
+medium or high` is relayed with that sentence and that status — the same answer a caller gets when it
+typed the level itself. Ruling 23312 (maintainer, 2026-12-13) chose that stance because it is the safe
+one: a level list is a snapshot of a chat template that later gets rewritten, and the machine this was
+measured on defaults its own template to `xhigh`, a level its own error sentence omits. Validating a
+stored level when the form saves it, and refusing one at dispatch on engine-read evidence, are parked
+with that ruling rather than rejected. What the router does read is the channel, not the value: a request
+that asks for a thinking level needs the `reasoning` capability — a level that spells thinking *off* asks
+for no channel and needs nothing — so §4's `capability_not_supported` refusal still reaches it, and nothing
+else about a level ever does.
+
 **Multipart** bodies (file uploads) are also forwarded byte-for-byte, and only the `model`
 part is edited — the replacement is spliced into the existing part in place rather than
 re-encoding the form, so binary file parts, boundaries, and every other field survive

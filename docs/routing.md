@@ -1558,9 +1558,10 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Ten rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the six
-newest of them are #573's ruling of 2026-12-13 on whether the router ever asks whether a request fits the
+guard verdict and a ticket all name the same rule (#474). Eleven rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the seven
+newest of them are #504's ruling of 2026-12-13 on whether the router judges a thinking level it is about
+to forward, #573's ruling of the same day on whether the router ever asks whether a request fits the
 machine it is about to send it to, #542's ruling of the same day on where the candidate-side reads get
 widened first and how the caching that remains stays event-driven, #434's ruling of the same day on who may
 turn a machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
@@ -1926,6 +1927,29 @@ between.
   and the re-anchoring loop, so neither has to be re-derived. #193's follow-up — that `context_length`
   plays no role in routing — is discharged by this ruling rather than by a build, and a context-fit filter
   added to eligibility or ordering is a reversal of it. Proof: `tests/test_design_context_fit.py`.
+* **A thinking level is the engine's to accept or refuse, never the router's to judge (#504, ruled by the
+  maintainer 2026-12-13).** Ruling 23312 is Option 1 — *"I think 1 for now as it is safest"*: the router
+  stores the level an operator pinned, injects it into the requests that left the field unset
+  ([api.md's](api.md) fill-missing-only rule), and relays what the engine answers — including the engine's
+  own `unknown reasoning effort 'default': use none, low, medium or high`, which is how **every** request
+  through `apoc` failed once `default` was pinned on a Strata box whose template takes four other
+  spellings. That refusal is an engine answer reaching a caller, and the ruling keeps it that way. Three
+  things make the stance a rule rather than a missing validation. **The router checks the channel, never
+  the value**: a request carrying `reasoning_effort` requires the `reasoning` capability, so a machine that
+  has answered `reasoning: false` refuses it (#64's door, which passes an unknown and refuses an explicit
+  `false`, guarded by `tests/test_client_config.py::test_a_model_this_router_would_refuse_for_thinking_offers_no_menu`),
+  while a level spelled outside every list the router holds is forwarded to the one thing that has ever
+  read a chat template. **The cost stays countable**: the engine's 4xx is relayed in the engine's own words
+  with no pin and no verdict, and the row keeps its status, the machine, and `upstream_4xx` (§10) — the
+  same instrument #573's ruling above calls the compensating control, and the reason this ruling can afford
+  to build nothing. **#502's level list is a menu, not a gate**: what the blob stores is what a client is
+  offered (#503's picker) and `declared` beating `engine-read` decides who is *quoted*, not what may be
+  *sent*. Options 2 and 3 are parked rather than rejected — validate the value when the form saves it, and
+  refuse at dispatch on engine-read evidence — and the objection is recorded with them, because the measured
+  box's own template defaults to `xhigh`, a level its own error sentence does not name: either list can be
+  wrong about the engine it was read from, and a form's answer is a snapshot of a template that gets
+  rewritten. A revisit starts from 23312, and a router that refuses, drops, or rewrites a level on the
+  strength of what it knows is a reversal of this. Proof: `tests/test_reasoning_effort_authority.py`.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between

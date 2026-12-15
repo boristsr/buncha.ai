@@ -330,7 +330,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Nine decisions that shape what the router records, stores, and defends, rather than the queue order a
+Ten decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -369,3 +369,9 @@ none: they are guarded by their own implementation tests.
   that machine so a person can count how often this stance costs anything. Checking the fit first, routing
   around a mismatch, and the pin rule that would stop a conversation re-anchoring on a too-small machine are
   parked, not rejected. — #573
+- **A thinking level is the engine's to accept or refuse, never the router's to judge**: the router stores
+  the level an operator pinned, injects it where the request left the field unset, and relays the engine's
+  own `unknown reasoning effort` when the engine gives one — it checks that a machine has the `reasoning`
+  channel, never how a level is spelled, because a level list is a snapshot of a chat template that gets
+  rewritten afterwards, and the measured box's own error sentence omits the level its template defaults
+  to. Validating a stored level on save and refusing one at dispatch are parked, not rejected. — #504

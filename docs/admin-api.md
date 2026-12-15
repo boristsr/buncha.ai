@@ -1919,6 +1919,13 @@ answers `restore_skipped` — see §6a)
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =
   inject nothing), with engine extras behind a collapsed *Custom fields* JSON section.
+  **A knob's value is stored, not judged for what your engine accepts (#504)** — the known sampling knobs
+  are still range-checked, but `reasoning_effort` is free text, and the router neither checks a level
+  against the model's declared thinking levels nor refuses a request over it: a machine that has never
+  heard of `default` answers that in its own sentence, and the answer reaches the caller unchanged
+  (ruling 23312, and [`docs/api.md`](api.md) §3 for what the proxy injects). The box deliberately offers
+  no dropdown of levels, because a dropdown is a snapshot of a chat template that gets rewritten
+  afterwards.
   **The page states its own rights (#678)** — that a model's defaults belong to the server hosting
   it, that the models listed are the ones on servers you own while an administrator sees every
   server, that an edit which is not the owner's is recorded and sent to that owner, that a server
@@ -1992,6 +1999,10 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
   engine read is empty on them and an operator's word is the only fact the row can carry. A declared menu
   is what a `scripts/loadtest reasoning` run can be checked against — its `SKIPPED (knob 4xx)` bucket is a
   level the model refuses, so the two lists should agree.
+  **The menu is information, never a permission (#504)**: nothing on the dispatch path reads this blob, so
+  a caller's level — or a generation default an operator pinned — that is absent from it still reaches the
+  engine and takes the engine's answer. Ruling 23312 leaves it that way on purpose; a check built here or
+  at dispatch is a reversal of that ruling, not a use of this data.
 
   Declare `embedding` in `declared`, not inside a door map: that key within `protocols` belongs to
   discovery's battery, which rewrites it when it proves a door cannot embed and withdraws it when it
