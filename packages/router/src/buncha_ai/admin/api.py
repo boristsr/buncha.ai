@@ -76,10 +76,10 @@ router = APIRouter(prefix="/admin/api/v1", tags=["admin-api"])
 # web door (``POST /users/{user_id}/mint-token``) answers this same sentence to an administrator
 # after its role check, so the refusal is not a surface's opinion but the project's rule.
 TOKEN_MINT_REFUSAL = (
-    "Tokens are minted for the caller only: a `user_id` naming another account is refused, "
+    "Tokens are minted for the caller only: a user_id naming another account is refused, "
     "administrators included. An admin never holds a credential that speaks as another account. "
     "The operator pattern is for the operator account to mint its own time-boxed token "
-    "(expires_in_days) and hand it over out of band."
+    "with an expiry in days and hand it over out of band."
 )
 
 

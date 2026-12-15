@@ -77,6 +77,13 @@ def _csrf(client: TestClient) -> str:
     return client.cookies.get("lr_csrf") or ""
 
 
+# The password each account was created with, by id. `_token_for` needs it to sign in as the account
+# and mint its own token, because #822 closed the hand-out path: no surface mints as another account,
+# admins included. Recorded here rather than passed to `_token_for` so the callers keep reading as
+# "create a user, then mint its token" instead of threading a password through eleven of them.
+_PASSWORDS: dict[int, str] = {}
+
+
 def _create_user(username: str, password: str) -> int:
     with TestClient(app) as admin:
         _login_as_admin(admin)
@@ -84,7 +91,9 @@ def _create_user(username: str, password: str) -> int:
             "/admin/api/v1/users", json={"username": username, "password": password}
         )
         assert created.status_code in (200, 201), created.text
-        return created.json()["id"]
+        uid = created.json()["id"]
+        _PASSWORDS[uid] = password
+        return uid
 
 
 def _patch(user_id: int, payload: dict, *, password: str = ADMIN_PASS) -> dict:
@@ -93,6 +102,10 @@ def _patch(user_id: int, payload: dict, *, password: str = ADMIN_PASS) -> dict:
         _login(admin, ADMIN_USER, password)
         r = admin.patch(f"/admin/api/v1/users/{user_id}", json=payload)
         assert r.status_code == 200, r.text
+        if isinstance(payload.get("password"), str):
+            # `_token_for` signs in as the account, so the registry has to follow a password change
+            # rather than keep the one the account was created with.
+            _PASSWORDS[user_id] = payload["password"]
         return r.json()
 
 
@@ -128,14 +141,35 @@ def _key_error(raw: str) -> dict:
 
 
 def _token_for(user_id: int) -> str:
-    """Mint an admin API token belonging to `user_id` (an admin may mint for another account, #60)."""
-    with TestClient(app) as admin:
-        _login_as_admin(admin)
-        created = admin.post(
-            "/admin/api/v1/tokens", json={"name": f"t-{uuid.uuid4().hex[:6]}", "user_id": user_id}
+    """Mint an admin API token for the account behind `user_id`, **by that account itself**.
+
+    #822 closed the hand-out path this helper used to take: no surface mints a token as another
+    account, the bootstrap admin included, so the admin signing in and passing `user_id` is now a 403.
+    The account signs in on its own session and mints for itself (`POST /admin/api/v1/tokens` with no
+    `user_id`), which is the same route `test_account_disable_gate.py` and `test_account_self_delete.py`
+    were updated to, and the token still authenticates as that account — which is what every test here
+    reads back.
+    """
+    username = _username_of(user_id)
+    password = _PASSWORDS.get(user_id)
+    assert password is not None, f"no password recorded for user {user_id}"
+    with TestClient(app) as c:
+        _login(c, username, password)
+        created = c.post(
+            "/admin/api/v1/tokens", json={"name": f"t-{uuid.uuid4().hex[:6]}"}
         )
         assert created.status_code == 201, created.text
         return created.json()["token"]
+
+
+def _username_of(user_id: int) -> str:
+    async def _go() -> str:
+        async with get_session_factory()() as session:
+            row = (await session.exec(select(User).where(User.id == user_id))).first()
+            assert row is not None, f"no user {user_id}"
+            return row.username
+
+    return asyncio.run(_go())
 
 
 def _token_status(token: str) -> int:
