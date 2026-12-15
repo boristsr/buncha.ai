@@ -563,6 +563,9 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     # Sampling overrides ride the turn (and the session defaults), like a chat body would.
     overrides = {k: v for k, v in msg.items() if k not in _TURN_META_KEYS}
     last_error: httpx.HTTPError | None = None
+    # Whether `last_error` is a read timeout taken before the engine's response began — #613's fact,
+    # answered with the same class and the socket's own knob, not with the fault wording.
+    last_error_read_before_head = False
     last_failure_status: int | None = None
     missing_endpoint = False
     # #234 Part 2: the realtime loop now consults the route-gap memory like the HTTP walk does (#233),
@@ -840,10 +843,14 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # window expiring on an engine that took the turn and had not begun its answer — recorded
             # with its own class and `count_error=False`, the route `cold_model` and the route-gap row
             # already take, so it charges neither the server's error rate and routing score nor the
-            # fault columns. A link failure is still `transport_error` with the machine charged. Only
-            # the wait *before* the first delta is in here: a stall after it is the `stream_error` arm
-            # above, and whether that belongs in the same class is #613's open question.
-            waited = isinstance(exc, TunnelHeadTimeout)
+            # fault columns. A link failure is still `transport_error` with the machine charged.
+            # #613 ended the mode asymmetry inside that first fact: a directly dialled engine whose
+            # `upstream_read_timeout` closed before its response existed at all is the same wait — the
+            # proof is this arm's own `resp is None` — and writes the same uncharged row. Only the
+            # wait *before* the first delta is in here: a stall after it is the `stream_error` arm
+            # above, and #613 left that one the machine's.
+            read_before_head = isinstance(exc, httpx.ReadTimeout) and resp is None
+            waited = isinstance(exc, TunnelHeadTimeout) or read_before_head
             # The reason, which the caller's `error` event deliberately does not carry (#650). The
             # class on the row says a category; this says which machine and why. Same event name as
             # the HTTP walk's arm, so one grep covers both doors of the same candidate loop.
@@ -855,6 +862,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                             count_error=not waited)
             slot.release()
             last_error = exc
+            last_error_read_before_head = read_before_head
             continue
         except (WebSocketDisconnected, ConnectionError):
             # The realtime client vanished mid-turn (send hit a closed socket): abort the
@@ -892,6 +900,11 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
         # #432's caller-facing answer, on this surface as well (#615). A realtime turn always streams, so
         # the wording it gets is the streamed one: the engine took the turn and sent nothing.
         await _send_error(session, _patience_refusal(True, last_error.head_timeout_s))
+        return True
+    if last_error_read_before_head:
+        # The same wait on a direct dial (#613): same class, streamed wording, this mode's own knob,
+        # and no number — the read window rides on no exception the way the tunnel's head timeout does.
+        await _send_error(session, _patience_refusal(True, None, direct=True))
         return True
     # #613's wording, on this wire too. The line this replaces interpolated the transport exception, and
     # two things were wrong with that: a read timeout's `str()` is empty, so the turn was refused with

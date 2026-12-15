@@ -1235,7 +1235,7 @@ async def test_a_session_that_floods_itself_is_told_and_still_serves():
 
 
 async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
-    """#613 on the socket: an engine that takes the turn and answers nothing inside the window.
+    """#613 on the socket, ruled: an engine that takes the turn and answers nothing inside the window.
 
     The turn's last rung used to interpolate the transport exception into the `error` event, and
     `httpx.ReadTimeout` has an empty `str()`, so this turn was refused with `Upstream request failed: ` —
@@ -1243,10 +1243,11 @@ async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
     engine accepts the request, spends longer than `upstream_read_timeout` composing, and the router's own
     patience closes first, before `response.created` could be announced.
 
-    The proof is the wording (#613's half that is not a policy question) and a pin on the half that is:
-    the attempt is still `transport_error` with the machine charged, the same fact #432 ruled says nothing
-    about a machine when it happens over a tunnel. Whether a direct engine's slow answer is its own fault
-    is #613's open question, so this line records the current state, not a ruling.
+    The ruling (maintainer, 2026-12-13) decided the half this test used to pin as an open state: a
+    direct read timeout with no first byte is the same fact as a tunnel head timeout, so the turn is
+    refused `upstream_timeout` — the streamed wording, this mode's own knob, and no number, because the
+    read window rides on no exception — and the attempt charges the machine nothing. The socket shares
+    every fact about the engine in front of its first delta (#615), so the flip lands on this door too.
     """
     engine_port, router_port = _free_port(), _free_port()
     engine = await _start(engine_app, engine_port)
@@ -1264,13 +1265,13 @@ async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
             events = await _turn(ws, input="hi")
             assert [e["type"] for e in events] == ["error"], events
             err = events[0]["error"]
-            assert (err["type"], err["code"]) == ("upstream_error", "upstream_error"), err
+            assert (err["type"], err["code"]) == ("server_error", "upstream_timeout"), err
             assert err["message"] == (
-                "Upstream request failed: the engine did not answer within the router's upstream read "
-                "window"), err["message"]
-            # No figure, because the window is runtime-editable and the number a client is told has to be
-            # the one their own request was held to (#432's rule, which this path cannot meet without
-            # carrying the window on every transport failure); and no engine address, because #206.
+                "No server sent any data after accepting this request; its engine may be busy or "
+                "wedged. The wait closed on the router's upstream read timeout"), err["message"]
+            # No figure, because the window is runtime-editable and rides on no exception, so the
+            # number a client is told could be one their request was never held to (#432's rule); and
+            # no engine address, because #206.
             assert not any(ch.isdigit() for ch in err["message"]), err["message"]
             assert f"{engine_port}" not in err["message"], err["message"]
 
@@ -1281,7 +1282,7 @@ async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
         sched = scheduler_registry.peek(server_id)
         assert sched is not None and sched.active == 0 and sched.queued == 0
         rows = await _log_rows(f"rt-late-{engine_port}")
-        assert [(r.status, r.error_class) for r in rows] == [(0, "transport_error")], [
+        assert [(r.status, r.error_class) for r in rows] == [(0, "upstream_timeout")], [
             (r.status, r.error_class) for r in rows]
     finally:
         settings.upstream_read_timeout = original

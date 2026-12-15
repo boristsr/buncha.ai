@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_066,
+        Gap("setting help prose", ("button.tip",), 23_186,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -186,7 +186,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "holder rather than one its caller declared, and its queue wait is the caller's own, not the "
             "holder's — because an operator reading the ledger after this widened would otherwise price a "
             "conversation the router guessed as though a client had vouched for it, which is the one "
-            "misreading the widening makes possible."),
+            "misreading the widening makes possible. Measured 23,186 after #613: the read window's help "
+            "now states what the ruled classification means at the knob — a wait that runs out before "
+            "the engine has begun is recorded and answered as `upstream_timeout` and charges the "
+            "machine nothing, while a stall after the answer has begun stays its fault — because an "
+            "operator raising this timeout to stop refusals cannot be expected to read the routing "
+            "source to learn which of their servers those refusals were ever blaming."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

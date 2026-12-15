@@ -1180,14 +1180,25 @@ as `transport_error` against a warm server with the model already resident. What
 its own class, `upstream_timeout` (#432): the attempt row stays — status 0, on the machine it was asked of,
 so the errors-by-class table and the Requests page can still show that a wait happened — but the row enters
 neither that server's rolling outcome window nor its fault columns, because an engine that had not finished
-composing is not a machine that is unwell, and the same reasoning already keeps #234's route gaps and
-#322's abandonments out. A wedge is not hidden by that: the health probe, `warm_probe_failed` and the
-tunnel keepalive still catch a machine that answers nothing at all. The caller's answer is `504
-upstream_timeout` naming the window **that request** was held to — the window rides on the failure rather
-than being read off the setting when the refusal is built, because the setting is runtime-editable — with
-one wording for a non-streamed request, whose answer never fit the window and whose remedy is `stream:
-true` or a longer wait, and another for a streamed one, whose silence means the engine took the request and
-sent nothing. A machine nobody could reach at all keeps its own answer, the 502 `upstream_error`: the two
+composing is not a machine that is unwell, and the same reasoning already keeps #234's route
+gaps and #322's abandonments out. **The same fact on a direct dial is the same verdict (#613).** #432's
+ruling was about the engine's silence, not the transport, and it always applied to `upstream_read_timeout`
+closing on a directly dialled server before its response began — from here that wait writes
+`upstream_timeout` with `count_error=False` too, so one llama.cpp box is no longer blamed or excused
+depending on how the router reached it. The proof is per attempt, to #432's standard: the walk knows whether
+the response had begun when the read window closed, because it marks the moment the head arrives. The
+line where it decides is first byte — silence before it is the wait, charged to nobody; a read timeout
+after the answer has begun is an answer that stopped, and stays the machine's (`transport_error` on the
+walk, `stream_error` on a stream, as before). A wedge is not hidden by any of this: the health probe,
+`warm_probe_failed` and the tunnel keepalive still catch a machine that answers nothing at all. The
+caller's answer is `504 upstream_timeout`, and its hint names the knob that applies to the request it
+refuses — a longer `upstream_read_timeout` is not "raise the tunnel head timeout". The tunnel's refusal
+names the window **that request** was held to, because that window rides on the failure rather than being
+read off the runtime-editable setting; a direct read timeout carries no window, so its refusal names the
+knob and no number — an unnamed window is honest where a wrong one would not be (#432's rule). Within each
+mode the wording splits again: a non-streamed request's answer never fit the window and its remedy is
+`stream: true` or a longer wait, a streamed request's silence means the engine took the request and sent
+nothing. A machine nobody could reach at all keeps its own answer, the 502 `upstream_error`: the two
 have different remedies, and a client that cannot tell them apart retries the wrong thing.
 A machine that is unreachable does not wait the window out — a dead tunnel link is reported
 by the registry's own keepalive — and a caller who walks away is noticed at `client_disconnect_poll_s`.
@@ -1269,7 +1280,8 @@ upstream and logs the turn as a **completed stream** — there is no `499 client
 path, and #322's polling does not run there. What that door does share with the HTTP one is every fact
 about the engine in front of its first delta (#615): a turn is dispatched through the same candidate walk
 and the same transport, so a `tunnel_head_timeout_s` expiry writes `upstream_timeout` with
-`count_error=False` there too, and the socket gets `error` with the streamed wording — the engine took the
+`count_error=False` there too — and since #613 so does a direct server's read window closing before its
+first byte — and the socket gets `error` with the streamed wording — the engine took the
 turn and sent nothing. A realtime turn is always a streamed turn, so that is the only wording that door
 can honestly use, and the generic refusal it used to relay is gone from that path too: it interpolated the
 transport failure, which on a tunnel names a server id the client has no business seeing (#206), and no
@@ -1376,8 +1388,9 @@ caller whose own chain was nowhere near the floor — 51 of 1,387 residency rows
   (§6.8), which has no candidate walk to attribute an attempt to, so the fact reaches the ledger as a
   refusal carrying the caller's 502 rather than as an attempt row with no answer in it (#670).
 * **The router's patience running out**: `upstream_timeout` (status 0, #432) — the engine was reached and
-  had not begun its answer when `tunnel_head_timeout_s` expired. A failed attempt a report must list, and
-  not something the machine did, so it sits in neither of the groups above.
+  had not begun its answer when its head wait expired: `tunnel_head_timeout_s` on a tunnel, and since
+  #613 `upstream_read_timeout` on a direct dial whose first byte never arrived. A failed attempt a report
+  must list, and not something the machine did, so it sits in neither of the groups above.
 * **The router's own translation failing**: `stream_not_reassemblable` (#434) — the server's
   stream-to-upstream lever was on, the engine answered a stream, and its chunks did not add up to the one
   body the caller asked for (the stream stopped mid-choice, or a `data:` line was not JSON). The row keeps

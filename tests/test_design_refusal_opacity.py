@@ -515,24 +515,29 @@ async def test_an_engine_that_cannot_be_reached_is_reported_without_saying_where
 
 # --------------------------------------------------------------------------- the wait that has no words
 async def test_a_direct_wait_that_ran_out_says_what_it_was_waiting_for():
-    """#613's shape: a box the router dials itself takes the request and answers inside no window.
+    """#613's shape, ruled: a box the router dials itself takes the request and answers inside no window.
 
-    The old sentence looked informative and was not. `httpx.ReadTimeout` — the failure on a connection
-    that exists, where the engine is thinking and the read window closes first — has an **empty** `str()`,
-    so `Upstream request failed: {last_error}` rendered as `Upstream request failed: `: a 502 whose message
-    stopped at a colon, on the one failure mode #338 measured as this fleet's commonest. The rig makes
-    exactly that fact happen on a box that is warm and healthy, by tightening `upstream_read_timeout`
-    below the box's own `turn_ms` for one request, so nothing about the machine changed between the two
-    calls except the window the caller was held to.
+    The rig makes one fact happen on a box that is warm and healthy, by tightening
+    `upstream_read_timeout` below the box's own `turn_ms`, so nothing about the machine changed between
+    the calls except the window the caller was held to. Everything this proof asserts is the ruling
+    (maintainer, 2026-12-13): a direct read timeout with no first byte is **the same fact** as a tunnel
+    head timeout — `upstream_timeout`, 504, charged to nobody — because #432's ruling was about the
+    engine's silence, not the transport, and the router can prove per attempt that no response began.
 
-    Two halves are proved here and they are not the same kind of thing. The first is the guard: the caller
-    is told *which kind* of failure it is — the read window, not a connect failure, not an absent machine
-    — with no host, port or server id in the sentence. The second is a pin on the half #613 asks about and
-    this commit does not answer: the attempt is still written `transport_error` and the machine is still
-    charged for it, while the identical wait over a tunnel is `upstream_timeout` and charges nothing
-    (#432). Whether one box's slow answer is a fault of that box depending on how the router reached it is
-    the open question, so it is recorded here as the current state rather than as a ruling — and turning
-    that pin over is what a ruling on #613 looks like in this file.
+    Three things are pinned, and the third is the one a regression would silence. The first is the
+    wording guard this file exists for: the sentence names the kind of failure and *this mode's own
+    knob* — a longer `upstream_read_timeout` is not "raise the tunnel head timeout" — with no number
+    (the read window rides on no exception, and quoting the live setting could name a window the
+    request was never held to, #432), and no host, port or server id. It is also not the empty refusal
+    this ticket was filed from: `httpx.ReadTimeout` has an empty `str()`, and the sentence used to
+    interpolate it, which rendered as `Upstream request failed: `. The second is the streamed wording,
+    which says what the streamed tunnel refusal says — the engine took the request and sent nothing.
+    The third is the ledger and the charge: the attempt row keeps this machine and status 0, its class
+    is the wait's own, and the machine's bad count stays 0 — the identical wait over a tunnel charged
+    nothing since #432, and one llama.cpp box no longer gets blamed or excused depending on how the
+    router reached it. A stall *after* the answer began is the other fact and stays the machine's
+    (`test_an_engine_that_cannot_be_reached_...` holds the connect half; the stream-stall half is held
+    by the `stream_error` proofs in `test_failover_backoff.py`).
     """
     rig = {
         "engines": [EngineSpec(name="slowbox", models=("m1",), turn_ms=1500)],
@@ -546,30 +551,52 @@ async def test_a_direct_wait_that_ran_out_says_what_it_was_waiting_for():
 
         with patched_settings(upstream_read_timeout=0.3):
             refused = await fleet.chat("alice", "m1", chain="late")
+            late_stream = await fleet.chat("alice", "m1", chain="late-stream",
+                                           extra={"stream": True})
 
-        assert refused.status_code == 502, refused.text
-        assert _code(refused) == "upstream_error", refused.text
+        # The non-streamed leg: 504, `upstream_timeout`, and the direct mode's own sentence.
+        assert refused.status_code == 504, refused.text
+        assert _code(refused) == "upstream_timeout", refused.text
         message = refused.json()["error"]["message"]
-        assert message == "Upstream request failed: the engine did not answer within the router's " \
-                          "upstream read window", message
-        # Not the empty refusal this ticket was filed from, and not a number the caller's own request may
-        # never have been held to: the windows are runtime-editable, so a figure quoted here would be the
-        # setting's current value rather than the one that expired (#432's rule, which this path cannot
-        # meet without carrying the window on the failure).
+        assert message == (
+            "No server began its answer within the router's upstream read timeout. The engine was "
+            "reached and had not begun, so this is an answer that did not fit the window rather "
+            "than a machine that failed: retry as a streamed request, or raise the upstream read "
+            "timeout"), message
+        # Not the empty refusal this ticket was filed from, and no figure: the window is
+        # runtime-editable and rides on no exception, so a number here could be one the request was
+        # never held to (#432's rule for a figure a caller is told).
         assert message.rstrip() != "Upstream request failed:", message
         assert not any(ch.isdigit() for ch in message), message
         leaked = _names_a_machine(fleet, message)
         assert leaked == [], f"SPEC-R4: the read-window refusal carried a machine's identity: {leaked}"
         assert "127.0.0.1" not in message, message
+        assert "tunnel" not in message, f"the direct refusal named the wrong knob: {message}"
+
+        # The streamed leg: the same class, and the wording a streamed refusal can honestly use —
+        # the engine took the request and produced nothing.
+        assert late_stream.status_code == 504, late_stream.text
+        assert _code(late_stream) == "upstream_timeout", late_stream.text
+        streamed_message = late_stream.json()["error"]["message"]
+        assert streamed_message == (
+            "No server sent any data after accepting this request; its engine may be busy or "
+            "wedged. The wait closed on the router's upstream read timeout"), streamed_message
+        assert not any(ch.isdigit() for ch in streamed_message), streamed_message
 
         server_id = fleet.server_ids["slowbox"]
-        attempts = [r for r in await fleet.rows() if r.error_class == "transport_error"]
-        assert [(r.status, r.server_id) for r in attempts] == [(0, server_id)], (
-            [(r.status, r.error_class, r.server_id) for r in await fleet.rows()])
+        rows = await fleet.rows()
+        attempts = [r for r in rows if r.error_class == "upstream_timeout"]
+        assert [(r.status, r.server_id) for r in attempts] == [(0, server_id), (0, server_id)], (
+            [(r.status, r.error_class, r.server_id) for r in rows])
+        assert not [r for r in rows if r.error_class == "transport_error"], (
+            "the ruled wait must not also be written as the fault class it replaced: "
+            f"{[(r.status, r.error_class) for r in rows]}")
 
-        # The charge, as it stands today: `window_counts()` is the (ok, bad) pair `error_rate_1h` is a
-        # ratio of, and the routing score is discounted by that rate — so a bad count of 1 here is the
-        # machine being blamed for a wait, which is the half of #613 that has no ruling yet.
+        # The charge the ruling named: `window_counts()` is the (ok, bad) pair `error_rate_1h` is a
+        # ratio of, and the routing score is discounted by that rate. A bad count of 0 is the machine
+        # no longer being blamed for a wait — the line that read `== 1` was #613's pin on the open
+        # question, and turning it over is what the ruling landing looks like here.
         runtime = metrics_registry.peek(server_id)
         counts = runtime.window_counts() if runtime is not None else (0, 0)
-        assert counts[1] == 1, f"#613 open: the direct wait was charged to the machine: {counts}"
+        assert counts[1] == 0, f"the direct wait was charged to the machine: {counts}"
+        assert counts[0] >= 1, f"the served turn should still be the machine's record: {counts}"

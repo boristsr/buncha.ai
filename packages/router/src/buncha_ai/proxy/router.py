@@ -1412,8 +1412,9 @@ def _record_sticky_refusal(
       general: "the code is the same word the ledger writes in `error_class`, so the client, the
       request log and the Analytics errors-by-class table name one condition the same way". The one
       new word this adds to the ledger is `upstream_error`, which is what this door answers with;
-      the dispatch door records the same underlying fact as a `transport_error` *attempt* row
-      because it has a walk to attribute the attempt to, and this door has none.
+      the dispatch door records the same underlying fact as an *attempt* row — `transport_error`, or
+      since #613 `upstream_timeout` where the walk can prove the wait ran out before the engine's
+      first byte — because it has a walk to attribute the attempt to, and this door has none.
     * **`status` is the caller's answer**, not 0. Status 0 is this ledger's word for "nothing came
       back" (§10); here the caller was answered, with a refusal.
 
@@ -3147,28 +3148,53 @@ def _record_estimate(ctx: _Ctx, resolved: str | None, latency_ms: int) -> None:
     })
 
 
-def _patience_refusal(stream: bool, head_timeout_s: float) -> OpenAIAPIError:
+def _patience_refusal(stream: bool, head_timeout_s: float | None, *, direct: bool = False) -> OpenAIAPIError:
     """The caller's answer when every candidate ended on the router's own wait running out.
 
     504, because a wait ran out: that is already what this API's 504 means (`queue_timeout` is the
     queue's half of the same fact), and the code is the same word the ledger writes in
     `error_class`, so the client, the Analytics errors-by-class table and the request log name one
     condition with one name. The 502 `upstream_error` beside it stays what it was — a candidate that
-    could not be reached at all — because the two have different remedies, and a client that cannot
-    tell them apart retries the wrong thing.
+    could not be reached at all, or an answer that began and stopped — because the two have different
+    remedies, and a client that cannot tell them apart retries the wrong thing.
+
+    One class, two windows, and four sentences (#613's ruling: same fact, two wordings). The window
+    is `tunnel_head_timeout_s` on a tunneled server and `upstream_read_timeout` on one the router
+    dials directly; the fact is the same — the engine was reached and had not begun its answer — so
+    the remedy wording differs only because the remedies do. A hint must name the knob that actually
+    applies to the request it is refusing: a longer `upstream_read_timeout` is not "raise the tunnel
+    head timeout", and #432's discipline of not deciding what the caller's machine meant holds the
+    naming to the window the router itself measured.
 
     `head_timeout_s` is the window that expired on the attempt that failed, carried on the exception
     rather than read off the setting when the answer is rendered: the setting is runtime-editable, and
     since #529 it reaches a live transport only when that server's client is rebuilt, so the setting
     and the window the caller's request was actually held to can legitimately disagree. The number a
-    caller is told has to be the one their own request was held to.
+    caller is told has to be the one their own request was held to. The tunnel carries its window on
+    `TunnelHeadTimeout` and names it; a direct read timeout carries none, so `direct=True` sends the
+    sentence **without** a number — an unnamed window is honest where a wrong one would not be, and
+    naming the knob still tells the operator which wait to lengthen.
 
-    Two messages, because the two requests mean different things by the same window. A non-streaming
-    request over a tunnel gets nothing — not even a status line — until the whole completion exists,
-    so the window ending says the answer did not fit inside it, and the remedies are a streamed
-    request or a longer window. A streaming request's head rides with its first token, so silence
-    there means the engine took the request and produced nothing: busy, or wedged.
+    Within each mode, two messages, because the two requests mean different things by the same
+    window. A non-streaming request is answered in one piece, so the window ending says the answer did
+    not fit inside it, and the remedies are a streamed request or a longer window. A streaming
+    request's head rides with its first token, so silence there means the engine took the request and
+    produced nothing: busy, or wedged.
     """
+    if direct:
+        if stream:
+            return OpenAIAPIError(
+                504, "No server sent any data after accepting this request; its engine may be busy "
+                     "or wedged. The wait closed on the router's upstream read timeout",
+                "server_error", code=UPSTREAM_TIMEOUT,
+            )
+        return OpenAIAPIError(
+            504, "No server began its answer within the router's upstream read timeout. The engine "
+                 "was reached and had not begun, so this is an answer that did not fit the window "
+                 "rather than a machine that failed: retry as a streamed request, or raise the "
+                 "upstream read timeout",
+            "server_error", code=UPSTREAM_TIMEOUT,
+        )
     waited = f"{head_timeout_s:g}"
     if stream:
         return OpenAIAPIError(
@@ -3204,19 +3230,23 @@ def _transport_failure_error(exc: httpx.HTTPError | None) -> OpenAIAPIError:
     one their own request was held to — cannot be met here without carrying the window on every transport
     failure, and an unnamed window is honest where a wrong one would not be.
 
-    What this function deliberately does **not** touch is the class the ledger writes and whether the
-    machine is charged: those are set at the attempt, and whether a read timeout taken on a server the
-    router dials itself is the machine's fault or the router's patience is #613's open question. A wording
-    fix is not an answer to it.
+    Since #613 the one failure this function used to speak for and no longer does is a read timeout
+    taken **before** any of the engine's bytes arrived: that wait is the same fact the tunnel's head
+    timeout is, and the walk answers it above with `504 upstream_timeout`. What still arrives here is
+    a reached engine's answer that began and stopped, an unreachable engine, and the single-target
+    Responses state door (§6.8), which has no candidate walk to prove which wait expired and so names
+    the kind and nothing more.
     """
     if exc is None:
         # Defensive, not a measured path: every caller reaches this from a dispatch that recorded an
         # attempt, so there is a transport fact to name. Naming none of them honestly beats inventing one.
         said = "no server answered this request"
     elif isinstance(exc, httpx.ReadTimeout):
-        # The wait for an answer on a connection that already exists (`upstream_read_timeout`). A tunnel
-        # server's equivalent wait has its own window, its own class and its own answer (#432); this is
-        # the one taken on a server the router dials directly.
+        # A read window that closed on a server the router dials directly, after its answer began —
+        # the wait that ran out **before** any bytes arrived is the same fact the tunnel's head
+        # timeout is and is answered `504 upstream_timeout` above, never here (#613). The Responses
+        # state door (§6.8) still arrives with its first-byte wait: it has no walk, so it cannot
+        # prove which wait expired, and naming the kind without blaming anyone is what it can say.
         said = "the engine did not answer within the router's upstream read window"
     elif isinstance(exc, httpx.ConnectTimeout):  # `TunnelHeadTimeout` derives from this and is answered earlier
         said = "the engine could not be reached within the router's connect window"
@@ -3631,6 +3661,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     attempts = 0  # expensive attempts only — a route-absent answer never spends this (#233)
     last_error: httpx.HTTPError | None = None
+    # Whether `last_error` is a read timeout the engine raised **before its response began** —
+    # #613's fact, and the terminal refusal below needs it because the two read timeouts of one
+    # direct connection are different facts: silence before the first byte is the same wait the
+    # tunnel's head timeout is, a stall after it is an answer that stopped, and only the first of
+    # those is answered as `upstream_timeout` and charged to nobody.
+    last_error_read_before_head = False
     last_failure: tuple[int, dict[str, str], bytes, str] | None = None
     missing_endpoint = False
     # Both of these are assigned inside the candidate loop, and the loop can skip every candidate
@@ -4619,6 +4655,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             _patience_log(ctx, ch, patience, where="after_warm_gate")
             raise patience.refusal()
 
+        # Per-attempt, because #613's line runs through the attempt: a `httpx.ReadTimeout` raised
+        # before this line turns true is the engine's silence (the wait, charged to nobody), and one
+        # raised after it is an answer that stopped (the machine's fault, charged as before). The
+        # `except httpx.HTTPError` arm below reads this; both sends of the attempt set it.
+        head_arrived = False
         try:
             if stream:
                 req = client.build_request("POST", engine_path, headers=headers, content=forward_body)
@@ -4629,6 +4670,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     client.send(req, stream=True), patience=patience, ctx=ctx, ch=ch,
                     resolved=resolved, start=start, handle=handle, slot=slot,
                 )
+                head_arrived = True  # the response exists; later read timeouts are stalls, #613
                 if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
                     body = await _buffered_answer(resp, handle, ctx, ch, resolved, start, slot)
                     await resp.aclose()
@@ -4707,6 +4749,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 patience=patience, ctx=ctx, ch=ch, resolved=resolved, start=start,
                 handle=handle, slot=slot,
             )
+            head_arrived = True  # the response exists; later read timeouts are stalls, #613
             if endpoint.retry_on_missing and resp.status_code in _UNSUPPORTED:
                 # The engine advertises this model but has no such route: fail over rather
                 # than serve the failure, and do not treat it as a health signal (§7). Nothing is
@@ -4854,18 +4897,25 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # fault inside the bookkeeping cannot strand it. Releasing is idempotent, and what the
             # row and the health verdict say about this attempt does not depend on the order.
             slot.release()
-            # #432: this arm carries two different facts and only one of them is about the machine.
-            # A `TunnelHeadTimeout` is the router's own window expiring on an engine that is still
-            # working on an answer it cannot send in pieces; a link failure is a machine that is not
-            # answering at all. Both fail over the same way and both write a row, but the wait is
-            # recorded with its own class and `count_error=False` — the route `cold_model` and the
+            # #432 ruled that this arm carries two different facts and only one of them is about the
+            # machine: a wait that ran out on an engine still composing an answer says nothing about
+            # whether that machine is unwell, and a link failure says the machine is not answering at
+            # all. #613 ruled that the first fact is not a tunnel fact — a direct server whose engine
+            # was reached and produced no response at all inside `upstream_read_timeout` is the same
+            # wait, so the same `head_arrived`-style proof decides it here: a `httpx.ReadTimeout`
+            # raised before the response began is the wait, and one raised after it is an answer that
+            # stopped, which stays the machine's. The proof is per attempt, to #432's standard: the
+            # router states what it observed (no first byte within the window), not what the caller's
+            # engine "meant". Both classes fail over the same way and both write a row, but the wait
+            # is recorded with its own class and `count_error=False` — the route `cold_model` and the
             # route-gap row already take — so it charges neither the server's error rate and routing
             # score nor the fault columns (`monitor/analytics._faults`), which is where the ruling
             # that a slow answer says nothing about a machine has to be kept as well as in routing.
             # A dead tunnel is not in here: the registry's keepalive reports that one, so what this
             # arm sees is an engine that was asked and had not answered yet. The realtime walk of the
             # same candidates reads it the same way (#615).
-            waited = isinstance(exc, TunnelHeadTimeout)
+            read_before_head = isinstance(exc, httpx.ReadTimeout) and not head_arrived
+            waited = isinstance(exc, TunnelHeadTimeout) or read_before_head
             # And the reason, which the caller is deliberately not told (#613) and which would
             # otherwise be kept nowhere: the row below stores a class word, and `main.py`'s
             # `OpenAIAPIError` handler renders the envelope without logging the chain the
@@ -4883,6 +4933,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 count_error=not waited,
             )
             last_error = exc
+            last_error_read_before_head = read_before_head
             attempts += 1  # the expensive class: a timeout was paid on this attempt
             await failover_pause()  # #104: a wedged engine gets the same breathing room
             continue
@@ -5117,6 +5168,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # of failure and nothing else, so a caller reading it cannot tell a busy engine from an absent
         # one, which is exactly why the two refusals had to be split.
         raise _patience_refusal(stream, last_error.head_timeout_s)
+    if last_error_read_before_head:
+        # The same fact over a direct dial (#613): the engine was reached and had not begun. The
+        # wording names this mode's own knob and no number, because the read window rides on no
+        # exception the way the tunnel's head timeout rides on its own — and quoting the live
+        # setting could name a window the request was never held to (#432's rule).
+        raise _patience_refusal(stream, None, direct=True)
     raise _transport_failure_error(last_error) from last_error
 
 
