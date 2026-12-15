@@ -291,4 +291,16 @@ def test_a_settings_override_written_through_the_route_still_lands():
         # `value_json`, and the stored text is the JSON encoding. A float field round-trips through
         # JSON as `42.0`, not `42`: the assertion reads what the row holds, not what was sent.
         assert asyncio.run(_read()) == "42.0"
-        reset_runtime_settings()  # the override is process state; do not hand it to the next module
+
+        # The override is process state; do not hand it to the next module — which is only true if it is
+        # **awaited**. `reset_runtime_settings` is `async def`, so the bare call built a coroutine,
+        # dropped it, and the reset never ran; the suite reported the fact as a `never awaited`
+        # RuntimeWarning and carried on. What leaks is the in-memory value rather than the row:
+        # conftest's per-module wipe drops and recreates the tables, so the `Setting` row goes at the
+        # next module boundary, but nothing rebuilds the cached `get_settings()` object. Un-awaited,
+        # this `42` was still here for every module that happened to run after this one in a randomised
+        # `make test-quick`, where the documented default is 600 s (#893).
+        asyncio.run(reset_runtime_settings())
+        assert get_settings().queue_wait_timeout_s == 600.0, (
+            "the reset did not run: this module's override is now every later module's default"
+        )
