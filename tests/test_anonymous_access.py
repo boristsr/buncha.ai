@@ -782,7 +782,8 @@ def test_a_key_row_holding_the_keyless_tier_degrades_rather_than_failing(monkeyp
     # on this page of the door depends on either, and the assertion below is about `user_id` and `rank`.
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
                            allowed=frozenset(), stand=None, hold_wait=None,
-                           key_id=None, waiting_bound=None, conv_id=None, patience=None):
+                           key_id=None, waiting_bound=None, conv_id=None, patience=None,
+                           must_queue=False):
         seen.append((user_id, rank))
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 
@@ -846,7 +847,8 @@ def test_the_door_gives_a_keyless_request_no_priority_of_its_own(monkeypatch):
 
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
                            allowed=frozenset(), stand=None, hold_wait=None,
-                           key_id=None, waiting_bound=None, conv_id=None, patience=None):
+                           key_id=None, waiting_bound=None, conv_id=None, patience=None,
+                           must_queue=False):
         seen.append((user_id, rank))
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 
@@ -992,7 +994,8 @@ def test_a_keyless_body_is_capped_before_routing_and_a_key_is_not(monkeypatch):
 
     async def fake_acquire(server, user_id, rank, model="", family="", disconnect_check=None,
                            allowed=frozenset(), stand=None, hold_wait=None,
-                           key_id=None, waiting_bound=None, conv_id=None, patience=None):
+                           key_id=None, waiting_bound=None, conv_id=None, patience=None,
+                           must_queue=False):
         dispatched.append("slot")
         raise OpenAIAPIError(503, "stopped by test", "server_error", code="queue_full")
 

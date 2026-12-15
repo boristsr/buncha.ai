@@ -85,6 +85,7 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_BORROWER,
     HOLD_DECLINED_CAP_SPENT,
     HOLD_DECLINED_CAPACITY,
+    HOLD_DECLINED_CLAIM_EXPIRED,
     HOLD_DECLINED_CONTENDED,
     HOLD_DECLINED_GRACE,
     HOLD_DECLINED_HOLD_CAP,
@@ -825,6 +826,113 @@ def test_a_run_past_its_window_yields_with_or_without_a_queue_and_is_named_by_th
         assert h is not None and h.wait_ms is None
         assert h.declined_by == HOLD_DECLINED_WINDOW, "the clock is the ending whichever line is behind it"
         assert h.pair_waiters == 3
+
+
+def test_a_finished_run_does_not_re_take_a_pair_somebody_is_waiting_for():
+    """#624 step 2 (Option A): the boundary ends the claim, not only the stranger's hold.
+
+    #624's read of a residency box was 99 replies over 847 s answered 98 times "nothing owed": the
+    boundary verdict landed on the stranger that happened to arrive, and the owner's own next turn was
+    waved through by the continuation branch before any rule about its run was read. So this is the
+    ruling's event: the caller *is* the resident, its run has spent `conv_residency_window_s` **and**
+    `conv_residency_min_replies` exactly as #664 rules them, and another conversation is standing for
+    the pair. The answer is `claim-expired`, the claim is deregistered, and the conversation re-enters
+    as a fresh claim — `owner_since` and `run_replies` are its own from the next dispatch, which is the
+    "does it inherit what it had?" half of #624's sub-question answered as "no".
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_min_replies=3)):
+        _run_turns(3, start=1_000.0)  # 7 s of ownership against a 2 s window, 3 replies
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=1, now=1_007.0)
+        assert h is not None and h.wait_ms is None
+        assert h.declined_by == HOLD_DECLINED_CLAIM_EXPIRED, (
+            "a run at its boundary is still answered 'nothing owed': this is the branch #624 measured "
+            "as 98 continuations in a row, and Option A rules it a claim expiry")
+        assert h.pair_waiters == 1, "the answer has to say it fired because somebody was waiting"
+
+        # The pair has no resident now. Both the owner and a stranger are answered as an empty pair —
+        # `holder_same_account` NULL is the "nobody is holding this" answer (#66), which is what tells a
+        # row apart from the continuation answer the same call gave a second ago.
+        for conv_id in ("big", "other"):
+            again = residency_planner.hold_before_dispatch(
+                1, "m", _conv(conv_id, 40_000), context_length=_CTX_WINDOW, pair_waiters=1,
+                now=1_007.5)
+            assert again is not None and again.declined_by is None
+            assert again.holder_same_account is None, (
+                f"{conv_id} is still treated as this pair's resident after the expiry: 'freed' has to "
+                "mean the claim is gone, which is the sub-question Option A answered")
+
+        # And it comes back as a new run, not as the old one's remainder: the first stranger ask after
+        # the next dispatch owes a hold again, bounded by the fresh window.
+        residency_planner.note_dispatch(1, "m", _conv("big", 40_000), now=1_008.0)
+        fresh = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_008.5)
+        assert fresh is not None and fresh.wait_ms is not None, (
+            "the re-entered run defends nothing, so an expiry costs a conversation its claim twice")
+        assert fresh.bound_by == HOLD_BOUND_WINDOW, (
+            f"the fresh run's hold is bounded by {fresh.bound_by!r}: an inherited `owner_since` would "
+            "report the old run's remaining window here")
+
+
+def test_a_claim_expires_only_when_somebody_is_actually_waiting():
+    """¶3 of the ruling: *"the expiry only fires when someone is genuinely waiting"*.
+
+    An uncontested expiry would erase a warm claim to hand the pair to nobody, which is the cost #441
+    was built to stop and no ruling asked for. So the same finished run, asked with the line empty, is
+    answered exactly as it was before #624: the continuation goes through, and the claim still stands —
+    proven by the stranger that asks next being answered by the clock (`window-elapsed`), which is the
+    answer an empty pair could not give. That is also why `window-elapsed` keeps its meaning: this new
+    event happens on the owner's rows, never on the stranger's.
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_min_replies=3)):
+        _run_turns(3, start=1_000.0)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=0, now=1_007.0)
+        assert h is not None and h.declined_by is None and h.wait_ms is None, (
+            "with nobody waiting the owner's next turn is an ordinary continuation, as #624's own "
+            "measurement said it was")
+        stranger = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_007.1)
+        assert stranger is not None and stranger.declined_by == HOLD_DECLINED_WINDOW, (
+            "the resident's claim survived its own uncontested ask, but the clock's name for it moved: "
+            "`window-elapsed` is #446's instrument and #624 does not take it away")
+
+
+def test_a_claim_expires_only_when_the_run_is_over():
+    """Neither half of #664's pair is optional, so a waiting line cannot end a run early.
+
+    This is the difference between #624 and `pair-contended`, the value #664 retired for ending a run
+    *because* somebody knocked. Two shapes, one with the clock fired and the reply floor unmet and one
+    with the floor earned inside the window: in both, the owner continues, and in both a stranger is
+    still held for the pair rather than told the pair is free.
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_min_replies=3)):
+        _run_turns(2, start=1_000.0)  # clock fired at 2 s, only 2 of 3 replies
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=4, now=1_004.0)
+        assert h is not None and h.declined_by is None, (
+            "a run below its reply floor gave the pair up to a queue — #664 rules the floor in, not "
+            "as a courtesy")
+        held = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_004.1)
+        assert held is not None and held.wait_ms is not None, (
+            "the pair a run has not finished defending was left undefended")
+
+    with _planner(**_enforce(conv_residency_window_s=60, conv_residency_grace_s=8,
+                             conv_residency_min_replies=3)):
+        _run_turns(3, start=1_000.0)  # 3 replies, 6 s of a 60 s window
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=4, now=1_006.0)
+        assert h is not None and h.declined_by is None, (
+            "a run inside its window gave the pair up to a queue: the window is the boundary #664 "
+            "ruled, and a waiter does not move it")
+        held = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_006.1)
+        assert held is not None and held.wait_ms is not None and held.declined_by is None, (
+            f"a stranger was answered {held.declined_by!r} against a run inside its window")
 
 
 def test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it():
@@ -1824,6 +1932,32 @@ def test_both_price_names_are_writable_and_both_are_documented() -> None:
     assert "`price-in-flight`" in models, (
         "the column's own comment in models.py enumerates the reasons and has not been told about "
         f"{HOLD_DECLINED_PRICE_IN_FLIGHT!r}")
+
+
+def test_the_claim_expiry_name_is_writable_everywhere_a_reader_meets_it() -> None:
+    """#624's `claim-expired` has to be readable in the four places a residency row is interpreted.
+
+    The value is written by this build, so it belongs in `DECLINED_BY` and never in `DECLINED_BY_LEGACY` —
+    a value that is only ever read is history, and this one is a live verdict a fleet starts writing the day
+    it deploys. Beyond the vocabulary, #624's own finding is the reason for the rest: the mechanism failed
+    for a year because the event had no name, so a row reading `claim-expired` is the measurement the ticket
+    was opened to make. It therefore has to be written down wherever a reader learns what the column can
+    say — the ledger column's comment, the two documents that enumerate the answers, and the guard that
+    counts them — and `queue_guard.py` is included because a value the guard does not name is a value its
+    SPEC-H1 read silently drops.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    assert HOLD_DECLINED_CLAIM_EXPIRED in DECLINED_BY
+    assert HOLD_DECLINED_CLAIM_EXPIRED not in DECLINED_BY_LEGACY, (
+        "this build writes the name, so a reader must never be told it is history")
+    for name in ("docs/routing.md", "docs/admin-api.md", "docs/routing-spec.md",
+                 "scripts/queue_guard.py",
+                 "packages/router/src/buncha_ai/models.py"):
+        text = (repo / name).read_text(encoding="utf-8")
+        assert "`claim-expired`" in text, (
+            f"{name} speaks for the `residency_declined_by` column and does not name "
+            f"{HOLD_DECLINED_CLAIM_EXPIRED!r}: a column value with no entry where the column is documented "
+            "is how a fleet reads a verdict it cannot explain")
 
 
 

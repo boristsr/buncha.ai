@@ -1073,6 +1073,7 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
                       waiting_bound: int | None = None,
                       stand: ResidencyStand | None = None,
                       conv_id: str | None = None,
+                      must_queue: bool = False,
                       patience: float | None = None) -> Waiter:
     """Enqueue one request against `server` and hand back a handle to its outcome.
 
@@ -1098,6 +1099,12 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
     waiter with no conversation identity counts as contention — the ruling says it does, since it is a
     live request for this model on this machine — so the two shapes are worth parking in the same test.
 
+    `must_queue` (#624 step 2) is the residency expiry's lever: this caller may not take a free slot out of
+    order, so it joins the line even when the machine has one going. A test that needs the state a claim
+    expiry produces — the former resident arriving while another conversation stands for the pair — asks for
+    it here rather than arranging a saturated box, because the fact under test is the caller's, not the
+    machine's.
+
     `patience` (#616, SPEC-Q5) is this waiter's whole-life ceiling in **seconds**, started now, which is
     what a real request's is: the clock begins when the request reaches the door, before the walk and
     before the park. Pass it as a number rather than a `RequestPatience` so a design test reads as
@@ -1117,7 +1124,7 @@ async def park_waiter(server: Server, *, user_id: int | None, rank: int, model: 
         try:
             slot = await acquire_slot(server, user_id, rank, model=model, allowed=allowed,
                                       key_id=key_id, waiting_bound=waiting_bound, stand=stand,
-                                      conv_id=conv_id,
+                                      conv_id=conv_id, must_queue=must_queue,
                                       patience=(None if patience is None
                                               else RequestPatience.started_now(patience)))
         except OpenAIAPIError as exc:

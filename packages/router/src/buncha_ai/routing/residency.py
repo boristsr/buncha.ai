@@ -282,12 +282,34 @@ HOLD_DECLINED_BELOW_FLOOR = "below-floor"      # retired name for the verdict ab
 # the same one #473 drew: `cap-spent` is about the resident's stale in-flight claim, this is about how
 # long this account was kept out of its own machine.
 HOLD_DECLINED_BORROWER = "borrower-cap-spent"
+# #624 step 2 (maintainer ruling 2026-12-13, comment 22882, Option A): this arrival is the conversation
+# whose **own run just ended** — the window has run out and the reply floor is met, the same pair of
+# conditions #664 rules a residency ends at — and another conversation is standing for this pair. The
+# continuation pass that lets a conversation walk back onto the pair it has been holding is not owed to it
+# any more: its claim is deregistered, it joins the line, and the freed pair goes to the conversation that
+# has waited longest for it.
+#
+# This is the row the ruling asked for, and it is the row #624 measured as missing. Its read of a
+# residency box was 99 replies over 847 s answered **98 times "nothing owed" and once held**: the boundary
+# verdict landed on the stranger that happened to arrive, and every one of the owner's own following turns
+# was waved through by the branch this value replaces. `residency_declined_by: claim-expired` is therefore
+# the count of the new event itself — a run that ended and knew it — where `window-elapsed` is the count of
+# a stranger being told it need not wait.
+#
+# Kept apart from `pair-contended`, which #664 retired on 2026-12-11 and which this is not. That value
+# ended a run early *because* somebody knocked; the ruling reversed it in the interest of the run
+# ("regardless of waiters, a residency should end when 60 seconds AND 3 replies have been met"). Nothing
+# here shortens a run: the window and the floor have both already been spent, and what the waiter decides
+# is only whether an ended claim is erased or left standing. ¶3 of the ruling is explicit that this is the
+# condition to gate on — "the expiry only fires when someone is genuinely waiting" — because an un-contested
+# expiry would erase a claim that was still defending a warm cache against nobody.
+HOLD_DECLINED_CLAIM_EXPIRED = "claim-expired"
 
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
     HOLD_DECLINED_PRICE_IN_FLIGHT, HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_AWARD_ELSEWHERE,
-    HOLD_DECLINED_BORROWER,
+    HOLD_DECLINED_BORROWER, HOLD_DECLINED_CLAIM_EXPIRED,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
@@ -548,6 +570,16 @@ class ResidencyPlanner:
         that the ratio be re-derived in engine-work currency — is #610's, and nothing here pre-empts it:
         this is the same patience-bound weighing, asked of one more class.
 
+        **A run that is over does not re-arm itself (#624 step 2, Option A, ruled 2026-12-13).** When the
+        caller *is* the resident, the answer used to be "nothing owed" on every turn of a long run, which is
+        the mechanism #624 measured — 99 replies over 847 s read as 98 "nothing owed" plus one boundary
+        verdict, because the boundary verdict landed on whichever stranger happened to ask and the owner's
+        next turn simply took the pair again. Now that arrival is asked the two conditions of #664's bound:
+        if the run is over and another conversation is standing for the pair, the claim is deregistered, the
+        answer is `claim-expired`, and the caller competes for the machine like any other arrival. Inside
+        the window, below the reply floor, or with nobody waiting, the continuation is waved through exactly
+        as before — the ruling did not shorten a single run.
+
         None answers "the question was not asked" — the global switch off, or no conversation
         identity — which is what lets the ledger keep "not evaluated" apart from "asked and
         admitted" (#66). Anything else is an answer, including one that imposes no wait.
@@ -577,6 +609,21 @@ class ResidencyPlanner:
             # where `holder_same_account` is True by construction, and a reader counting how many
             # residency answers were about the caller's own traffic needs it recorded rather than
             # inferred from which branch the row's other columns came from.
+            #
+            # **Unless its run is over** (#624 step 2, Option A). The branch below is the mechanism behind
+            # #624's measurement — a conversation that takes the pair again is waved through before any rule
+            # about its run is read, and `note_dispatch` preserves `owner_since` across its own turns, so a
+            # run that passed its boundary kept answering itself "nothing owed" (98 of 99 turns over 847 s).
+            # The ruling's fix is to stop treating a finished run as a continuation: the claim is deregistered
+            # and this arrival competes for the machine instead of re-arming it.
+            expired = self._expired_claim(resident, settings, now, pair_waiters)
+            if expired is not None:
+                claim_ms, claim_bound = expired
+                self._expire_claim(server_id, model, resident, owned_ms=claim_ms,
+                                   slice_bound=claim_bound, pair_waiters=pair_waiters)
+                return ResidencyHold(None, None, None, HOLD_DECLINED_CLAIM_EXPIRED,
+                                     pair_waiters=pair_waiters, holder_same_account=holder_same,
+                                     holder_owns_asked=holder_owner, caller_owns_asked=caller_owner)
             return ResidencyHold(None, None, None, None, holder_same_account=holder_same,
                                  holder_owns_asked=holder_owner, caller_owns_asked=caller_owner)
         if resident.chain_chars < settings.conv_residency_floor_chars:
@@ -789,6 +836,76 @@ class ResidencyPlanner:
                              pair_waiters=pair_waiters, holder_same_account=holder_same,
                              holder_owns_asked=holder_owner,
                              caller_owns_asked=caller_owner, borrower_left_ms=borrower_left_ms)
+
+    def _expired_claim(self, resident: _Resident, settings: Settings, now: float,
+                       pair_waiters: int) -> tuple[float, str] | None:
+        """Is this conversation's own run over, and is anybody waiting for the pair it would re-arm?
+
+        Returns `(owned_ms, slice_bound)` when the claim has expired and None when the arrival is an
+        ordinary continuation. Exactly the ruling's two conditions, plus its ¶3 condition:
+
+        * **The run is over.** `_slice_state` is #664's ruled pair — `conv_residency_window_s` of unbroken
+          ownership **and** `conv_residency_min_replies` replies — so nothing here ends a run early. That is
+          the difference between this and `pair-contended`, which #664 retired for ending runs on a knock,
+          and the reason no new setting is introduced: the boundary is the one every residency run already
+          has. Nothing is added for a short chain either — below `conv_residency_floor_chars` the claim
+          already defends nothing worth waiting for, which is what the branch below this one says to a
+          stranger, so erasing it there costs nothing and inventing an exemption would only make the
+          expiry harder to count.
+        * **Someone is genuinely waiting** (¶3 of the ruling: *"the expiry only fires when someone is
+          genuinely waiting"*). `pair_waiters` is the count the acting path is already handed, and it
+          excludes both this conversation and the caller asking, so a positive figure is another
+          conversation standing for this pair. With 0 the expiry is not fired: an uncontested erasure would
+          end a warm run to hand the machine to nobody, which is the cost #441 was built to stop and no
+          ruling asked for. The count is the same per-machine figure #446 ruled descriptive — #499's open
+          question about how far a residency decision reaches across machines is not answered here either,
+          and a waiter parked on another box does not trigger this any more than it moves the boundary.
+
+        Neither gate is a guess about who wins the pair. This only answers whether the claim still stands;
+        the queue decides the rest with the ladder it already runs (#624's own list of what is *not* up for
+        review: SPEC-P1 stands, capability gates stay ahead of it).
+        """
+        if pair_waiters <= 0:
+            return None
+        owned_ms = (now - resident.owner_since) * 1000.0
+        released, slice_bound = _slice_state(resident, settings, owned_ms)
+        if not released or slice_bound is None:
+            return None
+        return owned_ms, slice_bound
+
+    def _expire_claim(self, server_id: int, model: str, resident: _Resident, *, owned_ms: float,
+                      slice_bound: str, pair_waiters: int) -> None:
+        """Deregister a finished run's claim on one pair (#624 step 2, Option A).
+
+        Clearing is what makes the word "freed" mean something, which is the sub-question #624 put to the
+        maintainer: *"when a claim expires, does the former resident stay the resident until someone else
+        takes the pair, or is it cleared at expiry?"* — and Option A is "cleared". The same answer settles
+        the ruling's other half, *"does it re-enter as a fresh claim, or inherit what it had?"*: the next
+        `note_dispatch` writes a `_Resident` with its own `owner_since` and `run_replies` 1, so an
+        interrupted run comes back as a new run and its window is its own. What the pair keeps is the
+        `_Pair` row itself, and what the conversation keeps is its warm prefix on the engine: `warmth`
+        owns what is loaded, and this module has never told an engine to unload anything (#406's disable
+        read says so explicitly).
+
+        Nothing is *pushed* at the waiting conversation, and that is deliberate. The hand-over travels on
+        two existing doors: the waiter re-asks on its own cadence (#441's `_HOLD_POLL_MS`) and finds nobody
+        resident, and the former resident joins the queue, whose `enqueue` re-runs this machine's dispatch.
+        A planner→scheduler channel would be a new coupling for a gain of at most one poll slice, and
+        `forget_server` has always worked the same pull-only way — its docstring says a caller "stops being
+        held — the re-ask inside #439's hold finds nothing resident and proceeds".
+
+        The comparison before clearing is not defensive padding. Two arrivals can be answered between one
+        turn completing and the next being noted, and a claim that has already been rewritten belongs to
+        whoever wrote it — deleting that would end a run this function was never told about.
+        """
+        pair = self._pairs.get((server_id, model))
+        if pair is None or pair.resident is not resident:
+            return
+        pair.resident = None
+        log.info("conv_residency_claim_expiry", server_id=server_id, model=model,
+                 conv_id=resident.conv_id, run_replies=resident.run_replies,
+                 owned_s=round(owned_ms / 1000.0, 1), bound_by=slice_bound,
+                 pair_waiters=pair_waiters)
 
     def _live_resident(self, server_id: int, model: str, now: float) -> _Resident | None:
         """The resident this pair still has a cache for, with #165's idle-expiry applied.

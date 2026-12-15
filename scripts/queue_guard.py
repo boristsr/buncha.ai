@@ -2569,6 +2569,21 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             ("grace-elapsed", "window-elapsed", "turns-elapsed", "cap-spent", "hold-cap-reached",
              "pair-contended", "award-elsewhere", "borrower-cap-spent")}
     legacy_ends = {k: v for k, v in ends.items() if k in ("turns-elapsed", "pair-contended") and v}
+    # #624 (Option A, ruled 2026-12-13): the run that reached its boundary and *knew* it. This is deliberately
+    # not in `ends` above. That dictionary counts how a **hold** ended, and a `claim-expired` row paid no hold
+    # at all — it is the former resident's own arrival, answered "you are no longer this pair's resident", with
+    # `residency_wait_ms` 0 and its wait moved to the queue where the ruling says it belongs (#439 keeps the
+    # two windows apart). Counting it among the endings would say a caller waited on a residency hold that
+    # never happened, which is the reading error #66 exists to prevent. What the count is for is the mechanism's
+    # own yield rate: #624 measured a residency box whose boundary produced 1 verdict and 98 silent
+    # continuations in 24 h, so a window with many boundary-crossing runs and no `claim-expired` rows is that
+    # same box on a build without the rule, and a window with them is the yield firing. `…_that_queued` is the
+    # second half: the ruling hands the freed pair to the conversation waiting longest, so an expiry whose row
+    # then took a free slot without waiting is the half that does not reach the queue (a same-rung arrival that
+    # `try_acquire` let through) rather than the hand-over.
+    claim_expiries = [r for r in rows if r.residency_declined_by == "claim-expired"]
+    claim_expiry_queued = [r for r in claim_expiries if (r.queue_wait_ms or 0) > 0]
+    claim_expiry_wait_ms = sum(r.queue_wait_ms or 0 for r in claim_expiry_queued)
     # #632 (#570's ruled cap): how many holds this window actually ended at the borrower bound, and what
     # that saved. `ends` alone cannot say — a capped hold is a *short* hold, so it shows up as one fewer
     # long one rather than as anything, and the mechanism's own evidence is the wait that did not happen.
@@ -2727,8 +2742,20 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                                                     for r in capped_population),
         "holds_borrower_cap_ended": len(capped_ended),
         "holds_borrower_cap_bounded": len(capped_bounded),
+        # #624: the yield the ruling asked for, counted on the runs' own rows instead of inferred from the
+        # absence of a queue. `…_that_queued` is the hand-over the ruling is about — the freed pair going to
+        # the conversation standing for it — and the difference between the two figures is an expiry whose
+        # arrival then took a free slot out of order, which is exactly the half #624 measured and Option A's
+        # `must_queue` removes. Both read 0 on a router older than #624, which is why the summary says so
+        # rather than reporting a mechanism that never fires.
+        "claim_expiries": len(claim_expiries),
+        "claim_expiries_that_queued": len(claim_expiry_queued),
+        "queue_wait_ms_after_claim_expiry": claim_expiry_wait_ms,
     }
-    if not holds and not any(ends.values()):
+    # An expiry-only window is not an empty one: a box whose residency stopped imposing holds and started
+    # handing pairs over is exactly the state a reader needs this check to talk about, and routing it to the
+    # NODATA branch below would report the mechanism working as a window with nothing in it.
+    if not holds and not any(ends.values()) and not claim_expiries:
         h1 = Check(
             spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
             ruling="A machine holding a model serves the requests that want it for a reasonable time "
@@ -2786,14 +2813,19 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                    "stale; the cap is what it hits when none of those can fire (#441, #480, #664). A "
                    "queue for the pair no longer ends a claim (#664): what a waiter pays is bounded by "
                    "the window plus the turn in flight, and `residency_pair_waiters` describes the wait "
-                   "rather than deciding it.",
+                   "rather than deciding it. What #624 adds is the other side of that boundary: a run "
+                   "that has spent both halves does not re-arm its own claim when another conversation is "
+                   "standing for the pair — the freed pair goes to the conversation that has waited "
+                   "longest, and the expiry does not fire with nobody waiting.",
             how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
                 "where a row carries it, the timing read otherwise — split by `residency_pair_waiters`, "
                 "against the `grace-elapsed` / `window-elapsed` / `cap-spent` / `award-elsewhere` / "
                 "`borrower-cap-spent` endings recorded in the window (plus the two names #664 retires, "
                 "which a pre-#664 row still writes), the `residency_wait_bound` "
                 "each held "
-                "row carries, and #532's two residency machine ids against the machine that served",
+                "row carries, and #532's two residency machine ids against the machine that served; plus "
+                "#624's `claim-expired` rows and how many of them then waited in the queue for the pair "
+                "they just gave up",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
                      f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
@@ -2803,6 +2835,16 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                      + ", ".join(f"{k} {v}" for k, v in ends.items())
                      + "; bounds: " + (", ".join(f"{k} {v}" for k, v in bounds.items())
                                        or "none (no wait was imposed in this window)")
+                     # #624: the boundary seen from the run's own side. Printed whenever the window can name
+                     # it, and saying plainly when it cannot — a router older than #624 answers 0 for a rule
+                     # it does not have, which is "not installed", not "never needed".
+                     + (f"; {len(claim_expiries)} run(s) ended their claim at the boundary and "
+                        f"{len(claim_expiry_queued)} of them queued for the pair "
+                        f"({claim_expiry_wait_ms / 1000.0:.1f} s), which is the yield #624 rules"
+                        if claim_expiries else
+                        "; no row names `claim-expired`, so this window holds no run that gave up its claim "
+                        "at the boundary while another conversation stood for the pair — the reading either "
+                        "way needs the build with #624")
                      + (f"; {len(elsewhere)} of them ({elsewhere_ms / 1000.0:.1f} s) paid their hold "
                         f"against a machine that did not serve the request" if elsewhere else "")
                      # #569: whose claim the holds were defending. Printed only when the window can

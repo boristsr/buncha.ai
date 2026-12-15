@@ -2188,6 +2188,7 @@ async def acquire_slot(
     waiting_bound: int | None = None,
     conv_id: str | None = None,
     patience: RequestPatience | None = None,
+    must_queue: bool = False,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -2260,6 +2261,17 @@ async def acquire_slot(
     towards this ceiling — the caller is waiting, and that is what the ceiling bounds — while the queue's
     own limit still starts when the hold ends, unchanged (#473 item 1).
 
+    `must_queue` (#624 step 2, Option A, ruled 2026-12-13) is this arrival's own admission that it is not
+    entitled to a free slot right now: its residency claim on this machine has just expired, so it joins
+    the line and the ladder decides. It removes the non-blocking grab and nothing else — the depth bounds,
+    #513's displacement, the queue's window and every capability gate apply exactly as they do to an arrival
+    that found the machine saturated, which is what "competes like any other" means. The caller could take
+    the grab mechanically, and that is the defect: `try_acquire` compares ranks, not arrivals, so on the same
+    rung the conversation that ended its run walks back onto the pair ahead of the one that has been standing
+    for it — the mechanism #624 measured as 98 "nothing owed" answers in a row. The acting path is what
+    notices, from the residency gate's answer, and hands the fact in rather than reaching into this module:
+    `routing/scheduler.py` keeps its queue, and learns only that this one caller may not skip it.
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
@@ -2272,7 +2284,7 @@ async def acquire_slot(
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
-    if stand is None and sched.try_acquire(model, family, rank=rank, user_id=user_id):
+    if stand is None and not must_queue and sched.try_acquire(model, family, rank=rank, user_id=user_id):
         return Slot(sched, model, user_id=user_id)
 
     # Busy → enqueue, subject to the depth bounds: #342's bound on this caller's own line, then the

@@ -956,10 +956,20 @@ class RequestLog(SQLModel, table=True):
     # priced, bounded, and the bound expired — and a reader judging #570's 20 s needs the capped rows on
     # their own. It is written only where the release is the row's last residency answer — #531's re-ask of
     # the granting box overwrites the column with its own verdict, so a request asked twice still describes
-    # the box that answered last. Since #465 each reason says which conversation it measured: the reasons
+    # the box that answered last. And since #624 a fourth name of a different kind, `claim-expired`: this
+    # caller **is** the conversation that had been holding the pair, its run has spent `conv_residency_window_s`
+    # **and** `conv_residency_min_replies` exactly as #664 rules a residency ends, and another conversation is
+    # standing for the pair, so the continuation pass is not owed to it — its claim is deregistered and it
+    # joins the queue like any other arrival (#624's Option A ruling). It is the only value here written to a
+    # row that was asked and imposed **no** hold, which is why it reads beside `residency_wait_ms` 0 and a
+    # nonzero `queue_wait_ms`: the wait it caused is the queue's, not a residency hold's, and the two stay two
+    # windows (#439). Its rate is the count of the event itself — a run that ended and knew it — where
+    # `window-elapsed` counts a stranger being told it need not wait; #624 measured a residency box reading
+    # 99 replies as 98 silent continuations plus one boundary verdict, which is the population this name
+    # makes visible. Since #465 each reason says which conversation it measured: the reasons
     # that speak for the pair name it (`resident-below-floor`, `cap-spent`), and the ones this caller
-    # can read as being about itself are `hold-cap-reached` and `borrower-cap-spent`. A build older than
-    # #465 wrote the first as
+    # can read as being about itself are `hold-cap-reached`, `borrower-cap-spent` and `claim-expired`. A
+    # build older than #465 wrote the first as
     # `below-floor`, which read as a verdict on the arrival's own size; rows carrying that spelling
     # are pre-#465 history, not a current verdict. All three are NULL when residency enforcement was
     # never asked — a

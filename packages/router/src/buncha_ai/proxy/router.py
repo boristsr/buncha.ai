@@ -97,6 +97,7 @@ from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.residency import (
     HOLD_DECLINED_AWARD_ELSEWHERE,
     HOLD_DECLINED_BORROWER,
+    HOLD_DECLINED_CLAIM_EXPIRED,
     HOLD_DECLINED_HOLD_CAP,
     EvictionDecision,
     ResidencyHold,
@@ -3954,9 +3955,18 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # (#66: a value from a candidate that was passed over must not ride onto the next one).
         arrival_at = time.monotonic()
 
+        # #624 step 2: set from an answer saying this caller's OWN residency claim on this candidate just
+        # expired. It travels to `acquire_slot` below, where it turns the non-blocking slot grab off for this
+        # one arrival: the conversation whose run has ended competes for the machine instead of walking back
+        # onto the pair ahead of the conversation standing for it. Reset per candidate like `arrival_at` above
+        # (#66: a fact from a candidate that was passed over must not ride onto the next one), and rewritten
+        # by #531's second ask, because after a fleet award the machine that answered is the machine being
+        # queued on.
+        claim_expired = False
+
         def _residency_hold_for(
             asked: Choice, *, arrival_at: float, spent_ms: int = 0, after_award: bool = False,
-        ) -> tuple[ResidencyStand | None, Callable[[], Awaitable[None]] | None]:
+        ) -> tuple[ResidencyStand | None, Callable[[], Awaitable[None]] | None, bool]:
             """Ask #439's acting gate of `asked`, and return what `acquire_slot` needs to pay it.
 
             Both returns are None when nothing is owed: residency off on `asked`, a request with no
@@ -3964,6 +3974,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             already spent its hold ceiling. When a hold IS owed, `stand` is this caller's place in
             `asked`'s queue at `arrival_at` and `hold_wait` is its own await of the hold, which
             `acquire_slot` runs after the entry is parked (#473 item 1).
+
+            The third value is #624 step 2's: did this answer say the caller is no longer this pair's
+            resident because its own run ended (`claim-expired`)? It comes back here rather than being read
+            off `ctx.residency_declined_by` because it decides an admission, and the row's descriptive
+            columns are written by whichever ask answered last — including a hold's release reason (#572),
+            which is a different fact about a different question.
 
             The answer also rides on `ctx`, which is the row's only record that residency was consulted
             about *this machine* at all: NULL means never asked, `0` means asked and owed nothing (#66).
@@ -3983,15 +3999,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             costs it nothing in the line.
             """
             if conv is None or asked.model is None or not asked.server.residency_enabled:
-                return None, None
+                return None, None, False
             # #439's ceiling is per request, not per ask. A second question about a second machine has to
             # fit inside what is left of it; a caller that has spent it is admitted by #439's own ruling
             # rather than paying a second hold.
             cap_ms = max(0, int(get_settings().conv_residency_hold_cap_s * 1000) - spent_ms)
             if cap_ms <= 0:
-                return None, None
+                return None, None, False
             stand: ResidencyStand | None = None
             hold_wait: Callable[[], Awaitable[None]] | None = None
+            expired = False
 
             def _pair_waiters() -> int:
                 """#446 (SPEC-H1): how many requests are standing for **this machine and this model**,
@@ -4063,6 +4080,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             ask="re-ask" if after_award else "first", error=type(exc).__name__)
                 hold = None
             if hold is not None:
+                # #624 step 2: does this answer say the caller's OWN run has ended while another conversation
+                # stands for the pair? `expired` starts False, so "never asked" (residency off, no
+                # conversation, planner fault) and "asked and still resident" both come back as no, and only
+                # this answer can say yes: `claim-expired` is the one reason that means "you are no longer
+                # this pair's resident", and it is written for no other population.
+                expired = hold.declined_by == HOLD_DECLINED_CLAIM_EXPIRED
                 # An answer was given, so the row records that it was — including the wait-free
                 # answers (a continuation of the resident, a chain below the floor, the grace or the
                 # window already spent), which is how a reader tells "residency consulted, nothing to
@@ -4255,11 +4278,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # "nothing owed" must not erase the hold the first ask already made it pay.
                     if ctx.residency_wait_ms is None:
                         ctx.residency_wait_ms = 0
-            return stand, hold_wait
+            return stand, hold_wait, expired
 
         # #439's acting gate, asked of the machine this walk queued against. #531's second question — of
         # the machine that actually granted the slot — happens below, after `acquire_slot`.
-        stand, hold_wait = _residency_hold_for(ch, arrival_at=arrival_at)
+        stand, hold_wait, claim_expired = _residency_hold_for(ch, arrival_at=arrival_at)
 
         try:
             # #531: the acting gate above is asked of the machine this walk queued against, and SPEC-Q1's
@@ -4309,6 +4332,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # deadline rather than each getting a fresh allowance — which is exactly what "one
                     # ceiling over the whole life" rules and what a duration passed per call could not hold.
                     patience=patience,
+                    # #624 step 2 (Option A): this arrival's own residency claim on this machine just
+                    # expired — its run is over and another conversation is standing for the pair — so it
+                    # may not step past that conversation into a free slot. It joins the line, and the ladder
+                    # the queue already runs decides, which is what the ruling's "competes like any other"
+                    # and "the freed pair goes to the conversation that has waited longest" both mean. False
+                    # for every other arrival, so nothing else in this fleet can lose its grab.
+                    must_queue=claim_expired,
                 )
                 # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
                 # instant a residency stand opened when there was one: #211's three windows are windows on a
@@ -4373,8 +4403,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         log.info("fleet_award_residency_unasked", granted_server_id=ch.server.id,
                                  server=ch.server.name, model=ch.model, reason="reask-spent")
                     break
-                stand, hold_wait = _residency_hold_for(
+                stand, hold_wait, claim_expired = _residency_hold_for(
                     ch, arrival_at=arrival_at, spent_ms=ctx.residency_wait_ms or 0, after_award=True)
+                # #624 step 2: `claim_expired` is refreshed here because this answer is about the machine the
+                # caller is about to queue on again, and the flag has to describe *that* box. The slot it was
+                # just granted is kept even when the answer is `claim-expired`: that grant came out of the
+                # queue, so it is the admission the ruling asks for, not the free pass it removes — and the
+                # erased claim means the next turn competes, which is where the hand-over is enforced.
                 if hold_wait is None:
                     # Asked, and this machine owes nothing: the row now says so instead of staying NULL,
                     # and the slot is kept. Nothing is given back for a hold that was never imposed.

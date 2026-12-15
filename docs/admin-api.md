@@ -3045,7 +3045,14 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   against **another account's** warm claim on the machine its own account owns (#570's ruled cap), so its
   wait stopped there rather than running the resident's turn. All three land
   in `declines` because the bucket is read off the column rather than enumerated, and all three still count in
-  `holds` and `wait_ms`: the waiting happened, and what these names add is *why it stopped*. The root
+  `holds` and `wait_ms`: the waiting happened, and what these names add is *why it stopped*. The fourth name
+  this build writes, #624's `claim-expired`, is the exception: it marks the arrival whose **own** residency
+  claim just ended — its run had its window **and** its replies, and another conversation is standing for the
+  pair — so its claim is deregistered and it joins the queue instead of walking back onto the machine. It
+  lands in `declines`, and it counts in **neither** `holds` nor `wait_ms`: that arrival was held for nothing,
+  and the wait the ruling causes is the queue's, which `queue_wait_ms` already carries (#439 keeps the two
+  windows apart). Its rate is the count of runs that ended and knew it, where `window-elapsed` counts
+  strangers being told not to wait. The root
   adds `servers`, the names of the
   machines
   consulted at all, because #438 measured the economics per box and a blended fleet figure would hide

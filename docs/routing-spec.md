@@ -610,8 +610,23 @@ one-directional), an unattributable pair keeps the guest's gap (#66), and 0 leav
 as before the rule. What the waiting stranger pays is still bounded by `conv_residency_hold_cap_s`, which is
 what makes it a grace rather than a licence. SPEC-P1 stands unchanged: the ladder still lifts an owner one
 tier and no further, and both of these bounds end claims on clocks instead of moving a request in a queue.
-`routing/residency.py`; #446's ruling is comment 15333, #570's is comment 16107, and #664 carries the
-maintainer's reversal verbatim.
+**#624 (maintainer 2026-12-13, comment 22882, Option A) rules the resident's own arrival at that boundary.**
+Until it, the yield existed only as an answer to a stranger: the conversation that had just spent its window and
+its replies asked next, met the continuation branch, was told "nothing owed", and re-armed the run — 99 replies
+over 847 s read as 98 continuations plus one boundary verdict, and the ticket's finding that *"no code path
+currently produces a moment where the pair is free and somebody is entitled to it"*. Now the owner's ask is
+weighed against the same two conditions, and when they are spent **and** `pair_waiters` is positive the claim is
+deregistered: `claim-expired` on the row, the arrival queued rather than grabbing a free slot
+(`acquire_slot`'s `must_queue`, the one lever `try_acquire`'s rank-only comparison leaves for a same-rung
+arrival), the freed pair going to the conversation that has waited longest, and a third run on the pair opening
+a fresh claim with its own window and reply count (`_expired_claim` / `_expire_claim`). Both gates are the
+ruling's, not inference: it does not fire below the reply floor or inside the window (so it is not the
+`pair-contended` reversal #664 retired — a waiter never shortens a run), and it does not fire with the line
+empty, because an uncontested erasure would end a warm claim to hand the machine to nobody. Nothing is pushed
+at the waiting conversation: it learns at its own #441 re-ask, the pull-only way `forget_server` has always
+worked, and the queue's `enqueue` re-runs the machine's dispatch. `routing/residency.py`; #446's ruling is
+comment 15333, #570's is comment 16107, #664 carries the maintainer's reversal verbatim, and #624's Option A is
+comment 22882.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
 router being measured and the endings recorded on the rows, and since #446 reports the two readings the
 cap-only view could not tell apart — a cap-length wait behind a queue, and a cap-length wait with nobody
@@ -619,7 +634,14 @@ waiting, which is the mechanism working. Since #664 the two are read the same wa
 wait was standing in, not what the rule should have done about it. Rows naming `turns-elapsed` or
 `pair-contended` are called out as history, because they can only have been written by a pre-#664 build and
 the guard's clock-only reading would otherwise disagree with them. A cap-length wait with no bound recorded is
-the one shape that means an undeployed build.
+the one shape that means an undeployed build. #624's expiry is read as three figures of its own —
+`claim_expiries`, `claim_expiries_that_queued`, `queue_wait_ms_after_claim_expiry` — and deliberately not
+added to `hold_endings`, because a `claim-expired` row paid **no** hold: its wait is the queue's (#439), so
+counting it among the endings would tell a reader that somebody waited on a residency hold this build
+refused to impose. The pair is the finding: the ruling hands the freed pair to the conversation standing for
+it, so an expiry whose row then queued is the hand-over, and one that walked into a free slot is the half
+`must_queue` removes. Both read 0 on a router older than #624, and the summary says so rather than reporting
+a mechanism that never fires.
 `tests/test_residency_enforcement.py` holds the planner's side as a **witness**:
 `tests/test_residency_enforcement.py::test_a_waiting_conversation_does_not_end_the_run_it_stands_behind`
 is the reversal itself — a contested pair inside its window holds, and the arrival pays;
@@ -631,7 +653,20 @@ is one arrival answered identically against a contested and an uncontested pair,
 `tests/test_residency_enforcement.py::test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it`
 keeps the count itself honest; and
 `tests/test_residency_enforcement.py::test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling`
-is the invented figure's absence — an unmeasured wait names its own ceiling. #632's cap is held by
+is the invented figure's absence — an unmeasured wait names its own ceiling. #624's expiry is held by
+`tests/test_residency_enforcement.py::test_a_finished_run_does_not_re_take_a_pair_somebody_is_waiting_for` — the
+owner's own arrival at a spent boundary answers `claim-expired`, the pair has no resident afterwards, and the
+next run on it is bounded by a fresh window — with its two gates held apart by
+`tests/test_residency_enforcement.py::test_a_claim_expires_only_when_somebody_is_actually_waiting` (the line
+empty: continuation as before, and a stranger still bounded by the clock, which is #446's instrument keeping its
+meaning) and `tests/test_residency_enforcement.py::test_a_claim_expires_only_when_the_run_is_over` (clock fired
+below the floor, and floor earned inside the window: the pair stays defended). The hand-over itself — the row,
+the queue order, and the lever that keeps the expired holder out of the free slot — is
+`tests/test_design_claim_expiry.py`: its first test measures `must_queue` at the scheduler against a stand that
+is holding the machine's next turn, with a second box as the control proving an ordinary same-rung arrival still
+takes that slot (so the lever, not the stand, is what #624 changes); its second walks the whole event over HTTP
+and reads the boundary row; and its third is ¶3's control, an uncontested run that keeps its pair and whose
+rows move nowhere. #632's cap is held by
 `tests/test_residency_enforcement.py::test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total`,
 whose siblings `test_every_other_pair_of_accounts_keeps_today_s_bounds` and
 `test_the_borrower_cap_switched_off_restores_every_answer` turn into the matrix the ruling actually is — five
@@ -1583,6 +1618,7 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_prewarm.py` — SPEC-M2
 - `tests/test_design_parent_evidence.py` — SPEC-C1
 - `tests/test_design_thrash_interleaving.py` — SPEC-H1, SPEC-P1
+- `tests/test_design_claim_expiry.py` — SPEC-H1
 - `tests/test_design_context_fit.py` — no id, and that is the entry: #573's ruled stance ("the router never
   estimates whether a request fits a machine's window") is one of §11's idless policies, so it has no queue
   behaviour for a corpus test to prove. What the file holds instead is the negative proof an idless rule
