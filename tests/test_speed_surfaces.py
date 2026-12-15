@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import timedelta
+from html import unescape
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -172,10 +174,53 @@ def test_dashboard_has_a_per_model_speed_table_quoting_the_same_numbers():
     # Busiest first, so the ranking answers "what is carrying this fleet" without a second page.
     section = html[html.index("<h2>Model speeds</h2>"):]
     assert section.index(f'{info["name_a"]}/{info["model_a"]}') < section.index(f'{info["name_b"]}/{info["model_b"]}')
-    # The prose says what each state means — a reader should not have to hover to learn it (#216).
+    # #216's rule and #815's rule, held at once. #216: the paragraph says what the two states are, so a
+    # reader does not have to hover to understand a cell. #815 (2026-12-14 ruling, "a hint is one line;
+    # anything longer moves to a tooltip or the docs"): it says it in one line. Nothing was deleted on
+    # the way down — the window is printed on both column headers, each gate figure is stated by the
+    # cells that are short of it (asserted above and in the no-text case below), and the claim that
+    # these are the Servers and Models pages' own figures is now the shared tooltip, which
+    # `test_the_two_speed_tables_explain_their_column_in_one_sentence` holds together.
     prose = html[html.index("<h2>Model speeds</h2>"):html.index('<table class="data model-speeds">')]
-    for phrase in ("mean per-request rate", "cold", "no text", "8 tokens", "Neither is a zero"):
-        assert phrase in prose, phrase
+    line = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", prose)).strip()
+    for phrase in ("mean per-request rate", "prefill / decode", "cold", "no text", "neither is a zero"):
+        assert phrase in line, phrase
+    assert len(line) <= 180, (
+        f"the Model speeds intro renders {len(line)} characters, and #815 rules it one line. Cut it "
+        "rather than raising this number: the shape the maintainer rejected measured 475 characters, "
+        "and the sentence that fits now is what the ruling asked for."
+    )
+
+
+def _tok_s_avg_tooltip(page: str, table_class: str) -> str:
+    """The `Tok/s avg` column's tooltip inside one named table.
+
+    Scoped by the table, not by the column: the dashboard carries two tables with a `Tok/s avg`
+    header (the per-server one sits earlier on the page) and the Models page carries several.
+    """
+    table = page[page.index(f'<table class="data {table_class}">'):]
+    header = re.search(r'<th class="num" title="([^"]*)">Tok/s avg', table)
+    assert header, f"the {table_class} table has no Tok/s avg tooltip"
+    return unescape(header.group(1))
+
+
+def test_the_two_speed_tables_explain_their_column_in_one_sentence():
+    """The prose #815 cut landed on the Models page's sentence rather than on a new one.
+
+    Four surfaces print a `Tok/s avg` column and, before this, each wrote its own explanation — which
+    is how `Tok/s` came to mean the live EWMA on one page and a windowed decode rate on another, the
+    thing #204 was filed for. A cut that coined a *fifth* wording would have made that drift normal
+    again, so the dashboard's header now carries the Models page's string byte for byte. Reword one
+    and this fails, which is the point: the two pages are one column.
+    """
+    tag = uuid.uuid4().hex[:8]
+    _seed(tag)
+    with TestClient(app) as c:
+        _login(c)
+        dashboard, models = c.get("/").text, c.get("/models").text
+    assert _tok_s_avg_tooltip(dashboard, "model-speeds") == _tok_s_avg_tooltip(models, "model-browser"), (
+        "the dashboard and the Models page explain the same column two ways"
+    )
 
 
 def test_dashboard_lists_a_model_that_has_served_nothing_as_cold():
@@ -311,3 +356,6 @@ def test_a_warm_server_whose_replies_generated_too_little_reads_no_text():
     assert "generated at least 8 tokens" in server_row  # the gate, named in the cell
     model_row = _row(html, f'<code class="copyable">{name}/{model}</code>', "<h2>Model speeds</h2>")
     assert "no text" in model_row and ">3</td>" in model_row  # 3 served, none measurable
+    # #815 took the figure out of the section's intro; it stays where it is read, in the cell that is
+    # short of the gate. Without this the one-line ruling could be satisfied by deleting the number.
+    assert "generated at least 8 tokens" in model_row
