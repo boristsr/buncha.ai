@@ -843,8 +843,11 @@ payload to warm on, and its row's `warm_gate_ms` is null.
 Ollama's `/api/ps`), the router reads it, cached for `warm_state_cache_s` (`2`) and serialised so a
 queue of arrivals cannot turn admission into a GET storm. `loaded` → admit. `loading` → **wait it
 out** for `warm_wait_timeout_s` (`120`, #312 raised it from 60 because a real load is longer than the
-queue wait was then — with the ceiling at 600 s since #409 that premise is inverted, and whether these
-bounds rise to meet it is open on **#410**), polling until resident; an expired wait records a load
+queue wait was then — with the ceiling at 600 s since #409 that premise is inverted, and **#410** ruled
+(2026-12-13, option B) that these bounds do not rise to meet it: 120 s and 180 s stand, the inverted
+ladder is an accepted tuning state, and the live ledger answers whether three minutes is the right
+number by counting `loading_timeout` firings rather than by raising the bounds, which would let a
+wedged engine hold a caller for fifteen minutes), polling until resident; an expired wait records a load
 failure (§below) rather than guessing. **Two records come out of that read, on purpose (#366).** The
 cache above is the gate's
 promise — fresh enough to admit traffic without asking again — so only a read taken for an admission may

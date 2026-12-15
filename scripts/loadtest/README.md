@@ -943,9 +943,10 @@ which part of that range a report measures. `warm_gate_ms` was non-zero on 22 ro
 and `queue_wait_ms` p50 fell from 36.7 s to **0.76 s**; the 4 refusals are one worker's request waiting
 behind the 31 B cold load past `queue_wait_timeout_s`, which is the honest answer for a model that
 cannot load inside the queue timeout. Read that with #409 in mind: this run measured against the old
-60 s ceiling, and the shipped default is now 600 s, so on today's build the same request waits out the
-load instead of being refused — subject to #410, which is the open question whether the warm gate's own
-patience rises with the queue ceiling or still answers `model_warming` at its 120 s bound. Keep `--burst-every 0` for the throughput question (a burst is by
+60 s ceiling, and the shipped default is now 600 s, so the queue no longer refuses at 60 s — but the
+request is still refused, because the warm gate's own patience does not rise with the queue ceiling:
+#410 ruled (2026-12-13, option B) that it still answers `model_warming` at its 120 s bound, and stays
+refused while #312's load-failure memory holds, which is the refusal shape this table keeps. Keep `--burst-every 0` for the throughput question (a burst is by
 construction a foreign grab, so it ends the phase) and turn bursts back on for the queue-caps question,
 where the refusals are the point.
 

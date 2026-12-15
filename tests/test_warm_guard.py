@@ -1099,10 +1099,14 @@ def test_the_patience_ladder_is_ordered_within_the_warm_gate():
     that the router must out-wait the caller's own queue or it skips a machine about to serve, which
     was sound while the queue ceiling *was* the router's statement of patience. It is not sound now
     that the ceiling is a backstop and patience belongs to the client (#382): with a 600 s ceiling the
-    caller may still be there at 200 s while the load is abandoned at 120 s. Whether the warm gate's
-    bounds rise to meet the new ceiling is a policy question, so it is asked rather than answered —
-    #410. Asserted on the class default, because the test suite overrides these knobs to fractions of
-    a second.
+    caller may still be there at 200 s while the load is abandoned at 120 s. That inversion was #410,
+    and the maintainer ruled it (2026-12-13, option B): the bounds stay at 120 s and 180 s, the
+    inverted ladder is an accepted tuning state, and the live deployment answers "is three minutes the
+    right number" by counting `loading_timeout` refusals in the ledger rather than by raising the
+    bounds, which Option A would have done and which would let a wedged engine hold a caller for
+    fifteen minutes. So this rung is asserted exactly as #409 rewrote it — `warm_wait < warm_probe`,
+    nothing about the queue ceiling — with #410 named where the inverted half used to stand. Asserted
+    on the class default, because the test suite overrides these knobs to fractions of a second.
     """
     from buncha_ai.config import Settings
 
