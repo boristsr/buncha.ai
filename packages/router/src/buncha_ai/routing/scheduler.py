@@ -60,7 +60,7 @@ import asyncio
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -2001,7 +2001,7 @@ def queue_full_retry_after(sched: ServerScheduler, depth_ahead: int | None = Non
     return queue_full_hint(sched, depth_ahead)[0]
 
 
-def fleet_drain_retry_after(hints: Iterable[tuple[int, bool]]) -> int | None:
+def fleet_drain_retry_after(hints: Collection[tuple[int, bool]]) -> int | None:
     """#548: the wait a fleet-wide `queue_full` publishes is the soonest **measured** candidate drain.
 
     The terminal refusal of the candidate walk (#314's "every server that could take this request has a
@@ -2026,7 +2026,11 @@ def fleet_drain_retry_after(hints: Iterable[tuple[int, bool]]) -> int | None:
 
     `hints` is what the walk gathered, `(hint, measured)` pairs from `queue_full_hint`; returning the
     header's number here rather than at the raise site is #227's rule that one place decides what a
-    number means.
+    number means. It is a `Collection` rather than an `Iterable` because this body reads it twice — once
+    for the measured hints, once for whether the walk contributed anything at all — and a generator
+    passes that second test while holding nothing, which would turn #642's "publish no wait" case into a
+    published floor of 1 (#891). The candidate walk builds a list, so the stronger annotation asks
+    nothing of it.
     """
     measured = [hint for hint, was_measured in hints if was_measured]
     if measured:

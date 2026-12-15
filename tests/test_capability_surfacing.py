@@ -65,6 +65,7 @@ from buncha_ai.models import (
     VirtualStrategy,
 )
 from buncha_ai.names import public_id
+from buncha_ai.proxy.advertised import advertised_architecture
 from buncha_ai.proxy.discovery import discover_server
 
 # Long set (#354): 5.3 s measured — the tests wait on real router timers and stub-engine latency.
@@ -569,3 +570,37 @@ def test_a_pool_advertises_only_the_modalities_every_member_offers():
     assert out["listed"][half_silent] is None, \
         "the member that published nothing has not agreed, so the set has not answered at all"
     assert out["got"] == out["listed"], "retrieve says the same as the listing for all three pools"
+
+
+# --------------------------------------------------------------------- the unit behind that rule
+def test_a_member_that_published_a_non_list_has_not_answered():
+    """The intersection reads lists, and says it by omitting the key (#891's guard).
+
+    `advertised_architecture` is the unit the three-fleet test above reaches through, and this is the
+    one shape that test cannot build without a fake engine lying about its own architecture: a member
+    with a **non-list** under a modality key — `"input_modalities": "text"`, the kind of thing an
+    engine reading the spec loosely puts in that slot. A string is iterable, so a guard written as a
+    truthiness test would intersect it character by character and advertise `[]` for a pool whose
+    members never agreed on anything. So two things are pinned: the key is omitted, because the set has
+    not answered; and a key the whole set *did* answer for still merges beside it, because refusing one
+    member's shape is not a reason to silence the other's answer.
+
+    Direct on the function, with unsaved rows: it reads `meta_json` and nothing else, so neither a
+    database nor an engine is needed to ask it.
+    """
+    def row(meta: dict[str, object]) -> ServerModel:
+        return ServerModel(server_id=1, model_id="m", meta_json=json.dumps(meta))
+
+    spoke = {"architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}}
+    loose = {"architecture": {"input_modalities": "text", "output_modalities": ["text"]}}
+    quiet = {"architecture": {"output_modalities": ["text"]}}
+
+    merged = advertised_architecture([row(spoke), row(loose)])
+    assert merged == {"output_modalities": ["text"]}, (
+        "a member holding a string where a modality list belongs has not answered; intersecting it "
+        "character by character would advertise a fact no machine offered"
+    )
+    assert advertised_architecture([row(spoke), row(quiet)]) == {"output_modalities": ["text"]}, \
+        "a member that named no key at all says the same thing, for the same reason"
+    assert advertised_architecture([row(spoke)]) == spoke["architecture"], \
+        "one member answers for itself, unchanged"

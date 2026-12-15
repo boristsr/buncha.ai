@@ -139,9 +139,17 @@ def advertised_architecture(rows: list[ServerModel]) -> dict[str, object] | None
     merged: dict[str, object] = {}
     for key in MODALITY_KEYS:
         lists = [arch.get(key) for arch in published]
-        if len(lists) < len(rows) or not all(isinstance(v, list) for v in lists):
-            # Fewer lists than rows means a member published no value for this key; a non-list is an
-            # engine this router cannot read. Either way the set has not answered the question.
+        # Filter-and-count rather than `all(isinstance(...))` over a generator, for two reasons that
+        # point the same way. As behaviour they are the same test — a missing value or a non-list both
+        # mean the set has not answered the question, and the count below catches either — but
+        # narrowing inside `all(...)` is invisible to a static checker, which therefore reads
+        # `lists[0]` as `object` and rejects the intersection below (#891). Writing it as a
+        # comprehension makes the proof something the checker can see without a cast, and leaves one
+        # pass over the values instead of two.
+        lists = [v for v in lists if isinstance(v, list)]
+        if len(lists) < len(rows):
+            # Fewer lists than rows means a member published no value for this key, or published a
+            # non-list: an engine this router cannot read.
             continue
         shared = lists[0]
         for other in lists[1:]:
