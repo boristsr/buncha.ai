@@ -60,6 +60,7 @@ from dataclasses import dataclass
 
 from ..config import Settings, get_settings
 from ..logging_config import get_logger
+from . import claims
 from .conversation import ConvIdentity, conversation_registry
 
 log = get_logger("residency")
@@ -436,7 +437,7 @@ class ResidencyPlanner:
         if turn_ms is None:
             # No turn sample yet: a cache-deficit conversation pays roughly its own
             # re-prefill per turn, which is the cost the deficit turns are counted in.
-            turn_ms = resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+            turn_ms = claims.prefix_cost_ms(resident.chain_chars, settings)
 
         remaining_ms = _horizon_ms(resident, settings) - (now - _ref(resident)) * 1000.0
         if remaining_ms <= 0:
@@ -446,7 +447,7 @@ class ResidencyPlanner:
         # The interrupter would wait out the horizon plus the resident's in-flight turn — the
         # batch drains at the boundary, it is not cut off mid-turn (no mid-turn preemption).
         hold_ms = int(min(remaining_ms + turn_ms, cap_ms))
-        saved_ms = int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar)
+        saved_ms = int(claims.prefix_cost_ms(resident.chain_chars, settings))
         return ShadowDecision(True, hold_ms, saved_ms, resident.conv_id)
 
     def hold_before_dispatch(self, server_id: int, model: str, conv: ConvIdentity | None, *,
@@ -880,7 +881,7 @@ class ResidencyPlanner:
         saved_ms = int(wanted_waited_s * 1000)
         if resident is None or resident.chain_chars <= 0:
             return EvictionDecision(VERDICT_UNKNOWN, rival, None, saved_ms, wanted_waiters)
-        cost_ms = int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar)
+        cost_ms = int(claims.prefix_cost_ms(resident.chain_chars, settings))
         verdict = VERDICT_EVICT if saved_ms >= _EVICT_ENFORCE_RATIO * cost_ms else VERDICT_COSTLY
         return EvictionDecision(verdict, rival, cost_ms, saved_ms, wanted_waiters)
 
@@ -1059,8 +1060,8 @@ def _saved_ms(resident: _Resident, settings: Settings) -> int:
     enforce ratio weighs a wait against. Both `decide` and the acting path answer for the same cache,
     and two copies of this arithmetic would be two numbers in the ledger for one thing.
     """
-    return int(resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
-               * settings.conv_residency_credit_turns)
+    return int(claims.prefix_cost_ms(resident.chain_chars, settings,
+                                     turns=settings.conv_residency_credit_turns))
 
 
 # There used to be a `_turn_ms` here: "one turn of this resident, measured or estimated", where the
@@ -1214,12 +1215,13 @@ def _tightest(bounds: tuple[tuple[str, float], ...], cap_ms: float) -> tuple[int
     "nothing measured was shorter" or "everything measured was longer", by being the cap's own entry
     winning the comparison. A bare number could not say either, and #446's whole finding was that a
     reader could not tell a bounded wait from an unbounded one.
+
+    The comparison itself is #476's `claims.tightest`, shared with #478's lease half, where the fallback
+    wins ties and a named bound has to be strictly sooner to earn its name. This wrapper is only the
+    millisecond rounding, so the wait and the bound that describes it still come from one evaluation.
     """
-    name, best_ms = HOLD_BOUND_CAP, cap_ms
-    for candidate, ms in bounds:
-        if ms < best_ms:
-            name, best_ms = candidate, ms
-    return int(best_ms), name
+    name, left_ms = claims.tightest(bounds, otherwise=(HOLD_BOUND_CAP, cap_ms))
+    return int(left_ms), name
 
 
 def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_replies: int,
@@ -1328,7 +1330,7 @@ def _horizon_ms(resident: _Resident, settings: Settings) -> float:
     """
     turn_ms = resident.turn_ms
     if turn_ms is None:
-        turn_ms = resident.chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar
+        turn_ms = claims.prefix_cost_ms(resident.chain_chars, settings)
     horizon_s = settings.conv_residency_window_s + settings.conv_residency_deficit_turns * (
         turn_ms / 1000.0
     )

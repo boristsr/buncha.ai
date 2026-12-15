@@ -473,7 +473,33 @@ prefill, while a chain's machine holds the parent response itself, and `proxy/ro
 `previous_response_id` from a forwarded body rather than send an id the target engine never produced. No
 unification and no `strength` field: what they share is the bounded-claim primitive, and the guarantee that a
 displacement rule safe for a preference can never fire on a hard route is kept structurally, by their being
-different tables. Factoring that primitive out of residency enforcement is what #476 now carries as code work.
+different tables.
+**The primitive is built (#476, 2026-12-15) and lives in `routing/claims.py`.** It holds the three things the
+ruling named, and nothing else — no keys, no TTLs, no invalidation rules, and no knowledge of what a pin, a
+chain, a pair or a waiter is:
+
+* **Bounded duration** — `tightest(bounds, otherwise=)`: the earliest of a claim's bounds, returned *with the
+  name of the bound that won*, because #446's finding was that a wait of exactly the ceiling means two
+  different things and only the name tells them apart. The always-true bound (the caller's ceiling, the
+  model lease's idle release) wins ties, so a speculative bound has to be strictly sooner to be reported as
+  the reason. Consumed by `routing/residency.py`'s four hold answers and by #478's lease half in
+  `routing/warmth.py`.
+* **Who may end it** — `DeadlineClock`: a bounded table of monotonic deadlines that keeps **expiry** and
+  **ending** apart although they read the same (`remaining_s` is 0 either way). A claim expires because time
+  passed; it is *ended* by an observation that makes holding it pointless or unfair — #312's engine that
+  answered again, #400's waiter who has already paid, #132's machine that went offline — and only the record
+  that owns the claim knows which happened. Bounded by §5's ceiling, shedding expired entries first and then
+  the soonest to release, never the longest. It now holds `routing/displacement.py`'s flip window and
+  #312's load-failure memory.
+* **What it costs its holder** — `prefix_cost_ms`: the one arithmetic for rebuilding a prefix at
+  `conv_prefill_ms_per_kchar`, which eight expressions in four modules used to write for themselves, so the
+  residency holds, the chain shadow, the displacement shadow and the acting path quote one fleet rate **by
+  rule**. #438 measured that rate 4.7× too cheap on one box; making it a per-engine rate (#610's currency)
+  is now one function.
+
+No behaviour moved: the same bounds win, the same windows arm, and the same numbers are written. The
+guard is a unit set (`tests/test_routing_claims.py`) plus one source sweep in it that fails if a rebuild
+price is computed anywhere outside `routing/claims.py` again.
 **A supplied parent is evidence for identity (#514), the other half of that ruling.** The route half above is
 unchanged. `routing/conversation.py`'s `resolve_identity` decides in one pure function what the named parent
 contributed to the conversation the row names — `confirmed`, `resolved`, `diverged`, `unseen` — and the
@@ -1488,7 +1514,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 | Ticket | Asks | Where it touches |
 |---|---|---|
 | #475 | Is waiting one turn on a warm machine ever cheaper than starting now on a machine that must re-prefill? | SPEC-Q2's blind spot, and the price #480's slice boundary pays. #438 and #466 are the measurements it needs: the shadow charges a hold three turns and credits one re-prefill, and `conv_residency_enforce_ratio` is 0.0 live |
-| #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3 — **answered (comment 15147, 2026-11-28)**: keep the three records, share only the bounded-claim primitive, and a supplied parent is corroborating evidence for identity rather than proof or a claim. The identity half shipped as #514; what the ticket carries now is the primitive build, which is code work |
+| #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3 — **answered (comment 15147, 2026-11-28)**: keep the three records, share only the bounded-claim primitive, and a supplied parent is corroborating evidence for identity rather than proof or a claim. Both halves are now built: the identity half as #514, the primitive as `routing/claims.py` (2026-12-15). The ticket stays open only as the record of the decision |
 | #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — **answered (on #499, comment 24613, 2026-12-14, option A)**: the guard binds the award as well as the walk, and a waiter it declines **waits the hold** rather than being refused (#165), with #333's starvation floor carried across. Built in the same commit as that ruling; the ticket stays open only as the record of the decision |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |

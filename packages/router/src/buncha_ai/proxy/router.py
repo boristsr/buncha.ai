@@ -79,7 +79,7 @@ from ..models import (
     utcnow,
 )
 from ..names import match_names, names_match, public_id, split_prefixed
-from ..routing import chain_shadow, displacement, lease, sticky, warm_wait, warmth
+from ..routing import chain_shadow, claims, displacement, lease, sticky, warm_wait, warmth
 from ..routing.chain_shadow import ChainShadow
 from ..routing.conversation import (
     ConvIdentity,
@@ -2222,11 +2222,12 @@ def _shadow_displacement(ctx: _Ctx, choices: list[Choice], engine_path: str | No
 
 def _prefix_cost_ms(chain_chars: int | None) -> int | None:
     """Price rebuilding this client's prompt with #165's prefill rate, or None when there is no
-    instrumented chain to price (#66). The same rate as the residency shadow, so the two shadows
-    quote one fleet number rather than each inventing their own."""
+    instrumented chain to price (#66). The same rate as the residency shadow, so the two shadows quote
+    one fleet number rather than each inventing their own — and since #476 the same function too, which
+    is what makes that one number rather than one per shadow that happens to need it."""
     if chain_chars is None:
         return None
-    return int(chain_chars / 1000.0 * get_settings().conv_prefill_ms_per_kchar)
+    return int(claims.prefix_cost_ms(chain_chars, get_settings()))
 
 
 def _shadow_warm_wait(ctx: _Ctx, choices: list[Choice], engine_path: str | None) -> None:

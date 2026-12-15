@@ -51,6 +51,7 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from . import claims
 from .startability import (
     START_HELD,
     START_LOADABLE,
@@ -306,9 +307,11 @@ def replay_cost_ms(carried_chars: int | None, prefill_ms_per_kchar: int) -> int 
     """Price rebuilding the carried history elsewhere, or None when there is nothing carried to price.
 
     The same rate the residency and displacement shadows use, so the three of them quote one fleet
-    number rather than each inventing one. A `None` here is not a free replay: it is the turn whose
-    prefix only the holder has, which is the case the ruling says must wait.
+    number rather than each inventing one, and since #476 the same arithmetic: this function hands the
+    rate it was given to `routing/claims.py`, which is where every rebuild price in the router is
+    computed. A `None` here is not a free replay: it is the turn whose prefix only the holder has, which
+    is the case the ruling says must wait.
     """
     if carried_chars is None or prefill_ms_per_kchar <= 0:
         return None
-    return int(carried_chars / 1000.0 * prefill_ms_per_kchar)
+    return int(claims.prefix_cost(carried_chars, prefill_ms_per_kchar))

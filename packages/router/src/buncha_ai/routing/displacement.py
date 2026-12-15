@@ -53,6 +53,7 @@ import time
 from dataclasses import dataclass
 
 from ..config import get_settings
+from . import claims
 
 # The five answers this planner gives, stored as `RequestLog.flip_verdict`. Each says *why* the
 # pinned machine is or is not worth holding, so a row explains a client's move instead of only
@@ -82,11 +83,14 @@ VERDICTS: tuple[str, ...] = (
     VERDICT_DISPLACED, VERDICT_COOLDOWN, VERDICT_LOAD, VERDICT_NO_ALT, VERDICT_CHAIN,
 )
 
-# (key_id, model) -> monotonic deadline: the flip window (#352 item 3). Bounded and idle-expiring
-# like every other routing table in this package (§5 discardability): a restart simply forgets the
-# windows, and the shadow starts measuring again.
-_flip_until: dict[tuple[int, str], float] = {}
+# The flip window (#352 item 3): (key_id, model) → a monotonic deadline, held in #476's shared clock.
+# Bounded and idle-expiring like every other routing table in this package (§5 discardability) — a
+# restart simply forgets the windows, and the shadow starts measuring again. What the clock contributes
+# is the ceiling and the order entries leave it by. The *policy* — that only a `displaced` verdict arms a
+# window, and that a `cooldown` verdict must never lengthen one — stays in `note` below, because that is
+# a rule about pin flips and not a rule about deadlines.
 _MAX_CLOCK_ENTRIES = 4_096
+_flip_window: claims.DeadlineClock[tuple[int, str]] = claims.DeadlineClock(_MAX_CLOCK_ENTRIES)
 
 # How many pin writes this window has refused since the process started (#643). The shadow has always
 # counted its own verdicts from the ledger; what no view could say was whether the limit stopped a pin
@@ -117,7 +121,7 @@ def reset() -> None:
     test or an operator reaches for to start the limit's evidence over, and a held-write total from
     the previous run would read as this one's.
     """
-    _flip_until.clear()
+    _flip_window.clear()
     global _writes_held
     _writes_held = 0
 
@@ -129,24 +133,14 @@ def cooldown_remaining_s(key_id: int | None, model: str, *,
     The shadow does not act, so this number is not a `Retry-After` and nobody waits on it: it is the
     remaining hold the acting half would refuse with, written on the shadow's log line so an operator
     can see the limit working without a flip happening.
+
+    The key check is here rather than in the clock: a keyless caller (#208) holds no pin, and a pin is
+    the only thing a flip window belongs to, so there is no pair to look up. That is this table's key
+    policy, which is exactly the part #476's ruling leaves with the record.
     """
     if key_id is None:
         return 0.0
-    until = _flip_until.get((key_id, model))
-    if until is None:
-        return 0.0
-    now = now if now is not None else time.monotonic()
-    return max(0.0, until - now)
-
-
-def _prune(now: float) -> None:
-    """Keep the clock bounded: expired windows first, then the least recently armed."""
-    for key in [k for k, until in _flip_until.items() if until <= now]:
-        _flip_until.pop(key, None)
-    if len(_flip_until) > _MAX_CLOCK_ENTRIES:
-        surplus = len(_flip_until) - _MAX_CLOCK_ENTRIES
-        for key, _until in sorted(_flip_until.items(), key=lambda kv: kv[1])[:surplus]:
-            _flip_until.pop(key, None)
+    return _flip_window.remaining_s((key_id, model), now=now)
 
 
 def decide(*, key_id: int | None, model: str, pinned_id: int | None,
@@ -176,9 +170,11 @@ def decide(*, key_id: int | None, model: str, pinned_id: int | None,
         return None  # off, or nothing pinned: zero work, not a different answer
     now = now if now is not None else time.monotonic()
     # #165's own prefill rate prices the prefix a flip would abandon, so the two shadows quote the
-    # fleet the same number rather than each inventing one. No chain size means nothing to price.
-    cost_ms = (int(chain_chars / 1000.0 * settings.conv_prefill_ms_per_kchar)
-               if chain_chars is not None else None)
+    # fleet the same number rather than each inventing one. No chain size means nothing to price, and
+    # nothing to price is stored absent rather than zero (#66). Since #476 that arithmetic is one
+    # function in `routing/claims.py`, read the same way by the residency holds and #475's warm-wait
+    # trade, so a rebuild has one price per fleet rather than one per shadow that happens to need it.
+    cost_ms = int(claims.prefix_cost_ms(chain_chars, settings)) if chain_chars is not None else None
 
     if pinned_startable:
         return None  # the pin is working: nothing is being held up, nothing to trade
@@ -206,8 +202,7 @@ def note(verdict: str | None, key_id: int | None, model: str, *,
     if window <= 0:
         return 0.0  # a zero window means the limit is off, so nothing is armed to be measured
     now = now if now is not None else time.monotonic()
-    _flip_until[(key_id, model)] = now + window
-    _prune(now)
+    _flip_window.arm((key_id, model), window, now=now)
     return window
 
 

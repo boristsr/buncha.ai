@@ -119,6 +119,7 @@ from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.engines import infers_residency_for
 from ..proxy.protocols import OPENAI
 from ..proxy.transport import build_client
+from . import claims
 from .scheduler import scheduler_registry
 from .startability import (
     START_HELD,
@@ -149,19 +150,25 @@ BUSY_COOLDOWN = "busy"
 LOAD_COOLDOWN = "load"
 _warm: dict[tuple[int, str], float] = {}
 _cooldown: dict[tuple[int, str], tuple[float, str]] = {}
-# #312: (server_id, model) → monotonic deadline until which a load must not be attempted. A load
-# is the most expensive failure in this fleet — the engine spends `warm_probe_timeout_s` or
-# `warm_wait_timeout_s` saying it cannot do it — so every request queued behind the first one must
-# not pay for the same doomed attempt. Bounded by a clock on purpose (#312's own wording, "the same
-# shape as `warm_cooldown_s`"): a failed load is usually transient — out of memory while another
-# model is resident, an engine mid-restart — and a memory with no deadline would blacklist a machine
-# until an operator noticed. It is the same window as the probe cooldown, because the promise is the
-# same one: how often a struggling engine is asked again. Anything that says the engine's state has
-# moved drops it early: a probe that answered, a served dispatch, the model proved resident, or
-# `invalidate_server` (a recovered engine rediscovered, an agent reconnecting). An instant
-# swap-signature failure is deliberately absent from it: "mid-swap" is not "broken", and #181's
-# short busy cooldown is the right bound for that.
-_load_failed: dict[tuple[int, str], float] = {}
+# #312: (server_id, model) → a monotonic deadline until which a load must not be attempted, held in
+# #476's shared clock. A load is the most expensive failure in this fleet — the engine spends
+# `warm_probe_timeout_s` or `warm_wait_timeout_s` saying it cannot do it — so every request queued behind
+# the first one must not pay for the same doomed attempt. Bounded by a clock on purpose (#312's own
+# wording, "the same shape as `warm_cooldown_s`"): a failed load is usually transient — out of memory
+# while another model is resident, an engine mid-restart — and a memory with no deadline would blacklist
+# a machine until an operator noticed. It is the same window as the probe cooldown, because the promise is
+# the same one: how often a struggling engine is asked again. Anything that says the engine's state has
+# moved **ends** it early — a probe that answered, a served dispatch, the model proved resident, or
+# `invalidate_server` (a recovered engine rediscovered, an agent reconnecting) — which is the distinction
+# the clock keeps for this table: the window running out and an observation ending it are different
+# events, and only the second one is a routing decision. An instant swap-signature failure is
+# deliberately absent from it: "mid-swap" is not "broken", and #181's short busy cooldown is the right
+# bound for that.
+# §5's ceiling on that table, not a policy: a fleet this side of 4,096 (machine, model) pairs never
+# reaches it, and the pairs that do leave it by the soonest deadline, which is the claim most likely to
+# have released itself anyway.
+_MAX_LOAD_FAILURES = 4_096
+_load_failures: claims.DeadlineClock[tuple[int, str]] = claims.DeadlineClock(_MAX_LOAD_FAILURES)
 # #333: the model-thrash axis, in the same in-process shape as the three memories above.
 # (server_id, model) → monotonic deadline until which this machine must not be made to load back a
 # model it has just evicted. Returning to a just-evicted model is the thrash shape the maintainer
@@ -349,7 +356,7 @@ def reset() -> None:
     global _busy_verdicts, _busy_skips, _busy_reprobes, _busy_started_at
     _warm.clear()
     _cooldown.clear()
-    _load_failed.clear()
+    _load_failures.clear()
     _busy_episode.clear()
     _busy_gaps.clear()
     _busy_pokes.clear()
@@ -809,8 +816,8 @@ async def _publish_warm(server_id: int, model: str, single_model: bool,
     single-model engine every other model the router still flagged warm was swapped out."""
     evicted = _confirm(server_id, model, single_model, engine_type)
     # #312: the engine says this model is resident, which is an observation about the engine and
-    # therefore exactly what drops a remembered load failure.
-    _load_failed.pop((server_id, model), None)
+    # therefore exactly what ends a remembered load failure.
+    _load_failures.end((server_id, model))
     await _write_verdict(server_id, _ready_plus_evicted(model, evicted))
 
 
@@ -821,9 +828,9 @@ def confirm(server_id: int, model: str, single_model: bool,
     `engine_type` (#375) is what lets this write also record which families inference residency from it.
     """
     evicted = _confirm(server_id, model, single_model, engine_type)
-    # #312: a served request proves the load happened, so the remembered failure for this pair goes
-    # with it — the memory ends at the first evidence that the load succeeded, ahead of its window.
-    _load_failed.pop((server_id, model), None)
+    # #312: a served request proves the load happened, so the remembered failure for this pair ends with
+    # it — the memory ends at the first evidence that the load succeeded, ahead of its window.
+    _load_failures.end((server_id, model))
     _publish(server_id, _ready_plus_evicted(model, evicted))
 
 
@@ -851,7 +858,6 @@ def invalidate_server(server_id: int) -> None:
     next arrival re-derives from native state or pays a probe."""
     warm = [key for key in _warm if key[0] == server_id]
     cooldown = [key for key in _cooldown if key[0] == server_id]
-    failed = [key for key in _load_failed if key[0] == server_id]
     episodes = [key for key in _busy_episode if key[0] == server_id]
     for key in warm:
         _warm.pop(key, None)
@@ -866,8 +872,7 @@ def invalidate_server(server_id: int) -> None:
     # server rediscovered after an outage (possibly a restarted engine) and an agent reconnecting to
     # its engine both land here, so a load failure that was really a transient engine fault is
     # re-asked on the next arrival rather than held for the rest of the window.
-    for key in failed:
-        _load_failed.pop(key, None)
+    failed_windows = _load_failures.forget_server(lambda key: key[0] == server_id)
     native = _native.pop(server_id, None)
     # #366: the residency record goes with it. A rediscovered server, or an agent reconnecting, may
     # have an engine behind it that restarted; a residency fact kept across that is a rival the guard
@@ -904,9 +909,9 @@ def invalidate_server(server_id: int) -> None:
         mirror.note(server_id, model, START_HELD, until=until)
     for model, quiet_until in quiet.items():   # `quiet_claims` may carry an unbounded claim (#422)
         mirror.note(server_id, model, START_QUIET, until=quiet_until)
-    if warm or cooldown or failed or episodes or native is not None or residency is not None:
+    if (warm or cooldown or failed_windows or episodes or native is not None or residency is not None):
         log.info("warmth_invalidated", server_id=server_id, dropped_warm=len(warm),
-                 dropped_cooldown=len(cooldown), dropped_load_failed=len(failed),
+                 dropped_cooldown=len(cooldown), dropped_load_failed=failed_windows,
                  dropped_busy_episodes=len(episodes),
                  dropped_native=native is not None, dropped_residency=residency is not None)
     # #333's swap memories deliberately survive this call. A flap that only lost the network leaves
@@ -924,13 +929,7 @@ def load_failed(server_id: int, model: str) -> bool:
     it before taking a slot: a load that cannot happen must not be attempted by every request queued
     behind the first one.
     """
-    until = _load_failed.get((server_id, model))
-    if until is None:
-        return False
-    if until <= time.monotonic():
-        _load_failed.pop((server_id, model), None)
-        return False
-    return True
+    return _load_failures.remaining_s((server_id, model)) > 0.0
 
 
 def load_failure_retry_after(server_id: int, model: str) -> int:
@@ -940,7 +939,7 @@ def load_failure_retry_after(server_id: int, model: str) -> int:
     an observation about the engine (a probe that answered, a served dispatch, the model proved
     resident, `invalidate_server`) ends it sooner.
     """
-    return max(1, math.ceil(_load_failed.get((server_id, model), 0.0) - time.monotonic()))
+    return max(1, math.ceil(_load_failures.remaining_s((server_id, model))))
 
 
 def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: int,
@@ -954,8 +953,7 @@ def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: i
     another model is resident, an engine mid-restart) heal by themselves, and a machine blacklisted
     until an operator notices would take its traffic out of the fleet on a transient fault.
     """
-    until = time.monotonic() + max(0.0, get_settings().warm_cooldown_s)
-    _load_failed[(server_id, model)] = until
+    until = _load_failures.arm((server_id, model), get_settings().warm_cooldown_s)
     # #397: mirrored with the same deadline. `refused` and `held` are different states because they end
     # for different reasons — a load failure ends when the engine is asked again and answers, a hold
     # ends when its window runs out — and a dispatcher deciding whether to pay a load needs to know
@@ -968,7 +966,7 @@ def record_load_failure(server_id: int, model: str, *, cause: str, latency_ms: i
 
 def forget_load_failure(server_id: int, model: str) -> None:
     """Drop one remembered load failure — the router's own current fact about residency (#312)."""
-    _load_failed.pop((server_id, model), None)
+    _load_failures.end((server_id, model))
     # #397: the refusal is gone, which is not the same as the model being startable. This call is made
     # when a *different* fact ended the memory (the model proved resident on a stored verdict, #312's
     # "the memory ends on evidence" clause), and that fact may live outside this module — so the mirror
@@ -1072,15 +1070,19 @@ def _claim_deadline(server_id: int, resident: str, last_served: float, now: floa
     can say which rule ended the run. A resident with no lease stamp — one the router proved resident
     through an engine read rather than a served turn — is bounded by the grace alone, which is the
     pre-#478 behaviour rather than a new one.
+
+    Which of the two won is #476's `claims.tightest`, and the ordering there is what makes `"lease"` mean
+    what it says: the idle release is the bound this resident **always** has, so it is the fallback that
+    wins ties, and the lease has to be strictly sooner to be named. A pair of bounds that agreed and
+    reported the lease anyway would have the row claim a reason the machine did not act on.
     """
-    until = last_served + max(0.0, settings.model_lease_idle_release_s)
+    idle_until = last_served + max(0.0, settings.model_lease_idle_release_s)
     taken = _lease_taken_at.get((server_id, resident))
     lease_s = max(0.0, settings.model_lease_s)
-    if taken is not None and lease_s > 0.0:
-        lease_until = taken + lease_s
-        if lease_until < until:
-            return lease_until, "lease"
-    return until, "idle"
+    if taken is None or lease_s <= 0.0:
+        return idle_until, "idle"
+    bound, until = claims.tightest((("lease", taken + lease_s),), otherwise=("idle", idle_until))
+    return until, bound
 
 
 def _is_asked_for(server_id: int, model: str) -> bool:

@@ -299,6 +299,13 @@ the router has not watched for a day is not the machine that number measured.
 
 Affinity **overrides** the ranking rather than joining it:
 
+Three records make affinity claims — the `previous_response_id` chain, the connection pin below, and a
+conversation's residency hold (§6) — plus a model lease (§7) one level up. #476's ruling (comment 15147,
+2026-11-28) keeps them separate tables, three TTLs and three invalidation rules, because that separation is
+what keeps a rule safe for a preference from ever firing on a hard route; what they share since that ticket
+is `routing/claims.py`, which holds the arithmetic of a bounded claim — the shortest of a claim's bounds
+with its name, a deadline that can be ended before it runs out, and one price for rebuilding a prefix.
+
 * `previous_response_id` routes to the server that produced the response (`routing/sticky.py`, state
   kept `response_state_ttl_s` = `3600`). While that server can take the turn it resolves to one
   candidate, so nothing below can reorder it. Deleting the chain (`DELETE /v1/responses/{id}`) drops

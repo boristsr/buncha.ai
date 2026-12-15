@@ -53,6 +53,15 @@ what a fleet pays instead when conversations move between machines. A **model le
 `SPEC-M4`) is the same kind of claim one level up: not a conversation holding a machine, but a model
 holding one.
 
+What those four claims have in common is one primitive, and #476 ruled it is the only thing they have in
+common: **bounded duration, who may end it, what it costs its holder**. It lives in `routing/claims.py` —
+the earliest of a claim's bounds comes back *with the name of the bound* (`SPEC-H1`'s every-wait-names-its-bound,
+#446, and #478's `bound_by` on a lease), a deadline either expires or is **ended** by the record that owns it,
+and a prefix rebuild has one price rather than one per shadow that happens to want it (`SPEC-H3`). The
+records themselves stay three tables with three TTLs and three invalidation rules, because that separation,
+and not a proof over one table, is what keeps a displacement rule safe for a preference from ever firing on
+a hard route. — #476, maintainer ruling 2026-11-28
+
 ---
 
 ## Queue shape and admission
