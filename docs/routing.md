@@ -1857,12 +1857,24 @@ between.
   decision rather than a refactor: the 1 h error-rate window and warm scores (#490), residency
   holds, leases and turn order (#446/#472/#480), queue state (#497/#513), and settings freshness
   (#432) are never cached views — a stale answer about who holds a machine is a correctness bug.
-  Measured on the landed half: a saturated ladder (3×8000 requests, c=192, zero-latency engines,
+  Measured on the first half: a saturated ladder (3×8000 requests, c=192, zero-latency engines,
   cores pinned, fresh data dir and fresh registrations per row, #447's rig) moved router CPU per
   request from 3.94 ms to 3.99 ms and throughput 280.2 to 277.3 req/s — flat within noise, zero
   pool exhaustion on either side, which is itself the ruling's point: the PRAGMAs insure the SQLite
-  layer against a ledger too large for the default 2 MiB page cache, and the throughput lever that
-  remains is half two.
+  layer against a ledger too large for the default 2 MiB page cache, and the lever itself was half
+  two. Half two landed the next day, as #630: `proxy/admission_cache.py` holds detached copies
+  of the fleet's `Server` rows, the caller's `ServerUser` grants, and the `ServerModel` rows for the
+  model being asked — the model→server index and its advertised lists, which is the ruling's list —
+  with the caller's blacklist added by #691, and empties the entries for a table whenever a write
+  touches it (insert, delete, bulk statement, or a flush that actually changed a value). There is no
+  TTL in it: an idle fleet keeps its read-set indefinitely, and another worker's view is bounded by
+  a one-row epoch table read once per admission (#839), which is the same event-driven property
+  across processes rather than a clock standing in for one. What keeps the ruled list out is
+  structural rather than a comment — `tests/test_admission_cache_invalidation.py` fails the moment
+  the module imports the warmth, queue, residency, window or settings code it must not read. The
+  measurement the ruling still owes is its own named risk: that a cached candidate view dispatches to
+  a machine which just dropped the model mid-swap, which is `scripts/loadtest batchsoak
+  --pool-phase`'s shape (#363) and sits on #384's coalesced live window.
 * **A conversation under a live residency claim is not evictable, and a taken identity may be resumed
   (#629, ruled by the maintainer 2026-12-13).** The conversation registry's two shrinkage rules — the
   `conv_ttl_s` idle window and its defensive ceiling — spare whatever the residency planner is still

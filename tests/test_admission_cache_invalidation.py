@@ -623,3 +623,56 @@ def test_the_warm_read_set_is_the_cheap_path():
     warm = asyncio.run(_run(120))
     print(f"admission read-set: cold {cold:.3f} ms, warm {warm:.3f} ms on a 20-server fleet")
     assert warm < cold / 2, f"warm {warm:.3f} ms should beat cold {cold:.3f} ms by at least 2x"
+
+
+# --------------------------------------------------------------------------- what may enter at all
+def test_the_cache_holds_nothing_the_ruling_keeps_live():
+    """The read-set cache cannot answer a must-stay-live fact, because it cannot see one (#542 ¶5).
+
+    #542's ruling allows the candidate-side data to be cached and names the facts that may never become
+    a cached view: the rolling error window and warm scores (#490), residency claims, leases and turn
+    order (#446/#472/#480), queue state (#497/#513), and settings freshness (#432). Those are not
+    scattered rows an import could forget — each one lives behind the module that owns it, so the
+    boundary is structural: a module that imports none of them has no way to serve a stale one, and the
+    only way to widen the cache past the ruling is to import one *here*, which is this test reddening
+    rather than a review comment nobody remembers.
+
+    The allowlist is the module's actual vocabulary — SQLAlchemy's session machinery, the ORM row
+    classes, the logger — because that is exactly what makes #630's trick legal: it replaces reads and
+    nothing else, and every rule it hands back still lives in `proxy/eligibility.py`.
+    """
+    import ast
+    import inspect
+    from pathlib import Path
+
+    source = Path(inspect.getsourcefile(admission_cache) or "").read_text(encoding="utf-8")
+    banned_prefixes = (
+        "buncha_ai.routing",    # warmth, scheduler, residency, lease, metrics (#490/#497/#446/#381)
+        "buncha_ai.monitor",    # rolling windows and the error-rate ledger reads (#490)
+        "buncha_ai.proxy.router",  # the request path's own live state, including queue waits
+        "buncha_ai.settings_runtime",  # settings freshness (#432)
+        "buncha_ai.config",     # the same, read directly rather than through the runtime
+        "buncha_ai.auth",       # key state is bounded by the key cache's own eviction (#449)
+        "buncha_ai.tunnel",     # liveness is the in-memory registry, consulted per request
+        "buncha_ai.share_windows",
+    )
+    offenders: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            # Relative imports resolve against the package this module lives in: level 1 is
+            # `buncha_ai.proxy`, level 2 is `buncha_ai`, so `..models` is `buncha_ai.models`.
+            if node.level:
+                parts = ["buncha_ai", "proxy"]  # this module lives in `buncha_ai.proxy`
+                base = ".".join(parts[: len(parts) - (node.level - 1)])
+                names = [f"{base}.{node.module}" if node.module else base]
+            else:
+                names = [node.module or ""]
+        else:
+            continue
+        offenders += [n for n in names if n.startswith(banned_prefixes)]
+    assert not offenders, (
+        f"the admission read-set cache would then answer a must-stay-live fact from a cached view: "
+        f"{offenders} (#542's ruled list — a stale answer about who holds a machine is a correctness bug)"
+    )
