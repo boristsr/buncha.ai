@@ -18,18 +18,37 @@ _engine = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
+# #542(a): the read buffers SQLite was left choosing for itself. The default page cache is 2 MiB
+# per connection, and with a 40-connection pool the hot pages — server rows, key rows, the
+# model→server index, the whole small candidate side of the ledger — were re-read below the cache
+# constantly. 8 MiB per connection clears the hot set with room to spare; the cache only grows as
+# pages are touched, so the worst case (the measured ~35-connection plateau, ~280 MiB) is a ceiling
+# on a DB far larger than this one, not a standing cost. `mmap_size` maps the file so a read is a
+# page-cache fault instead of a copy into the connection's own buffer, and mapped pages are *shared*
+# across connections by the OS — this is the cheap half, and it is capped well above any real DB
+# file, reads beyond the mapping simply take the ordinary path. `temp_store=MEMORY` keeps the
+# occasional sort off disk. This is the whole of the "increase memory buffers" half of the #542
+# ruling; the second half (event-driven caching of the candidate-side data) waits behind it.
+_PAGE_CACHE_KIB = -8_192  # negative = KiB, SQLite's unit dialect: 8 MiB per connection
+_MMAP_BYTES = 64 * 1024 * 1024
+
+
 def _configure_sqlite(dbapi_connection, _record):
-    """Per-connection PRAGMAs: WAL for concurrent readers, NORMAL sync, FK enforcement."""
+    """Per-connection PRAGMAs: WAL for concurrent readers, NORMAL sync, FK enforcement,
+    and the #542 read buffers (`cache_size`, `mmap_size`, `temp_store`)."""
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.execute(f"PRAGMA cache_size={_PAGE_CACHE_KIB}")
+    cursor.execute(f"PRAGMA mmap_size={_MMAP_BYTES}")
+    cursor.execute("PRAGMA temp_store=MEMORY")
     cursor.close()
 
 
 # #395: file-backed SQLite used `NullPool` — one fresh connection per session checkout, which in
-# aiosqlite means a thread start and all four `_configure_sqlite` PRAGMAs on the request's critical
+# aiosqlite means a thread start and every `_configure_sqlite` PRAGMA on the request's critical
 # path. Measured at `caa32d5` (ticket): 21.4 ms of router CPU per dispatched request, and pooling
 # the same code path bought 76.4 req/s from 60.8 (+26 %) and 14.4 ms/req (-33 %).
 #

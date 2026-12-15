@@ -1530,13 +1530,14 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Eight rules below are decisions with no queue
+guard verdict and a ticket all name the same rule (#474). Nine rules below are decisions with no queue
 behaviour to prove, so they get no id and are catalogued that way in the principles file — the five
-newest of them are #434's ruling of 2026-12-13 on who may turn a machine's stream-to-upstream lever on
-and what a family has to do to get it on by default, #690's of the same day on which endpoints
-conversation residency reaches, #712's of the same day on what a virtual model may not do to a private
-key, #630's of the same day on what may leave admission answering from a cached read-set, and #629's of
-the same day on what the conversation registry is allowed to forget. The five objectives at the end of
+newest of them are #542's ruling of 2026-12-13 on where the candidate-side reads get widened first
+and how the caching that remains stays event-driven, #434's ruling of the same day on who may turn a
+machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
+the same day on which endpoints conversation residency reaches, #712's of the same day on what a
+virtual model may not do to a private key, and #630's of the same day on what may leave admission
+answering from a cached read-set. The five objectives at the end of
 this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -1797,6 +1798,24 @@ this section are the tie-breakers those rules trade between.
   which keeps the invalidation above as narrow as it was: a mismatch means *another* worker wrote. An
   absent row is read as "trust nothing" — every admission re-reads, because the alternative is an answer
   no invalidation can reach.
+* **The candidate-side reads: SQLite is widened first, and the caching that remains stays
+  event-driven (#542, ruled by the maintainer 2026-12-13).** The measured cost on the tunnel path
+  is the read layer — eligibility, grants and verdicts re-read from SQLite on every request — but
+  the ruling's read of the profile found the cost above SQLite, in the ORM machinery around each
+  query, not in SQLite itself. So the sequence was ruled: first the configuration pass every pooled
+  connection now carries (`cache_size` 8 MiB, `mmap_size` 64 MiB shared pages, `temp_store=MEMORY`),
+  then event-driven caching of the candidate-side data for what remains — invalidated by the events
+  the router already witnesses, the same generation-counter shape as the rule above, never by a
+  clock. The ruled **must-stay-live list** bounds both halves, and is the reason half two is a
+  decision rather than a refactor: the 1 h error-rate window and warm scores (#490), residency
+  holds, leases and turn order (#446/#472/#480), queue state (#497/#513), and settings freshness
+  (#432) are never cached views — a stale answer about who holds a machine is a correctness bug.
+  Measured on the landed half: a saturated ladder (3×8000 requests, c=192, zero-latency engines,
+  cores pinned, fresh data dir and fresh registrations per row, #447's rig) moved router CPU per
+  request from 3.94 ms to 3.99 ms and throughput 280.2 to 277.3 req/s — flat within noise, zero
+  pool exhaustion on either side, which is itself the ruling's point: the PRAGMAs insure the SQLite
+  layer against a ledger too large for the default 2 MiB page cache, and the throughput lever that
+  remains is half two.
 * **A conversation under a live residency claim is not evictable, and a taken identity may be resumed
   (#629, ruled by the maintainer 2026-12-13).** The conversation registry's two shrinkage rules — the
   `conv_ttl_s` idle window and its defensive ceiling — spare whatever the residency planner is still

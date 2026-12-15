@@ -77,6 +77,37 @@ def test_pool_ceiling_fits_the_measured_demand() -> None:
     assert measured_peak < _POOL_SIZE + _POOL_OVERFLOW
 
 
+# --------------------------------------------------------------------------- #542(a) read buffers
+def test_pooled_connections_carry_the_read_buffers() -> None:
+    """Every connection the pool opens reports the #542(a) PRAGMAs as set.
+
+    The unit dialect is the misconfiguration this pins, not the intent: `PRAGMA cache_size=8192`
+    means 8,192 *pages* (32 MiB per connection on a 4 KiB page), while `-8192` means 8 MiB, and
+    SQLite accepts either without comment. SQLite echoes the setting back as a magnitude in KiB,
+    so the assertion takes the absolute value — the sign belongs to the setter, where `db.py`
+    keeps it, and a flipped sign there is a 4x memory change this line still catches. The other
+    two are cheap to lose silently: an `mmap_size` of 0 is SQLite's default and reads work fine,
+    just below the shared page cache again; `temp_store` reports 2 for MEMORY and 1 for FILE.
+    """
+    import asyncio
+
+    from buncha_ai.db import _MMAP_BYTES, _PAGE_CACHE_KIB
+
+    async def _read() -> tuple[int, int, int]:
+        engine = get_engine()
+        async with engine.connect() as conn:
+            cache_r = await conn.exec_driver_sql("PRAGMA cache_size")
+            mmap_r = await conn.exec_driver_sql("PRAGMA mmap_size")
+            temp_r = await conn.exec_driver_sql("PRAGMA temp_store")
+        return int(cache_r.scalar()), int(mmap_r.scalar()), int(temp_r.scalar())
+
+    cache, mmap, temp = asyncio.run(_read())
+    assert abs(int(_PAGE_CACHE_KIB)) == 8_192, "the setting itself drifted from 8 MiB"
+    assert abs(cache) == abs(int(_PAGE_CACHE_KIB)), f"cache_size on a live connection: {cache}"
+    assert mmap == _MMAP_BYTES, f"mmap_size on a live connection: {mmap}"
+    assert temp == 2, f"temp_store on a live connection: {temp} (2 = MEMORY)"
+
+
 # --------------------------------------------------------------------------- exhaustion is a refusal
 def _exhaust_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the session's first read raise the error a drained pool raises.

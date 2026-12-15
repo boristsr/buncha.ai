@@ -349,3 +349,8 @@ none: they are guarded by their own implementation tests.
   residency claim is defending from both its idle window and its ceiling, and a chain whose identity a
   ceiling took resumes at its own turn rather than restarting at turn 1 — while a mutation, a fork, and an
   identity that expired are still new. — #629
+- **The candidate-side reads get widened in SQLite by configuration first, and only what remains may be
+  cached — then only event-driven, never by a clock**: and a ruled list of routing facts (rolling error
+  rates and warm scores, residency claims and turn order, queue state, settings freshness) is never
+  served from a cached view at all, because a stale answer about who holds a machine is a correctness
+  bug, not a performance trade. — #542

@@ -72,6 +72,12 @@ IDLESS_POLICIES = (
     # the ceiling, the resume that keeps #165 §2's rule intact, and the planner's own answer to "what is
     # claimed" — with the digest line guarded in `tests/test_routing_digest.py`.
     "* **A conversation under a live residency claim is not evictable, and a taken identity may be resumed",
+    # #542's ruling of 2026-12-13: the sequence for widening the candidate-side reads — SQLite first by
+    # configuration, then event-driven caching for what remains — and the ruled must-stay-live list are
+    # rules about when an answer may come from a copy at all, like #630's above, so there is no queue
+    # behaviour to prove. The landed half's proof is `tests/test_db_pool.py` (every PRAGMA reported by a
+    # live pooled connection, with the page-cache unit dialect pinned).
+    "* **The candidate-side reads: SQLite is widened first, and the caching that remains stays",
     # #434's rulings of 2026-12-13 (23210 put the lever on the server, 23215 settled the default's scope):
     # who may switch a machine's stream-to-upstream on, and what a family must have measured before it is
     # on by default, are rules about when a request may go upstream differently — not about how a queue
@@ -367,7 +373,7 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Eight bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    Nine bullets are exempt because they rule on which machines and which requests a mechanism is ever
     reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
     the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.
