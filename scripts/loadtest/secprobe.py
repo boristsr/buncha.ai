@@ -250,7 +250,7 @@ def hsts_verdict(headers: Mapping[str, str], *, secure: bool) -> tuple[str, str]
         return ("absent",
                 "no front proxy on this deployment sends it, so a visitor arriving over http://, or on "
                 "a first visit, stays on plain HTTP — the session cookie crosses in the clear. "
-                "docs/self-host-https.md §7 carries the nginx and Caddy forms (#444).")
+                "docs/self-host-https.md §7 carries the Caddy form (#444, #807).")
     match = _MAX_AGE_RE.search(value)
     max_age = int(match.group(1)) if match else None
     if max_age == 0:

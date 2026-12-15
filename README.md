@@ -145,8 +145,9 @@ docker compose up -d buncha   # HTTP on :8000; front it with your own TLS proxy
 
 Behind TLS, set `BUNCHA_AI_PUBLIC_URL=https://router.example.com` and
 `BUNCHA_AI_COOKIE_SECURE=true` so generated agent commands advertise `wss://` and cookies carry
-the `Secure` flag. A standalone TLS stack (nginx + certbot) is available with
-`docker compose --profile tls up -d`. Coolify is the primary managed deployment target.
+the `Secure` flag. This project issues no certificates (#807): for a box with no managed proxy in
+front of it, [`docs/self-host-https.md`](docs/self-host-https.md) runs Caddy beside the router in one
+compose file, and Caddy obtains and renews its own. Coolify is the primary managed deployment target.
 
 ### Connect a privately hosted engine
 
@@ -197,7 +198,7 @@ Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja
 pyproject.toml            # uv workspace root (members: packages/router, packages/agent, packages/mcp)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
 Dockerfile.agent          # tunnel agent image
-docker-compose.yml        # buncha service + optional `tls` profile (nginx + certbot)
+docker-compose.yml        # the buncha service; TLS belongs to whatever you put in front (#807)
 packages/
   router/                 # main application (importable as buncha_ai)
     src/buncha_ai/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
@@ -225,7 +226,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Deploying on Coolify, one screen at a time: [`docs/deploy-coolify.md`](docs/deploy-coolify.md)
 - Self-hosting with Compose, plain HTTP: [`docs/self-host-http.md`](docs/self-host-http.md)
-- Self-hosting with Compose and TLS on the same box: [`docs/self-host-https.md`](docs/self-host-https.md)
+- Self-hosting with Compose and TLS from Caddy on the same box: [`docs/self-host-https.md`](docs/self-host-https.md)
 - Connecting your own inference server (for the owner of a GPU box, not the router operator):
   [`docs/tunnel-agent.md`](docs/tunnel-agent.md)
 - Worked examples — one job, start to finish: [`docs/examples/README.md`](docs/examples/README.md)

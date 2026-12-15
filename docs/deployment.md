@@ -205,12 +205,13 @@ Where IPv6 actually arrives depends on what sits in front of the process:
   forwards to the container's IPv4 address: measured on Docker 29 with a container left on the then-default
   `0.0.0.0`, `http://[::1]:8017/healthz` answered `200` and `docker ps` listed both
   `0.0.0.0:8017->8000/tcp` and `[::]:8017->8000/tcp`. So the compose default already serves v6
-  clients, and the `tls` profile's nginx template listens on both families (`listen 80;` and
-  `listen [::]:80;`, and the same pair on 443) while proxying to `http://buncha:8000`. Keep that
-  shape rather than binding the container to `::`, which would cut off the IPv4 side nginx dials.
+  clients, and a front-end container published the same way inherits it: the Caddy service in
+  [`self-host-https.md`](self-host-https.md) publishes bare `80:80` and `443:443` and answers both
+  families with no configuration at all.
 * **A proxy you configure yourself answers only the families you give it.** nginx needs its
-  `listen [::]:443 ssl;` and Traefik its v6 entrypoint; a front end listening on IPv4 alone refuses v6
-  clients however the router is bound. Everything else about the front end is unchanged
+  `listen [::]:443 ssl;`, Traefik its v6 entrypoint, and Caddy a `bind` directive narrowing it to one
+  family to get this wrong; a front end listening on IPv4 alone refuses v6 clients however the router is
+  bound. Everything else about the front end is unchanged
   (`docs/security.md` §8, §10).
 * **`BUNCHA_AI_PUBLIC_URL` should name something clients can reach on the family they use.** It is
   what generated agent commands and links advertise, so a hostname is the safe form: neither
@@ -374,14 +375,12 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Four `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
+Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
 launch ignores them:
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
   so `uv run buncha-ai` does not consult it at all — see §9 for why a bare restart must migrate by hand.
-- `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` — inputs to the nginx and certbot templates in the
-  `tls` compose profile (§3). No settings field reads them; outside that profile they do nothing.
 - `BUNCHA_AI_BUILD_INFO` — the path of the build-identity stamp this build wrote (§ *Build identity*
   below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
   for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
@@ -456,8 +455,7 @@ volumes:
 ## 3. Docker Compose (recommended)
 
 > Walking through a first deploy? [`self-host-http.md`](self-host-http.md) is that walkthrough with no TLS, and
-> [`self-host-https.md`](self-host-https.md) the same path with this box serving HTTPS itself. Both follow the
-> first-certificate order in §3's TLS subsection, which the old text had backwards (#424).
+> [`self-host-https.md`](self-host-https.md) the same path with Caddy beside the router on this box (#807).
 
 Default mode — the router serves HTTP on `:8000`; put your own reverse proxy in front, or
 expose it directly on a private network. A published container port is reachable over IPv6
@@ -527,11 +525,11 @@ found no file content anywhere — but a blank success is wrong twice over.
 
 The rule is the part that can fail later, not today's behaviour: a front-end handler that can map a URL onto
 a local path (`file_server` / `root` / `try_files` in Caddy, a `location` with a `root` in nginx) answers some
-path it should have forwarded, and a later change to what that root holds decides what it serves. The shipped
-`tls` profile is the example of the one case that is legitimate: its nginx answers
-`/.well-known/acme-challenge/` from `/var/www/certbot` on port 80 for certificate issuance, and everything
-else on both listeners goes to `proxy_pass http://buncha:8000`. Keep it that way — forward everything, and
-serve files only under a prefix you chose.
+path it should have forwarded, and a later change to what that root holds decides what it serves. ACME is
+the one legitimate case: whoever is getting the certificate must answer `/.well-known/acme-challenge/` on
+port 80. Caddy answers it in its own handler, with no directory on disk to widen by accident; nginx answers
+it from a webroot, which is what the `tls` compose profile did until #807 removed the profile. Either way,
+keep it narrow — forward everything, and serve files only under a prefix you chose.
 
 `secprobe` now asks this path group as its own section, so the shape shows up in the run's report instead of
 being found by a scanner first: each blank answer is a finding, and the run's `server:` / `via:` tally names
@@ -614,10 +612,10 @@ curl -sS https://router.example.com/v1/models -H "Authorization: Bearer $LR_KEY"
 
 The row that call logs still names your real address. If instead it reads `8.8.8.8`, the entry being
 believed is one the client wrote, and the entry to fix is on this page. Every row from different
-networks naming one address means the proxy is not listed, or the header never arrived — Caddy and
-Traefik write it, nginx has to be told, and the shipped `tls` profile already is:
-`deploy/nginx/templates/buncha-ai.conf.template` sends `proxy_set_header X-Forwarded-For
-$proxy_add_x_forwarded_for;` beside `X-Real-IP`. The router reads the forwarded header, not
+networks naming one address means the proxy is not listed, or the header never arrived. Caddy and Traefik
+write it without being told — Caddy's proxy sets or augments `X-Forwarded-For`, `X-Forwarded-Proto` and
+`X-Forwarded-Host` on every proxied request — while nginx has to be told:
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. The router reads the forwarded header, not
 `X-Real-IP`.
 
 One deployment shape still matters even with the list correctly filled in: `docker-compose.yml`
@@ -631,60 +629,33 @@ Measured on the live instance on 2026-12-13 with the front proxy listed: the las
 while the responses carry `via: 1.1 Caddy`. Real callers are visible once the proxy is named, and are
 not before.
 
-### Optional standalone TLS (`tls` profile)
+### TLS on this box: Caddy beside the router (#807)
 
-For a VPS with no front proxy, the `tls` profile adds nginx (80/443) + a certbot sidecar.
-nginx proxies with **buffering disabled** and **long read timeouts**, which is required for
-SSE streaming, the `/tunnel` WebSocket, and the `/v1/realtime` client WebSocket (§8 of
-[`docs/api.md`](api.md)) — the template passes `Upgrade`/`Connection` on every route, so no
-extra nginx config is needed for realtime sessions.
+For a VPS with no managed proxy in front of it, the answer is a second container, not a compose profile.
+[`self-host-https.md`](self-host-https.md) runs Caddy beside this service in one compose file, and Caddy
+obtains, renews and holds its own certificate. **This project ships no certificate provisioning at all** —
+no front-end image, no ACME plumbing, and no `BUNCHA_AI_*` variable naming a domain or a Let's Encrypt
+email (#807, maintainer: *"the project is complex enough without having to handle every which way people
+want to handle certs"*).
 
-**Order the first certificate before starting the profile, not after.** nginx reads
-`ssl_certificate` at configuration parse and treats a missing file as fatal, so on the one
-occasion the certificates do not exist nginx exits `1` and nothing serves `:80`:
+What that removes, in the order an operator notices it:
 
-```
-[emerg] cannot load certificate ".../live/<domain>/fullchain.pem": BIO_new_file() failed
-        (SSL: error:80000002:system library::No such file or directory)
-```
-
-That kills the usual "start the proxy, then ask for the certificate" sequence at its first step,
-and it kills it invisibly: the router comes up healthy, nginx crash-loops, and the ACME challenge
-in step two has no web server to answer it. So ask Let's Encrypt while nothing holds port 80 —
-`--standalone` is exactly the mode for that, and it needs nothing from the profile:
-
-```bash
-# 0. DNS for the domain points at this host, and 80/443 are reachable from outside.
-
-# 1. First certificate, with nothing on :80. `certonly` does not touch the router or nginx.
-docker run --rm -p 80:80 \
-  -v "$PWD/certs:/etc/letsencrypt" \
-  certbot/certbot:latest \
-  certonly --standalone --preferred-http-01-port 80 \
-    -d router.example.com --email you@example.com --agree-tos --non-interactive
-
-# 2. Now the profile can start, because the files its template names exist.
-BUNCHA_AI_DOMAIN=router.example.com \
-BUNCHA_AI_CERT_EMAIL=you@example.com \
-  docker compose --profile tls up -d
-```
-
-The shipped `certbot-obtain` one-shot (`--webroot`) cannot be used for the first certificate: it writes the
-challenge into `./certs-webroot` and lets Let's Encrypt fetch it *through nginx*, which is precisely the
-container that will not start yet, and it declares `depends_on: nginx` besides. Renewals never needed it —
-the long-running `certbot` sidecar renews with `--webroot` every 12h, and by then nginx is serving `:80`.
-#424 carries the measured failure and the three candidate fixes for the profile itself; until one is chosen,
-the sequence above is the one that works.
-
-After the first issuance, `certbot` renews every 12h automatically. Set
-`BUNCHA_AI_PUBLIC_URL=https://router.example.com` and `BUNCHA_AI_COOKIE_SECURE=true`
-in `.env` so agent commands use `wss://` and cookies are `Secure`.
-
-> The nginx site config is a template (`deploy/nginx/templates/buncha-ai.conf.template`);
-> the nginx image substitutes `${BUNCHA_AI_DOMAIN}` from the environment. Certificates and
-> the ACME webroot persist in `./certs` and `./certs-webroot`.
-
----
+* **Nothing has to be ordered before the first start.** The profile needed a first-certificate sequence,
+  because nginx reads `ssl_certificate` at configuration parse and treats a missing file as fatal: the
+  router came up healthy, nginx crash-looped, and the ACME challenge in step two had no web server left to
+  answer it (#424). Caddy starts, asks for the certificate, and serves traffic once it has one.
+* **Streaming and WebSockets need no proxy lines.** Caddy's proxy flushes as soon as the upstream answers
+  `Content-Type: text/event-stream`, and `reverse_proxy` performs the upgrade to a bidirectional tunnel for
+  `/tunnel` and `/v1/realtime` itself; its response timeouts default to none, so a queued caller waits on
+  the router's `queue_wait_timeout_s` rather than the front end's (§8 of [`docs/api.md`](api.md)).
+* **`Strict-Transport-Security` is still yours** (#444): Caddy redirects but sends no HSTS of its own, and
+  the guide's Caddyfile carries the line. `secprobe` reports whether the header actually arrives.
+* **An operator who deployed `--profile tls` loses their front end on this upgrade** — 80 and 443 stop being
+  served while `:8000` keeps answering, which is easy to mistake for the router's fault. The move is in
+  `self-host-https.md` § *If you upgraded from the `tls` profile*, including what to do with the old
+  `./certs`.
+* #426 (required profile-only variables were interpolated, and the whole file refused to parse, on a *no-TLS*
+  deploy) disappears with the profile: there is nothing left to interpolate.
 
 ## 4. Coolify (primary managed deployment)
 
@@ -693,7 +664,7 @@ in `.env` so agent commands use `wss://` and cookies are `Secure`.
 > reference for why each choice is what it is.
 
 Coolify runs the router as a service and its Traefik terminates TLS with a Let's Encrypt
-certificate, so **no `tls` profile is needed** — deploy the plain HTTP router and let
+certificate, so the router needs no front end of its own — deploy the plain HTTP router and let
 Coolify front it.
 
 1. **Create the service.** Three Coolify paths work, and the choice is not "which one is right" but

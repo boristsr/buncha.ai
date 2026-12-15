@@ -1,15 +1,14 @@
 # Buncha.AI — Docker Compose deployment (§13, §16.9).
 #
-# Default (recommended) mode: the router serves plain HTTP on :8000 and TLS is
-# terminated by whatever fronts it (Coolify's Traefik, or your own nginx/caddy).
+# Default and only mode: the router serves plain HTTP on :8000 and TLS is terminated
+# by whatever fronts it (Coolify's Traefik, or your own Caddy/nginx).
 #
 #   docker compose up -d buncha
 #
-# Optional standalone TLS: a `tls` profile adds nginx (80/443) + a certbot sidecar
-# in front of the router. See docs/deployment.md for the first-certificate sequence.
-#
-#   BUNCHA_AI_DOMAIN=router.example.com BUNCHA_AI_CERT_EMAIL=you@example.com \
-#     docker compose --profile tls up -d
+# This project does not issue or renew certificates (#807): no profile here holds a key,
+# and no variable here names one. For the "no managed proxy in front of this box" case,
+# docs/self-host-https.md runs Caddy beside this service in one compose file — Caddy
+# obtains and renews its own certificates, and the guide carries Strict-Transport-Security.
 
 services:
   buncha:
@@ -44,53 +43,3 @@ services:
     #   - traefik.http.routers.buncha-ai.entrypoints=websecure
     #   - traefik.http.routers.buncha-ai.tls.certresolver=letsencrypt
     #   - traefik.http.services.buncha-ai.loadbalancer.server.port=8000
-
-  # ---- Optional standalone TLS profile -------------------------------------
-  # nginx terminates TLS and proxies to the router with buffering disabled and
-  # long read timeouts, which is required for SSE streaming and the /tunnel WS.
-  nginx:
-    profiles: ["tls"]
-    image: nginx:1.27-alpine
-    restart: unless-stopped
-    depends_on:
-      buncha:
-        condition: service_healthy
-    ports:
-      - "80:80"
-      - "443:443"
-    environment:
-      BUNCHA_AI_DOMAIN: ${BUNCHA_AI_DOMAIN:?set BUNCHA_AI_DOMAIN in .env to use the tls profile}
-    volumes:
-      - ./deploy/nginx/templates:/etc/nginx/templates:ro
-      - ./certs:/etc/letsencrypt:ro
-      - ./certs-webroot:/var/www/certbot:ro
-
-  # Renews existing certificates every 12h. Obtain the first certificate with the
-  # one-shot `certbot-obtain` service (see docs/deployment.md).
-  certbot:
-    profiles: ["tls"]
-    image: certbot/certbot:latest
-    restart: unless-stopped
-    volumes:
-      - ./certs:/etc/letsencrypt
-      - ./certs-webroot:/var/www/certbot
-    entrypoint: ["/bin/sh", "-c", "trap exit TERM; while :; do certbot renew --webroot -w /var/www/certbot --quiet; sleep 12h & wait $!; done"]
-
-  # One-shot helper for a webroot issuance, run while nginx is already serving :80.
-  #   docker compose --profile tls run --rm certbot-obtain
-  # It cannot do the *first* issuance: nginx refuses to start before the certificates it is
-  # configured with exist, so there is nothing to serve the challenge (see docs/deployment.md §3
-  # for the order that works, and #424 for the fix this profile still needs).
-  certbot-obtain:
-    profiles: ["tls"]
-    image: certbot/certbot:latest
-    depends_on:
-      nginx:
-        condition: service_started
-    volumes:
-      - ./certs:/etc/letsencrypt
-      - ./certs-webroot:/var/www/certbot
-    entrypoint: ["/bin/sh", "-c", "certbot certonly --webroot -w /var/www/certbot -d \"$BUNCHA_AI_DOMAIN\" --email \"$BUNCHA_AI_CERT_EMAIL\" --agree-tos --non-interactive"]
-    environment:
-      BUNCHA_AI_DOMAIN: ${BUNCHA_AI_DOMAIN:?set BUNCHA_AI_DOMAIN in .env to use the tls profile}
-      BUNCHA_AI_CERT_EMAIL: ${BUNCHA_AI_CERT_EMAIL:?set BUNCHA_AI_CERT_EMAIL in .env to use the tls profile}

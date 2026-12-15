@@ -1575,7 +1575,8 @@ stored one, and a read of it returns only the marker.
 
 * Session and flash cookies are **signed** with `session_secret` and marked `Secure` when
   `BUNCHA_AI_COOKIE_SECURE=true`; the CSRF cookie is an opaque random token, not a signature. Set
-  `cookie_secure` whenever the router is behind TLS (Coolify/Traefik or the compose `tls` profile). The
+  `cookie_secure` whenever the router is behind TLS — Coolify/Traefik, the Caddy deployment in
+  [`self-host-https.md`](self-host-https.md), or your own nginx. The
   flash cookie (`lr_flash`) is the third cookie the router sets (#278): it carries a signed
   `{category, text}` payload and the text can quote what the router was just told, so it gets the same
   flags as the other two.
@@ -1585,15 +1586,20 @@ stored one, and a read of it returns only the marker.
   such form still needs a session cookie or a bearer credential, which is the thing that cannot be forged.
   `auth/serializers.py` deliberately has no third serializer for it (#804), and
   `tests/test_cookie_forgery.py` fails if one appears without that decision being made again.
-* The compose `tls` profile terminates TLS with nginx + certbot webroot; see
-  [`deployment.md`](deployment.md#optional-standalone-tls-tls-profile).
+* **This project ships no certificate provisioning (#807).** The router serves plain HTTP and whatever
+  fronts it holds the key — no front-end image, no ACME service, and no variable naming a domain or a
+  Let's Encrypt address. For a box with no managed proxy in front of it,
+  [`self-host-https.md`](self-host-https.md) runs Caddy beside the router in one compose file;
+  [`deployment.md`](deployment.md#tls-on-this-box-caddy-beside-the-router-807) is the reference.
 * Behind a proxy, set `BUNCHA_AI_PUBLIC_URL` so generated agent commands use `wss://` and the
   correct host.
-* **`Strict-Transport-Security` is not the router's header, and no deployment here sends it by
-  default (#444).** It belongs to the front proxy, and the router cannot own it: the same product is
-  deployed on plain HTTP, where a browser ignores the header whatever it says. What that leaves, on a
-  deployment that has TLS but never set it, is the first visit — a typed `http://`, a stale bookmark, or a
-  stripped `Upgrade-Insecure-Requests` — served in the clear, with the session cookie in it.
+* **`Strict-Transport-Security` is not the router's header (#444).** The router never sends it, and it
+  cannot own it: the same product is deployed on plain HTTP, where a browser ignores the header whatever it
+  says. So the header belongs to the front proxy — which is exactly why the Caddy guide's Caddyfile carries
+  it: a deployment built from that guide answers with `max-age=31536000`, and a deployment built any other
+  way (plain HTTP, Coolify, your own nginx) has it only if its operator added it at that endpoint. What a
+  TLS front end that never set the header leaves is the first visit — a typed `http://`, a stale bookmark,
+  or a stripped `Upgrade-Insecure-Requests` — served in the clear, with the session cookie in it.
   `cookie_secure` guards the cookie on HTTPS requests; it cannot stop that request from happening. The
   forms, the `includeSubDomains` and `preload` cautions, and why `max-age=0` is an opt-out rather than a
   weak value are in [`self-host-https.md`](self-host-https.md) §7; `secprobe` reports the header as its own
@@ -1690,9 +1696,10 @@ For a hostile-admin or multi-tenant deployment:
    half is the control on its own — an account that cannot exist cannot register a server — and the
    Settings page's **Account signup** card warns while both are open.
 3. Set `BUNCHA_AI_COOKIE_SECURE=true` and serve only over TLS — **and add
-   `Strict-Transport-Security` at that TLS endpoint** (#444): the router does not send it, nothing here
-   sends it by default, and without it a first visit or a typed `http://` still lands in the clear with
-   the session cookie in it. `secprobe` reports whether it is there.
+   `Strict-Transport-Security` at that TLS endpoint** (#444): the router does not send it, and the only
+   thing here that does is the Caddyfile in [`self-host-https.md`](self-host-https.md). Without it a first
+   visit or a typed `http://` still lands in the clear with the session cookie in it. `secprobe` reports
+   whether it is there.
 4. Seed the bootstrap admin (no generated console password) and require strong passwords.
 5. Set a non-zero `BUNCHA_AI_RATE_LIMIT_PER_KEY_PER_MIN`.
 6. Keep the realtime socket caps on (`BUNCHA_AI_REALTIME_MAX_SESSIONS_PER_KEY`, shipped at 8,

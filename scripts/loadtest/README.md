@@ -1248,7 +1248,7 @@ run now prints its own section and verdict:
 | Transport verdict | Means |
 |---|---|
 | `present` | over HTTPS, with the value quoted; a missing `max-age` is called out, because that pins nothing after the browser closes |
-| `absent` | over HTTPS, no front proxy sending it: a typed `http://`, a stale bookmark, or a first visit stays in the clear, cookie included. `docs/self-host-https.md` §7 carries the nginx and Caddy forms |
+| `absent` | over HTTPS, no front proxy sending it: a typed `http://`, a stale bookmark, or a first visit stays in the clear, cookie included. `docs/self-host-https.md` §7 carries the Caddy form (#807 removed the shipped nginx profile) |
 | `cleared` | `max-age=0` is there — a deliberate opt-out that drops any pin browsers recorded, not a control |
 | `inert` | seen on a plain-HTTP response, where browsers ignore it; the HTTPS visit is the one this header protects |
 | `not-applicable` | a plain-HTTP run: there is nothing here to read, and that is not a gap |

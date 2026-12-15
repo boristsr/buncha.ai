@@ -284,7 +284,13 @@ def test_the_guide_names_all_three_bind_values_and_their_families() -> None:
 def test_the_guide_tells_the_proxy_and_the_agent_story_it_measured() -> None:
     """The four claims an operator acts on after reading the section — each one measured."""
     body = _families_section()
-    assert "listen [::]:80" in body, "the tls profile's IPv6 listen is no longer described"
+    # #807 removed the `tls` profile, so this section used to prove the point with the nginx
+    # template's own `listen [::]:80`. The claim an operator acts on is the same one — a front end
+    # published as a mapped container port answers both families — and the front end the guide ships
+    # now is Caddy with a bare `80:80`.
+    assert "`80:80`" in body, (
+        "the guide no longer names the published front-end port that carries both families (#807)"
+    )
     assert "http://[::1]:8017/healthz" in body, (
         "the guide lost the measured result of a published container port over IPv6"
     )

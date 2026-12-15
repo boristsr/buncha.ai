@@ -59,6 +59,7 @@ DEVELOPMENT = REPO / "docs" / "development.md"
 ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
 AGENTS = REPO / "AGENTS.md"
+SELF_HOST_HTTPS = REPO / "docs" / "self-host-https.md"
 
 ADMIN_PREFIX = "/admin/api/v1"
 PROXY_PREFIX = "/v1"
@@ -1187,4 +1188,109 @@ def test_the_build_recipe_guard_fails_on_a_recipe_that_lost_its_route() -> None:
     invented = named_operations(stripped, ADMIN_PREFIX) - served_operations(ADMIN_PREFIX)
     assert ("GET", shape("/admin/api/v1/build-removed-by-this-fixture")) in invented, (
         "the matcher would not report a renamed build route, so the guard above would pass a broken recipe"
+    )
+
+
+# --------------------------------------------------------------------------- no certificate provisioning (#807)
+# #807's ruling (2026-12-14, option A) deletes the certificate-issuing front end this project used to ship —
+# the `tls` compose profile (nginx plus two certbot services), `deploy/nginx/`, and the two variables that
+# fed it — and answers "this box serves HTTPS itself" with one guide: a Caddy service beside the router,
+# obtaining and renewing its own certificates. The maintainer's reason, verbatim: *"the project is complex
+# enough without having to handle every which way people want to handle certs."*
+#
+# A guard is worth having because what was removed was not a defect but a feature the repository had
+# re-endorsed four days earlier (#424 fixed that profile's first-issuance ordering on 2026-12-12), so the
+# change that brings it back is easy to write and easy to miss. The three checks below hold the rule over
+# the files an operator actually runs, not over prose: no compose profile that could carry a front end, no
+# front-end image, and no `BUNCHA_AI_*` variable wanting a domain or an email address for a certificate
+# authority.
+
+DEPLOY_FILES = (REPO / "docker-compose.yml", REPO / "deploy" / "compose.ghcr.yml")
+
+# The two names the removed profile read. Neither is a `Settings` field and nothing has ever read them; #426
+# measured the harm their `required-variable` interpolation did to a deploy that turned the profile *off*,
+# which is the bug #807 removes rather than fixes. Assembled from parts so this file's own strings do not
+# turn up in its own sweep.
+CERT_VARIABLES = ("BUNCHA_AI_" + "DOMAIN", "BUNCHA_AI_" + "CERT_EMAIL")
+
+# Where those names may still appear, each with the count it has: the migration text an operator who deployed
+# `--profile tls` needs, saying that nothing reads them now and what the compose error they may still hit
+# means.
+CERT_VARIABLE_HISTORY = {Path("docs/self-host-https.md"): 3}
+
+# What the sweep reads: the files an operator copies from and the sources that could read a variable. The two
+# root design documents stay outside it on purpose — they record the original design, and #586's ruling keeps
+# such records from being rewritten every time the state they describe moves.
+CERT_SWEEP_ROOTS = (ENV_EXAMPLE, REPO / "README.md", REPO / "docs", REPO / "packages", REPO / "scripts")
+CERT_SWEEP_SUFFIXES = {".py", ".md", ".example", ".html", ".yml", ".yaml", ".sh", ".toml", ".json"}
+
+
+def cert_variable_sweep() -> dict[Path, int]:
+    """`path relative to the repo -> occurrences` of the profile-only variables, over live sources."""
+    found: dict[Path, int] = {}
+    for root in CERT_SWEEP_ROOTS:
+        for path in [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file()):
+            if "__pycache__" in path.parts or path.suffix not in CERT_SWEEP_SUFFIXES:
+                continue
+            count = sum(path.read_text(encoding="utf-8", errors="replace").count(name)
+                        for name in CERT_VARIABLES)
+            if count:
+                found[path.relative_to(REPO)] = count
+    return found
+
+
+def test_no_compose_file_declares_a_service_that_could_hold_a_certificate() -> None:
+    """The deploy files in this repo run the router and nothing else (#807)."""
+    for path in DEPLOY_FILES:
+        text = path.read_text(encoding="utf-8")
+        images = re.findall(r"(?m)^\s*image:\s*(\S+)", text)
+        assert any("buncha" in image for image in images), (
+            f"{path.name} stopped naming the router image, so the two assertions below are checking an "
+            "unrelated file and this guard has gone vacuous"
+        )
+        assert not re.search(r"(?m)^\s*profiles:", text), (
+            f"{path.name} declares a compose profile again. #807 ruled this project ships no opt-in TLS "
+            "front end — and a profile is also how #426's required-variable interpolation reached a deploy "
+            "that never asked for one"
+        )
+        front_end = [image for image in images
+                     if any(who in image.lower() for who in ("nginx", "certbot", "caddy"))]
+        assert front_end == [], (
+            f"{path.name} ships a TLS front end ({front_end}). The answer to that question is now a guide "
+            "an operator copies from, not a service this repo starts (#807)"
+        )
+
+
+def test_the_certificate_variables_survive_only_as_migration_text() -> None:
+    """Neither variable is documented as live anywhere, and the environment guide stopped claiming them."""
+    found = cert_variable_sweep()
+    assert sum(CERT_VARIABLE_HISTORY.values()) > 0, "the history table is empty, so this guard proves nothing"
+    for rel, expected in CERT_VARIABLE_HISTORY.items():
+        assert found.get(rel) == expected, (
+            f"{rel} names the profile-only variables {found.get(rel, 0)} times and the table says "
+            f"{expected}: either the migration wording moved, or a variable nothing reads is back"
+        )
+    unexpected = {str(rel): count for rel, count in found.items() if rel not in CERT_VARIABLE_HISTORY}
+    assert unexpected == {}, f"the removed variables are documented as live again: {unexpected}"
+    assert not (set(CERT_VARIABLES) & declared_non_settings()), (
+        "deployment.md's 'names that look like settings but are not' section still lists a variable the "
+        "removed profile read, which keeps the starter file's promise of a name with no effect"
+    )
+
+
+def test_the_https_guide_carries_the_header_and_the_move_off_the_profile() -> None:
+    """#444's HSTS ask and #807's migration paragraph both live in this one guide.
+
+    #444's documentation half was ruled to close against a single guide rather than two, and the guide is
+    that answer only while the header is live configuration rather than a comment — the ask was that the
+    guide ship with the header, not without it.
+    """
+    text = SELF_HOST_HTTPS.read_text(encoding="utf-8")
+    live = [line.strip() for line in text.splitlines()
+            if line.strip().startswith("header Strict-Transport-Security")]
+    assert live, "the guide's Caddyfile no longer sends Strict-Transport-Security (#444)"
+    assert all("max-age" in line for line in live), live
+    assert "## If you upgraded from the `tls` profile" in text, (
+        "the migration paragraph #807 requires is gone: an operator who deployed --profile tls now finds "
+        "80 and 443 simply not served, with nothing here to say why"
     )

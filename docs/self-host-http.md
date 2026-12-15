@@ -3,7 +3,7 @@
 A router on your own box, answering plain HTTP on `:8000`, in about ten commands. This is the right page when
 something in front of it terminates TLS, or when nothing in front of it can reach the internet at all. If you
 want this box to serve HTTPS itself, read [`self-host-https.md`](self-host-https.md) instead — it is this page
-plus the `tls` profile.
+with Caddy running beside the router in the same compose file, obtaining and renewing its own certificates.
 
 The *why* behind each choice is [`deployment.md`](deployment.md) §2 and §3. This page is the path.
 
@@ -35,27 +35,6 @@ Two secrets, not one, because they do different jobs and rotating one should not
 while `ENGINE_SECRET` encrypts the upstream API keys you store on the Servers page (rotating it means re-keying
 those keys, and nobody is logged out). Neither lives in `./data`, so a database restored without the
 `ENGINE_SECRET` that wrote it reports its stored keys as unreadable.
-
-### One thing that stops the first start, and has nothing to do with TLS
-
-The compose file carries an optional `tls` profile whose services declare required variables:
-
-```
-error while interpolating services.nginx.environment.BUNCHA_AI_DOMAIN: required variable BUNCHA_AI_DOMAIN
-        is missing a value: set BUNCHA_AI_DOMAIN in .env to use the tls profile
-```
-
-That is compose interpolating `${VAR:?}` for services the profile has **disabled**, before it decides which
-services to run. So a plain, no-TLS deploy of `router` refuses to parse until those names exist. They do not do
-anything here — set them to anything:
-
-```dotenv
-BUNCHA_AI_DOMAIN=unused.invalid
-BUNCHA_AI_CERT_EMAIL=you@example.com
-```
-
-#426 carries the measurement and the candidate fixes. Until it lands, this is the workaround, and the error is
-worth recognising because it names nginx and certbot in a deploy that has neither.
 
 ## 2. Give it somewhere to write
 
@@ -185,6 +164,7 @@ leaves it, and `deployment.md` §3 says what a front end may add, and what count
 
 ---
 
-**Next:** to put HTTPS on this same box, [`self-host-https.md`](self-host-https.md). To have inference servers
+**Next:** to put HTTPS on this same box, [`self-host-https.md`](self-host-https.md) — Caddy beside this
+service in one compose file. To have inference servers
 on *other* machines reach this router without opening ports on theirs,
 [`tunnel-agent.md`](tunnel-agent.md).
