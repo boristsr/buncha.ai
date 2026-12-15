@@ -121,7 +121,9 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
         # 2026-12-12, #710: measured 278 on the fixture world after the Waiting column's header tooltip
         # was added — it explains the three readings of `waiting_bound` (`inherits`, `unbounded`, a
         # number), which is the sentence an operator needs before changing someone's line depth.
-        Gap("key table header tooltips", ("th",), 290,
+        # 2026-12-15, #823: measured 322 after the Priority header tooltip grew by 32 words to say the
+        # owner can change the tier after minting without a remint.
+        Gap("key table header tooltips", ("th",), 322,
             "bare `title=\"…\"` attributes on the key table (#543)"),
     ),
     # The per-tool instructions are `admin/snippets.py`'s own strings, and the headings name the tool each
