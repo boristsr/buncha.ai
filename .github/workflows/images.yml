@@ -23,7 +23,13 @@ name: publish images
 # Two triggers, and neither is one an outsider can cause: a fork's pull request runs nothing here, so the
 # `packages: write` grant below is unreachable from outside the repository. This is the property
 # docs/security.md §12 item 15 asks to be preserved — adding a `pull_request` or `pull_request_target`
-# trigger would change what "allow all actions" means in the repo's settings.
+# trigger **to this file** would change what "allow all actions" means in the repo's settings.
+#
+# The property is per file, and #599 is why it has to be read that way: `checks.yml` now carries a
+# `pull_request` trigger, and this one still carries none. What separates them is the grant, not the trigger
+# — that job holds `contents: read` and reaches no credential, this one holds `packages: write` and publishes
+# the image a deployment pulls. Keeping every pull-request trigger off this file is what keeps that grant
+# unreachable from outside, whatever the other workflow is asked to run.
 #
 # A **release tag** is the auditable one and the only one that publishes `latest`. A **push to a branch**
 # publishes that branch's own tag family (#420 ruled `:dev` for the development branch; #525 added

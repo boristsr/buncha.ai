@@ -17,13 +17,19 @@ by breaking — it is by quietly stopping:
   it obeys the lock while obeying the ranges. One test requires both commands, one requires the check
   before the install, one requires both before the first gate, and one keeps every tool version out of the
   file so a number lives in exactly one place.
-- **a grant that grew.** The gate holds no credential today (`contents: read`, nothing else), and that is
-  what makes it safe to leave switched on. `packages: write` or a `secrets.` reference appears in the
-  publish workflow because it has to; appearing here would be a different kind of job.
-- **a trigger that widens.** The publish workflow's own note is that a fork's pull request runs nothing
-  there, and that is a property someone chose. Adding a `pull_request` trigger to any workflow in the
-  repository changes what GitHub's "allow all actions" setting means for all of them, so it is decided
-  once, on the open ticket (#599), not as a side effect of adding a job.
+- **a grant that grew.** The gate holds no credential (`contents: read`, nothing else), and that is what makes
+  it safe to leave switched on *and* what makes its pull-request trigger an ordinary lint run rather than a
+  privilege. `packages: write` or a `secrets.` reference appears in the publish workflow because it has to;
+  appearing here would be a different kind of job. Since the trigger fires on someone else's pull request,
+  the actions the job fetches are pinned to their owners too: a `uses:` line runs before any `run:` step, on
+  unreviewed input.
+- **a trigger that widens.** The gate runs on a pull request because #599's ruling asks for the three checks
+  "on a push or a PR" and comment 25660 asked for that half by name after the first version of the file
+  declined it. Two things that decision depends on are asserted rather than remembered: `pull_request_target`
+  — the spelling that runs the base branch's workflow with base-level access — never appears, and the PR
+  branch list is the same list as the push one, so a shipping branch cannot be gated on its push while its
+  pull request is skipped. The publish workflow still takes neither trigger, which is what keeps its
+  `packages: write` grant unreachable from outside.
 - **a tag entry that says nothing.** A `tags:` attribute the action does not know is parsed and ignored,
   so the entry keeps publishing what it published before the fix and the run is green — #423 published
   the unprefixed `0.1.1` twice that way. The last three tests read the entries against the action's own
@@ -62,6 +68,11 @@ GATE_TARGETS = ("lint", "typecheck", "tycheck")
 # that has moved away from the lock, which `--frozen` does not. Kept as a constant so the tests that
 # require them and the test that permits them cannot drift into permitting something else.
 PIN = ("uv lock --check", "uv sync --frozen")
+
+# The action owners `checks.yml` may run: GitHub's own (`actions/checkout`) and the uv installer the
+# lockfile pin needs (`astral-sh/setup-uv`). The list matters because the job fires on a pull request, where
+# these actions execute on input nobody has reviewed — see the test that reads it.
+ACTION_OWNERS = ("actions/", "astral-sh/")
 
 
 def workflow(path: Path) -> dict:
@@ -233,19 +244,65 @@ def test_the_gate_workflow_holds_no_credential_or_write_scope():
     assert "workflow_dispatch" in triggers(doc), "no manual run means no way to re-check an older ref"
 
 
-def test_the_gate_workflow_does_not_trigger_on_pull_requests():
-    """The fork decision belongs on #599, not inside a job that happened to need one.
+def test_the_gate_workflow_triggers_on_pull_requests_to_the_shipping_branches():
+    """#599's ruling says the gates run "on a push or a PR"; comment 25660 asked for the missing half by name.
 
-    `images.yml` states the property it wants preserved — a fork's pull request runs nothing there, so its
-    `packages: write` grant is unreachable from outside the repository. Any workflow in the repo gaining a
-    `pull_request` trigger changes what GitHub's "allow all actions" setting means for the whole repository.
-    Removing this assertion is the point at which that decision has been made and recorded.
+    The first version of `checks.yml` refused this trigger, and its reason was real: a `pull_request` trigger
+    anywhere in the repository changes what GitHub's "allow all actions" setting means for all of them. The
+    maintainer read that reason and asked for the trigger anyway (25660), which is the ruling this test
+    enforces — and the thing that makes the answer safe is the grant next door, not the trigger: a job with
+    `contents: read` and no secret can only lint the code it was handed.
+
+    Two spellings have to stay different, so both are asserted. `pull_request` checks the pull request's
+    merge commit with a read-only token and no secrets. `pull_request_target` runs the **base** branch's
+    workflow with base-level access, so a pull request would execute whatever the merged file says before
+    anyone reviewed it — the one spelling a repository with a publish job cannot carry.
+
+    And the PR branch list must be the push branch list. Two lists that drift mean a change to a shipping
+    branch is gated on its merge but not on the review that decides to merge it, which is the gap #599's
+    wording was closing.
     """
     doc = workflow(GATES)
-    assert "pull_request" not in triggers(doc), (
-        "a `pull_request` trigger was added to the gate; #599 has to rule on what that means for the "
-        "repository's Actions settings before it exists"
+    trig = triggers(doc)
+    assert "pull_request" in trig, (
+        "the gate no longer runs on pull requests: ruling 23348 ¶1 is that these three checks run on a push "
+        "or a PR, and 25660 is the maintainer asking for this trigger after the first version declined it"
     )
+    assert "pull_request_target" not in trig, (
+        "`pull_request_target` runs the base branch's workflow with base-level access: it is the spelling "
+        "that puts this repository's credentials in reach of a pull request"
+    )
+    assert (trig["pull_request"] or {}).get("branches") == (trig["push"] or {}).get("branches"), (
+        f"the pull-request trigger gates {sorted((trig['pull_request'] or {}).get('branches', []))} while "
+        f"the push trigger gates {sorted((trig['push'] or {}).get('branches', []))}: one list, or a shipping "
+        "branch can be gated after the merge and not before it"
+    )
+
+
+def test_a_pull_request_run_of_the_gate_holds_nothing_and_runs_nothing_unnamed():
+    """A stranger can now start this job, so what it can reach is pinned as YAML rather than as intent.
+
+    Two things make that run harmless, and a workflow edit that adds one step can lose either without anyone
+    meaning to: the grant (matched as a YAML grant above, because prose about a scope is not the scope), and
+    the set of actions the job fetches and runs. A `uses:` line is the quieter of the two — it runs before
+    every `run:` step, at whatever version it names, on input nobody has reviewed. So the owners are listed,
+    and an action from anywhere else has to arrive with the decision that widened the list. #418's hardening
+    note (docs/security.md §12 item 15) asks for the same discipline as an Actions allowlist in the
+    repository settings; this is the copy the repository can check by itself.
+    """
+    doc = workflow(GATES)
+    assert "pull_request" in triggers(doc), "no pull-request trigger, so this guard's premise has gone with it"
+    assert doc.get("permissions") == {"contents": "read"}, doc.get("permissions")
+    text = GATES.read_text(encoding="utf-8")
+    assert not re.search(r"\$\{\{\s*secrets\.", text), "the gate references a secret; it has no reason to"
+    for step in steps(doc):
+        ref = str(step.get("uses") or "")
+        if not ref:
+            continue  # a `run:` step is the Makefile target, and every one of those is checked above
+        assert ref.startswith(ACTION_OWNERS), (
+            f"{step.get('name') or ref} runs an action outside {ACTION_OWNERS} on a job that fires on "
+            "someone else's pull request"
+        )
 
 
 # ------------------------------------------------------------- the gate covers what ships ---------

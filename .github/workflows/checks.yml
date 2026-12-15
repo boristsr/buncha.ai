@@ -1,4 +1,5 @@
-# Run the three cheap gates on every push to a branch that ships, on the toolchain `uv.lock` names (#599).
+# Run the three cheap gates on every push to, and every pull request against, a branch that ships, on the
+# toolchain `uv.lock` names (#599).
 #
 # Why a workflow at all: `make lint`, `make typecheck` and `make tycheck` existed only on a developer
 # machine, so a change ruff would have caught reached `devnext` silently. #422 is the cost measured — four
@@ -27,23 +28,48 @@ on:
       # own copy.
       - "devnext"
       - "dev-prevstable"
+  pull_request:
+    branches:
+      # The gate on a pull request, not just on the push that follows it (#599, maintainer comment 25660):
+      # the ruling asks for these checks "on a push or a PR", and gating only after the merge means the
+      # first run that can fail is the one where the change is already on `devnext`. Same two families as
+      # `push:` — `tests/test_ci_gates.py` derives both lists from the publish job's family table, so the
+      # two triggers cannot drift apart.
+      #
+      # `pull_request`, and never `pull_request_target`. The difference is the whole reason the earlier
+      # version of this file declined the trigger: `pull_request` checks a fork's merge commit with a
+      # read-only token and **no secrets**, which for this job is a lint run, whereas
+      # `pull_request_target` runs the *base* branch's workflow with base-level access before the review, so
+      # a pull request would be executing whatever the merged file says with the repository's credentials.
+      # That is why the trigger here is paired with the grant below (`contents: read`, no secret, no
+      # artifact) and why `tests/test_ci_gates.py` asserts `pull_request_target` never appears. The publish
+      # workflow keeps taking neither: its `packages: write` grant is a different question, and a fork's
+      # pull request still runs nothing there.
+      - "devnext"
+      - "dev-prevstable"
   workflow_dispatch:
 
-# No `pull_request` trigger, deliberately. `images.yml` states the property it wants preserved — a fork's
-# pull request runs nothing here, so the grant in that file is unreachable from outside the repository — and
-# adding a PR trigger to *any* workflow in the repo changes what GitHub's "allow all actions" setting means
-# for the whole repository. That is a decision to make once, with the whole picture, not as a side effect of
-# adding a lint job. Until it is taken, this gates pushes.
+# Where a pull request actually happens, measured on 2026-12-16 rather than assumed, because it limits what
+# the trigger above buys: this file lives on the GitHub **mirror**, and the mirror has never hosted a pull
+# request for this repository (`git ls-remote github 'refs/pull/*/head'` answers nothing). Review happens on
+# the Gitea primary, which runs no Actions runner for this repository today — 0 workflows and 0 runs through
+# its API — so a Gitea pull request still gets no gate from anywhere. The trigger honours the ruling on the
+# host where this file executes; giving the pull-request host a runner is the half that stays open on #599.
 
 # `contents: read` and nothing else: no `packages: write`, no secrets, no artifact uploads. A gate that
-# holds a credential is a gate someone has to audit; this one cannot reach one.
+# holds a credential is a gate someone has to audit; this one cannot reach one. It is also what makes the
+# `pull_request` trigger above an ordinary lint run rather than a privilege: with this grant, a stranger's
+# pull request can read the tree and run three linters on it, and nothing else, whatever the repository's
+# default workflow permissions are set to.
 permissions:
   contents: read
 
 concurrency:
   group: checks-${{ github.ref }}
   # A later push to the same branch supersedes an in-flight gate. For a publish run this would be wrong
-  # (`images.yml` sets `cancel-in-progress: false`), for a check it is the cheap and correct choice.
+  # (`images.yml` sets `cancel-in-progress: false`), for a check it is the cheap and correct choice. On a
+  # pull request `github.ref` is the PR's own merge ref, so the same rule means "the newest push to this
+  # pull request wins" rather than one branch's runs cancelling another's.
   cancel-in-progress: true
 
 jobs:

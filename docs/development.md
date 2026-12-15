@@ -104,12 +104,19 @@ are green across all three packages; keep them green before committing.
   suppressed, then 0). So the `ty` pin and these names move in one commit: either spelling is wrong for
   exactly one of the two versions (#453).
 
-**The same three gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty on every push
-to a branch that ships, each step calling the Makefile target rather than a re-typed command, so a flag
-added to `make lint` locally is the flag CI runs next time. They run **on the mirror**: Gitea has no
+**The same three gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty on every push to,
+and every pull request against, a branch that ships, each step calling the Makefile target rather than a
+re-typed command, so a flag added to `make lint` locally is the flag CI runs next time. The pull-request half
+is #599's ruling read literally — "on a push or a PR" — and it is why the job takes `contents: read` and no
+credential: a trigger a stranger can fire is only harmless if the job behind it can reach nothing.
+`pull_request_target`, which runs the base branch's workflow with base-level access, is asserted absent in
+`tests/test_ci_gates.py` for the same reason. They run **on the mirror**: Gitea has no
 Actions runner, so a push to `origin devnext` reaches Gitea only and `make mirror` is what moves the ref
 that GitHub gates — the same property `images.yml` needs to publish an image at all (the `make mirror`
-paragraph above, and `docs/deployment.md` §5).
+paragraph above, and `docs/deployment.md` §5). That is also the limit worth knowing rather than discovering:
+review happens on the Gitea primary, and the mirror has never hosted a pull request for this repository, so
+the PR trigger gates a GitHub pull request and a Gitea one still waits on the half of #599 that needs a
+runner on the primary.
 
 **The lockfile is the pin, and two commands make that true.** The file holds no version number for any of
 the three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a new
