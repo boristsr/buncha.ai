@@ -82,6 +82,10 @@ like a genuinely unknown model, because there is no route for it here either.
 
 A model id may name a machine (`<server>/<model>`) or a shared profile (`<user>/<profile>`); a bare
 id resolves across every authorized server offering it, and falls back to a uniquely-named profile.
+The prefix folds (#797) — `box-anon/llama` is the machine advertised as `box-anon`, and `ALICE/Fast` the
+pool offered as `alice/fast` — with an exact spelling winning whenever anything matches exactly, so an
+id copied from `GET /v1/models` is never re-routed; the half after the first slash is the engine's
+identifier and is compared byte-for-byte.
 A virtual profile is an ordered pool plus a strategy — `any` (least-loaded, warm first), `best` (pool
 order, the admin's ranking), `fastest` (highest EWMA tokens/sec, warm first), `custom` (pool order) —
 and its pool is ordered by `routing/virtual.py`, which **ignores the score weights of §5**. Where a

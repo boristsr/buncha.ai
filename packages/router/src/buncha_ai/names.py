@@ -14,6 +14,12 @@ restricted to a slug charset that can never contain the ``/`` separator. The eng
 model id (the part after the first slash) keeps whatever the engine reports, including dots
 and further slashes; we always split on the FIRST slash only.
 
+**Case is not a difference, on the panel or the wire.** ``fold_name`` is the single spelling two
+names are compared at (#677), and ``match_names`` applies it to a set the way #797 ruled: exact
+first, folded only when nothing matched exactly. That keeps the prefix namespace honest — the proxy
+resolves ``box-anon/llama`` to the server advertised as ``box-anon`` — while leaving the engine's model
+id byte-for-byte, which is the half of the id several engines are case-sensitive about.
+
 Because a blank server name used to become the literal ``server`` — and so collided on the
 second registration — a new server with no name is given a generated ``<Verb>-<Creature>``
 prefix instead (#207). ``suggested_server_name`` below produces it; it is joined with a dash
@@ -29,6 +35,7 @@ from __future__ import annotations
 
 import random
 import re
+from collections.abc import Callable, Iterable
 
 # Letters, digits, dot, dash, underscore. No slash (the separator), no spaces, no other symbols.
 SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
@@ -51,6 +58,46 @@ def is_slug(value: str) -> bool:
 def public_id(prefix: str, rest: str) -> str:
     """Compose the public model id ``prefix/rest``."""
     return f"{prefix}/{rest}"
+
+
+def fold_name(name: str) -> str:
+    """The spelling two names are compared at (#677): lower-case, ASCII-safe by the slug rule.
+
+    Every name reaching here has been through `is_slug()`, so `.lower()` is the whole mapping: the
+    slug rule keeps names in `[A-Za-z0-9_.-]`, so SQL `lower()` and Python `str.lower()` cannot
+    disagree about a stored name. It is a function rather than an inline call because several modules
+    compare names — the admin's uniqueness check and its lookups, the sign-in guard, the config
+    importer, and since #797 the proxy's model resolution — and they all have to fold one way.
+
+    Lives here rather than in `admin/name_checks.py`, where the rule was first written, because the
+    proxy must fold the same way on the wire and must not reach into `admin` to learn it.
+    """
+    return name.lower()
+
+
+def names_match(stored: str, typed: str) -> bool:
+    """One pair, #677's way: two spellings of the same slug are one name."""
+    return stored == typed or fold_name(stored) == fold_name(typed)
+
+
+def match_names[T](rows: Iterable[T], typed: str, name_of: Callable[[T], str]) -> list[T]:
+    """Which of ``rows`` the typed string names — exact first, and folded only when nothing exact (#797).
+
+    #677 ruled that names are one name whatever case they were typed, and #797 ruled that the rule
+    reaches the **wire**: `box-anon/llama` and `box-anon/llama` are the same machine to the proxy, and a
+    mistyped machine name stops being a 404. Exact match wins whenever anything matches exactly, so
+    the folded rule can never move a request that named a row byte-for-byte — the state where that
+    bites is two rows whose names differ only by case, which `name_checks` refuses at the application
+    layer but the byte-exact unique indexes underneath it do not, so a race can make it exist.
+
+    The string after the prefix is not this function's business: it is the engine's model id, and
+    several engines are case-sensitive about it, so #797 ruled it stays byte-for-byte.
+    """
+    exact = [row for row in rows if name_of(row) == typed]
+    if exact:
+        return exact
+    folded = fold_name(typed)
+    return [row for row in rows if fold_name(name_of(row)) == folded]
 
 
 def split_prefixed(requested: str) -> tuple[str, str] | None:

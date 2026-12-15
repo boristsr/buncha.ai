@@ -39,17 +39,12 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import Server, User, VirtualProfile
-from ..names import countered, suggested_server_name
+from ..names import countered, fold_name, suggested_server_name
 
-
-def fold_name(name: str) -> str:
-    """The spelling two names are compared at (#677): lower-case, ASCII-safe by the slug rule.
-
-    Every name reaching here has been through `names.is_slug()`, so `.lower()` is the whole
-    mapping. It is a function rather than an inline call because four modules compare names and
-    all four must fold the same way.
-    """
-    return name.lower()
+# `fold_name` is re-exported from here rather than defined: it is the rule this module owns (#677), and
+# four modules compare names through it. It moved to `names.py` with #797 because the proxy's model
+# resolution folds the same way on the wire and must not reach into `admin` to learn the rule. Callers
+# importing `name_checks.fold_name` are unchanged.
 
 
 async def active_server_by_name(db: AsyncSession, name: str) -> Server | None:

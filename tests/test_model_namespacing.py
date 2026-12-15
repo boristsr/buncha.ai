@@ -34,8 +34,10 @@ from buncha_ai.models import (
     VirtualProfile,
     VirtualStrategy,
 )
+from buncha_ai.names import match_names, names_match
 from buncha_ai.proxy.eligibility import resolve_candidates_full
 from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.router import Choice, _caller_named_server
 from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -854,3 +856,172 @@ def test_a_config_document_naming_a_server_in_another_case_edits_it_and_creates_
     assert count == 1, f"the import created a case twin: {count} active servers share the name"
     assert display == "Renamed by import", "the entry did not reach the row it names"
     _cleanup([server_id], [])
+
+
+# --------------------------------------------------------------------------- #797: the prefix folds on the wire too
+def test_match_names_prefers_the_exact_spelling_and_folds_only_without_it():
+    """The helper #797 resolves prefixes with, tested where the two halves can be seen at once.
+
+    The DB states that make exact-first observable (two live rows differing only by case) are a race,
+    not a route, so the rule is checked here as the plain thing it is: exact wins when anything matches
+    exactly, folded only when nothing does, and a string naming nothing still names nothing.
+    """
+    rows = ["gpu1", "GPU1", "other"]
+    assert match_names(rows, "GPU1", str) == ["GPU1"]
+    assert match_names(rows, "gpu1", str) == ["gpu1"]
+    assert match_names(rows, "Gpu1", str) == ["gpu1", "GPU1"], "no exact winner → every folded row"
+    assert match_names(rows, "g pu 1", str) == []
+    assert match_names([], "gpu1", str) == []
+    assert names_match("GPU1", "gpu1") and names_match("gpu1", "gpu1")
+    assert not names_match("gpu2", "gpu1")
+
+
+def test_a_prefixed_model_id_reaches_its_machine_in_any_case():
+    """#797 ruling A: the typed `<server>/` prefix resolves case-insensitively on the wire.
+
+    #677 folded the panel and left the proxy door byte-exact, so `wire-x/model` for a machine
+    advertised as `Wire-x/model` was a `404 model_not_found` while the router itself called those two
+    spellings one server. Only the comparison folds: `GET /v1/models` still offers `Wire-x/model`, the
+    spelling the operator typed at registration, because that string is already in clients' configs.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    stored = f"Wire-{tag}"
+    model = f"wire-model-{tag}"
+    a = _seed_server(stored, admin)
+    _seed_model(a, model)
+    try:
+        for typed in (stored, stored.lower(), stored.upper(), f"wIrE-{tag}"):
+            names, profile = _resolve(f"{typed}/{model}", admin, is_admin=True)
+            assert profile is None
+            assert names == [stored], f"{typed}/{model} did not reach the machine it names"
+    finally:
+        _cleanup([a], [])
+
+
+def test_a_folded_prefix_does_not_fold_the_model_half():
+    """#797's other half: the part after the first slash is the engine's identifier, byte-for-byte.
+
+    Several engines are case-sensitive about their model ids, and rewriting what a caller asked for
+    changes what the engine is told, so the ruling folded only the prefix. A client that typed the
+    machine correctly and the model wrongly is still told nobody has that model.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    stored = f"nofold-{tag}"
+    model = f"CaseModel-{tag}"
+    a = _seed_server(stored, admin)
+    _seed_model(a, model)
+    try:
+        assert _resolve_status(f"{stored.upper()}/{model}", admin) == 200, "the prefix must fold"
+        assert _resolve_status(f"{stored.upper()}/{model.lower()}", admin) == 404, (
+            "the model half was folded: it is the engine's id, not a router name"
+        )
+        assert _resolve_status(f"{stored.lower()}/{model}", admin) == 200
+    finally:
+        _cleanup([a], [])
+
+
+def test_an_exact_prefix_beats_a_folded_twin_and_a_third_spelling_finds_both():
+    """#797's exact-match-first, measured on the only state where it decides anything.
+
+    `name_checks` refuses a case twin at the application layer, but the backstop underneath it —
+    `ix_server_name_active` — is byte-exact, so a race can put `twin-x` and `TWIN-x` both live. The
+    ordering is what makes that state defined instead of a coin toss: a caller who spelled one row
+    exactly is pinned to that row alone, and only a spelling matching neither exactly gets the folded
+    set, which is both machines and the router scoring between them.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    lower, upper = f"twin-{tag}", f"TWIN-{tag}"
+    model = f"twin-model-{tag}"
+    a = _seed_server(lower, admin)
+    b = _seed_server(upper, admin)
+    _seed_model(a, model)
+    _seed_model(b, model)
+    try:
+        assert _resolve(f"{upper}/{model}", admin, is_admin=True)[0] == [upper]
+        assert _resolve(f"{lower}/{model}", admin, is_admin=True)[0] == [lower]
+        both = _resolve(f"TwIn-{tag}/{model}", admin, is_admin=True)[0]
+        assert both == sorted([lower, upper]), f"a spelling matching neither exactly: {both}"
+    finally:
+        _cleanup([a, b], [])
+
+
+def test_a_profile_id_folds_both_halves():
+    """#797 ruled `<username>/<profile>` folds by the same rule, the username and the pool name
+    being router names rather than the engine's.
+
+    Folding the pool name is unambiguous because #677's uniqueness on pool names is per owner and
+    already folded (`name_checks.active_profile_by_name`): `alice/fast` and `bob/fast` are two pools
+    with two ids, so nothing crosses accounts, and one typed pair can name at most one live pool.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    owner = f"pooler-{tag}"
+    uid = _make_user(owner)
+    host = _seed_server(f"poolhost-{tag}", admin, share_scope=ShareScope.all)
+    model = f"pool-model-{tag}"
+    _seed_model(host, model)
+    stored_pool = f"Pool-{tag}"
+    pid = _seed_profile(uid, stored_pool, [model], share_scope=ShareScope.all)
+    try:
+        for typed_owner in (owner, owner.upper()):
+            for typed_pool in (stored_pool, stored_pool.lower(), stored_pool.upper()):
+                names, profile = _resolve(f"{typed_owner}/{typed_pool}", uid)
+                assert profile == stored_pool, f"{typed_owner}/{typed_pool} resolved {profile}"
+                assert names == [f"poolhost-{tag}"]
+    finally:
+        _cleanup([host], [pid])
+        _cleanup_users([uid])
+
+
+def test_the_catalog_still_offers_the_stored_spelling():
+    """#797's fourth bullet: widening what a client may *send* changes nothing about what is offered.
+
+    The id on the listing is the prefix the operator typed at registration — the string clients have
+    in their configs, and the prefix of every public model id on that machine — so it is what the
+    catalog keeps saying even now that the wire reads it in any case.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:6]
+    stored = f"Cat-{tag}"
+    model = f"cat-model-{tag}"
+    a = _seed_server(stored, admin)
+    _seed_model(a, model)
+    raw = generate_client_key()
+
+    async def _mk_key() -> None:
+        async with get_session_factory()() as s:
+            s.add(ClientKey(user_id=admin, name="cat-key", key_hash=hash_token(raw),
+                            key_prefix=key_prefix(raw), priority=KeyPriority.medium))
+            await s.commit()
+
+    asyncio.run(_mk_key())
+    try:
+        with TestClient(app) as c:
+            r = c.get("/v1/models", headers={"Authorization": f"Bearer {raw}"})
+            assert r.status_code == 200
+            ids = {m["id"] for m in r.json()["data"]}
+        assert f"{stored}/{model}" in ids
+        assert f"{stored.lower()}/{model}" not in ids, "the catalog re-spelled the id it advertises"
+    finally:
+        _cleanup([a], [])
+
+
+def test_a_folded_prefix_still_counts_as_the_caller_naming_its_machine():
+    """#340 exempts a caller that named a machine from being failed over to another one, and #797
+    made the two spellings of that name one name — so the flag cannot recognise only one of them.
+
+    A rule applied by the caller's capitalisation would be a different rule, and the exemption decides
+    whether the engine or the router answers a missing model.
+    """
+    big = Server(owner_id=1, name="box-anon", connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+    other = Server(owner_id=1, name="other", connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+    choices = [Choice(server=big, model="llama", sm=None), Choice(server=other, model="llama", sm=None)]
+    assert _caller_named_server("box-anon/llama", None, choices)
+    assert _caller_named_server("box-anon/llama", None, choices)
+    assert _caller_named_server("box-anon/llama", None, choices)
+    assert not _caller_named_server("nosuch/llama", None, choices)
+    assert not _caller_named_server("llama", None, choices), "a bare id names no machine"
+    assert not _caller_named_server("box-anon/llama", object(), choices), "a pool pin is the owner's choice"

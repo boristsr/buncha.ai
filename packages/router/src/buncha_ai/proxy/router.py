@@ -46,6 +46,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import NamedTuple
 
 import httpx
@@ -77,7 +78,7 @@ from ..models import (
     User,
     utcnow,
 )
-from ..names import public_id, split_prefixed
+from ..names import match_names, names_match, public_id, split_prefixed
 from ..routing import chain_shadow, displacement, lease, sticky, warm_wait, warmth
 from ..routing.chain_shadow import ChainShadow
 from ..routing.conversation import (
@@ -2751,7 +2752,12 @@ def _caller_named_server(requested: str | None, profile: object | None,
     if parts is None:
         return False
     prefix = parts[0]
-    return any(ch.server.name == prefix for ch in choices)
+    # #797: the folded prefix *does* name the machine, so it counts here — a caller who typed
+    # `box-anon/llama` chose that host as surely as one who typed `box-anon/llama`, and a flag that
+    # recognised only one spelling would apply #340's rules by the caller's capitalisation. The answer
+    # is yes/no, so it needs no exact-first ordering: any spelling that names one of these hosts names
+    # the same machine.
+    return any(names_match(ch.server.name, prefix) for ch in choices)
 
 
 async def _order_choices(
@@ -2852,10 +2858,16 @@ async def _chain_matches(db: AsyncSession, principal: KeyPrincipal, requested: s
     parts = split_prefixed(requested)
     if parts:
         prefix, rest = parts
-        named = [s for s in await authorized_servers(db, principal, require_live=False) if s.name == prefix]
+        # #797: a chain continuation typed in another spelling of the same server name is the same
+        # continuation. `state.server_id` is the only thing that decides where the state lives, so
+        # folding the prefix here cannot send the turn anywhere the exact spelling would not have gone.
+        hosts = await authorized_servers(db, principal, require_live=False)
+        named = match_names(hosts, prefix, attrgetter("name"))
         if named:
-            # An explicitly-named server must be the chain's own server, on the same model.
-            return named[0].id == state.server_id and rest == state.model
+            # An explicitly-named server must be the chain's own server, on the same model. `any`
+            # rather than `named[0]`: with a case twin live, a folded third spelling matches both, and
+            # the question asked here is "does this prefix name the holder", not "which row is first".
+            return any(s.id == state.server_id for s in named) and rest == state.model
         # Prefix is not an authorized server: the whole string is a bare engine id.
         return requested == state.model
     return requested == state.model

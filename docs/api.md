@@ -246,6 +246,14 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
 - `server/model` pins to that server's copy of the model.
 - `username/profile` resolves a virtual profile.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
+- **The prefix folds; the model half does not (#797).** `box-anon/llama-3` reaches the machine advertised
+  as `box-anon/llama-3`, and `ALICE/Fast` the pool offered as `alice/fast`: #677 ruled a name is one name
+  whatever case it was typed, and #797 ruled that reaches the wire. Exact match wins whenever anything
+  matches exactly, so an id copied out of `GET /v1/models` is never re-routed by the folded rule, and an
+  engine id of the `org/model` shape keeps falling through to the bare-id path — until someone
+  registers a server whose name is that org in some case, which is the cost the ruling accepted.
+  Everything after the first slash is the engine's identifier and is compared byte-for-byte, the catalog
+  keeps offering the stored spelling, and the request log records the string the client sent.
 - **Virtual profiles prefer the model last used on a server** (#82). Models unload on engines over
   time, so when a profile resolves to a concrete model on a given server, the router biases toward the
   model that most recently served a request successfully there (a short-lived signal, TTL

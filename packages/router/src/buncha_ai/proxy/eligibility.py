@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import json
 import time
+from operator import attrgetter
 from typing import Any
 
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -30,7 +31,7 @@ from ..models import (
     UserBlacklist,
     VirtualProfile,
 )
-from ..names import split_prefixed
+from ..names import fold_name, match_names, names_match, split_prefixed
 from ..routing.last_used import last_used_registry
 from ..tunnel.registry import registry
 from . import admission_cache
@@ -728,13 +729,20 @@ async def _match_model(
     ``server/`` prefix, but that is the profile *owner* pinning a member, and the client in front of
     this request asked for an alias, not for that machine, so a host with no such route is still
     dropped.
+
+    #797 folds the prefix here for the same reason it folds it in :func:`resolve_candidates_full`,
+    and because this is the helper the *refusal* paths call (:func:`_unavailable_error` and friends
+    re-read the caller's own string to choose between 404, 503 and 400): a tolerance that lived in
+    resolution but not in the helper would answer a folded request with a refusal that had failed to
+    find the machine the caller meant. Pool members' prefixes fold with it — #677 made a server name
+    one name, and a member written ``box-anon/llama`` names the same machine however its owner typed it.
     """
     if not servers:
         return []
     parts = split_prefixed(requested)
     if parts:
         prefix, rest = parts
-        named = [s for s in servers if s.name == prefix]
+        named = match_names(servers, prefix, attrgetter("name"))
         if named:
             return await candidates_for_model(
                 db, named, rest, protocol, requirements,
@@ -893,6 +901,52 @@ def _profile_models(profile: VirtualProfile) -> list[str]:
     return out
 
 
+async def _profile_by_prefixed_name(
+    db: AsyncSession, principal: KeyPrincipal, prefix: str, rest: str
+) -> VirtualProfile | None:
+    """The profile a `<username>/<profile>` string names, resolved the way #677 names fold (#797).
+
+    #677 ruled a username is one name whatever case it was typed, but only for the panel. #797 ruled
+    the rule reaches the **wire**, and folded `<username>/<profile>` with it: both halves are
+    router-controlled names, so both fold. The pool name is the one router name that sits *after* a
+    slash, which is why the read is two tiers rather than one folded query:
+
+    * exact first, because the overwhelmingly common case is an id a client copied out of
+      ``GET /v1/models``, and a folded read would widen the query for no reason;
+    * then folded, so a client typing `ALICE/Fast` reaches the pool advertised as `alice/fast`.
+
+    Both halves take the same tier, so a pair the client spelled byte-for-byte is never overtaken by a
+    folded candidate (#797's ordering, the same one `match_names` gives a `<server>/` prefix).
+
+    Uniqueness is per-owner and already folded (`name_checks.active_profile_by_name`), so `alice/fast`
+    and `bob/fast` are two pools and no cross-owner disambiguation is needed here: one typed pair can
+    name at most one live pool either way.
+
+    A **bare** profile name is not folded. #797 ruled about prefixes, and a bare id is tried only after
+    every concrete model has missed — folding it would make `Llama-3` a question about a pool in a way
+    the ruling never weighed. The boundary is written down so the next reader does not widen it by
+    analogy.
+    """
+    async def _reachable(rows: list[VirtualProfile], *, exact: bool) -> VirtualProfile | None:
+        for profile in rows:
+            owner = await db.get(User, profile.owner_id)
+            if owner is None:
+                continue
+            named = owner.username == prefix if exact else names_match(owner.username, prefix)
+            if named and await profile_is_accessible(db, principal.user_id, profile):
+                return profile
+        return None
+
+    exact_rows = (await db.exec(select(VirtualProfile).where(VirtualProfile.name == rest))).all()
+    found = await _reachable(list(exact_rows), exact=True)
+    if found is not None:
+        return found
+    folded_rows = (await db.exec(
+        select(VirtualProfile).where(func.lower(VirtualProfile.name) == fold_name(rest))
+    )).all()
+    return await _reachable(list(folded_rows), exact=False)
+
+
 async def _unavailable_error(
     db: AsyncSession, principal: KeyPrincipal, model_strings: list[str], protocol: str = OPENAI,
     requirements: Requirements | None = None,
@@ -1021,7 +1075,10 @@ async def resolve_candidates_full(
 
     Accepts both the namespaced form (``server/model`` or ``username/profile``) and the bare
     form. A ``server/`` prefix pins to that server; a ``username/`` prefix resolves that user's
-    shared profile; a bare id matches concrete models first, then a uniquely-named profile.
+    shared profile; a bare id matches concrete models first, then a uniquely-named profile. The
+    prefix is matched #797's way — #677's one-name rule, extended to the wire — so ``box-anon/llama``
+    and ``box-anon/llama`` name the same machine, with exact match winning whenever anything matches
+    exactly; the model half after the slash is the engine's identifier and is never re-spelled.
     The returned order is the eligibility/warm baseline; the routing engine layers scoring
     (§6.3) or the profile strategy (§6.5) on top. The capability tier is not one of the things
     that may be layered away: §6.9 puts it ahead of both, so `rank_candidates` and `order_pool`
@@ -1086,7 +1143,10 @@ async def resolve_candidates_full(
         prefix, rest = parts
         # 1) A prefix naming an authorized server pins to that server's copy of the model. This is
         #    the caller naming a machine, so #327's route axis does not veto it.
-        named = [s for s in servers if s.name == prefix]
+        #    #797: the prefix folds the way #677 made every name fold — `box-anon/llama` is the machine
+        #    advertised as `box-anon` — with exact match winning whenever anything matches exactly, so
+        #    nothing a caller spelled byte-for-byte correctly can be re-routed by the folded rule.
+        named = match_names(servers, prefix, attrgetter("name"))
         if named:
             cands = await candidates_for_model(
                 db, named, rest, protocol, requirements, engine_path=engine_path, named_server=True,
@@ -1096,12 +1156,7 @@ async def resolve_candidates_full(
                 return cands, None
             raise await _fail([requested])
         # 2) A prefix naming a user resolves their shared virtual profile `<username>/<name>`.
-        owner_profile = None
-        for p in (await db.exec(select(VirtualProfile).where(VirtualProfile.name == rest))).all():
-            owner = await db.get(User, p.owner_id)
-            if owner and owner.username == prefix and await profile_is_accessible(db, principal.user_id, p):
-                owner_profile = p
-                break
+        owner_profile = await _profile_by_prefixed_name(db, principal, prefix, rest)
         if owner_profile is not None:
             out = await _profile_candidates(
                 db, servers, owner_profile, protocol, requirements, engine_path=engine_path,
