@@ -1576,6 +1576,12 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_prewarm.py` — SPEC-M2
 - `tests/test_design_parent_evidence.py` — SPEC-C1
 - `tests/test_design_thrash_interleaving.py` — SPEC-H1, SPEC-P1
+- `tests/test_design_context_fit.py` — no id, and that is the entry: #573's ruled stance ("the router never
+  estimates whether a request fits a machine's window") is one of §11's idless policies, so it has no queue
+  behaviour for a corpus test to prove. What the file holds instead is the negative proof an idless rule
+  still needs — a box whose advertised window is smaller than the prompt is still the box that is asked, and
+  still the box that is asked with a wider machine beside it — armed against the two mutations that would
+  reinstate a fit check, a filter and a sort.
 
 Green controls are part of the corpus on purpose: a run of only red tests cannot tell you which part of a
 mechanism still works.

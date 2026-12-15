@@ -1050,7 +1050,9 @@ question retrieve has always answered. A qualified id reports its own server's v
 pooled entry, or a bare id asked of retrieve, reports what **every** host offers: a capability is claimed
 only when every host that answered claims it and denied when any host denies it, a modality is listed
 only when every member published it (`[]` when they share none), and the window is the **smallest**
-across hosts, because routing does not narrow by context and advertising a larger one is a lie. #64
+across hosts, because routing does not narrow by context (#573 ruled that the router never estimates
+whether a request fits a machine, so the number is a fact about the hardware and never a route) and
+advertising a larger one is a lie. #64
 shipped those first two as a union — "whatever routing would do" — and #800 reversed it on the principle
 that a shared id must not advertise a feature some of its machines lack; the window was always the
 smallest, which is the pattern the reversal follows. The listing is therefore stricter than the hot

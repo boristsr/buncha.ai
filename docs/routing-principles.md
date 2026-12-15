@@ -330,7 +330,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Eight decisions that shape what the router records, stores, and defends, rather than the queue order a
+Nine decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -363,3 +363,9 @@ none: they are guarded by their own implementation tests.
   rates and warm scores, residency claims and turn order, queue state, settings freshness) is never
   served from a cached view at all, because a stale answer about who holds a machine is a correctness
   bug, not a performance trade. — #542
+- **The router never estimates whether a request fits a machine's window**: the candidate walk chooses from
+  what it already reads — door, route surface, answered capability, residency, measured score — and an
+  engine that refuses the turn for size is the answer, forwarded with its own wording and recorded against
+  that machine so a person can count how often this stance costs anything. Checking the fit first, routing
+  around a mismatch, and the pin rule that would stop a conversation re-anchoring on a too-small machine are
+  parked, not rejected. — #573

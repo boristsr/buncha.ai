@@ -86,6 +86,14 @@ IDLESS_POLICIES = (
     # two guards that keep a family off until a probe earns it) with
     # `tests/test_stream_upstream_proxy.py` on the exchange itself.
     "* **A machine's stream-to-upstream lever is its owner's, and no engine family has it on (#434, ruled by",
+    # #573's ruling of 2026-12-13 (23319): whether the router estimates a request's fit against a machine's
+    # window is a rule about what the candidate walk is ever allowed to read, not about how a queue orders
+    # the machines it already has, so there is no queue behaviour to prove. Its proof is
+    # `tests/test_design_context_fit.py` — a box whose advertised window is smaller than the prompt is still
+    # the box that is asked, and still the box that is asked when a wider machine sits beside it — with
+    # `tests/test_api_surface.py::test_upstream_rejection_is_forwarded_without_pin_or_verdict` on the other
+    # half of the ruling: the engine's own size refusal reaches the caller in the engine's own words.
+    "* **The router never asks whether a request fits the machine it is about to send it to (#573, ruled by",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).
@@ -373,7 +381,7 @@ def test_routing_policies_are_named_by_the_ids_a_test_can_cite() -> None:
     So every policy bullet there now carries a `SPEC-*` id, the id has to exist in the rules file, and a new
     policy rule that arrives without one fails here instead of quietly joining the unnamed half.
 
-    Nine bullets are exempt because they rule on which machines and which requests a mechanism is ever
+    Ten bullets are exempt because they rule on which machines and which requests a mechanism is ever
     reached by, rather than on the order a queue hands out slots, so there is no queue behaviour to prove —
     the principles file catalogues them the same way, under "Also
     binding". An id implies a proof, and inventing one for a rule with no proof would make the id mean less.

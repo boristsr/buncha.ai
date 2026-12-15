@@ -1540,15 +1540,16 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Nine rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the five
-newest of them are #542's ruling of 2026-12-13 on where the candidate-side reads get widened first
-and how the caching that remains stays event-driven, #434's ruling of the same day on who may turn a
-machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
-the same day on which endpoints conversation residency reaches, #712's of the same day on what a
-virtual model may not do to a private key, and #630's of the same day on what may leave admission
-answering from a cached read-set. The five objectives at the end of
-this section are the tie-breakers those rules trade between.
+guard verdict and a ticket all name the same rule (#474). Ten rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the six
+newest of them are #573's ruling of 2026-12-13 on whether the router ever asks whether a request fits the
+machine it is about to send it to, #542's ruling of the same day on where the candidate-side reads get
+widened first and how the caching that remains stays event-driven, #434's ruling of the same day on who may
+turn a machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
+the same day on which endpoints conversation residency reaches, #712's of the same day on what a virtual
+model may not do to a private key, and #630's of the same day on what may leave admission answering from a
+cached read-set. The five objectives at the end of this section are the tie-breakers those rules trade
+between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
 * **SPEC-E2.** A capability that answers `false` excludes; an unknown capability is kept (#64).
@@ -1870,6 +1871,26 @@ this section are the tie-breakers those rules trade between.
   allow, and the reason the mechanism is a lever at all: a stream whose chunks do not add up to one body is
   **refused, not shortened** (§8), so the worst an unreadable engine costs this caller is one refusal
   instead of an answer with a clause quietly missing.
+* **The router never asks whether a request fits the machine it is about to send it to (#573, ruled by
+  the maintainer 2026-12-13).** Ruling 23319 is Option 4: the engine's own refusal is the answer, and a
+  candidate walk keeps reading what it reads today — authorization, door and protocol, route surface,
+  answered capability, residency, measured score — with no estimate of prompt size anywhere in it. The
+  measured cost is accepted, not argued away: 29 turns of one conversation were refused in one day on
+  `router.example` by `box-anon` after crossing its 131,072-token window, while wider-window machines served
+  that same conversation 144 times. Three things make the stance a rule rather than an omission. **The
+  window is read in exactly one place, and it widens there**: residency's capacity decline
+  (`_over_capacity`, #439) drops a hold over a prefix that cannot fit, because a conversation larger than
+  the window has no warm prefix to defend — so that read releases machines, and has never taken one out of
+  a candidate list. **The refusal keeps the engine's own wording**: an upstream 4xx is forwarded unchanged
+  ([api.md §7](api.md)) and the row records its status, the machine that answered it, and
+  `upstream_4xx` (§10) — which is what a revisit would be argued from, and the reason the ruling calls the
+  ledger the compensating control. **Options 1–3 are parked, not rejected**: refuse when no candidate
+  fits, route around the mismatch, and the pin rule that would stop a conversation re-anchoring on the
+  too-small machine. The revisit starts from 23319, which records the estimate-risk argument (over-estimating
+  costs a candidate for one turn, under-estimating lets one refusal through, which is today's status quo)
+  and the re-anchoring loop, so neither has to be re-derived. #193's follow-up — that `context_length`
+  plays no role in routing — is discharged by this ruling rather than by a build, and a context-fit filter
+  added to eligibility or ordering is a reversal of it. Proof: `tests/test_design_context_fit.py`.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
