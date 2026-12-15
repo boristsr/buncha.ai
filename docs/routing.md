@@ -601,9 +601,13 @@ Queue bounds and drain order:
   is worth at most one served turn on that machine, priced from the same EWMA #362's `Retry-After` drains a
   queue against. The stand binds the machine the residency decision was made against, so a freed slot on
   another allowed machine can still award this waiter (#497) — and the award is what owes that machine its own
-  residency question, immediately below (#531). Nothing else in §6 is unchanged: a standing caller is counted
-  in `queued` like any other waiter, its hold is still paid outside a slot, and the hold is still recorded in
-  `residency_wait_ms` rather than `queue_wait_ms`, which is measured from the instant the stand opened.
+  residency question, immediately below (#531). The stand is only the queue's half of the wait, and the queue
+  is not where the wait is decided: the acting gate is asked **before** any slot is counted, so on a machine
+  with more than one slot a held arrival waits beside a free slot rather than into it (#897 measures both
+  halves on a two-slot box; whether it should is #896). Nothing else in §6 is unchanged: a standing caller is
+  counted in `queued` like any other waiter, its hold is still paid outside a slot, and the hold is still
+  recorded in `residency_wait_ms` rather than `queue_wait_ms`, which is measured from the instant the stand
+  opened.
 * **A fleet award asks residency of the machine it granted (#531, SPEC-H4).** The acting gate above is asked of
   the candidate this walk stepped up to, and under SPEC-Q1 that is not necessarily the machine that hands out
   the slot. Before #531 the re-home (`fleet_award_rehome`) rebuilt the request for the granting machine and
@@ -2076,7 +2080,20 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   minutes earlier and never came back. What acts now:
 
   * **In flight, protected.** While the resident's turn is running the arrival waits; a message in
-    flight is never cut off, because there is no engine-level cancellation to cut it with.
+    flight is never cut off, because there is no engine-level cancellation to cut it with. What the wait
+    defends is a **(machine, model) pair**, and nothing in this gate is told how many slots that machine has
+    (#897): on a residency box with `max_concurrent` above 1 an arrival that is not the resident still waits
+    the pair out while a second slot sits free, and is handed that slot when the hold ends. Simulated on a
+    two-slot box, two new conversations from two accounts finish in the time a one-slot box finishes them,
+    while a request for a *different* pair and the resident's own next turn both walk into the spare slot at
+    once (`tests/test_design_residency_slots.py`); the live fleet agrees — on a 12 h read of 2026-12-15 the
+    two-slot `box-anon` paid 27 holds of 183, and the three-slot `box-anon` 19 of 29, with fewer requests
+    in flight on the box than it has slots, against **0 of 7** on the one-slot `box-anon`, which
+    cannot (method and its error recorded on #896, which is where the figures were first written). So a
+    residency box serves *new* conversations one at a time for as long as a pair is defended, whatever its
+    advertised slots, and `max_concurrent` is not the figure to size one from. Whether a spare slot should be
+    free to take such an arrival is **#896** — open with the maintainer, and the answer is a different rule
+    here, not a re-reading of this one.
   * **Finished, then `conv_residency_grace_s` (10).** The resident keeps the pair while it thinks
     between calls — the gap from one answer arriving to the next request going out, which is the
     gap an agent session lives in. Past it the claim is spent and the arrival goes through, with

@@ -688,6 +688,18 @@ the ruling's scope by its three siblings:
 not reach, and `test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace` keeps #66 on the new
 predicate; `test_the_owner_s_gap_still_pays_at_the_hold_cap` is the arrival's side of the bargain, and
 `test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody` is what the knob's 0 means.
+**At two execution slots**, which is `box-anon`'s own shape and the shape no residency test ran before
+#897: `tests/test_design_residency_slots.py`'s first two tests are controls that keep the later two honest —
+`test_a_residents_own_next_turn_takes_the_second_slot` generates a conversation's own next turn beside the
+turn that made it warm (a continuation owes nothing, and the box's second slot takes it), and
+`test_a_hold_on_one_pair_leaves_the_other_pair_the_second_slot` walks a request for another pair straight in
+while a stranger stands held for the first — because the third reading is only credible against them:
+`test_a_second_pair_waits_for_the_pair_although_a_slot_is_spare` shows an arrival that is not the resident
+paying a hold for a defended pair **while the machine has a slot to spare**, so a two-slot residency box
+serves two new conversations in the time a one-slot box does, with the same rig run with residency off
+peaking at two generations in the same test. That is the acting gate as it was ruled, and it is on the record
+because **#896 asks whether a spare slot should be allowed to take the arrival instead** — open with the
+maintainer, so the assertion states today's shape rather than a decision, and an answer edits it by name.
 Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
 one box, one resident, two arrivals, and the same rig run twice against `conv_residency_window_s` 15 and 5 —
 inside the window both arrivals are held and pay, past it the arrival is waved through with `window-elapsed`
@@ -1103,6 +1115,14 @@ takes the arrival the hold began at rather than the instant the hold ended, and 
 stranger that joined the line in between. Before that test the corpus proved only that a *first* admission keeps
 its arrival, and the ledger cannot supply the missing half — a row carries one wait, not the two orders it might
 have come from (208 paid holds, 161 of them overtaken at least once, on `router.example`'s 24 h read of 2026-12-05).
+`tests/test_design_residency_slots.py::test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases`
+holds it at **two** execution slots (#897), where the ruling's shape is finally visible: two residents fill
+the box, three conversations arrive for the pair the first is defending, and the two that stood longest are
+released **side by side** rather than one after another. On a one-slot rig the two readings of a stand — that
+it reserves a *turn*, or that it reserves the *machine* — are indistinguishable; at two slots they are not,
+and this release is the witness that the stand reserves a turn. (What keeps a stranger off the box's spare
+slot is the acting gate in front of the queue, a different mechanism, and it is #896's open question — see
+SPEC-H1's entry.)
 `scripts/queue_guard.py` SPEC-F2 reads two populations. The direct one is the router's own displacement
 record (#513) on rows that paid a residency hold — `queue_times_displaced` against
 `queue_pushed_by_rank` — which is the only live figure that shows the mechanism deciding an order, and the
@@ -1619,6 +1639,18 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_parent_evidence.py` — SPEC-C1
 - `tests/test_design_thrash_interleaving.py` — SPEC-H1, SPEC-P1
 - `tests/test_design_claim_expiry.py` — SPEC-H1
+- `tests/test_design_residency_slots.py` — SPEC-H1, SPEC-F2
+  Every residency rig before #897 was a one-slot machine — nineteen of the thirty residency-enabled servers
+  the suite creates name `max_concurrent=1`, ten take a helper's default of one, and the one two-slot
+  residency server has two slots *so that nothing queues* — while the live fleet runs residency on boxes of
+  1, 2 and 3 slots. The file is the rig the maintainer asked for in the 2026-12-11 dump: a residency box
+  with two execution slots and several accounts. Two of its four tests are controls that prove the box
+  really has two slots (a conversation's own next turn is generated beside the turn that made it warm, and a
+  request for a *different* pair walks into the spare slot while a stranger stands held for the first), and
+  the other two read what a hold does at that slot count: waiters are released into **both** slots together,
+  and an arrival that is not the resident pays a hold **while a slot sits spare**. That last shape is pinned,
+  not endorsed: #896 asks the maintainer whether a spare slot should be free to take such an arrival, and the
+  test says so in its own words so the answer edits a named assertion.
 - `tests/test_design_context_fit.py` — no id, and that is the entry: #573's ruled stance ("the router never
   estimates whether a request fits a machine's window") is one of §11's idless policies, so it has no queue
   behaviour for a corpus test to prove. What the file holds instead is the negative proof an idless rule
