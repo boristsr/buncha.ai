@@ -3029,7 +3029,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
   looked at and let through, counted by the rule that refused them — `resident-below-floor`,
   `over-capacity`, `grace-elapsed`, `window-elapsed` (the run had its window **and** its replies: #664 leaves
-  the clock as the only bound a run ends at), `cap-spent`, `price`, plus two names this build never writes and
+  the clock as the only bound a run ends at), `cap-spent`, `price` (refused on price while its owner sat in
+  its grace), `price-in-flight` (the same refusal while its owner's turn was still running — #466's ruling ¶4
+  puts the price test on every hold class, and the two trades keep two names because #438 read a day of 0
+  `price` declines without being able to tell that half from a verdict), plus two names this build never writes and
   an older row may still carry — `turns-elapsed` (#480 ended a run at its reply cap) and `pair-contended`
   (#446 ended one because a queue stood for the pair)
   `hold-cap-reached`, which is not a

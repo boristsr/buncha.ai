@@ -48,6 +48,7 @@ import os
 import socket
 import time
 import uuid
+from pathlib import Path
 
 import httpx
 import pytest
@@ -88,6 +89,7 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_GRACE,
     HOLD_DECLINED_HOLD_CAP,
     HOLD_DECLINED_PRICE,
+    HOLD_DECLINED_PRICE_IN_FLIGHT,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
     HOLD_DECLINED_TURNS,
     HOLD_DECLINED_WINDOW,
@@ -1682,6 +1684,147 @@ def test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace():
             assert h.holder_same_account is None or h.holder_owns_asked is None, (
                 f"{why}: the relations claim to know both accounts, which is the premise this case "
                 "exists to deny")
+
+
+# --------------------------------------------------------------------------- price on every class (#466)
+
+# #466's ruling (maintainer, comment 22866, 2026-12-13, ¶4): *"Every hold class passes the same engine-work
+# price test — the in-flight branch gets the price test the grace branch already has."* The tests below are
+# the in-flight half of that, at the planner, in both of its branches: a hold asked while its owner's turn is
+# still running is now weighed, and refused by name when the cache does not pay for the waiting.
+#
+# The arithmetic is the shipped one at 250 ms per 1,000 characters: a 40,000-character chain is 10,000 ms of
+# re-prefill, a 4,000-character one is 1,000 ms.
+
+
+def _in_flight_holder(chars: int = 40_000, *, at: float = 1_000.0) -> None:
+    """Put one conversation's turn in flight on the pair, with `chars` of warm chain behind it."""
+    residency_planner.note_dispatch(1, "m", _conv("holder", chars), now=at)
+
+
+def test_an_in_flight_hold_is_refused_when_the_cache_does_not_pay_for_the_wait() -> None:
+    """The plain in-flight answer — the one #466 measured at 8.5× — is now a verdict, not a grant.
+
+    The rig is the ticket's own shape: a resident generating, an arrival standing behind it, and a wait the
+    planner can only bound by the caller's ceiling (10 s) because nothing has measured this turn. The cache
+    being defended is worth 10,000 ms; at ratio 2.0 that demands 20,000 ms of re-prefill, and the hold is
+    refused. Before #466 this branch returned the wait whatever it cost, which is why #438 could read a day
+    of 0 `price` declines and learn nothing: the expensive half was never asked.
+    """
+    with _planner(**_enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=30,
+                             conv_residency_hold_cap_s=10)):
+        _in_flight_holder()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_001.0)
+        assert h is not None
+        assert h.saved_ms == 10_000, (
+            f"the answer credits {h.saved_ms!r} ms of re-prefill; a priced refusal without the figure it "
+            "turned down cannot be re-priced or checked")
+        assert h.wait_ms is None and h.declined_by == HOLD_DECLINED_PRICE_IN_FLIGHT, (
+            f"the in-flight answer reads {h.wait_ms!r} / {h.declined_by!r}; 10,000 ms of cache against a "
+            "10,000 ms wait at ratio 2.0 is the trade #466's ruling says this gate must be able to refuse")
+        assert h.bound_by is None, (
+            f"the refusal names {h.bound_by!r} as the bound of a wait it did not impose; a row that did not "
+            "wait keeps a NULL bound so 'nothing bounded it' stays a different fact from 'the bound was short'")
+        assert h.interrupt_id == "holder", (
+            "a priced-out caller still has to say whose cache it would have protected, or the row cannot be "
+            "read against the machine that held it")
+
+
+def test_the_same_in_flight_hold_is_taken_at_the_shipped_ratio_of_zero() -> None:
+    """The control: ratio 0, and the in-flight answer is exactly what it was before #466.
+
+    Same pair, same wait, same ceiling. Nothing is priced, so nothing can be refused for price, and the row
+    carries the 10 s the caller is told to wait with the ceiling as its bound. This is the leg that makes the
+    change safe to ship: no deployment that has not set `conv_residency_enforce_ratio` — which is every
+    deployment, since #438 found 2.0 unreachable — moves by one millisecond.
+    """
+    with _planner(**_enforce(conv_residency_window_s=30, conv_residency_hold_cap_s=10)):
+        _in_flight_holder()
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_001.0)
+        assert h is not None and h.declined_by is None, (
+            f"the default ratio produced {h.declined_by!r}; at 0 the price rule answers 'no' to itself and "
+            "must never be the reason a hold stops")
+        assert h.wait_ms == 10_000 and h.bound_by == HOLD_BOUND_CAP
+        assert h.saved_ms == 10_000, "the credit is still recorded when it is not weighed"
+
+
+def test_an_in_flight_hold_that_pays_for_itself_is_still_taken() -> None:
+    """The gate refuses bad trades, not in-flight holds: a 25,000 ms cache clears the same 2.0 ratio.
+
+    The other side of the same rule, and the reason the ruling is a price test rather than a ban. The bound
+    is the same 10 s ceiling, so the only thing that changes is what is being defended.
+    """
+    with _planner(**_enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=30,
+                             conv_residency_hold_cap_s=10)):
+        _in_flight_holder(100_000)
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_001.0)
+        assert h is not None and h.declined_by is None, (
+            f"a 25,000 ms cache against a 10,000 ms wait reads {h.declined_by!r}; the gate prices holds, it "
+            "does not stop taking them")
+        assert h.saved_ms == 25_000 and h.wait_ms == 10_000
+
+
+def test_a_floor_held_in_flight_run_is_priced_against_its_measured_turn() -> None:
+    """The second in-flight answer — the floor branch — passes the same test, against a *measured* turn.
+
+    #480's floor with #664's AND: one reply served (9 s), the clock spent at 2 s, so the run keeps the pair
+    and the caller is bounded by that measured turn. The cache being defended is 4,000 characters — 1,000 ms
+    — so at ratio 2.0 the ruling refuses a 9 s wait bought for 1 s of re-prefill. This is the case the ticket
+    names in its own figures (71.6 s of wait for 8.4 s of credit), and it is a different call site: a change
+    that priced only the plain path would leave the branch that fires on every slow-turn machine unpriced.
+    """
+    with _planner(**_enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=2,
+                             conv_residency_min_replies=3)):
+        residency_planner.note_dispatch(1, "m", _conv("holder", 4_000), now=1_000.0)
+        residency_planner.note_completion(1, "m", "holder", ok=True, latency_ms=9_000, now=1_009.0)
+        residency_planner.note_dispatch(1, "m", _conv("holder", 4_000), now=1_010.0)  # 2nd turn, in flight
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_011.0)
+        assert h is not None and h.declined_by == HOLD_DECLINED_PRICE_IN_FLIGHT, (
+            f"the floor branch answers {h.declined_by!r} with {h.wait_ms!r} ms of wait; a measured 9 s turn "
+            "against a 1,000 ms cache at ratio 2.0 is the trade #466 exists to refuse")
+        assert h.wait_ms is None and h.saved_ms == 1_000
+
+        # And the refusal is about this caller's waiting, not about the run: the holder still holds the pair,
+        # and its own next turn is still a continuation. Nothing in #466's ruling pre-empts a turn in flight,
+        # and this is the assertion that keeps a later edit from "helpfully" releasing the pair here.
+        assert residency_planner.resident_conv(1, "m", now=1_011.0) == "holder", (
+            "a priced-out arrival ended the resident's claim: the turn in flight runs to its end")
+        again = residency_planner.hold_before_dispatch(
+            1, "m", _conv("holder", 4_000), context_length=_CTX_WINDOW, now=1_011.5)
+        assert again is not None and again.declined_by is None and again.wait_ms is None, (
+            "the holder's own continuation is now charged for its own residency — the refusal belongs to the "
+            "arrival it refused")
+
+
+def test_both_price_names_are_writable_and_both_are_documented() -> None:
+    """One rule, two names, and every enumeration of the vocabulary carries both.
+
+    `price-in-flight` is a value the ledger can hold, so it belongs in `DECLINED_BY` (nothing writes values
+    from `DECLINED_BY_LEGACY`), and in the two documents that enumerate the column's answers. A reader of the
+    Analytics page or the admin API is exactly who has to be able to tell the two trades apart: #438 read 0
+    `price` declines across a busy day and could not distinguish a gate that never refused from a gate that
+    never saw the expensive half.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    assert HOLD_DECLINED_PRICE in DECLINED_BY
+    assert HOLD_DECLINED_PRICE_IN_FLIGHT in DECLINED_BY
+    assert HOLD_DECLINED_PRICE_IN_FLIGHT not in DECLINED_BY_LEGACY, (
+        "the new name is written by this build, so a reader must never be told it is history")
+    for name in ("docs/routing.md", "docs/admin-api.md"):
+        text = (repo / name).read_text(encoding="utf-8")
+        assert "`price-in-flight`" in text, (
+            f"{name} enumerates `residency_declined_by` and does not name {HOLD_DECLINED_PRICE_IN_FLIGHT!r}: "
+            "a column value with no entry where the column is documented is how a fleet reads a refusal it "
+            "cannot explain")
+    models = (repo / "packages" / "router" / "src" / "buncha_ai" / "models.py").read_text(encoding="utf-8")
+    assert "`price-in-flight`" in models, (
+        "the column's own comment in models.py enumerates the reasons and has not been told about "
+        f"{HOLD_DECLINED_PRICE_IN_FLIGHT!r}")
+
 
 
 # --------------------------------------------------------------------------- ownership (#141)

@@ -928,7 +928,13 @@ class RequestLog(SQLModel, table=True):
     # that frees early releases the caller and the row carries the shorter figure.
     # `residency_declined_by` names the rule that stopped a hold when one was considered and refused,
     # from the first answer: `resident-below-floor`, `over-capacity`, `grace-elapsed`, `window-elapsed`,
-    # `cap-spent` or `price`. `window-elapsed` is the only slice ending since #664 ruled a run ends at
+    # `cap-spent`, `price` or `price-in-flight`. The last two are one rule (#466's ruling ¶4: every hold
+    # class passes the same price test) with two names, because refusing a claim whose owner has finished and
+    # is thinking, and refusing one whose owner is mid-message, are two trades: the first bounds its wait by
+    # a configured grace, the second by a turn the router may not cut off. Before #466 the gate only ever
+    # asked the first, so `price` at 0 could not tell "nothing was worth refusing" from "the expensive half
+    # was never asked" — #466's 71.6 s wait for 8.4 s of credit is the second class, and it is invisible in a
+    # ledger that has only the first name. `window-elapsed` is the only slice ending since #664 ruled a run ends at
     # `conv_residency_window_s` **and** `conv_residency_min_replies`, both spent; a row written
     # before that ruling may instead read `turns-elapsed` (#480's reply cap, "8 replies or 60 seconds,
     # whichever first") or `pair-contended` (#446's queue), and both names stay readable so old rows keep

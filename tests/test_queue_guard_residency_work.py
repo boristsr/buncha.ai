@@ -217,3 +217,35 @@ def test_h3_keeps_its_informational_verdict_when_the_gate_was_consulted():
     assert h3.verdict == INFO, h3.summary
     assert h3.metrics["price_declines"] == 1
     assert h3.metrics["work"]["continuity_share"] == 1.0
+
+
+def test_h3_counts_the_mid_turn_class_apart_from_the_class_it_joined():
+    """#466's ruling ¶4 gave the gate a second name, and this check has to keep both countable.
+
+    The ruling extended the price test to holds asked while the resident's turn is still running, and wrote
+    that refusal as `price-in-flight` rather than reusing `price`. A guard that summed the two would put back
+    exactly the blindness #438 reported: on `box-anon` 38 % of the bounded waits were mid-turn, so a
+    window of between-turns refusals alone says nothing about whether the expensive half was ever priced. The
+    split is in the metrics and in the summary line for that reason.
+    """
+    mid_turn = [_turn("conv-a", 0, 4_000, 500, 0, residency_declined_by="price-in-flight"),
+                _turn("conv-a", 1, 5_000, 500, 4_000,
+                      residency_wait_ms=9_000, residency_saved_ms=10_000)]
+    _h1, _h2, h3 = check_residency_rules(mid_turn, _RESIDENCY_ON)
+    assert h3.verdict == INFO, h3.summary  # the gate spoke, so this is not the "never fires" gap
+    assert h3.metrics["price_declines"] == 1
+    assert h3.metrics["price_declines_mid_turn"] == 1
+    assert h3.metrics["price_declines_between_turns"] == 0
+    assert "1 mid-turn" in h3.summary, h3.summary
+
+    # The same count written by the older half of the rule reads differently, and says so.
+    between = [_turn("conv-a", 0, 4_000, 500, 0, residency_declined_by="price"),
+               _turn("conv-a", 1, 5_000, 500, 4_000,
+                     residency_wait_ms=9_000, residency_saved_ms=10_000)]
+    _h1, _h2, h3 = check_residency_rules(between, _RESIDENCY_ON)
+    assert h3.metrics["price_declines"] == 1
+    assert h3.metrics["price_declines_mid_turn"] == 0
+    assert h3.metrics["price_declines_between_turns"] == 1
+    assert "0 mid-turn" in h3.summary, (
+        f"a window that has priced only between turns reads {h3.summary!r}: the reader has to be able to see "
+        "that the class #466 measured is the one this window never refused")

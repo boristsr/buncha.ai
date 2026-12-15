@@ -746,10 +746,16 @@ that names its subject now reads `match` where the same check read `gap`.
 as an answer about the mechanism. `routing/residency.py` credits a hold with `chain_chars / 1000 ×
 conv_prefill_ms_per_kchar` — time a caller might have avoided — and charges it the caller's wait, so
 `conv_residency_enforce_ratio` compares wait to wait and can never report what residency exists to produce: the
-re-prefill a box does not pay and the output it makes per unit of busy time. Two measured consequences of that
-currency. (i) The gate is never consulted for the most expensive class of hold, and #438 is the companion —
-the shadow charges a hold for three turns and credits one re-prefill, so the ratio is unreachable on a
-decode-dominated fleet. (ii) The constant that turns work into time is not calibrated to the box it prices:
+re-prefill a box does not pay and the output it makes per unit of busy time. Two measured facts about the gate
+follow, one of them now closed. (i) It was not consulted at all for the most expensive class of hold until
+this ticket's ruling (comment 22866, 2026-12-13, ¶4) was built on 2026-12-16: the test sat in the grace branch,
+so a hold asked while the resident's own turn was running was granted whatever it cost — #466 measured
+**71,679 ms of wait bought for 8,400 ms of credit, 8.5×**, on `box-anon` for exactly that class. Both
+classes are now weighed by one `_price_gate`, and refuse as `price` / `price-in-flight`; the ratio still
+defaults to 0, so what is built is a gate that *can* be asked, not one that has been given a price. #438 is
+the companion — the shadow charges a hold for three turns and credits one re-prefill, so the ratio is
+unreachable on a decode-dominated fleet. (ii) The constant that turns work into time is not calibrated to the
+box it prices:
 `conv_prefill_ms_per_kchar` ships at **250 ms per 1,000 characters**, against a measured **8 ms** on
 `box-anon` and **40 ms** on `box-anon` (extra time-to-first-token of cold continuation turns over
 warm ones on the same box, model loads excluded, 2026-12-08 — a difference of whole turns, since #436 is the
@@ -758,10 +764,13 @@ one box and called the constant 4.7× too cheap for another. One fleet-wide numb
 the currency engine work; the guard already reports both readings (its `work` block, below), while re-basing
 the acting gate and the card's verdicts onto the work reading is that ticket's open half — and until that
 lands, every verdict the router itself acts on is a **patience** reading of residency, not a verdict on it.
-`routing/residency.py`; #466, #438, #610 open.
+`routing/residency.py` (`_price_gate`, and the two names in `DECLINED_BY`); #466's mechanism half is built,
+and what keeps this `contradicted` is #610's currency half and #438's per-engine price.
 **Proves it.** `scripts/queue_guard.py` SPEC-H3 now reports both currencies. Its verdict is the mechanical
-one — `price` declines against the wait the window's holds cost, printing `conv_residency_enforce_ratio`
-beside it so a gate that never fires is not read as one that works. Under that verdict sits #610's `work`
+one — `price` and `price-in-flight` declines against the wait the window's holds cost, printing
+`conv_residency_enforce_ratio` beside it so a gate that never fires is not read as one that works, and counting
+the two names apart so a fleet that has only ever refused the grace class cannot read that as a gate working
+over both. Under that verdict sits #610's `work`
 block, which reads the same rows in engine units: per box, uncached prefill tokens (`prompt_tokens` minus
 `cached_tokens`), output tokens, tokens processed per token produced, output tokens per observed
 box-minute, and the share of turns that continued the conversation that box had just served, with the

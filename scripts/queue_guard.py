@@ -2547,7 +2547,11 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     at_cap_timing = [r for r in holds if (r.residency_wait_ms or 0) >= cap_ms * 0.98]
     at_cap = cap_verdicts or at_cap_timing
     total_hold_wait = sum(r.residency_wait_ms or 0 for r in holds)
-    gate_fired = declined.get("price", 0)
+    # #466's ruling ¶4 put the price test on the in-flight class as well, and gave that refusal its own
+    # name, so the verdict counts both: a window that has refused only grace-class holds has not priced the
+    # class this ticket measured, and reading that as "the gate works" is the exact confusion #438 reported
+    # when it found 0 `price` declines and could not tell an unpriced half from a fleet worth no refusals.
+    gate_fired = declined.get("price", 0) + declined.get("price-in-flight", 0)
     source = ("live settings" if knobs.get("conv_residency_hold_cap_s")
               else "assumed default (this reader cannot see the running router's settings)")
 
@@ -2944,17 +2948,22 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         ruling="A hold is refused when the wait it imposes exceeds the re-prefill it avoids — that is a "
                "bound on patience, not the decision: residency is judged in engine work, output tokens "
                "per box-minute and tokens processed per token produced, with waiting as the bound (#610).",
-        how="`price` declines and the wait the window's holds cost, beside each machine's uncached "
-            "prefill tokens against its output tokens and its same-conversation continuity",
+        how="`price` and `price-in-flight` declines beside the wait the window's holds cost, and beside "
+            "each machine's uncached prefill tokens against its output tokens and its same-conversation "
+            "continuity",
         verdict=NODATA if not holds and not declined else (GAP if holds and not gate_fired else INFO),
         summary=(f"{len(holds)} hold(s) cost {total_hold_wait / 1000.0:.1f} s of caller wait — patience, "
-                 f"not work — and the price rule refused nothing ({gate_fired} `price` decline(s)); "
+                 f"not work — and the price rule refused nothing ({gate_fired} decline(s), split below); "
                  f"{work_line}"
                  if holds and not gate_fired else
                  f"{gate_fired} price decline(s) against {len(holds)} hold(s) costing "
-                 f"{total_hold_wait / 1000.0:.1f} s of caller wait; {work_line}"),
+                 f"{total_hold_wait / 1000.0:.1f} s of caller wait — "
+                 f"{declined.get('price', 0)} between turns, "
+                 f"{declined.get('price-in-flight', 0)} mid-turn (#466's class); {work_line}"),
         metrics={"holds": len(holds), "total_hold_wait_ms": total_hold_wait,
                  "price_declines": gate_fired,
+                 "price_declines_between_turns": declined.get("price", 0),
+                 "price_declines_mid_turn": declined.get("price-in-flight", 0),
                  "enforce_ratio": knobs.get("conv_residency_enforce_ratio"),
                  "residency_enabled": knobs.get("conv_residency_enabled"), "ratio_source": source,
                  "work": work},

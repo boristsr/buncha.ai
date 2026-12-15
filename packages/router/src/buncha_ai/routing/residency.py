@@ -212,6 +212,19 @@ HOLD_DECLINED_WINDOW = "window-elapsed"        # fair interleaving has already r
 HOLD_DECLINED_GRACE = "grace-elapsed"          # the resident finished and did not come back (#441)
 HOLD_DECLINED_CAP_SPENT = "cap-spent"          # its turn has already cost the fleet the hold cap
 HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the cache it protects
+# #466's ruling (comment 22866, ¶4): *every hold class passes the same engine-work price test*. The gate
+# existed on one class only — it sat in the grace branch, so a hold asked while the resident's own turn was
+# still running was granted whatever it cost, and that is the class that costs most: #466 measured 71,679 ms
+# of wait bought for 8,400 ms of credit, 8.5x, on `box-anon`. Both branches now ask the same
+# question, and the two names stay apart because they are two different trades. `price` refuses a claim whose
+# owner has finished and is thinking — a wait bounded by a grace the operator configured. This refuses a
+# claim whose owner is mid-message — a wait bounded by that turn, which the router may not cut off, so the
+# only price it can charge the caller is the waiting. It is also the class whose bound is often *nothing
+# measured* (`hold-cap`: no completed turn of that conversation to price), where the grace class always has a
+# clock. One name for both would let a reader count the class #466 never had an answer for out of existence,
+# which is how the gate came to look like it worked: #438 read 0 `price` declines across a day and could not
+# tell "nothing was worth refusing" from "the expensive half was never asked".
+HOLD_DECLINED_PRICE_IN_FLIGHT = "price-in-flight"
 # #473 item 2: this arrival was held for the *whole* ceiling — `conv_residency_hold_cap_s` — and was
 # admitted because it had paid it. Kept apart from `cap-spent`, which is about the resident's
 # in-flight claim, because the two answer different questions about different requests: `cap-spent`
@@ -273,7 +286,8 @@ HOLD_DECLINED_BORROWER = "borrower-cap-spent"
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
-    HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_AWARD_ELSEWHERE, HOLD_DECLINED_BORROWER,
+    HOLD_DECLINED_PRICE_IN_FLIGHT, HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_AWARD_ELSEWHERE,
+    HOLD_DECLINED_BORROWER,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
@@ -473,7 +487,10 @@ class ResidencyPlanner:
         What acts now, which is the shape the maintainer described:
 
         * **In flight, protected.** While the resident's turn is running, the arrival waits. The turn
-          is never cut off mid-message — there is no engine-level cancellation to do it with.
+          is never cut off mid-message — there is no engine-level cancellation to do it with. What an
+          arrival may be told *not* to pay for is the price test's business, not this bullet's: since #466
+          a positive `conv_residency_enforce_ratio` asks the in-flight class the same question it asks the
+          grace class, and a refusal sends the arrival to the queue behind that same turn.
         * **Finished, then a grace.** Once its turn completes, the resident keeps the pair for
           `conv_residency_grace_s` while it thinks — or for `conv_residency_owner_grace_s` when the claim
           belongs to the owner of this machine and the arrival is a different account (#714, #570's ruling
@@ -521,6 +538,15 @@ class ResidencyPlanner:
         (a positive `conv_residency_enforce_ratio` makes the hold pay for the cache it spends, and the
         default 0 leaves the decision to the operator who switched the machine on), and credit shape
         (`saved_ms` counts `conv_residency_credit_turns` re-prefills).
+
+        **The price rule now reads every class of hold (#466's ruling, ¶4).** It used to sit in the grace
+        branch alone, so a hold asked while the resident's own turn was running was granted without being
+        weighed — the class that costs a caller most, and the one the gate therefore could not refuse.
+        Both in-flight answers now pass `_price_gate`, the same arithmetic, and name their refusal
+        `price-in-flight` rather than `price` so a reader can still tell the two trades apart; the default 0
+        means no deployment changes behaviour until someone sets the knob. What the ruling's other half —
+        that the ratio be re-derived in engine-work currency — is #610's, and nothing here pre-empts it:
+        this is the same patience-bound weighing, asked of one more class.
 
         None answers "the question was not asked" — the global switch off, or no conversation
         identity — which is what lets the ledger keep "not evaluated" apart from "asked and
@@ -663,7 +689,20 @@ class ResidencyPlanner:
                               floor_replies=settings.conv_residency_min_replies,
                               slice_bound=slice_bound, wait_bound=bound_by, wait_ms=wait_ms,
                               pair_waiters=pair_waiters)
-                return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
+                saved_ms = _saved_ms(resident, settings)
+                if _price_gate(saved_ms, wait_ms, settings):
+                    # #466's ruling ¶4, on the branch that used to hand out this class of hold whatever it
+                    # cost. Declining does not preempt the turn in flight — that rule is untouched — it stops
+                    # *this* arrival paying for it, and the arrival goes to the scheduler's queue behind it.
+                    # No `bound_by`: the row did not wait, and the vocabulary above keeps
+                    # `residency_wait_bound` NULL on a row that did not wait — "nothing bounded it" and
+                    # "the bound was short" are different facts.
+                    return ResidencyHold(None, saved_ms, resident.conv_id,
+                                         HOLD_DECLINED_PRICE_IN_FLIGHT, pair_waiters=pair_waiters,
+                                         holder_same_account=holder_same,
+                                         holder_owns_asked=holder_owner,
+                                         caller_owns_asked=caller_owner)
+                return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None,
                                      bound_by=bound_by, pair_waiters=pair_waiters,
                                      holder_same_account=holder_same, holder_owns_asked=holder_owner,
                                      caller_owns_asked=caller_owner,
@@ -676,7 +715,18 @@ class ResidencyPlanner:
             # reporting a wait the router invented.
             wait_ms, bound_by = _tightest(
                 ((HOLD_BOUND_WINDOW, window_ms - owned_ms), *_borrower_bounds(borrower_left_ms)), cap_ms)
-            return ResidencyHold(wait_ms, _saved_ms(resident, settings), resident.conv_id, None,
+            saved_ms = _saved_ms(resident, settings)
+            if _price_gate(saved_ms, wait_ms, settings):
+                # The ordinary in-flight hold: the class #466's ruling names by name, and the one this gate
+                # could not reach before. Its bound is the window's clock half, which is how the ticket's
+                # 58.1 s wait was bought — a caller standing behind a turn that has no measurement yet, on a
+                # pair whose run still had room.
+                return ResidencyHold(None, saved_ms, resident.conv_id,
+                                     HOLD_DECLINED_PRICE_IN_FLIGHT, pair_waiters=pair_waiters,
+                                     holder_same_account=holder_same,
+                                     holder_owns_asked=holder_owner,
+                                     caller_owns_asked=caller_owner)
+            return ResidencyHold(wait_ms, saved_ms, resident.conv_id, None,
                                  bound_by=bound_by, pair_waiters=pair_waiters,
                                  holder_same_account=holder_same, holder_owns_asked=holder_owner,
                                  caller_owns_asked=caller_owner,
@@ -731,9 +781,7 @@ class ResidencyPlanner:
             wait_ms, bound_by = _tightest(
                 ((HOLD_BOUND_GRACE, grace_left_ms), (HOLD_BOUND_WINDOW, window_ms - owned_ms),
                  *_borrower_bounds(borrower_left_ms)), cap_ms)
-        if settings.conv_residency_enforce_ratio > 0 and saved_ms < (
-            settings.conv_residency_enforce_ratio * wait_ms
-        ):
+        if _price_gate(saved_ms, wait_ms, settings):
             return ResidencyHold(None, saved_ms, resident.conv_id, HOLD_DECLINED_PRICE,
                                  pair_waiters=pair_waiters, holder_same_account=holder_same,
                                  holder_owns_asked=holder_owner, caller_owns_asked=caller_owner)
@@ -1051,6 +1099,33 @@ def _over_capacity(chain_chars: int, context_length: int | None) -> bool:
     if not context_length or context_length <= 0:
         return False
     return chain_chars / _CHARS_PER_TOKEN > context_length * _CAPACITY_MARGIN
+
+
+def _price_gate(saved_ms: int, wait_ms: int | None, settings: Settings) -> bool:
+    """#466's ruling ¶4: the one price test, asked of **every** hold class.
+
+    True when the hold is worth less than `conv_residency_enforce_ratio` times the waiting it buys. The
+    comparison is the one the grace branch has written since #438; what #466's ruling changes is who is
+    asked, and the answer it makes is the same in either branch — the caller does not wait for this pair.
+
+    Two things this deliberately does not do:
+
+    * It does not decide the currency. Both sides are milliseconds, which #610 rules is the wrong unit and
+      #438 measured as 4.7× off on one box; re-basing them onto engine work is #610's open half and this
+      helper is where it will land, in one place, rather than in two branches that could then disagree.
+    * It does not turn itself on. A ratio of 0 — the shipped default — answers False always, so a fleet that
+      has not chosen a price still gets holds exactly as before. That is why extending the gate to the
+      in-flight class is not a behaviour change on any deployment that has not set the knob, and why #466's
+      measured 8.5× hold still ships as a hold at the default.
+
+    `wait_ms` is the bound this evaluation reported, not a promise of the whole wait: the caller re-asks, so
+    a hold that fails the test on one pass may be taken on the next once the resident's turn has been
+    measured. The bound is what the ruling prices against because it is what the caller was told. A missing
+    bound answers False — an absent figure is never a reason to refuse someone's hold, which is the same
+    direction every other gate in this module takes when the engine has told it nothing.
+    """
+    ratio = settings.conv_residency_enforce_ratio
+    return ratio > 0 and wait_ms is not None and saved_ms < ratio * wait_ms
 
 
 def _saved_ms(resident: _Resident, settings: Settings) -> int:

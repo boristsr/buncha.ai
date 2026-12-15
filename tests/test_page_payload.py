@@ -195,7 +195,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 279 * KB,  # #633 raised this 278 → 279 KB: the chain reconstructability shadow's help
+    "/settings": 280 * KB,  # #466 raised this 279 → 280 KB: `conv_residency_enforce_ratio`'s help grew by
+    # one sentence, and it is the sentence the operator turning that knob on needs — that the price test now
+    # reads **every** class of hold, including one whose resident is still generating, and that a refusal in
+    # that class sends the arrival to the queue behind the turn rather than cutting the turn off. Measured on
+    # this fixture: 286,302 bytes against the 285,696 this line carried (+606, the longer help rendering
+    # twice, #543). 280 KB = 286,720 leaves ~400 bytes, so this stays the tightest budget here. Nothing was
+    # shortened to fit.
+    # #633 raised this 278 → 279 KB: the chain reconstructability shadow's help
     # grew because the switch now writes two populations, and an operator who cannot tell them apart from
     # the tooltip reads the ledger wrong — a row with no parent verdict names an *inferred* holder rather
     # than a declared one, and its queue wait belongs to the caller rather than to the machine holding the

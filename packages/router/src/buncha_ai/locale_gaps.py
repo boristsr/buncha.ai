@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_186,
+        Gap("setting help prose", ("button.tip",), 23_400,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -191,7 +191,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "the engine has begun is recorded and answered as `upstream_timeout` and charges the "
             "machine nothing, while a stall after the answer has begun stays its fault — because an "
             "operator raising this timeout to stop refusals cannot be expected to read the routing "
-            "source to learn which of their servers those refusals were ever blaming."),
+            "source to learn which of their servers those refusals were ever blaming. Measured 23,298 after "
+            "#466: the residency enforce ratio's help now says the price test is asked of every class of "
+            "hold, including one whose resident is still generating, and that a refusal in that class queues "
+            "the arrival behind the turn instead of cutting it off — because the sentence an operator needs "
+            "before turning this knob on is what the knob will start refusing, and #466's ruling is exactly "
+            "that the class it now refuses is the expensive one."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
