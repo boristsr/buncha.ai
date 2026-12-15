@@ -506,6 +506,24 @@ Queue bounds and drain order:
   tightens it) is admin-only to set — minting it as a non-admin is refused 403, and the field's one
   write route is `PATCH /admin/api/v1/keys/{id}`. A keyless caller (#208) is not counted: bounding it
   would mean bounding by address, which guesses about a shared NAT.
+* **Per model** — **not built, and deferred on purpose (#648, ruled 2026-12-13, comment 23118, Option D)**.
+  #393 left this one open by name when it retired the per-machine cap: exposure became the credential's
+  bound, and a model's own waiting depth was left to its own ticket and its own name. #641 built the
+  instrument, not the rule — `scripts/queue_guard.py`'s SPEC-R1 read reports what share of a window's depth
+  refusals the largest asked-for model took, how many models were refused at all, and the deepest crowd
+  #446 ever priced for one (machine, model) pair. The maintainer declined to choose a bound **or a unit**
+  until that read has run against this fleet's live numbers, and the reason is the ruling's own: the read is
+  newer than the deployed build, and picking a unit before measuring is how the per-box cap became the wrong
+  instrument in the first place. What the deferral leaves standing is worth stating, because it is a rule
+  either way: the two bounds above are the whole of admission's depth gates, `config.py`'s sentence about
+  the per-model bound stays as it is until the answer lands, and when the answer comes it arrives bound by
+  three rulings whichever way it goes — #324 (a bound bounds the line, never the rate), #342's terms, and
+  #513's displacement rule. The unit is the hard half, and the two candidates are not interchangeable: the
+  caller's side counts the **asked-for name**, which folds a virtual profile into one line and is therefore
+  the thing a caller can flood and the thing a bound would have to reach; the machine's side counts the
+  **engine model on one box**, which is what a residency pair is and what #473's monopoly read measures —
+  and which #497 already retired as a cap, because after a waiter became any machine's to award a depth
+  counted per box measured the walk, not the request.
 * **Award order, one key** (`ServerScheduler._ladder_order`, SPEC-P1, #494):
   `(band, owner, rank, arrival, seq)`. `band` is `routing/priority.ladder_band` — the upper two tiers
   (ranks 1–6) are band 0 and the low tier (ranks 7–9) is band 1 — and the owner flag follows it, so
@@ -1938,7 +1956,11 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   is `queued` as a fact about the **drain** — #362's `Retry-After`, #344's eviction price and #314's
   startability all read it — just no longer a gate. A deployment that still has a stored row on
   `queue_per_server_factor` gets it read at boot, logged as `setting_retired` and dropped; writing the
-  name is refused like any unknown key.
+  name is refused like any unknown key. The third bound its ruling left open — how deep **one model** may
+  collect waiters — has been asked and deferred, not forgotten (#648 comment 23118, Option D, 2026-12-13):
+  no bound and no unit until #641's exposure read has been read against live numbers, because choosing the
+  unit before measuring it is what made the per-box cap the wrong instrument. Until then these two bounds
+  are the whole of admission's depth gates, and that is a ruling rather than an omission.
 * **SPEC-F4 is built the other way round from the complaint: a full queue now says *whose* place an
   arrival takes.** Ruled 2026-11-29 (#513), in answer to the maintainer's own question — "what happens
   if a high-priority request comes in but the queue is filled with low-priority requests? Shouldn't the

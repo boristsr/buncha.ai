@@ -1230,7 +1230,14 @@ that read reports, including the two ways it is blind — a router that carried 
 fleet with residency off, where the depth sample was never taken — and pins that a lopsided distribution
 is **never** a `gap` on its own, because no ruling has admitted a per-model bound. What #641 still needs
 is the decision: whether an admission bound belongs there at all, and whether it counts a model fleet-wide
-or a model on one machine. #548's half lives here too, on the same refusal:
+or a model on one machine. That question is now #648, split out as the ruling half, and the maintainer's
+answer of 2026-12-13 (comment 23118, Option D) is **defer** — no bound and no unit chosen, because this
+read has never run against this fleet's live numbers (the deployed build predates the instrument) and
+picking a unit before measuring is how the retired per-box cap arose. The deferral is a record, not a
+closure: SPEC-R1 stays open, `config.py`'s sentence about the per-model bound stands, and the read needs a
+deploy before it can be taken, so the trigger is the next deploy rather than a separate one. When it comes
+back, #324 (bounds the line, never the rate), #342's terms, and #513's displacement rule bind whichever way
+it goes. #548's half lives here too, on the same refusal:
 `tests/test_queue_full_hint.py::test_an_unmeasured_candidate_does_not_answer_for_a_fleet_that_has_one`
 drives a mixed fleet — machine A warmed by the model only it advertises, machine B still inside its first
 turn — and asserts the all-candidates `Retry-After` is A's ~4 s drain rather than B's 1-second floor, and
