@@ -14,13 +14,17 @@ roll-up has to get right, none of which the raw window can tell you:
 Every test seeds its own model name. The fold is a fleet-wide grouping, and a shared suite database
 holds other files' rows, so a count asserted against a model nobody else uses is the only count this
 file can state exactly.
+
+Every test also pins its stamps to a fixed hour of the UTC day. The fold groups by `date(ts)`, so a
+window taken from a bare `utcnow()` moves with the wall clock, and near UTC midnight it can straddle a
+day the assertions then name as one (#892). `_aged_window` is where that is written down.
 """
 from __future__ import annotations
 
 import asyncio
 import os
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,6 +58,27 @@ def _run(coro):
 
 def _model(tag: str) -> str:
     return f"rollup-{tag}-{uuid.uuid4().hex[:8]}"
+
+
+# The minutes past the hour each aged row of the fold test sits at: the window the purge has to fold
+# has to be wider than a single instant, and 20 minutes is wide enough to prove the grouping is by day
+# rather than by run. Kept here so `_aged_window` and the guard below can be shown to agree.
+_AGED_MINUTES: tuple[int, ...] = (0, 5, 9, 12, 20)
+
+
+def _aged_window(now: datetime, *, days: int) -> list[datetime]:
+    """`_AGED_MINUTES` past midday of the UTC day `days` back, oldest first.
+
+    The hour is pinned because `roll_up_requests` groups on `date(ts)`, and this file's assertions name
+    **one** day and count every aged row into it. A window hanging off a bare `utcnow()` keeps that
+    day's time of day, so a run in the last twenty minutes of a UTC day puts the late rows on the day
+    *after* the one under test: the machine's day then reports a partial sum and the machine-less row is
+    missing entirely. Measured twice on `devnext` on 2026-12-15, giving two different failures from the
+    same cause — past :55 only the first row survives, and at :47 all four machine rows survive but the
+    sentinel row does not (#892).
+    """
+    base = (now - timedelta(days=days)).replace(hour=12, minute=0, second=0, microsecond=0)
+    return [base + timedelta(minutes=m) for m in _AGED_MINUTES]
 
 
 async def _account(username: str, *, admin: bool) -> int:
@@ -141,22 +166,21 @@ def test_a_purged_day_keeps_its_volume_errors_tokens_and_waits(monkeypatch):
     uid = _run(_account(f"rollup-owner-{uuid.uuid4().hex[:8]}", admin=True))
     sid = _run(_machine(uid))
     model = _model("fold")
-    now = utcnow()
-    old = now - timedelta(days=40)
-    recent = now - timedelta(days=1)
+    aged = _aged_window(utcnow(), days=40)
+    recent = utcnow() - timedelta(days=1)
 
     # 2 served rows with measured waits and tokens, 1 client error, 1 engine failure, 1 refusal the
     # router answered before it named a machine.
     _seed(model, [
-        {"ts": old, "server_id": sid, "status": 200, "latency_ms": 900, "ttft_ms": 300,
+        {"ts": aged[0], "server_id": sid, "status": 200, "latency_ms": 900, "ttft_ms": 300,
          "prompt_tokens": 100, "completion_tokens": 40, "cached_tokens": 25,
          "queue_wait_ms": 1_500, "streamed": True},
-        {"ts": old + timedelta(minutes=5), "server_id": sid, "status": 200, "latency_ms": 100,
+        {"ts": aged[1], "server_id": sid, "status": 200, "latency_ms": 100,
          "prompt_tokens": 60, "completion_tokens": 10, "queue_wait_ms": None},
-        {"ts": old + timedelta(minutes=9), "server_id": sid, "status": 400, "latency_ms": 10},
-        {"ts": old + timedelta(minutes=12), "server_id": sid, "status": 503,
+        {"ts": aged[2], "server_id": sid, "status": 400, "latency_ms": 10},
+        {"ts": aged[3], "server_id": sid, "status": 503,
          "error_class": "server_offline", "latency_ms": 20},
-        {"ts": old + timedelta(minutes=20), "server_id": None, "status": 503,
+        {"ts": aged[4], "server_id": None, "status": 503,
          "error_class": "queue_full", "latency_ms": None},
         {"ts": recent, "server_id": sid, "status": 200, "latency_ms": 50, "prompt_tokens": 5},
     ])
@@ -167,7 +191,7 @@ def test_a_purged_day_keeps_its_volume_errors_tokens_and_waits(monkeypatch):
     assert counts["request_day_stats"] >= 2
     assert len(_raw(model)) == 1, "the aged rows go and the recent row stays"
 
-    day = old.strftime("%Y-%m-%d")
+    day = aged[0].strftime("%Y-%m-%d")
     machine = _summary(day, model, server_id=sid)
     assert len(machine) == 1
     r = machine[0]
@@ -315,3 +339,24 @@ def test_every_figure_is_a_sum_or_a_count_never_a_mean(name: str):
     """The table's shape is the reason a re-fold is safe: means cannot be added, sums can."""
     column = RequestDayStats.__table__.columns[name]
     assert isinstance(column.type, Integer), f"{name} must be an integer sum or count"
+
+
+def test_the_aged_window_a_rollup_test_seeds_stays_inside_one_utc_day():
+    """Whatever the wall clock says, the fold test's aged rows belong to the day it names (#892).
+
+    The flake was not in the purge and not in the fold — it was in the fixture reading its stamps off
+    the clock. So the fixture's rule is pinned here instead of hoped for: for every hour of a UTC day,
+    the window `_aged_window` builds lands on one calendar date, which is what every day-keyed
+    assertion in this file assumes. Drop the hour pin from `_aged_window` and this fails at 23:00,
+    which is when the suite would otherwise have started failing only intermittently.
+    """
+    for hour in range(24):
+        now = datetime(2026, 12, 14, hour, 59, 59, tzinfo=UTC)
+        aged = _aged_window(now, days=40)
+        days = {ts.strftime("%Y-%m-%d") for ts in aged}
+        assert days == {aged[0].strftime("%Y-%m-%d")}, (
+            f"at {hour:02d}:59 UTC the aged spread straddles two calendar days: {sorted(days)}"
+        )
+        assert all(ts < utcnow() - timedelta(days=30) for ts in aged), (
+            "the window has to be older than the retention the test sets, or the purge keeps it"
+        )
