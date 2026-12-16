@@ -636,9 +636,9 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
 
 # --------------------------------------------------------------------------- whose numbers these are (#899)
 # A ledger row is honest and still can be the wrong kind of measurement. #899's read of the live fleet
-# (2026-12-16, 135 027 rows) found `box-anon` — engine kind `openai`, someone else's API behind an
-# OpenAI-shaped door — reporting prefill at 6 855 091 ms/1k with decode at 0.9 ms/token on the same
-# machine, and found a real weight-loading box reporting a 9 ms load beside its own 34 s ones. The reader
+# (2026-12-16, 135 027 rows) found `box-anon` — engine kind `openai` — reporting prefill at 6 855 091 ms/1k
+# with decode at 0.9 ms/token on the same machine, and found a real weight-loading box reporting a 9 ms load
+# beside its own 34 s ones. The reader
 # cannot tell a plausible figure from an implausible one: legitimate prefill on real engines spans 42 ms/1k
 # to 17 642 ms/1k on one machine, so any band wide enough to admit what is real excludes nothing. What it
 # can do is say *whose* the figures are, and put a machine's own measured loads side by side. Those are the
@@ -820,10 +820,11 @@ def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None
     start-up carry the reason a load window or a prefill rate off a relay is not one.
 
     The wording says *"not a box the router watches loading weights"* rather than *"someone else's API"*
-    because the live read found `box-anon` fingerprinted `openai` while hosting a local
-    Kokoro and a Parakeet shim. What is true of both an upstream API and an OpenAI-shaped shim is that no
-    weights come in where the router is looking; that is the claim worth stating, and the remote-only
-    version would have been wrong about a machine on the LAN.
+    because the live read found `box-anon` fingerprinted `openai` while advertising `kokoro`
+    and `parakeet-tdt-0.6b-v3`. What is true of an upstream API and of an OpenAI-shaped shim alike is that no
+    weights come in where the router is looking; that is the claim worth stating, and the remote-only version
+    would have been an inference this repo has no evidence for — the fingerprint records the door, never what
+    is behind it.
     """
     relay = {"box-anon": {"model-x": _measured("box-anon", "model-x", engine_type="openai", samples=4,
                                                 swap_ms_p50=1200.0, swap_samples=3,

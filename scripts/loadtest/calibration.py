@@ -29,8 +29,10 @@ seen loading", and `sim_engine` refuses to quietly fall back: it names the const
 Whose numbers these are (#899)
 ------------------------------
 The three quantities above are the costs of **a machine that brings weights into memory**. The ledger holds
-rows for machines that are not one: a server whose fingerprint is `openai` is someone else's API behind an
-OpenAI-shaped door, and one whose fingerprint is `llm_router` is another Buncha instance (#139). Their rows
+rows for machines that are not one: `openai` is the OpenAI-compatible floor, which says the endpoint speaks
+OpenAI and nothing about what is behind it (one machine under that kind advertises `kokoro` and
+`parakeet-tdt-0.6b-v3`, so its rows are an audio door's, not a text engine's), and `llm_router` is another
+Buncha instance (#139). Their rows
 are honest — `prefill_ms` really was TTFT, `decode_ms` really was the generation window — and reading them
 as a box's costs is not a smaller number, it is a different measurement. A 7-day read of the live fleet
 (2026-12-16) is the signature: on one relay, `box-anon`, the weight `qwen3.5-4b` reports prefill
@@ -80,7 +82,8 @@ _MIN_TEXT_TOKENS = 8
 # Engine families that never bring weights into memory, restated from `buncha_ai.models.EngineType`
 # (#899) for the same reason as the floor above — a script under `scripts/` does not import the app — and
 # pinned against the enum by a test so this list cannot outlive a rename. Both are families the router's
-# own wording calls what they are: `openai` is the OpenAI-compatible floor (someone else's API), and
+# own wording calls what they are: `openai` is the OpenAI-compatible floor (an OpenAI-shaped door, which
+# says nothing about what answers it), and
 # `llm_router` is "the endpoint is not an engine at all" (#139). A row from either is a turn's timings,
 # not a load window, so a simulation that copies them is pricing a cost that does not exist there.
 #
@@ -241,7 +244,7 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
         raise ValueError(
             f"{path}: calibration schema {schema!r}, this reader wants {CALIBRATION_SCHEMA}. Schema "
             f"{CALIBRATION_SCHEMA} records each machine's engine kind, which is what says whether its "
-            f"load window and prefill rate are a box bringing weights in or a remote's turn timings. "
+            f"load window and prefill rate are a box bringing weights in or an endpoint's turn timings. "
             f"Re-read the ledger: `python -m scripts.loadtest.calibration --base-url ... "
             f"--token-file ... --out {path.name}`."
         )

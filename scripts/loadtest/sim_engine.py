@@ -205,10 +205,10 @@ class Profile:
     # #899: the engine family of the machine `calibration_source` names, from that machine's own record.
     # It is not decoration. A sidecar's three quantities are the costs of a machine that brings weights
     # into memory, and a relay (kind `openai`, or `llm_router` — another Buncha instance) has rows that are
-    # honest and mean something else: its `prefill_ms` is a remote's time-to-first-token, and dividing that
-    # by a token count is not a prefill rate. The field is where a run says whose figures it is reasoning
-    # over; #900 decides whether an engine may be built from them at all. None means the calibration said
-    # nothing — an unfingerprinted machine, or an in-process fixture with no kind.
+    # honest and mean something else: its `prefill_ms` is the endpoint's time-to-first-token, and dividing
+    # that by a token count is not a prefill rate. The field is where a run says whose figures it is
+    # reasoning over; #900 decides whether an engine may be built from them at all. None means the
+    # calibration said nothing — an unfingerprinted machine, or an in-process fixture with no kind.
     calibration_engine_type: str | None = None
     # What calibration did and did not do, in lines a run prints. A figure that stayed authored is not
     # a failure — a machine nobody has watched loading has no measured load time (#411) — but it has to

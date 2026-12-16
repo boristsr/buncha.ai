@@ -1223,10 +1223,10 @@ has rows for machines that are not one, and a 7-day read taken 2026-12-16 (135 0
 | `box-anon` | `openai` | prefill **33 533** and **67 913 ms/1k**, decode **0.2 ms/token** |
 
 Neither row is wrong. `prefill_ms` really was that request's time-to-first-token and `decode_ms` really
-was its generation window; the router is fronting someone else's API, so the time is that remote's and the
-"uncached tokens" are a number in a JSON body. Dividing one by the other is not a prefill rate — it is not
-even a smaller one. The two figures disagreeing by four orders of magnitude in opposite directions is the
-signature.
+was its generation window; the router is fronting an OpenAI-shaped endpoint, so the time belongs to whatever
+answers it and the "uncached tokens" are a number in a JSON body. Dividing one by the other is not a prefill
+rate — it is not even a smaller one. The two figures disagreeing by four orders of magnitude in opposite
+directions is the signature.
 
 So the sidecar records, per machine, the `engine_type` the router itself stored (schema **2**), and both
 sides say it out loud:
@@ -1253,12 +1253,12 @@ sides say it out loud:
   a box.
 
 **The kind caught a relay no figure could.** Re-reading that window through this code named a third machine,
-`box-anon`: fingerprinted `openai`, and every quantity `UNMEASURED` — 8 turns of a Kokoro
-speech door and 8 of a Parakeet ASR shim, none with a non-zero `warm_gate_ms` and none with both a decode
-window and a token count. No outlier rule of any kind could have seen it, because it has no figures to be
-wrong. That is also why `sim_engine`'s note says *"not a box the router watches loading weights"* rather than
-*"someone else's API"*: an OpenAI-shaped door on the LAN fronting a local audio shim is not remote, and is
-still not a box.
+`box-anon`: fingerprinted `openai`, and every quantity `UNMEASURED` — 8 turns of a model
+named `kokoro` and 8 of one named `parakeet-tdt-0.6b-v3`, none with a non-zero `warm_gate_ms` and none with
+both a decode window and a token count. No outlier rule of any kind could have seen it, because it has no
+figures to be wrong. That is also why `sim_engine`'s note says *"not a box the router watches loading
+weights"* rather than *"someone else's API"*: the fingerprint records the door, never what is behind it, and a
+machine serving audio models under an OpenAI-shaped door is not a box either way.
 
 **There is no plausibility threshold in any of this, deliberately.** The same read is the argument
 against one: legitimate prefill on real weight-loading engines spans **42 ms/1k** to **17 642 ms/1k** — a
