@@ -818,6 +818,12 @@ def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None
 
     The figures are still applied — refusing them is #900's decision — but the notes that the sim prints at
     start-up carry the reason a load window or a prefill rate off a relay is not one.
+
+    The wording says *"not a box the router watches loading weights"* rather than *"someone else's API"*
+    because the live read found `box-anon` fingerprinted `openai` while hosting a local
+    Kokoro and a Parakeet shim. What is true of both an upstream API and an OpenAI-shaped shim is that no
+    weights come in where the router is looking; that is the claim worth stating, and the remote-only
+    version would have been wrong about a machine on the LAN.
     """
     relay = {"box-anon": {"model-x": _measured("box-anon", "model-x", engine_type="openai", samples=4,
                                                 swap_ms_p50=1200.0, swap_samples=3,
@@ -827,7 +833,8 @@ def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None
     calibrated, notes = sim.apply_calibration(profile, relay, machine="box-anon")
 
     assert calibrated.calibration_engine_type == "openai"
-    assert any("engine kind openai on box-anon" in n and "turn timings" in n for n in notes), notes
+    assert any("engine kind openai on box-anon" in n and "not a box the router watches loading weights"
+               in n for n in notes), notes
     assert calibrated.calibration_source == "box-anon via p50"
 
 

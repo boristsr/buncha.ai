@@ -1234,15 +1234,29 @@ sides say it out loud:
   windows beside each other, low and high with their pair and sample count:
 
   ```text
-    2 machine(s) never load weights: box-anon (openai), box-anon (openai)
+    3 machine(s) never load weights: box-anon (openai), box-anon (openai),
+    box-anon (openai)
       Their rows are a turn's timings, not a load window or a prefill rate.
       sim_engine names the kind too; whether it should refuse them outright is #900.
     measured load windows per machine, both extremes named (compare a pair with its own box):
+        box-anon: loads 229 ms (Qwen4-35B-A3B-oQ8e-mtp, n=56) .. 26005 ms (Qwen3.6-35B-A3B-oQ6-mtp, n=1) over 4 pair(s)
+        box-anon: loads 1456 ms (qwen4-35b-a3b-ud-iq4_xs, n=41) .. 6428 ms (qwen3.5-4b, n=3) over 3 pair(s)
+        box-anon: loads 8622 ms (unsloth/qwen3.5-4b, n=4) .. 17583 ms (google/gemma-4-e4b-qat, n=1) over 4 pair(s)
         box-anon: loads 9.0 ms (google/gemma-4-e4b, n=75) .. 34447 ms (qwen/qwen3.5-9b, n=1) over 5 pair(s)
   ```
-* `sim_engine` adds a note when the machine it is calibrating from is a relay, and prints the kind in its
-  start-up header and in `GET /engine/stats` beside the cost tier. A machine with no kind recorded is
-  called unknown, not assumed a box.
+* `sim_engine` adds a note when the machine it is calibrating from is a relay — *"engine kind openai on
+  box-anon: that is not a box the router watches loading weights, a load window or a prefill rate read from
+  its rows prices a cost this machine never pays"* — and prints the kind in its start-up line and in
+  `GET /engine/stats` beside the cost tier. A machine with no kind recorded is called unknown, not assumed
+  a box.
+
+**The kind caught a relay no figure could.** Re-reading that window through this code named a third machine,
+`box-anon`: fingerprinted `openai`, and every quantity `UNMEASURED` — 8 turns of a Kokoro
+speech door and 8 of a Parakeet ASR shim, none with a non-zero `warm_gate_ms` and none with both a decode
+window and a token count. No outlier rule of any kind could have seen it, because it has no figures to be
+wrong. That is also why `sim_engine`'s note says *"not a box the router watches loading weights"* rather than
+*"someone else's API"*: an OpenAI-shaped door on the LAN fronting a local audio shim is not remote, and is
+still not a box.
 
 **There is no plausibility threshold in any of this, deliberately.** The same read is the argument
 against one: legitimate prefill on real weight-loading engines spans **42 ms/1k** to **17 642 ms/1k** — a

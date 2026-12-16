@@ -777,9 +777,9 @@ def apply_calibration(
     engine_type = _machine_engine_type(models)
     from .calibration import NON_LOADING_ENGINE_KINDS  # one source for the fact, restated nowhere
     if engine_type in NON_LOADING_ENGINE_KINDS:
-        notes.append(f"engine kind {engine_type} on {machine}: these rows are a remote's turn timings, "
-                     f"not a box bringing weights in — a load window or a prefill rate read from them "
-                     f"prices a cost that machine never pays")
+        notes.append(f"engine kind {engine_type} on {machine}: that is not a box the router watches "
+                     f"loading weights — a load window or a prefill rate read from its rows prices a "
+                     f"cost this machine never pays")
     elif engine_type is None:
         notes.append(f"engine kind unknown on {machine}: nothing in the calibration says this machine "
                      f"loads weights, so its load window and prefill rate are unverified")
