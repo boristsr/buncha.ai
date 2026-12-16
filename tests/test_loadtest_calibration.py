@@ -24,7 +24,12 @@ router's own analytics means by them:
 * the sidecar is versioned, and a reader that does not know the version refuses it rather than
   reading different numbers under the same names;
 * the API reader pages the route and halves a truncated slice, because the route answers newest-first
-  with a 500-row cap and a quantile of the newest 500 rows is not a quantile of the window.
+  with a 500-row cap and a quantile of the newest 500 rows is not a quantile of the window;
+* the three cost tiers (#898) scale **what the profile carries and nothing else**: `plausible` moves
+  load, prefill and generation together, `impossible` takes them away, and neither hands a cost the
+  engine never modelled a value of its own. That zero rule is what keeps "nobody has ever watched this
+  box load" from becoming "this box loads instantly" — the same confusion #66 and #411 are about, one
+  layer up.
 
 No router runs here except a stub of the admin route: the point is the reading, not the deployment.
 """
@@ -455,3 +460,162 @@ def test_a_fleet_spec_can_ask_for_a_machine_and_get_its_numbers(tmp_path: Path) 
     assert profile.calibration_source == "box-a via p50"
     assert profile.decode_ms_per_token_by_model["model-x"] == 20.0     # 1 000 ms over 50 tokens
     assert profile.prefill_ms_per_1k_by_model["model-x"] == 3000.0
+
+
+# --------------------------------------------------------------------------- the cost tiers (#898)
+# #411 gave the simulator one fleet: the measured one. The maintainer's 2026-12-11 feedback asked for
+# three — "Real figures. Fake figures. Impossibly fast figures." — and the gap is not percentile
+# granularity: calibration deliberately writes real seconds over the authored zeros, so "what if a swap
+# cost nothing" and "what if this were somebody else's silicon" cannot be asked of a calibrated engine
+# at all. These are the tests that the axis exists for. They are here rather than in `test_sim_engine.py`
+# because the tiers only mean anything *on top of* measured figures.
+def _sidecar_spec(tmp_path: Path, tier_line: str) -> Path:
+    """A one-engine fleet spec calibrated from a one-row sidecar, with an optional `cost_tier` line."""
+    since = datetime(2026, 11, 20, tzinfo=UTC)
+    sidecar = tmp_path / "calibration.json"
+    cal.save(sidecar, cal.sidecar_doc(
+        [_row(id=1, warm_gate_ms=12345, decode_ms=1000, completion_tokens=50,
+              prefill_ms=3000, uncached_tokens=1000)],
+        base_url="https://router.example", since=since, until=since + timedelta(days=7)))
+    spec = tmp_path / "fleet.toml"
+    spec.write_text(
+        f'[[engine]]\nname = "box-a"\nport = 8121\nmodels = "model-x"\n'
+        f'calibration = "{sidecar}"\n{tier_line}',
+        encoding="utf-8",
+    )
+    return spec
+
+
+def test_the_measured_tier_is_the_absence_of_the_axis() -> None:
+    """The default must move nothing, or every fleet spec in the repo and every reading recorded against
+    one stops meaning the same thing at this commit."""
+    for asked in ("", None, "measured"):
+        same, notes = sim.apply_cost_tier(_authored(), asked)
+        assert same == _authored(), f"`{asked}` moved a figure it should not have touched"
+        assert same.cost_tier == sim.COST_TIER_MEASURED
+        assert notes == ()
+
+
+def test_the_plausible_tier_moves_every_modelled_cost_together() -> None:
+    """A different vendor's box is one axis, not three dials.
+
+    If only the load window moved, a routing answer that survived would not have been tested at all:
+    #381's ceiling and #355's hand-over price both weigh a swap *against* the prefill and generation a
+    turn pays, so scaling one of the three is a different box with the same ranking by construction.
+    """
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    plausible, notes = sim.apply_cost_tier(calibrated, "plausible")
+    assert plausible.models["model-x"] == 9000.0 * sim.PLAUSIBLE_FACTOR      # the measured load, moved
+    assert plausible.prefill_ms_per_1k_by_model["model-x"] == 2963.0 * sim.PLAUSIBLE_FACTOR
+    assert plausible.decode_ms_per_token_by_model["model-x"] == 15.0 * sim.PLAUSIBLE_FACTOR
+    assert plausible.latency_ms == 50.0 * sim.PLAUSIBLE_FACTOR               # the fixed half of a turn
+    assert plausible.max_concurrent == calibrated.max_concurrent, (
+        "capacity is what the router is told about, not a cost — a tier that resized it would be "
+        "answering a cost question on a machine the fleet spec never named"
+    )
+    assert any("plausible" in n and "load" in n for n in notes), notes
+
+
+def test_the_floor_and_the_zero_rule_are_the_two_ends_of_the_same_idea() -> None:
+    """`plausible` means a *seconds-scale* swap, and `impossible` must not invent a measurement.
+
+    `small` was authored at 200 ms, so a bare ×4 would still be a box that changes its mind almost for
+    free — not a plausible alternative to ours. `unmodelled` carries a 0 because this engine does not
+    model a load at all, and the tiers leave it alone: `impossible`'s zero in particular would otherwise
+    make "nobody has ever watched this box load" and "this box loads instantly" the same figure (#66).
+    The warm-turn cost and the stream pacing belong to the same family as prefill and generation — a
+    tier that scaled the cold costs and left the warm ones and the SSE pacing alone would describe a box
+    that is slower to load and then answers at ours.
+    """
+    tiny = sim.Profile(name="box", models={"small": 200.0, "unmodelled": 0.0}, latency_ms=10.0,
+                       cache_hit_ms=30.0, stream_chunk_ms=10.0)
+    plausible, _notes = sim.apply_cost_tier(tiny, "plausible")
+    assert plausible.models["small"] == sim.PLAUSIBLE_LOAD_FLOOR_MS
+    assert plausible.models["unmodelled"] == 0.0
+    assert plausible.cache_hit_ms == 30.0 * sim.PLAUSIBLE_FACTOR
+    assert plausible.stream_chunk_ms == 10.0 * sim.PLAUSIBLE_FACTOR
+    impossible, _notes = sim.apply_cost_tier(tiny, "impossible")
+    assert impossible.models["small"] == 0.0
+    assert impossible.latency_ms == 0.0
+    assert impossible.cache_hit_ms == 0.0
+    assert impossible.stream_chunk_ms == 0.0, (
+        "chunk pacing occupies the slot like any other cost; leaving it authored would keep a "
+        "cost-free box occupying time per token"
+    )
+
+
+def test_an_impossible_box_makes_a_cold_turn_indistinguishable_from_a_warm_one() -> None:
+    """The boundary the cost-pricing rules are stated against.
+
+    #466's hold price, #355's hand-over yield and #381's lease ceiling are all arguments about what a
+    swap costs. On this tier a cold load pays exactly what a warm turn pays, which is how each of them
+    gets answered as a boundary rather than as a tolerance: a rule that still holds here is about
+    ordering, and one that dissolves here was never about the pair, only about the cost.
+    """
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    engine = sim.Engine(profile=sim.apply_cost_tier(calibrated, "impossible")[0])
+    cold, _warm = engine.plan("model-x", 1000, now=0.0)
+    assert cold == 0.0, f"a cold load cost {cold} ms on a box where loads are free"
+    warm, _warm = engine.plan("model-x", 1000, now=1.0)
+    assert warm == cold, "a free load is only meaningful if cold and warm really do cost the same"
+
+
+def test_a_model_that_inherits_the_engine_level_rate_moves_with_it() -> None:
+    """The per-model maps are overrides, not the whole story: a model absent from one pays the
+    engine-level figure, so a tier that scaled only the maps would leave most of a fleet un-moved."""
+    base = sim.Profile(name="box", models={"m-a": 1000.0, "m-b": 1000.0}, prefill_ms_per_1k=200.0,
+                       prefill_ms_per_1k_by_model={"m-a": 4000.0})
+    engine = sim.Engine(profile=sim.apply_cost_tier(base, "plausible")[0])
+    slow, _warm = engine.plan("m-a", 1000, now=0.0)
+    fast, _warm = engine.plan("m-b", 1000, now=0.0)
+    assert slow == sim.PLAUSIBLE_LOAD_FLOOR_MS + 4000.0 * sim.PLAUSIBLE_FACTOR
+    assert fast == sim.PLAUSIBLE_LOAD_FLOOR_MS + 200.0 * sim.PLAUSIBLE_FACTOR
+
+
+def test_an_unknown_tier_is_an_error_naming_the_three() -> None:
+    """A typo'd tier would otherwise run a whole tuning answer on the measured fleet while the operator
+    believed they had moved it — the same class of silence #411 closes for a missing measurement."""
+    with pytest.raises(ValueError, match="unknown cost tier 'hyper'"):
+        sim.apply_cost_tier(_authored(), "hyper")
+
+
+def test_a_fleet_spec_can_be_impossible_on_top_of_a_calibration(tmp_path: Path) -> None:
+    """The hand-over this ticket exists for, in the order that makes it expressible at all.
+
+    Calibration runs first and writes real seconds, then the tier takes them away; the reverse order
+    would scale authored constants and the header would still say the figures were measured. Provenance
+    survives the scaling, because a report that cannot name which real box a hypothetical one was moved
+    from is not comparable with anything.
+    """
+    (profile, _port), = sim.parse_fleet(_sidecar_spec(tmp_path, 'cost_tier = "impossible"\n'))
+    assert profile.cost_tier == "impossible"
+    assert profile.models == {"model-x": 0.0}
+    assert profile.decode_ms_per_token_by_model == {"model-x": 0.0}
+    assert profile.calibration_source == "box-a via p50"
+    assert any("impossible" in n for n in profile.calibration_notes), profile.calibration_notes
+
+
+def test_the_command_line_tier_is_only_what_a_spec_engine_left_said(tmp_path: Path) -> None:
+    """A fleet holding one measured box and one hypothetical one at once *is* the measurement, so a
+    flag must set the default and never overwrite an engine that named its own tier."""
+    spec = tmp_path / "fleet.toml"
+    spec.write_text(
+        '[[engine]]\nname = "kept"\nport = 8121\nmodels = "m"\ncost_tier = "measured"\n'
+        '[[engine]]\nname = "inherited"\nport = 8122\nmodels = "m"\n',
+        encoding="utf-8",
+    )
+    kept, inherited = sim.parse_fleet(spec, default_tier="impossible")
+    assert kept[0].cost_tier == "measured", "the flag overwrote an engine that had answered for itself"
+    assert all("impossible" not in n for n in kept[0].calibration_notes)
+    assert inherited[0].cost_tier == "impossible"
+    assert any("impossible" in n for n in inherited[0].calibration_notes)
+
+
+def test_the_engine_says_which_tier_it_is_running() -> None:
+    """`/engine/stats` is what a run reads back, so it is where "which fleet was this" stops being a
+    thing the operator has to remember beside the command line."""
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    stats = sim.Engine(profile=sim.apply_cost_tier(calibrated, "plausible")[0]).stats(0.0)
+    assert stats["cost_tier"] == "plausible"
+    assert stats["calibration_source"] == "box-a via p50"
+

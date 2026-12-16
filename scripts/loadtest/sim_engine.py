@@ -7,9 +7,9 @@ routing tickets need: #363's ~5 req/min ceiling on a single-model machine, #333'
 hold one thing at a time, pays seconds to change its mind, and refuses when it is full. The hardware
 fleet is final at 5 slots, so those properties cannot be measured by asking the real boxes harder.
 
-This fork adds exactly six properties and nothing else, and it reuses ``fake_engine``'s own echo,
-token and SSE helpers rather than reimplementing them — the difference between the two fixtures is
-timing, not wire shape. What it models:
+This fork adds these properties and nothing else, and it reuses ``fake_engine``'s own echo, token and
+SSE helpers rather than reimplementing them — the difference between the two fixtures is timing, not
+wire shape. What it models:
 
 1. **Residency with a switch cost.** Each ``--models`` entry carries a load time
    (``llama-7b:load-ms=4000``). A request for a model that is not resident pays it; ``--resident 1``
@@ -42,11 +42,18 @@ timing, not wire shape. What it models:
    the window never measured stays at its authored constant and is **named** on stdout, because the
    failure this closes — answering a tuning question with an invented number — is only half-closed if
    the invented half stays silent.
+8. **Three cost tiers (#898).** ``cost_tier = "plausible"`` in a fleet spec — or ``--cost-tier`` on one
+   engine — scales the modelled *load*, *prefill* and *generation* costs of whatever the profile says,
+   **after** calibration, so a calibrated box can be asked to be somebody else's silicon, or one where a
+   swap costs nothing. #411 gave the simulator one fleet: the measured one; this is the axis that lets a
+   routing answer be tested for surviving a fleet that is not ours. The tier is named in the start-up
+   header and in ``GET /engine/stats``, so a report says which fleet it simulated.
 
 Run it exactly like the echo fixture::
 
     python -m scripts.loadtest.sim_engine --port 8111 --models llama-7b:load-ms=4000 --resident 1
     python -m scripts.loadtest.sim_engine --fleet fleet.toml
+    python -m scripts.loadtest.sim_engine --fleet fleet.toml --cost-tier impossible
 
 Register each instance in direct mode, and set the router's ``max_concurrent`` *below* the engine's
 own cap unless the point of the run is precisely the engine's refusal (#312's backoff): with the
@@ -113,6 +120,41 @@ DEFAULT_RETRY_AFTER_CAP_S = 60
 # cannot be allowed to: the floor is what makes `model_load_failed` reachable at any `--load-ms`.
 MIN_LOAD_FAIL_MS = 200.0
 
+# --------------------------------------------------------------------------- cost tiers (#898)
+# #411 gave the simulator one fleet — the measured one — and the maintainer's 2026-12-11 feedback asked
+# for three: "Real figures. Fake figures. Impossibly fast figures." The gap is not percentile
+# granularity. Calibration deliberately overwrites the authored zeros with real seconds, so today two
+# questions cannot be asked of a calibrated engine at all:
+#
+#   * *is this decision a rule, or a coincidence of the silicon we happen to own?* #490 measured a box
+#     fifteen times slower ranking first, and #492 ruled that throughput outranks latency at any gap —
+#     both readings are one machine's, and the only way to tell a rule from an accident of our hardware
+#     is to move the costs and see which decisions move with them.
+#   * *what does this rule say when the cost it prices disappears?* #466's hold price, #355's hand-over
+#     yield, #381's lease ceiling and SPEC-M1's lease are all stated against a cost. A rule that still
+#     holds when a swap is free is a rule about ordering; one that dissolves there was never about the
+#     pair, it was about the cost. Saying which is which is a measurement, and today it cannot be made.
+#
+# One axis, applied to whatever the profile says *after* calibration, per engine, so a fleet spec can
+# hold a measured box and a hypothetical one at the same time and the contrast is the measurement.
+COST_TIER_MEASURED = "measured"      # what #411 produced: the figures, unscaled
+COST_TIER_PLAUSIBLE = "plausible"    # a different vendor's box: every modelled cost bigger
+COST_TIER_IMPOSSIBLE = "impossible"  # the boundary: every modelled cost gone
+COST_TIERS = (COST_TIER_MEASURED, COST_TIER_PLAUSIBLE, COST_TIER_IMPOSSIBLE)
+
+# A plausible box: swaps, prefill and generation all cost four times what ours do. The factor is not a
+# measurement — nothing in this repo measures a hypothetical machine — so it is written down in one
+# place for a maintainer who wants a different one. The ticket's value is the axis, not the constant;
+# what matters is that the same factor moves all three costs, so a decision that survives it is not
+# surviving a re-scaling of one quantity while the others stand still.
+#
+# `decode_ms_per_token` is a duration *per token*, so a factor of 4 here means four times slower, not
+# four times faster.
+PLAUSIBLE_FACTOR = 4.0
+# A plausible box does not bring a weight it does not have into memory in a few hundred milliseconds.
+# The floor is what makes the tier mean "seconds-scale swap" rather than "same box, slightly worse".
+PLAUSIBLE_LOAD_FLOOR_MS = 4000.0
+
 
 class LoadFailed(Exception):
     """A cold load this machine could not complete (#384's A4).
@@ -161,6 +203,11 @@ class Profile:
     # a failure — a machine nobody has watched loading has no measured load time (#411) — but it has to
     # be visible, or a tuning answer rests on an invented number that looks like a measured one.
     calibration_notes: tuple[str, ...] = ()
+    # #898: which cost tier these figures were scaled to, always one of `COST_TIERS`. `measured` is not a
+    # claim that anything was measured — it is the absence of the axis; whether the numbers came from the
+    # ledger or from a keyboard is `calibration_source` beside it. The two together are what a run report
+    # has to name, or "the sim says X" stops being comparable with another run.
+    cost_tier: str = COST_TIER_MEASURED
 
 
 def parse_models(spec: str, default_load_ms: float = 0.0) -> dict[str, float]:
@@ -412,6 +459,10 @@ class Engine:
         """What this machine is doing now, in figures a test can assert on."""
         return {
             "name": self.profile.name,
+            # #898: which fleet this machine is pretending to be. A `/engine/stats` reader that cannot see
+            # the tier cannot tell a measured box from a hypothetical one, and the two are not comparable.
+            "cost_tier": self.profile.cost_tier,
+            "calibration_source": self.profile.calibration_source,
             "resident": self.resident_models,
             "resident_limit": self.profile.resident,
             "models": {
@@ -643,6 +694,9 @@ _SPEC_KEYS = frozenset({
     # #411: a sidecar written by `scripts.loadtest.calibration`, the ledger machine it describes when
     # that differs from the engine's own name, and which percentile of the load window to pay.
     "calibration", "calibration_machine", "calibration_percentile",
+    # #898: `measured` (the figures as they stand), `plausible` (a different vendor's box) or
+    # `impossible` (costs removed). Applied after calibration, and named in the start-up header.
+    "cost_tier",
 })
 
 
@@ -710,6 +764,74 @@ def apply_calibration(
     ), tuple(notes)
 
 
+def _scale_cost(value: float, factor: float, floor_ms: float = 0.0) -> float:
+    """Scale one modelled cost, and leave an unmodelled one unmodelled.
+
+    The zero rule is what keeps the tiers evidence rather than dials. A cost of 0 here means "this
+    engine does not model that cost at all", and the tier must not hand it a value of its own:
+    `impossible`'s zero in particular would otherwise make "nobody has ever watched this box load" and
+    "this box loads instantly" the same number, which is the confusion #66 and #411 exist to prevent.
+    """
+    if value <= 0:
+        return value
+    scaled = value * factor
+    return max(scaled, floor_ms) if floor_ms > 0 else scaled
+
+
+def apply_cost_tier(profile: Profile, tier: str | None) -> tuple[Profile, tuple[str, ...]]:
+    """Scale one engine's modelled costs to a tier (#898), and say what was applied.
+
+    Applied to whatever the profile holds, and *after* #411's calibration, which is the only order that
+    reaches the two shapes the tiers exist for: a plausible box is the **measured** box moved rather
+    than a hand-written stand-in for it, and an impossible box is the measured box with its costs taken
+    out — `--load-ms 0 --latency-ms 0` cannot produce that shape on its own, because calibration writes
+    real seconds over both of them.
+
+    What moves, together: each model's load window, the prefill rate (engine-level and per model), a
+    warm turn's reduced prefill, the fixed per-turn latency, the per-token generation rate (engine-level
+    and per model), and the per-chunk stream pacing, since that occupies the slot like any other cost.
+
+    What does not move: capacity, cache TTL and byte budget, and load-failure rates. `max_concurrent` is
+    something the router is *told* about rather than a cost the engine pays, and a tier that resized it
+    would be answering a cost question on a machine with different capacity — a different box entirely,
+    which is the fleet spec's job to say.
+    """
+    name = (tier or COST_TIER_MEASURED).strip().lower()
+    if name not in COST_TIERS:
+        raise ValueError(f"unknown cost tier {tier!r}; want one of {', '.join(COST_TIERS)}")
+    if name == COST_TIER_MEASURED:
+        return profile, ()
+
+    factor = 0.0 if name == COST_TIER_IMPOSSIBLE else PLAUSIBLE_FACTOR
+    floor = PLAUSIBLE_LOAD_FLOOR_MS if name == COST_TIER_PLAUSIBLE else 0.0
+    scaled = replace(
+        profile,
+        cost_tier=name,
+        models={model: _scale_cost(ms, factor, floor) for model, ms in profile.models.items()},
+        prefill_ms_per_1k=_scale_cost(profile.prefill_ms_per_1k, factor),
+        prefill_ms_per_1k_by_model={
+            model: _scale_cost(rate, factor)
+            for model, rate in profile.prefill_ms_per_1k_by_model.items()
+        },
+        cache_hit_ms=_scale_cost(profile.cache_hit_ms, factor),
+        latency_ms=_scale_cost(profile.latency_ms, factor),
+        decode_ms_per_token=_scale_cost(profile.decode_ms_per_token, factor),
+        decode_ms_per_token_by_model={
+            model: _scale_cost(rate, factor)
+            for model, rate in profile.decode_ms_per_token_by_model.items()
+        },
+        stream_chunk_ms=_scale_cost(profile.stream_chunk_ms, factor),
+    )
+    if name == COST_TIER_IMPOSSIBLE:
+        note = ("cost tier impossible: every modelled load, prefill, generation and chunk-pacing cost "
+                "set to zero; capacity, cache budget and load-failure rates untouched")
+    else:
+        note = (f"cost tier plausible: load ×{factor:g} (floor {floor:.0f} ms), prefill "
+                f"×{factor:g}, generation ×{factor:g} — more milliseconds per token, so slower, not "
+                "faster; capacity and cache budget untouched")
+    return scaled, (note,)
+
+
 def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) -> tuple[Profile, int]:
     """One ``[[engine]]`` table, over ``[defaults]``, into a Profile and the port it listens on."""
     merged = {**defaults, **spec}
@@ -739,14 +861,18 @@ def _profile_from(spec: dict[str, Any], defaults: dict[str, Any], index: int) ->
         kv_bytes_per_token=int(merged.get("kv_bytes_per_token", KV_BYTES_PER_TOKEN)),
         load_fail_rate=float(merged.get("load_fail_rate", 0.0)),
     )
+    notes: list[str] = []
     if merged.get("calibration"):
-        profile, notes = apply_calibration(
+        profile, calibration_notes = apply_calibration(
             profile, _sidecar(str(merged["calibration"])),
             machine=str(merged.get("calibration_machine") or "") or None,
             percentile=str(merged.get("calibration_percentile", "p50")),
         )
-        profile = replace(profile, calibration_notes=notes)
-    return profile, port
+        notes.extend(calibration_notes)
+    # #898 after #411, never before: a tier scaled onto authored constants would answer a question
+    # about a hypothetical box with a stand-in, while the header still said the figures were measured.
+    profile, tier_notes = apply_cost_tier(profile, str(merged.get("cost_tier", "")))
+    return replace(profile, calibration_notes=(*notes, *tier_notes)), port
 
 
 def _sidecar(path: str) -> dict[str, dict[str, Any]]:
@@ -771,11 +897,19 @@ def _models_from_list(models: list[Any]) -> dict[str, float]:
     return out
 
 
-def parse_fleet(path: Path) -> list[tuple[Profile, int]]:
-    """Read a fleet spec: ``[defaults]`` plus one ``[[engine]]`` per simulated machine."""
+def parse_fleet(path: Path, default_tier: str = "") -> list[tuple[Profile, int]]:
+    """Read a fleet spec: ``[defaults]`` plus one ``[[engine]]`` per simulated machine.
+
+    `default_tier` is the command line's ``--cost-tier``, folded in *below* the spec: an engine that
+    names its own tier keeps it, because a fleet holding one measured box and one hypothetical box at the
+    same time is the contrast the tiers are for, and a flag that overwrote that would answer a different
+    question than the spec file asked.
+    """
     with path.open("rb") as fh:
         data = tomllib.load(fh)
-    defaults = data.get("defaults") or {}
+    defaults = dict(data.get("defaults") or {})
+    if default_tier and not defaults.get("cost_tier"):
+        defaults["cost_tier"] = default_tier
     engines = data.get("engine") or []
     if not engines:
         raise ValueError(f"{path} has no [[engine]] entries")
@@ -795,16 +929,15 @@ async def _serve_all(fleet: list[tuple[Profile, int]], host: str) -> None:
         for profile, port in fleet
     )
     print(f"sim-engine fleet on {len(fleet)} ports: {shapes}", flush=True)
-    # #411: which numbers are measured and which are invented. An engine that says nothing here was
-    # written by hand end to end; an engine that names a calibration and then lists UNMEASURED
-    # quantities is priced from the ledger for some of its behaviour and from a constant for the rest,
-    # and a tuning answer needs to know which half it is reading.
     for profile, _port in fleet:
-        if not profile.calibration_source:
-            print(f"  {profile.name}: authored constants throughout "
-                  f"(no `calibration` in the fleet spec)", flush=True)
-            continue
-        print(f"  {profile.name}: calibrated from {profile.calibration_source}", flush=True)
+        # Which numbers are measured and which are invented, and which fleet they were then moved to
+        # (#898). An engine that says nothing about provenance was written by hand end to end; one that
+        # names a calibration and then lists UNMEASURED quantities is priced from the ledger for some of
+        # its behaviour and from a constant for the rest; a tier name tells a reader the figures they are
+        # about to reason over are not this fleet's at all. All three are things a report has to say.
+        origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
+                  else "authored constants throughout (no `calibration` in the fleet spec)")
+        print(f"  {profile.name}: {origin}, cost tier {profile.cost_tier}", flush=True)
         for note in profile.calibration_notes:
             print(f"    {note}", flush=True)
     await asyncio.gather(*(server.serve() for server in servers))
@@ -849,10 +982,16 @@ def main() -> None:
     ap.add_argument("--calibration-percentile", default="p50", choices=("p50", "p90"),
                     help="which load window to pay: p50 is the box's median, p90 the tail a lease "
                          "has to survive (#381)")
+    # #898: the same axis a fleet spec carries, so a one-off run can ask "what if this were somebody
+    # else's silicon", or "what if a swap cost nothing", without editing a file. On a `--fleet` run it is
+    # only what an engine left unsaid: a spec that names its own tiers keeps them.
+    ap.add_argument("--cost-tier", default="", choices=COST_TIERS,
+                    help="measured (the figures as they stand), plausible (load, prefill and generation "
+                         "×4 with a 4 s swap floor) or impossible (those costs removed)")
     args = ap.parse_args()
 
     if args.fleet:
-        asyncio.run(_serve_all(parse_fleet(Path(args.fleet)), args.host))
+        asyncio.run(_serve_all(parse_fleet(Path(args.fleet), args.cost_tier), args.host))
         return
     if args.port is None:
         ap.error("--port is required unless --fleet is given")
@@ -873,13 +1012,20 @@ def main() -> None:
         max_echo_tokens=args.max_echo_tokens,
         load_fail_rate=args.load_fail_rate,
     )
+    notes: list[str] = []
     if args.calibration:
-        profile, notes = apply_calibration(
+        profile, calibration_notes = apply_calibration(
             profile, _sidecar(args.calibration),
             machine=args.calibration_machine or None,
             percentile=args.calibration_percentile,
         )
-        print(f"{profile.name}: calibrated from {profile.calibration_source}", flush=True)
+        notes.extend(calibration_notes)
+    profile, tier_notes = apply_cost_tier(profile, args.cost_tier)
+    notes.extend(tier_notes)
+    if profile.calibration_source or profile.cost_tier != COST_TIER_MEASURED:
+        origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
+                  else "authored constants throughout")
+        print(f"{profile.name}: {origin}, cost tier {profile.cost_tier}", flush=True)
         for note in notes:
             print(f"  {note}", flush=True)
     import uvicorn

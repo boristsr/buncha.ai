@@ -1209,6 +1209,71 @@ a warm gate runs, which is a single-model-mode thing. The reader prints an `UNME
 exactly that reason, and `sim_engine` names the constant it kept, so a run's report shows which half
 of its behaviour is the fleet's measurement and which half is still ours.
 
+### Three cost tiers: measured, plausible, impossible (#898)
+
+Calibration gives the simulator one fleet: the measured one. The maintainer's 2026-12-11 feedback asked
+for three — *"3 types of simulated fleets. Real figures. Fake figures. Impossibly fast figures."* — and
+percentiles are not the missing axis. Calibration deliberately writes real seconds over the authored
+zeros, so two questions cannot be asked of a calibrated box at all: **is this decision a rule, or a
+coincidence of the silicon we happen to own?** and **what does this rule say when the cost it prices
+disappears?**
+
+One key, applied per engine *after* calibration:
+
+```toml
+[[engine]]
+name = "box-anon"
+port = 8111
+models = "qwen3.8-flash-next-iq3_xxs"
+calibration = "calibration.json"
+calibration_percentile = "p90"
+cost_tier = "plausible"           # measured (the default) | plausible | impossible
+```
+
+Single-engine mode takes `--cost-tier`. On a `--fleet` run the flag is only what an engine left unsaid,
+so one spec can hold a measured box and a hypothetical one in the same process — and it is that contrast,
+rather than either engine alone, the answer comes out of.
+
+| Tier | Load / swap | Prefill | Generation, warm turn, chunk pacing | What it asks |
+|---|---|---|---|---|
+| `measured` | as calibrated | as calibrated | as calibrated | the fleet as it is. The default, so no existing spec changes meaning |
+| `plausible` | ×4, with a 4 s floor | ×4 | ×4 | "would this still hold on somebody else's hardware?" |
+| `impossible` | 0 | 0 | 0 | "what survives when the cost this rule prices is gone?" |
+
+`plausible` moves all three together on purpose: #381's ceiling and #355's hand-over both weigh a swap
+*against* the prefill and generation a turn pays, so scaling one of them alone would produce a different
+box with the same ranking by construction. The factor and the floor are not measurements — nothing here
+measures a hypothetical machine — and they live in one place (`PLAUSIBLE_FACTOR`,
+`PLAUSIBLE_LOAD_FLOOR_MS`) for whoever wants different ones. `decode_ms_per_token` is milliseconds per
+token, so ×4 means four times **slower**.
+
+What does not move: `max_concurrent`, `resident`, the cache TTL and byte budget, `--load-fail-rate`. The
+first two are things the router is *told* about rather than costs the engine pays, and a tier that
+resized them would be answering a cost question on a machine the fleet spec never named.
+
+Two rules keep these tiers evidence rather than dials:
+
+* **A cost the engine does not model stays unmodelled.** A 0 means "this engine pays nothing here", and a
+  tier hands it nothing of its own — otherwise `impossible` makes "nobody has ever watched this box load"
+  and "this box loads instantly" the same number, which is the confusion #66 and #411 exist to prevent.
+* **The tier is printed, never implied.** The start-up header names it beside the provenance —
+  `box-anon: calibrated from box-anon via p50, cost tier plausible` — and `GET /engine/stats` reports
+  `cost_tier` and `calibration_source`, so a run says which fleet it simulated instead of leaving a
+  reader to remember the command line.
+
+**`impossible` is not the same as `--load-ms 0 --latency-ms 0`.** Calibration writes 23 532 ms over the
+first and 14.8 ms/token over the second, so the flag pair cannot reach the boundary once a machine is
+calibrated — which is why the tier runs afterwards. That ordering is what makes "assume a swap costs
+nothing" expressible about a box we have actually measured, and the header keeps naming the real machine
+the hypothetical one was moved from.
+
+**What the boundary is for.** #466's hold price, #355's hand-over yield, #381's lease ceiling and
+SPEC-M1's lease are all arguments about what a change of mind costs. Run them at `impossible` and each
+answers the same question in the open: a rule that still holds when a hand-over is free is a rule about
+ordering, and one that dissolves there was never about the pair — it was about the cost. #490 measured a
+box fifteen times slower ranking first, which is the standing proof that the second question is not
+hypothetical.
+
 ## Security probe (`secprobe`, #195)
 
 Everything else in this tool puts load on inference. `secprobe` proves a different thing on the same
