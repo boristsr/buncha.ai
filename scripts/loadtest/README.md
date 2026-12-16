@@ -1194,9 +1194,9 @@ startup header then says where each engine's numbers came from and what kind of 
 (#899), line by line — the two engines below are the live fleet's own 7-day read:
 
 ```text
-  box-anon: calibrated from box-anon via p50 (engine kind llama.cpp)
+  box-anon: calibrated from box-anon via p50 (engine kind llama.cpp), cost tier measured
     google/gemma-4-12b: load 23532 ms from box-anon p50 (n=1)
-  box-anon: calibrated from box-anon via p50 (engine kind strata)
+  box-anon: calibrated from box-anon via p50 (engine kind strata), cost tier measured
     qwen3.8-flash-next-iq3_xxs: UNMEASURED load on box-anon — keeping authored 4000 ms
 ```
 
@@ -1327,10 +1327,11 @@ Two rules keep these tiers evidence rather than dials:
 * **A cost the engine does not model stays unmodelled.** A 0 means "this engine pays nothing here", and a
   tier hands it nothing of its own — otherwise `impossible` makes "nobody has ever watched this box load"
   and "this box loads instantly" the same number, which is the confusion #66 and #411 exist to prevent.
-* **The tier is printed, never implied.** The start-up header names it beside the provenance —
-  `box-anon: calibrated from box-anon via p50, cost tier plausible` — and `GET /engine/stats` reports
-  `cost_tier` and `calibration_source`, so a run says which fleet it simulated instead of leaving a
-  reader to remember the command line.
+* **The tier is printed, never implied.** The start-up header names it beside the provenance and the kind
+  of machine the figures came from (#899) —
+  `box-anon: calibrated from box-anon via p50 (engine kind llama.cpp), cost tier plausible` — and
+  `GET /engine/stats` reports `cost_tier`, `calibration_source` and `calibration_engine_type`, so a run
+  says which fleet it simulated instead of leaving a reader to remember the command line.
 
 **`impossible` is not the same as `--load-ms 0 --latency-ms 0`.** Calibration writes 23 532 ms over the
 first and 14.8 ms/token over the second, so the flag pair cannot reach the boundary once a machine is
