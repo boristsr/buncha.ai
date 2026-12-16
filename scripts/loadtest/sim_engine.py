@@ -41,7 +41,10 @@ wire shape. What it models:
    *prefill* with what the router's own ledger measured for that machine and model (#411). A quantity
    the window never measured stays at its authored constant and is **named** on stdout, because the
    failure this closes — answering a tuning question with an invented number — is only half-closed if
-   the invented half stays silent.
+   the invented half stays silent. The machine's engine kind is named too (#899): these three quantities
+   are the costs of a machine that brings weights into memory, and the ledger has rows for machines that
+   are not one — a relay's time-to-first-token is not a prefill rate. Whether such a calibration may be
+   applied at all is #900's; what ships here is saying it.
 8. **Three cost tiers (#898).** ``cost_tier = "plausible"`` in a fleet spec — or ``--cost-tier`` on one
    engine — scales the modelled *load*, *prefill* and *generation* costs of whatever the profile says,
    **after** calibration, so a calibrated box can be asked to be somebody else's silicon, or one where a
@@ -199,6 +202,14 @@ class Profile:
     prefill_ms_per_1k_by_model: dict[str, float] = field(default_factory=dict)
     decode_ms_per_token_by_model: dict[str, float] = field(default_factory=dict)
     calibration_source: str = ""
+    # #899: the engine family of the machine `calibration_source` names, from that machine's own record.
+    # It is not decoration. A sidecar's three quantities are the costs of a machine that brings weights
+    # into memory, and a relay (kind `openai`, or `llm_router` — another Buncha instance) has rows that are
+    # honest and mean something else: its `prefill_ms` is a remote's time-to-first-token, and dividing that
+    # by a token count is not a prefill rate. The field is where a run says whose figures it is reasoning
+    # over; #900 decides whether an engine may be built from them at all. None means the calibration said
+    # nothing — an unfingerprinted machine, or an in-process fixture with no kind.
+    calibration_engine_type: str | None = None
     # What calibration did and did not do, in lines a run prints. A figure that stayed authored is not
     # a failure — a machine nobody has watched loading has no measured load time (#411) — but it has to
     # be visible, or a tuning answer rests on an invented number that looks like a measured one.
@@ -463,6 +474,10 @@ class Engine:
             # the tier cannot tell a measured box from a hypothetical one, and the two are not comparable.
             "cost_tier": self.profile.cost_tier,
             "calibration_source": self.profile.calibration_source,
+            # #899: and what kind of machine that was. `openai` or `llm_router` says the load window and
+            # prefill rate below are not what their names say, which a reader has to be able to see without
+            # re-reading the sidecar.
+            "calibration_engine_type": self.profile.calibration_engine_type,
             "resident": self.resident_models,
             "resident_limit": self.profile.resident,
             "models": {
@@ -755,13 +770,42 @@ def apply_calibration(
                          f"{profile.latency_ms:.0f} ms flat")
 
     source = f"{machine} via {percentile}"
+    # Whose figures these are (#899). Three quantities describe a machine that brings weights into memory,
+    # and the ledger has rows for machines that are not one, so the kind is said here rather than assumed:
+    # a relay's `prefill_ms` divided by its tokens is not a prefill rate, and its `warm_gate_ms` is not a
+    # load. This is the warning half; whether such a calibration may be applied at all is #900's to answer.
+    engine_type = _machine_engine_type(models)
+    from .calibration import NON_LOADING_ENGINE_KINDS  # one source for the fact, restated nowhere
+    if engine_type in NON_LOADING_ENGINE_KINDS:
+        notes.append(f"engine kind {engine_type} on {machine}: these rows are a remote's turn timings, "
+                     f"not a box bringing weights in — a load window or a prefill rate read from them "
+                     f"prices a cost that machine never pays")
+    elif engine_type is None:
+        notes.append(f"engine kind unknown on {machine}: nothing in the calibration says this machine "
+                     f"loads weights, so its load window and prefill rate are unverified")
     return replace(
         profile,
         models={**profile.models, **loads},
         prefill_ms_per_1k_by_model={**profile.prefill_ms_per_1k_by_model, **prefill},
         decode_ms_per_token_by_model={**profile.decode_ms_per_token_by_model, **decode},
         calibration_source=source,
+        calibration_engine_type=engine_type,
     ), tuple(notes)
+
+
+def _machine_engine_type(models: dict[str, Any]) -> str | None:
+    """The engine kind #899's sidecar recorded for this machine, or None when it recorded nothing.
+
+    Every pair on a machine carries the same kind — `sidecar_doc` stamps it onto all of them — so the
+    first one answers. Read with `getattr` because `apply_calibration` also takes in-process fixtures in
+    these tests, and a fixture that names no kind is not a claim that a real machine was fingerprinted as
+    nothing.
+    """
+    for entry in models.values():
+        kind = getattr(entry, "engine_type", None)
+        if kind is not None:
+            return kind
+    return None
 
 
 def _scale_cost(value: float, factor: float, floor_ms: float = 0.0) -> float:
@@ -916,6 +960,23 @@ def parse_fleet(path: Path, default_tier: str = "") -> list[tuple[Profile, int]]
     return [_profile_from(dict(engine), defaults, i + 1) for i, engine in enumerate(engines)]
 
 
+def provenance_line(profile: Profile) -> str:
+    """The one line a start-up print says about where an engine's numbers came from.
+
+    An engine that says nothing about provenance was written by hand end to end; one that names a
+    calibration and then lists UNMEASURED quantities is priced from the ledger for some of its behaviour
+    and from a constant for the rest; a tier name (#898) tells a reader the figures they are about to
+    reason over are not this fleet's at all; and the engine kind (#899) says whether the machine the
+    figures came from loads weights at all. All four are things a report has to say, so they are said
+    together, in one function a test can reach without starting a server.
+    """
+    origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
+              else "authored constants throughout (no `calibration` in the fleet spec)")
+    if profile.calibration_source:
+        origin += f" (engine kind {profile.calibration_engine_type or 'unknown'})"
+    return f"{profile.name}: {origin}, cost tier {profile.cost_tier}"
+
+
 async def _serve_all(fleet: list[tuple[Profile, int]], host: str) -> None:
     """Every engine on its own port, in one process and one event loop (#370's fifth property)."""
     import uvicorn
@@ -930,14 +991,7 @@ async def _serve_all(fleet: list[tuple[Profile, int]], host: str) -> None:
     )
     print(f"sim-engine fleet on {len(fleet)} ports: {shapes}", flush=True)
     for profile, _port in fleet:
-        # Which numbers are measured and which are invented, and which fleet they were then moved to
-        # (#898). An engine that says nothing about provenance was written by hand end to end; one that
-        # names a calibration and then lists UNMEASURED quantities is priced from the ledger for some of
-        # its behaviour and from a constant for the rest; a tier name tells a reader the figures they are
-        # about to reason over are not this fleet's at all. All three are things a report has to say.
-        origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
-                  else "authored constants throughout (no `calibration` in the fleet spec)")
-        print(f"  {profile.name}: {origin}, cost tier {profile.cost_tier}", flush=True)
+        print(f"  {provenance_line(profile)}", flush=True)
         for note in profile.calibration_notes:
             print(f"    {note}", flush=True)
     await asyncio.gather(*(server.serve() for server in servers))

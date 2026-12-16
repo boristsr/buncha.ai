@@ -1190,13 +1190,13 @@ calibration_percentile = "p90"   # what a lease has to survive; p50 is the box's
 
 Single-engine mode takes the same three as flags (`--calibration`, `--calibration-machine`,
 `--calibration-percentile`). Matching is by name, so a calibrated fleet names the real ids; the
-startup header then says where each engine's numbers came from, line by line — the two engines below
-are the live fleet's own 7-day read:
+startup header then says where each engine's numbers came from and what kind of machine they came from
+(#899), line by line — the two engines below are the live fleet's own 7-day read:
 
 ```text
-  box-anon: calibrated from box-anon via p50
+  box-anon: calibrated from box-anon via p50 (engine kind llama.cpp)
     google/gemma-4-12b: load 23532 ms from box-anon p50 (n=1)
-  box-anon: calibrated from box-anon via p50
+  box-anon: calibrated from box-anon via p50 (engine kind strata)
     qwen3.8-flash-next-iq3_xxs: UNMEASURED load on box-anon — keeping authored 4000 ms
 ```
 
@@ -1208,6 +1208,61 @@ load window at all: its ledger holds no non-zero `warm_gate_ms`, because that co
 a warm gate runs, which is a single-model-mode thing. The reader prints an `UNMEASURED` count for
 exactly that reason, and `sim_engine` names the constant it kept, so a run's report shows which half
 of its behaviour is the fleet's measurement and which half is still ours.
+
+#### Whose numbers these are: the engine kind travels with them (#899)
+
+Those three quantities are the costs of **a machine that brings weights into memory**. The ledger also
+has rows for machines that are not one, and a 7-day read taken 2026-12-16 (135 027 rows, 45
+`(machine, model)` pairs) showed what reading them as a box's costs produces:
+
+| Machine | Kind | What the columns say |
+|---|---|---|
+| `box-anon` | `openai` | weight `qwen3.5-4b`: prefill **6 855 091 ms/1k**, decode **3 183 ms/token**; weight `google/gemma-3-4b`: prefill **3 598 667 ms/1k**, decode **0.9 ms/token** |
+| `box-anon` | `openai` | prefill **33 533** and **67 913 ms/1k**, decode **0.2 ms/token** |
+
+Neither row is wrong. `prefill_ms` really was that request's time-to-first-token and `decode_ms` really
+was its generation window; the router is fronting someone else's API, so the time is that remote's and the
+"uncached tokens" are a number in a JSON body. Dividing one by the other is not a prefill rate — it is not
+even a smaller one. The two figures disagreeing by four orders of magnitude in opposite directions is the
+signature.
+
+So the sidecar records, per machine, the `engine_type` the router itself stored (schema **2**), and both
+sides say it out loud:
+
+* the reader's summary names the relay machines by kind, names the count of machines with **no** kind
+  recorded (never fingerprinted, or not visible to this token), and prints each machine's measured load
+  windows beside each other, low and high with their pair and sample count:
+
+  ```text
+    2 machine(s) never load weights: box-anon (openai), box-anon (openai)
+      Their rows are a turn's timings, not a load window or a prefill rate.
+      sim_engine names the kind too; whether it should refuse them outright is #900.
+    measured load windows per machine, both extremes named (compare a pair with its own box):
+        box-anon: loads 9.0 ms (google/gemma-4-e4b, n=75) .. 34447 ms (qwen/qwen3.5-9b, n=1) over 5 pair(s)
+  ```
+* `sim_engine` adds a note when the machine it is calibrating from is a relay, and prints the kind in its
+  start-up header and in `GET /engine/stats` beside the cost tier. A machine with no kind recorded is
+  called unknown, not assumed a box.
+
+**There is no plausibility threshold in any of this, deliberately.** The same read is the argument
+against one: legitimate prefill on real weight-loading engines spans **42 ms/1k** to **17 642 ms/1k** — a
+420-fold spread on one MLX box — and generation spans 7.3 to 334 ms/token, so any band wide enough to
+admit what is real excludes nothing worth excluding. A load *ratio* fires for the same reason: a small
+weight beside a large one legitimately differs by an order of magnitude on one machine. What did catch the
+one figure worth catching — `box-anon/google/gemma-4-e4b`, a **9 ms** load p50 on 75 samples, on a machine
+whose other measured loads are 5 948, 7 928, 10 922 and 34 447 ms — was that machine's own distribution
+beside it. So the reader prints the comparison and leaves the judgement with the person about to price a
+lease off the column, which is what #381's ceiling is.
+
+**Schema 2 is a bump, not an optional field.** A sidecar without the kind does not merely lack a column: it
+answers "whose costs are these?" with silence, and that is the one question that decides whether the
+numbers mean anything. Re-reading a window takes thirty seconds and asks nothing of the fleet, so
+`load()` refuses a schema-1 file and says how to refresh it.
+
+**What is not decided** is whether `sim_engine` should *refuse* to be calibrated from a machine that never
+loads weights rather than warn — and whether `kokoro`, `parakeet` (#523) and `unknown` belong on the list
+with `openai` and `llm_router`. That is #900, a policy choice with more than one defensible answer. What
+ships here is the sentence, in the file, in the notes, in the header and in `/engine/stats`.
 
 ### Three cost tiers: measured, plausible, impossible (#898)
 

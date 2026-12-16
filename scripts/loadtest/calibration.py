@@ -26,6 +26,29 @@ A quantity with no rows is **None**, never a zero (#66). The sidecar carries the
 figures so a reader can see the difference between "this box loads in 4.2 s" and "this box has never been
 seen loading", and `sim_engine` refuses to quietly fall back: it names the constant it used instead.
 
+Whose numbers these are (#899)
+------------------------------
+The three quantities above are the costs of **a machine that brings weights into memory**. The ledger holds
+rows for machines that are not one: a server whose fingerprint is `openai` is someone else's API behind an
+OpenAI-shaped door, and one whose fingerprint is `llm_router` is another Buncha instance (#139). Their rows
+are honest — `prefill_ms` really was TTFT, `decode_ms` really was the generation window — and reading them
+as a box's costs is not a smaller number, it is a different measurement. A 7-day read of the live fleet
+(2026-12-16) is the signature: on one relay, `box-anon`, the weight `qwen3.5-4b` reports prefill
+**6 855 091 ms/1k** with decode **3 183 ms/token**, and `google/gemma-3-4b` reports prefill
+**3 598 667 ms/1k** with decode **0.9 ms/token** — four orders of magnitude apart, in opposite directions,
+on one machine.
+
+So the sidecar also records, per machine, the `engine_type` the router itself stored, and both readers say
+it out loud: this tool prints which machines are relays and which were never fingerprinted, and
+`sim_engine`'s start-up header names the kind beside the machine it took its figures from. Naming is not a
+verdict — see #900 for whether the simulator should *refuse* a relay's calibration rather than warn.
+
+The other thing that read turned up is that plausibility is not a threshold either: legitimate prefill on
+real weight-loading engines spans 42 ms/1k to 17 642 ms/1k on one machine, so any band wide enough to admit
+what is real excludes nothing. What the reader prints instead is each machine's measured load windows side
+by side, which is how a 9 ms "model load" on a box whose other loads are 5.9 to 34 s gets seen — by the
+person about to price a lease off it, with both figures in front of them.
+
 Run it against a live router and point `sim_engine` at what it writes::
 
     python -m scripts.loadtest.calibration --base-url https://router.example \\
@@ -38,7 +61,7 @@ import argparse
 import asyncio
 import json
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -54,7 +77,24 @@ _API_MIN_SLICE_S = 30
 # value is restated here and `tests/test_loadtest_calibration.py` pins that they agree.
 _MIN_TEXT_TOKENS = 8
 
-CALIBRATION_SCHEMA = 1
+# Engine families that never bring weights into memory, restated from `buncha_ai.models.EngineType`
+# (#899) for the same reason as the floor above — a script under `scripts/` does not import the app — and
+# pinned against the enum by a test so this list cannot outlive a rename. Both are families the router's
+# own wording calls what they are: `openai` is the OpenAI-compatible floor (someone else's API), and
+# `llm_router` is "the endpoint is not an engine at all" (#139). A row from either is a turn's timings,
+# not a load window, so a simulation that copies them is pricing a cost that does not exist there.
+#
+# This list says which kinds are *definitely not* boxes. It is deliberately not "the kinds that are":
+# `kokoro` and `parakeet` mount audio doors (#523) and a never-fingerprinted server is None, and both of
+# those go no further than being named in the summary. Whether the simulator should refuse rather than
+# name is #900's.
+NON_LOADING_ENGINE_KINDS = frozenset({"openai", "llm_router"})
+
+# Schema 2 adds `engine_type` per machine (#899). Bumped rather than made optional, because a file
+# without it does not merely lack a field: it answers "whose costs are these?" with silence, which is the
+# one question that decides whether the numbers mean anything at all. A schema-1 sidecar is re-readable in
+# thirty seconds, so the honest move is to say so.
+CALIBRATION_SCHEMA = 2
 
 # The admin pages take a window as `7d` / `36h` / `45m`; the same vocabulary here keeps a caller
 # typing the number they already see on the dashboard.
@@ -68,10 +108,17 @@ class MeasuredModel:
     Every figure is None when the window held nothing that measures it. That is the load-bearing detail:
     a zero swap would make a machine whose ledger never recorded a load look like the fastest box in the
     fleet, and a lease ceiling priced off it would hold a model in place for the wrong reason.
+
+    `engine_type` is the router's own fingerprint of the machine these rows came from (#899), copied onto
+    every pair on that machine. Denormalised on purpose: the pair is the unit every consumer reads, and a
+    machine-level map would let a reader price one model with another machine's kind — which is exactly how
+    a relay's turn timings end up as a simulated box's prefill rate. None means the machine was never
+    fingerprinted, which is a fact worth printing rather than a box to assume.
     """
 
     machine: str
     model: str
+    engine_type: str | None = None
     samples: int = 0
     swap_ms_p50: float | None = None
     swap_ms_p90: float | None = None
@@ -184,12 +231,20 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
 
     A calibration file whose schema this reader does not know would silently mean *different numbers
     with the same names* — the failure mode #66 is about, and the reason the version is checked rather
-    than trusted.
+    than trusted. Schema 2 specifically carries which kind of engine each machine is (#899), so a schema-1
+    file is not just missing a field: it cannot say whether its figures are a box's costs or a remote
+    API's turn timings.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
     schema = raw.get("schema")
     if schema != CALIBRATION_SCHEMA:
-        raise ValueError(f"{path}: calibration schema {schema!r}, this reader wants {CALIBRATION_SCHEMA}")
+        raise ValueError(
+            f"{path}: calibration schema {schema!r}, this reader wants {CALIBRATION_SCHEMA}. Schema "
+            f"{CALIBRATION_SCHEMA} records each machine's engine kind, which is what says whether its "
+            f"load window and prefill rate are a box bringing weights in or a remote's turn timings. "
+            f"Re-read the ledger: `python -m scripts.loadtest.calibration --base-url ... "
+            f"--token-file ... --out {path.name}`."
+        )
     machines = raw.get("machines") or {}
     return {
         machine: {model: MeasuredModel(**entry) for model, entry in models.items()}
@@ -197,14 +252,23 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
     }
 
 
-def sidecar_doc(rows: list[dict[str, Any]], *, base_url: str, since: datetime, until: datetime) -> dict[str, Any]:
+def sidecar_doc(rows: list[dict[str, Any]], *, base_url: str, since: datetime, until: datetime,
+                engine_types: dict[str, str | None] | None = None) -> dict[str, Any]:
+    """The sidecar a `sim_engine` run reads: the fleet's measured figures, and whose they are.
+
+    `engine_types` is `{server name: engine_type}` from `read_server_kinds`. A machine missing from it is
+    recorded as None — which covers both a server this token cannot see and one discovery never
+    fingerprinted, and neither is a reason to assume it loads weights (#899).
+    """
     start, end = since.astimezone(UTC).isoformat(), until.astimezone(UTC).isoformat()
+    kinds = engine_types or {}
     machines = summarise(rows)
     return {
         "schema": CALIBRATION_SCHEMA,
         "source": {"base_url": base_url.rstrip("/"), "window_start": start, "window_end": end,
                    "rows": len(rows)},
-        "machines": {machine: {model: asdict(entry) for model, entry in models.items()}
+        "machines": {machine: {model: asdict(replace(entry, engine_type=kinds.get(machine)))
+                               for model, entry in models.items()}
                      for machine, models in machines.items()},
     }
 
@@ -247,6 +311,89 @@ async def read_rows(base: str, token: str, since: datetime, until: datetime) -> 
     return sorted(rows.values(), key=lambda item: int(item["id"]))
 
 
+async def read_server_kinds(base: str, token: str) -> dict[str, str | None]:
+    """`GET /admin/api/v1/servers` as `{server name: engine_type}` (#899).
+
+    The ledger rows carry a server's name, and the row that says what that server *is* lives on the Server
+    record: `engine_type` is the family discovery fingerprinted from the endpoint's shape (#87). This is
+    the one read that answers "is this a machine that loads weights at all?", and it is one admin GET with
+    nothing written.
+
+    `?deleted=all` because the ledger window can hold traffic for a server that was revoked since, and its
+    kind is still the kind that traffic went to. A name can appear twice when a tombstone and the live
+    server that reused it are both in the answer — active names are unique case-insensitively (#677), so a
+    repeat means exactly that — and the live row is the one whose fingerprint matches what is routing.
+    A server this token cannot see is simply absent, which `sidecar_doc` records as unknown.
+    """
+    import httpx
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        r = await client.get(f"{base.rstrip('/')}/admin/api/v1/servers",
+                             params={"deleted": "all"},
+                             headers={"Authorization": f"Bearer {token}"})
+        r.raise_for_status()
+        servers = r.json()
+
+    kinds: dict[str, str | None] = {}
+    for server in servers:
+        name = server.get("name")
+        if not name:
+            continue
+        if name in kinds and server.get("deleted"):
+            continue
+        kinds[name] = server.get("engine_type")
+    return kinds
+
+
+# --------------------------------------------------------------------------- what the summary says
+def relay_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list[tuple[str, str]]:
+    """Machines whose recorded kind is one that never brings weights into memory (#899).
+
+    Read off any pair on the machine, because `sidecar_doc` stamps the kind onto all of them. These are the
+    rows whose `warm_gate_ms`, `prefill_ms` and `decode_ms` are a turn's timings rather than a box's costs,
+    and a simulation that copies them is pricing a cost that does not exist on that machine.
+    """
+    found: dict[str, str] = {}
+    for machine, models in machines.items():
+        for entry in models.values():
+            if entry.engine_type in NON_LOADING_ENGINE_KINDS:
+                found[machine] = entry.engine_type
+    return sorted(found.items())
+
+
+def unknown_kind_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
+    """Machines nothing here can name a kind for — never fingerprinted, or invisible to this token.
+
+    Counted rather than assumed away: an empty relay list only means "every machine here is a box" if the
+    reader also knows how many machines said nothing at all.
+    """
+    return sorted(machine for machine, models in machines.items()
+                  if all(entry.engine_type is None for entry in models.values()))
+
+
+def measured_load_spreads(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
+    """One line per machine that measured more than one load window, low and high named (#899).
+
+    No threshold, and that is deliberate. #899's own read is the argument against one: legitimate prefill on
+    real engines spans 42 ms/1k to 17 642 ms/1k on a single machine, and a load ratio fires on a
+    legitimate small weight beside a large one, so any band wide enough to admit what is real excludes
+    nothing worth excluding. What does catch a figure is its own machine beside it — a 9 ms "model load"
+    reads differently printed next to the 34 447 ms the same box took for a different weight — so this
+    prints both extremes and the pair they belong to, and leaves the judgement where it belongs.
+    """
+    lines: list[str] = []
+    for machine in sorted(machines):
+        measured = [(entry.swap_ms_p50, model, entry.swap_samples)
+                    for model, entry in machines[machine].items() if entry.swap_ms_p50 is not None]
+        if len(measured) < 2:
+            continue
+        low = min(measured)
+        high = max(measured)
+        lines.append(f"{machine}: loads {_fmt(low[0])} ms ({low[1]}, n={low[2]}) .. {_fmt(high[0])} ms "
+                     f"({high[1]}, n={high[2]}) over {len(measured)} pair(s)")
+    return lines
+
+
 def parse_window(spec: str) -> timedelta:
     """``"7d"`` / ``"36h"`` / ``"45m"`` -> a duration, the same unit vocabulary the admin pages use."""
     value, unit = spec[:-1], spec[-1:]
@@ -274,11 +421,15 @@ def main() -> None:
     until = datetime.now(UTC)
     since = until - parse_window(args.window)
 
+    # The cheap read first: one GET that says what each machine *is*, so a bad token or a wrong base URL
+    # fails here rather than after a window's worth of paging, and so the ledger's numbers are written
+    # down with their provenance rather than without (#899).
+    kinds = asyncio.run(read_server_kinds(args.base_url, token))
     rows = asyncio.run(read_rows(args.base_url, token, since, until))
     if args.server:
         wanted = set(args.server)
         rows = [r for r in rows if r.get("server_name") in wanted]
-    doc = sidecar_doc(rows, base_url=args.base_url, since=since, until=until)
+    doc = sidecar_doc(rows, base_url=args.base_url, since=since, until=until, engine_types=kinds)
     save(Path(args.out), doc)
 
     machines = load(Path(args.out))
@@ -287,6 +438,23 @@ def main() -> None:
     for machine in sorted(machines):
         for model in sorted(machines[machine]):
             print(f"  {machines[machine][model].report()}", flush=True)
+    relays = relay_machines(machines)
+    if relays:
+        print(f"  {len(relays)} machine(s) never load weights: "
+              f"{', '.join(f'{machine} ({kind})' for machine, kind in relays)}", flush=True)
+        print("    Their rows are a turn's timings, not a load window or a prefill rate.", flush=True)
+        print("    sim_engine names the kind too; whether it should refuse them outright is #900.",
+              flush=True)
+    unknown = unknown_kind_machines(machines)
+    if unknown:
+        print(f"  {len(unknown)} machine(s) have no engine kind recorded (never fingerprinted, or not "
+              f"visible to this token): {', '.join(unknown)}", flush=True)
+    spreads = measured_load_spreads(machines)
+    if spreads:
+        print("  measured load windows per machine, both extremes named (compare a pair with its own "
+              "box):", flush=True)
+        for line in spreads:
+            print(f"      {line}", flush=True)
     unpriced = sum(1 for machine in machines.values() for m in machine.values() if m.swap_ms_p50 is None)
     if unpriced:
         # #411's own instruction: a model with no traffic has no measurement, and saying so is the

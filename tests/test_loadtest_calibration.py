@@ -36,6 +36,7 @@ No router runs here except a stub of the admin route: the point is the reading, 
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -43,6 +44,7 @@ import pytest
 from scripts.loadtest import calibration as cal
 from scripts.loadtest import sim_engine as sim
 
+from buncha_ai.models import EngineType
 from buncha_ai.monitor.analytics import SPEED_MIN_TEXT_TOKENS
 
 
@@ -221,14 +223,22 @@ def test_a_sidecar_round_trips_and_names_where_its_numbers_came_from(tmp_path: P
 def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) -> None:
     """Different numbers under the same names is the failure this file's version exists to prevent.
 
-    The honest move is to stop and say which version the file claims, because a silently accepted
-    schema would let a reader invent a figure the router never recorded.
+    The honest move is to stop and say which version the file claims, because a silently accepted schema
+    would let a reader invent a figure the router never recorded. Schema 1 (#411's original) is refused
+    with a reason and not just a number (#899): it lacks the one field that says whether its load window
+    and prefill rate are a box bringing weights in or a remote API's turn timings, and "a machine with
+    6.9 M ms/1k prefill" is not self-evidently the second.
     """
     path = tmp_path / "old.json"
     path.write_text(json.dumps({"schema": 0, "machines": {}}), encoding="utf-8")
     with pytest.raises(ValueError, match="calibration schema 0"):
         cal.load(path)
-    assert cal.CALIBRATION_SCHEMA == 1
+
+    before_kinds = tmp_path / "schema-1.json"
+    before_kinds.write_text(json.dumps({"schema": 1, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="engine kind"):
+        cal.load(before_kinds)
+    assert cal.CALIBRATION_SCHEMA == 2
 
 
 def test_the_swap_accessor_takes_only_the_percentiles_the_sidecar_stores() -> None:
@@ -302,7 +312,7 @@ def _install_stub(monkeypatch: pytest.MonkeyPatch, route: _StubRoute) -> None:
     class _Httpx:
         AsyncClient = _Client
 
-    monkeypatch.setitem(__import__("sys").modules, "httpx", _Httpx)
+    monkeypatch.setitem(sys.modules, "httpx", _Httpx)
 
 
 def _timed(rows: list[dict], start: datetime, *, step_s: float = 1.0) -> list[dict]:
@@ -359,13 +369,17 @@ def _measured(machine: str, model: str, **kw) -> cal.MeasuredModel:
 
 BOX = {
     "box-a": {
-        "model-x": _measured("box-a", "model-x", samples=20,
+        # `engine_type` is here because #899 makes it part of what a calibration says: this fixture is a
+        # machine that loads weights, and a fixture that left the kind out would now be read as "unknown",
+        # which is a different claim.
+        "model-x": _measured("box-a", "model-x", engine_type="llama.cpp", samples=20,
                              swap_ms_p50=9000.0, swap_ms_p90=21000.0, swap_samples=5,
                              decode_ms_per_token_p50=15.0, decode_samples=12,
                              prefill_ms_per_1k_p50=2963.0, prefill_samples=18),
         # A weight the box serves but has never been seen *loading*: the load window is unmeasured,
         # while its generation rate is. #411's live read produces exactly this shape.
-        "model-y": _measured("box-a", "model-y", samples=30, decode_ms_per_token_p50=26.0,
+        "model-y": _measured("box-a", "model-y", engine_type="llama.cpp", samples=30,
+                             decode_ms_per_token_p50=26.0,
                              decode_samples=20, prefill_ms_per_1k_p50=548.0, prefill_samples=25),
     },
 }
@@ -618,4 +632,255 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
     stats = sim.Engine(profile=sim.apply_cost_tier(calibrated, "plausible")[0]).stats(0.0)
     assert stats["cost_tier"] == "plausible"
     assert stats["calibration_source"] == "box-a via p50"
+
+
+# --------------------------------------------------------------------------- whose numbers these are (#899)
+# A ledger row is honest and still can be the wrong kind of measurement. #899's read of the live fleet
+# (2026-12-16, 135 027 rows) found `box-anon` — engine kind `openai`, someone else's API behind an
+# OpenAI-shaped door — reporting prefill at 6 855 091 ms/1k with decode at 0.9 ms/token on the same
+# machine, and found a real weight-loading box reporting a 9 ms load beside its own 34 s ones. The reader
+# cannot tell a plausible figure from an implausible one: legitimate prefill on real engines spans 42 ms/1k
+# to 17 642 ms/1k on one machine, so any band wide enough to admit what is real excludes nothing. What it
+# can do is say *whose* the figures are, and put a machine's own measured loads side by side. Those are the
+# two instruments these tests guard. Whether the simulator may build an engine from a relay's figures at
+# all is #900's to decide, and nothing here answers it.
+
+
+def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path) -> None:
+    """The pair is the unit every consumer reads, so the kind rides on the pair (#899).
+
+    A machine absent from `engine_types` is recorded as None rather than guessed a box: that is both the
+    server this token cannot see and the one discovery never fingerprinted, and #899's whole point is that
+    "we do not know what this machine is" is not the same as "it loads weights".
+    """
+    since = datetime(2026, 11, 20, tzinfo=UTC)
+    doc = cal.sidecar_doc(
+        [_row(id=1, server_name="box-a", warm_gate_ms=4200),
+         _row(id=2, server_name="box-anon", warm_gate_ms=4200)],
+        base_url="https://router.example", since=since, until=since + timedelta(days=7),
+        engine_types={"box-a": "llama.cpp"})
+    path = tmp_path / "calibration.json"
+    cal.save(path, doc)
+
+    back = cal.load(path)
+    assert back["box-a"]["model-x"].engine_type == "llama.cpp"
+    assert back["box-anon"]["model-x"].engine_type is None
+
+
+def test_a_machine_that_never_loads_weights_is_named_and_so_is_one_that_is_unknown() -> None:
+    """Two different absences, said two different ways.
+
+    `openai` and `llm_router` are families the router's own wording calls what they are: the first is the
+    OpenAI-compatible floor, the second (#139) "the endpoint is not an engine at all". A machine with no
+    kind recorded is neither, and an empty relay list only means "every machine here is a box" if the
+    reader also says how many machines said nothing at all.
+    """
+    machines = {
+        "box-anon": {"m": _measured("box-anon", "m", engine_type="openai")},
+        "other-router": {"m": _measured("other-router", "m", engine_type="llm_router")},
+        "box-anon": {"m": _measured("box-anon", "m", engine_type="llama.cpp")},
+        "mystery": {"m": _measured("mystery", "m")},
+    }
+    assert cal.relay_machines(machines) == [("other-router", "llm_router"), ("box-anon", "openai")]
+    assert cal.unknown_kind_machines(machines) == ["mystery"]
+
+
+def test_the_non_loading_kinds_are_names_the_router_actually_uses() -> None:
+    """`EngineType` is spelled by the app, and this script restates two of its values rather than
+    importing the app — the same reason the decode floor above is restated and pinned. A renamed family
+    would leave the list naming a kind no server can have, and the warning would stop firing on exactly
+    the machines it exists for, silently."""
+    assert {"openai", "llm_router"} == cal.NON_LOADING_ENGINE_KINDS
+    assert {kind.value for kind in EngineType} >= cal.NON_LOADING_ENGINE_KINDS
+
+
+def test_a_machines_measured_loads_are_printed_against_each_other_not_against_a_constant() -> None:
+    """The instrument that caught the 9 ms load, with no threshold in it.
+
+    A machine's own other loads are the comparison that makes "9 ms model load" visible; an absolute band
+    cannot do it, because a small weight beside a large one legitimately differs by an order of magnitude.
+    So both extremes are named with their pair and their sample count, a machine with one measured load is
+    left alone (there is nothing beside it), and the judgement stays with the person about to price a lease
+    off the figure.
+    """
+    machines = {
+        "box-anon": {
+            "gemma-4-e4b": _measured("box-anon", "gemma-4-e4b", engine_type="llama.cpp",
+                                     swap_ms_p50=9.0, swap_samples=75),
+            "qwen3.5-9b": _measured("box-anon", "qwen3.5-9b", engine_type="llama.cpp",
+                                    swap_ms_p50=34447.0, swap_samples=1),
+            "embed": _measured("box-anon", "embed", engine_type="llama.cpp",
+                               swap_ms_p50=5948.0, swap_samples=4),
+        },
+        "one-load": {"m": _measured("one-load", "m", engine_type="vllm",
+                                    swap_ms_p50=1000.0, swap_samples=2)},
+        "no-loads": {"m": _measured("no-loads", "m", engine_type="vllm")},
+    }
+    lines = cal.measured_load_spreads(machines)
+    assert len(lines) == 1, "a machine with one or no measured load has nothing beside itself"
+    assert lines[0].startswith("box-anon: loads 9.0 ms (gemma-4-e4b, n=75) .. 34447 ms (qwen3.5-9b, n=1)")
+    assert "over 3 pair(s)" in lines[0]
+
+
+async def test_the_kinds_come_from_the_servers_record_and_the_live_row_wins_a_name(monkeypatch) -> None:
+    """`GET /admin/api/v1/servers?deleted=all`, because the window can hold traffic for a server that was
+    revoked since, and its kind is still the kind that traffic went to.
+
+    A name can appear twice when a tombstone and the live server that reused it (#677 keeps active names
+    unique) are both in the answer, in either order: the live row is the one whose fingerprint matches what
+    is routing now.
+    """
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> list[dict]:
+            return servers
+
+    class _Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self) -> _Client:
+            return self
+
+        async def __aexit__(self, *_exc) -> bool:
+            return False
+
+        async def get(self, url: str, *, params: dict, **_kw) -> _Response:
+            assert url == "https://router.example/admin/api/v1/servers", url
+            assert params == {"deleted": "all"}, params
+            return _Response()
+
+    class _Httpx:
+        AsyncClient = _Client
+
+    servers = [
+        {"id": 1, "name": "box-anon", "engine_type": "llama.cpp", "deleted": False},
+        {"id": 2, "name": "box-anon", "engine_type": "openai", "deleted": False},
+        {"id": 3, "name": "revoked", "engine_type": "ollama", "deleted": True},
+        {"id": 4, "name": "reused", "engine_type": "strata", "deleted": True},
+        {"id": 5, "name": "reused", "engine_type": "omlx", "deleted": False},
+        {"id": 6, "name": "reused-again", "engine_type": "vllm", "deleted": False},
+        {"id": 7, "name": "reused-again", "engine_type": "lmstudio", "deleted": True},
+    ]
+    monkeypatch.setitem(sys.modules, "httpx", _Httpx)
+
+    kinds = await cal.read_server_kinds("https://router.example", "token")
+    assert kinds == {"box-anon": "llama.cpp", "box-anon": "openai", "revoked": "ollama",
+                     "reused": "omlx", "reused-again": "vllm"}
+
+
+def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch, tmp_path, capsys) -> None:
+    """The summary is the instrument, so it is tested as output, not as a return value a caller ignores.
+
+    Both sentences have to land in the same place a human reads them — beside the figures — because the
+    failure they exist for is a number reaching a ticket with neither attached to it.
+    """
+    token_file = tmp_path / "token"
+    token_file.write_text("admin-token", encoding="utf-8")
+    out = tmp_path / "calibration.json"
+
+    rows = [
+        _row(id=1, server_name="box-anon", model_resolved="gemma-4-e4b", warm_gate_ms=9),
+        _row(id=2, server_name="box-anon", model_resolved="gemma-4-e4b", warm_gate_ms=11),
+        _row(id=3, server_name="box-anon", model_resolved="qwen3.5-9b", warm_gate_ms=34447),
+        # 3 598 667 ms per 1 000 uncached tokens: the figure #899 measured on a relay, where `prefill_ms`
+        # is the remote's time-to-first-token and none of it is a box rebuilding a prefix.
+        _row(id=4, server_name="box-anon", model_resolved="gemma-3-4b", prefill_ms=35986670,
+             uncached_tokens=10000),
+    ]
+
+    async def _rows(base: str, token: str, _since: datetime, _until: datetime) -> list[dict]:
+        return rows
+
+    async def _kinds(base: str, token: str) -> dict[str, str | None]:
+        return {"box-anon": "llama.cpp", "box-anon": "openai"}
+
+    monkeypatch.setattr(cal, "read_rows", _rows)
+    monkeypatch.setattr(cal, "read_server_kinds", _kinds)
+    monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
+                                      "--token-file", str(token_file), "--window", "7d",
+                                      "--out", str(out)])
+    cal.main()
+
+    printed = capsys.readouterr().out
+    assert "box-anon (openai)" in printed, printed
+    assert "never load weights" in printed, printed
+    assert "box-anon: loads 9.0 ms (gemma-4-e4b" in printed, printed
+    assert "34447 ms (qwen3.5-9b" in printed, printed
+    # and the kinds are not just printed — they are what the file now carries.
+    assert cal.load(out)["box-anon"]["gemma-3-4b"].engine_type == "openai"
+
+
+def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None:
+    """The sentence an operator needs before the run, not after the report.
+
+    The figures are still applied — refusing them is #900's decision — but the notes that the sim prints at
+    start-up carry the reason a load window or a prefill rate off a relay is not one.
+    """
+    relay = {"box-anon": {"model-x": _measured("box-anon", "model-x", engine_type="openai", samples=4,
+                                                swap_ms_p50=1200.0, swap_samples=3,
+                                                decode_ms_per_token_p50=0.9, decode_samples=4,
+                                                prefill_ms_per_1k_p50=6855091.0, prefill_samples=4)}}
+    profile = sim.Profile(name="sim-box", models={"model-x": 4000.0}, latency_ms=50.0)
+    calibrated, notes = sim.apply_calibration(profile, relay, machine="box-anon")
+
+    assert calibrated.calibration_engine_type == "openai"
+    assert any("engine kind openai on box-anon" in n and "turn timings" in n for n in notes), notes
+    assert calibrated.calibration_source == "box-anon via p50"
+
+
+def test_a_named_box_gets_no_such_note_and_an_unfingerprinted_machine_gets_one() -> None:
+    """The note is about not knowing, so a box that says it is a box must not collect it.
+
+    `llama.cpp` is the ordinary case and gets none of the two sentences; a machine recorded with no kind
+    gets the unknown one, which is a real state on the live fleet — `engine_type` stays None until
+    discovery fingerprints the endpoint.
+    """
+    measured = {"swap_ms_p50": 9000.0, "swap_samples": 5}
+    named, notes = sim.apply_calibration(sim.Profile(name="sim", models={"model-x": 1.0}),
+                                         {"box-a": {"model-x": _measured("box-a", "model-x",
+                                                                         engine_type="llama.cpp",
+                                                                         **measured)}},
+                                         machine="box-a")
+    assert named.calibration_engine_type == "llama.cpp"
+    assert not any("engine kind" in n for n in notes), notes
+
+    quiet, notes = sim.apply_calibration(sim.Profile(name="sim", models={"model-x": 1.0}),
+                                         {"mystery": {"model-x": _measured("mystery", "model-x",
+                                                                           **measured)}},
+                                         machine="mystery")
+    assert quiet.calibration_engine_type is None
+    assert any("engine kind unknown on mystery" in n for n in notes), notes
+
+
+def test_the_engine_reports_the_kind_of_the_machine_its_figures_came_from() -> None:
+    """`/engine/stats` alongside the tier (#898): a reader of a run has to be able to ask "what kind of
+    thing was this machine" without going back to the sidecar."""
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    stats = sim.Engine(profile=calibrated).stats(0.0)
+    assert stats["calibration_engine_type"] == "llama.cpp"
+    assert stats["calibration_source"] == "box-a via p50"
+
+
+def test_the_start_up_line_names_the_machine_and_what_kind_of_thing_it_was() -> None:
+    """The header is where most runs get to say any of this, so the sentence is a function rather than an
+    expression inside a `print` nothing can reach without starting a server.
+
+    Three shapes, all of them real: no calibration at all, where naming a kind would be naming nothing;
+    a calibrated box; and a calibration that recorded no kind, which reads unknown and not box.
+    """
+    authored = sim.provenance_line(sim.Profile(name="sim", models={}))
+    assert "authored constants throughout" in authored
+    assert "engine kind" not in authored, authored
+
+    box, _notes = sim.apply_calibration(_authored(), BOX)
+    assert "calibrated from box-a via p50 (engine kind llama.cpp)" in sim.provenance_line(box)
+
+    quiet, _notes = sim.apply_calibration(
+        _authored(), {"mystery": {"model-x": _measured("mystery", "model-x", swap_ms_p50=9000.0,
+                                                        swap_samples=5)}},
+        machine="mystery")
+    assert "(engine kind unknown)" in sim.provenance_line(quiet)
 
