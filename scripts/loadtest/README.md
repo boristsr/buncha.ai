@@ -1201,13 +1201,15 @@ startup header then says where each engine's numbers came from and what kind of 
 ```
 
 **A quantity the window never measured stays at its authored constant and is named.** That is the
-normal state on a real fleet, not an error. The 7-day read of the live fleet — 30 071 rows, 24
+normal state on a real fleet, not an error. The read #411 was built against — 30 071 rows, 24
 `(machine, model)` pairs — found a measured load window on **5** pairs, all on one box, while the
 busiest box (8 864 turns) has measured generation at 14.8 ms/token and prefill at 3 017 ms/1k and *no*
 load window at all: its ledger holds no non-zero `warm_gate_ms`, because that column only fills where
 a warm gate runs, which is a single-model-mode thing. The reader prints an `UNMEASURED` count for
 exactly that reason, and `sim_engine` names the constant it kept, so a run's report shows which half
-of its behaviour is the fleet's measurement and which half is still ours.
+of its behaviour is the fleet's measurement and which half is still ours. Later reads of the same fleet
+are larger because the fleet grew and the window slides: the 2026-12-16 read below has 45 pairs and 16
+measured load windows, across 4 boxes rather than 1.
 
 #### Whose numbers these are: the engine kind travels with them (#899)
 
