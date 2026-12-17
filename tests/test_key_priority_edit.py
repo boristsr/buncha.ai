@@ -299,3 +299,140 @@ def test_the_page_offers_the_priority_box_on_the_own_rows_and_state_only_elsewhe
     assert len(foreign_form) == 1, (
         "the foreign table carries the owner's control, so an administrator edits a tier that "
         "ranks somebody else's requests")
+
+# ------------------------------------------------------- the same property, over the API door as well
+#
+# #823 shipped the page half, and the review of it asked the obvious question: why does
+# `PATCH /admin/api/v1/keys/{id}` write a key's confinement but not its tier? The honest answer was that
+# it *had* been deliberate — `tests/test_key_privacy_edit.py` carried a guard asserting the tier must not
+# grow a setter, because #748's ruling named the confinement and nothing else. #823's ruling then made the
+# tier editable in place, and the page door opened without anyone revisiting that guard. So the two doors
+# disagreed about what an owner may do to their own credential, which is the state these tests close: the
+# page and the API take the same tier, from the same owner, under the mint door's same validation.
+#
+# Where they still differ, they differ on purpose and the difference is in the response rather than the
+# permission: the page refuses to touch a revoked key because a green flash would read as a save that
+# mattered (#660), and the API answers with the row — `revoked_at` included — so it cannot say anything
+# that needs unsaying.
+
+
+def test_the_api_door_moves_the_tier_on_the_row_and_leaves_the_secret_alone():
+    """The ticket's distinction, proved at the second door: attribute edited, value untouched."""
+    uid = _uid()
+    minted = _mint_key_as_admin(f"api-tier-{uid}", priority="medium")
+    key_id = minted["id"]
+    hash_before = _row(key_id, "key_hash")
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        r = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "high"})
+        assert r.status_code == 200, r.text
+        assert r.json()["priority"] == "high", "the answer does not read back the tier it wrote"
+
+    assert _row(key_id, "priority") == "high"
+    assert _row(key_id, "key_hash") == hash_before, (
+        "the PATCH rewrote the credential's identity, which is the remint this ruling removed")
+
+
+def test_the_api_door_takes_effect_on_the_keys_next_call_not_after_the_cache_ages():
+    """Same eviction requirement as the page: `KeyPrincipal.priority` is read from the cached row."""
+    uid = _uid()
+    minted = _mint_key_as_admin(f"api-tier-principal-{uid}", priority="medium")
+    key_id, raw = minted["id"], minted["key"]
+    assert _principal_priority(raw) == "medium"
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.patch(f"/admin/api/v1/keys/{key_id}",
+                           json={"priority": "low"}).status_code == 200
+
+    assert _principal_priority(raw) == "low", (
+        "the row moved but the cached principal did not, so the next call queues where the last one did")
+
+
+def test_a_plain_account_writes_its_own_tier_and_still_cannot_write_its_own_bound():
+    """The owner-only half of the rule, and the field that stayed admin-only beside it.
+
+    Both in one patch, because that is the shape a client will send: `priority` is the owner's and
+    `waiting_bound` is not, so the request must be refused for the bound rather than quietly applying the
+    tier and reporting the refusal (#342's rule that a client naming a field it may not write hears
+    about it).
+    """
+    uid = _uid()
+    username = f"apitier{uid}"[:30]
+    _create_user(username)
+    minted = _mint_key_as(username, f"api-owner-{uid}", priority="medium")
+    key_id = minted["id"]
+
+    with TestClient(app) as user:
+        _login(user, username, USER_PASS)
+        moved = user.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "high"})
+        assert moved.status_code == 200, moved.text
+        refused = user.patch(f"/admin/api/v1/keys/{key_id}",
+                             json={"priority": "low", "waiting_bound": 3})
+        assert refused.status_code == 403, refused.text
+
+    assert _row(key_id, "priority") == "high", (
+        "the refused patch still moved the tier, so a 403 that also wrote half the body is a write")
+
+
+def test_an_admin_may_not_write_another_accounts_tier_over_the_api():
+    """#748's owner-only rule at this door: an admin ranking a stranger's traffic is not their own."""
+    uid = _uid()
+    username = f"apitierx{uid}"[:30]
+    _create_user(username)
+    minted = _mint_key_as(username, f"api-foreign-{uid}", priority="medium")
+    key_id = minted["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        refused = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "high"})
+        assert refused.status_code == 403, refused.text
+        # The same admin on their own key: the refusal is about ownership, not about the route.
+        own = _mint_key_as_admin(f"api-own-{uid}", priority="medium")
+        assert admin.patch(f"/admin/api/v1/keys/{own['id']}",
+                           json={"priority": "high"}).status_code == 200
+
+    assert _row(key_id, "priority") == "medium", "an administrator moved another account's tier"
+
+
+def test_the_api_door_applies_the_mint_rules_rather_than_a_second_set():
+    """#208's keyless tier and a null tier are both refused, and neither half-writes the row."""
+    uid = _uid()
+    minted = _mint_key_as_admin(f"api-tier-rules-{uid}", priority="medium")
+    key_id = minted["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        keyless = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "anonymous"})
+        assert keyless.status_code == 422, keyless.text
+        assert "keyless" in keyless.text, "the refusal should say why, in the mint door's words"
+        nulled = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": None})
+        assert nulled.status_code == 422, nulled.text
+        assert "no cleared state" in nulled.text
+        nonsense = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "urgent"})
+        assert nonsense.status_code == 422, nonsense.text
+
+    assert _row(key_id, "priority") == "medium", "a refused tier reached the row"
+
+
+def test_a_revoked_key_is_written_by_the_api_and_the_answer_says_what_that_means():
+    """The one deliberate difference between the doors, recorded so it does not look like an oversight.
+
+    The page refuses (#660: a flash would read as a save that mattered). This surface cannot flash — it
+    returns the row, and the row says `revoked_at`. Refusing here would leave the two doors disagreeing
+    about what is *legal*, which is a different and worse disagreement than differing about how to say it.
+    """
+    uid = _uid()
+    minted = _mint_key_as_admin(f"api-tier-revoked-{uid}", priority="medium")
+    key_id = minted["id"]
+
+    with TestClient(app) as admin:
+        _login_admin(admin)
+        assert admin.delete(f"/admin/api/v1/keys/{key_id}").status_code == 204
+        answered = admin.patch(f"/admin/api/v1/keys/{key_id}", json={"priority": "high"})
+        assert answered.status_code == 200, answered.text
+        assert answered.json()["revoked_at"] is not None, (
+            "the answer writes the tier without saying the key that carries it authenticates nothing")
+
+    assert _row(key_id, "priority") == "high"

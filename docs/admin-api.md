@@ -1606,13 +1606,19 @@ grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
 
 **Client keys** — `POST /admin/api/v1/keys`, `GET /admin/api/v1/keys`,
-`PATCH /admin/api/v1/keys/{key_id}` (two writable fields, each with its own door: `waiting_bound` —
+`PATCH /admin/api/v1/keys/{key_id}` (three writable fields, each with its own door: `waiting_bound` —
 #342's exception to `queue_per_key_depth`, admin-only (#710), `null` clears it back to inheriting the
-router-wide number — and `privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting
-and the 2026-12-14 revision made **owner-only**: the key's owner writes it in both directions, an
-administrator may not write another account's key, and `waiting_bound` stays admin-only; an absent
-field changes nothing, so one PATCH writes one field without clearing the other). The available-models
-allowlist is parked as a future idea, so it is not writable). The **Keys** page prints the bound as
+router-wide number — `privacy_mode`, which #748's ruling of 2026-12-13 made editable after minting and
+the 2026-12-14 revision made **owner-only**, and `priority`, which #823 made editable the same way and
+which this door writes under that same owner-only rule: the owner is the account whose other keys share
+the queue, and an administrator ranking someone else's traffic is spending a position they are not
+competing for. `KeyUpdate` accepts three tiers and refuses #208's keyless one with the mint door's own
+validator, so the two doors cannot drift apart on what a tier may be. A revoked key is written rather
+than refused — unlike the page, which refuses because a green flash would read as a save, and this
+surface answers the row with `revoked_at` set. An administrator may not write another account's key,
+`waiting_bound` stays admin-only, and an absent field changes nothing, so one PATCH writes one field
+without clearing the other). The available-models allowlist is parked as a future idea, so it is not
+writable). The **Keys** page prints the bound as
 `inherits` / `unbounded` / a number and an administrator can set or clear it there
 (`POST /keys/{key_id}/bound`, #710); the confinement rides on the owner's own rows as a checkbox
 (`POST /keys/{key_id}/privacy`, #748), warned on the private→shared direction because that is the

@@ -701,6 +701,23 @@ class ServerConnectOut(BaseModel):
     note: str
 
 
+def _reject_keyless_tier(value: KeyPriority | None) -> KeyPriority | None:
+    """#208's keyless tier is not a value a key row may hold, at either door that writes one.
+
+    Shared because it is one rule: `KeyPriority` carries a fourth member so the model stays total over a
+    row somebody set by hand, and every door that accepts the enum has to refuse that member — the mint
+    form, the create schema, and the patch half #823 added when the tier became editable in place. The
+    sentence is written once for the same reason: a client that read the refusal from one door and hits
+    another should read the same reason (#745).
+    """
+    if value is KeyPriority.anonymous:
+        raise ValueError(
+            "'anonymous' is the keyless queue tier, not a key priority — nothing writes it onto a key."
+            " A request with no credential is attributed by its auth_source, not by a priority."
+        )
+    return value
+
+
 class KeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     # `anonymous` is #208's keyless queue tier, not an entitlement a key can hold: it is refused in
@@ -723,16 +740,12 @@ class KeyCreate(BaseModel):
     @field_validator("priority")
     @classmethod
     def _reject_keyless_tier(cls, value: KeyPriority) -> KeyPriority:
-        if value is KeyPriority.anonymous:
-            raise ValueError(
-                "'anonymous' is the keyless queue tier, not a key priority — it cannot be minted."
-                " A request with no credential is attributed by its auth_source, not by a priority."
-            )
-        return value
+        return _reject_keyless_tier(value)
 
 
 class KeyUpdate(BaseModel):
-    """What may change on a key after it is minted: its waiting-bound exception and its confinement.
+    """What may change on a key after it is minted: its waiting-bound exception, its confinement, and
+    (#823) its queue tier.
 
     **#748's ruling (2026-12-13) reversed #342's recorded property here, deliberately.** #342 (commit
     `27fa0cf`) held that a credential's entitlements — its queue tier, its privacy confinement — stay
@@ -749,10 +762,20 @@ class KeyUpdate(BaseModel):
     key. A confinement edited by anyone but its owner is edited by someone the setting does not bind.
     The waiting bound next to it did not move: it stays admin-only (#710).
 
-    The queue tier is still fixed at minting — nothing in this schema writes it — and so is the
-    available-models allowlist, which the maintainer parked as a future idea (#748, point 3) rather than
-    rejected. An absent field changes nothing; an explicit `waiting_bound: null` clears the exception so
-    the key inherits the router-wide number again.
+    **The queue tier joined the editable set on #823** (2026-12-14's re-screen: a key's *attributes* are
+    editable in place, its secret value is not). It is owner-only, for the reason the confinement is: the
+    owner is the account whose other keys the tier is competing with, and an administrator editing it is
+    editing a signal they do not have to live inside. The page writes it and this door writes it, because
+    a permission that exists only behind a mouse is a permission a script cannot use, and the two doors
+    would otherwise disagree about what an owner may do to their own credential.
+
+    What is still fixed at minting is the available-models allowlist, which the maintainer parked as a
+    future idea (#748, point 3) rather than rejected.
+
+    An absent field changes nothing. `waiting_bound: null` clears the exception so the key inherits the
+    router-wide number again; `privacy_mode` and `priority` have no cleared state — a key is either
+    confined or shared, and always queues on some tier — so an explicit `null` in either is refused rather
+    than guessed at.
     """
 
     # Same bounds as on minting, including the storage's upper end (#778).
@@ -761,6 +784,16 @@ class KeyUpdate(BaseModel):
     # a boolean is the new confinement. There is no third state — a key is either confined to its owner's
     # own servers or it is not.
     privacy_mode: bool | None = None
+    # #823: the queue tier, editable after minting. `None` means the field was not sent and the row keeps
+    # the tier it has. The type is the full enum — including `anonymous`, which this schema refuses —
+    # because the enum is what the row holds and what `KeyOut` returns; refusing the keyless tier at the
+    # validator is what keeps #208's rule in one place rather than a parallel type that can drift.
+    priority: KeyPriority | None = None
+
+    @field_validator("priority")
+    @classmethod
+    def _reject_keyless_tier(cls, value: KeyPriority | None) -> KeyPriority | None:
+        return _reject_keyless_tier(value)
 
 
 class KeyOut(BaseModel):

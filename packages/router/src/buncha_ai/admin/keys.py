@@ -108,8 +108,9 @@ async def create_key(
     tier a
     request with *no* credential queues on (#208), so minting it onto a key would hand that key the
     keyless queue position its own credential exists to avoid. `privacy_mode` confines the key to servers its own owner runs, so a prompt on that key never
-    crosses to somebody else's hardware. Both are chosen at creation — there is no update route for
-    either. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) that
+    crosses to somebody else's hardware. Neither is a choice stuck at minting: `PATCH /{key_id}` writes
+    the confinement (#748) and the queue tier (#823), each by the key's owner, so an owner who chose the
+    wrong one edits the row instead of revoking the key and re-handing every client a new secret. `GET /{key_id}/snippets` turns this key into ready-to-paste client configs (#123) that
     describe *this* key — the ids it can actually route (#350) — without ever re-printing the secret.
     """
     # #342: naming an exception to the waiting bound is the router's decision, not the key owner's — a
@@ -197,7 +198,8 @@ async def update_key(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> KeyOut:
-    """Change what may change on a key: its waiting-bound exception, and its privacy confinement.
+    """Change what may change on a key: its waiting-bound exception, its privacy confinement, and
+    (#823) its queue tier.
 
     Each field has its own door, and the doors differ on purpose (#748's revised ruling, 2026-12-14).
 
@@ -216,6 +218,18 @@ async def update_key(
     change widens or narrows: an owner tightening a shared key back to private is the safer direction,
     and refusing only the widening half would leave no way back from a mistake in the other one.
 
+    `priority` is the field #823's ruling made editable (#342 had it fixed at minting, and #823 shipped
+    the page half on 2026-12-14). It decides the tier a request queues on when a server's slots are
+    contended; it never routes and never preempts what is already running (#402). **Owner-only**, on the
+    same reasoning as the confinement and as the page's own route: an administrator raising another
+    account's tier is spending a queue position they are not competing for, and the account whose other
+    keys sit in that queue is the key's owner. The mint door's validation is applied here rather than a
+    new one — three tiers, and #208's keyless tier is not one of them, refused by `KeyUpdate` so both
+    doors say one sentence. A revoked key is **written anyway**, unlike the page, which refuses: the page
+    refuses because a green flash would read as a save that mattered (#660), and this route cannot flash
+    — it returns the row, `revoked_at` included, so the answer already says that tier ranks nothing.
+    Refusing here would make the two doors disagree about what is legal rather than about how to say it.
+
     A caller who neither owns the key nor administers never reaches the field gates — the lookup above
     answers 404, which is the honest answer for a credential that is not theirs. An admin reaches the
     body, because the waiting bound is the admin's to write on any key, and is refused 403 on another
@@ -225,13 +239,14 @@ async def update_key(
     call instead of after the 60 s lookup cache ages out — the bound and the confinement are both read
     from the cached principal, so a change that waited for the TTL would look like it did not take. Only
     this key's entry: a write about one credential has no business discarding every other account's
-    (#449). `PATCH` and not `PUT`: the row's other fields have no update route, and this route must not
-    look like it writes them.
+    (#449). `PATCH` and not `PUT`: the row's remaining fields — its name, its timestamps, and above all
+    the secret, which #675 keeps un-editable and un-re-readable — have no update route here, and this
+    route must not look like it writes them.
     """
     record = await db.get(ClientKey, key_id)
     if record is None or (record.user_id != user.id and not user.is_admin):
         raise HTTPException(status_code=404, detail="Key not found")
-    fields = payload.model_fields_set & {"waiting_bound", "privacy_mode"}
+    fields = payload.model_fields_set & {"waiting_bound", "privacy_mode", "priority"}
     if not fields:
         return _to_out(record)
     # #710, unchanged by #748: the waiting-bound exception is admin-only — a bound an account lifts for
@@ -250,8 +265,27 @@ async def update_key(
             status_code=403,
             detail="Only the key's owner may change its privacy confinement.",
         )
+    # #823: the tier is the owner's to set, from either door. A 403 rather than a silent drop, because a
+    # client that named the field should hear that it did not move — the rule #342 set for the bound
+    # beside it, applied to a field an administrator has no business ranking for someone else.
+    if "priority" in fields and record.user_id != user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the key's owner may change its queue priority.",
+        )
     if "waiting_bound" in fields:
         record.waiting_bound = payload.waiting_bound
+    if "priority" in fields:
+        # `priority: null` names nothing the row can hold — a key always queues on some tier — and the
+        # validator has already refused the one enum member that is not an entitlement, so the null is
+        # what is left to refuse. Same sentence shape as the confinement's, for the same reason (#745).
+        if payload.priority is None:
+            raise HTTPException(
+                status_code=422,
+                detail="`priority` has no cleared state: a key queues on a tier. Omit the field to leave "
+                       "the tier unchanged.",
+            )
+        record.priority = payload.priority
     if "privacy_mode" in fields:
         # #748: unlike `waiting_bound`, whose `null` is a value (clear the exception, inherit again), the
         # confinement has no cleared state — a key is private or it is shared — so an explicit

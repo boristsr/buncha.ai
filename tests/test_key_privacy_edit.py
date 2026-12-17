@@ -123,22 +123,33 @@ def _principal_privacy(raw: str) -> bool:
 
 
 # --------------------------------------------------------------------------- the schema states the new rule
-def test_the_schema_writes_the_confinement_and_only_the_confinement_it_was_asked_to():
-    """#748 point 1 makes `privacy_mode` writable; nothing else on the credential became writable.
+def test_the_schema_writes_the_editable_properties_and_nothing_else():
+    """#748 point 1 made `privacy_mode` writable; #823 made the queue tier writable beside it.
 
-    Two halves, because a schema can be wrong in either direction. The confinement has to be a
-    *settable* field — the ruling reversed #342's property, so a schema that still refused it would be
-    the recorded decision winning by omission. And the queue tier, the field #342 fixed alongside the
-    confinement, must **not** have grown a setter: the ruling named the confinement, so a second
-    writable entitlement would be a second reversal nobody asked for.
+    Two halves, because a schema can be wrong in either direction. Each editable property has to be a
+    *settable* field — #748 reversed #342's property for the confinement, #823's re-screen reversed it
+    for the tier — so a schema that still refuses either is the older recorded decision winning by
+    omission. And the set stays closed: what #748 point 3 parked, and what #675 keeps fixed, must not
+    have crept in alongside.
+
+    **The tier assertion is inverted from the one this test shipped with.** It used to assert
+    `"priority" not in fields`, on #748's wording that the ruling named the confinement and nothing
+    else, and that was true of #748 alone. #823 then ruled a key's *attributes* editable in place and
+    shipped the page door, leaving this one refusing the tier and the two doors disagreeing about an
+    owner's own credential; the review of that PR asked exactly this. So the guard now asks for the
+    opposite, and the reason it can: the ruling that made the assertion true is the one #823 overtook,
+    and a test that preserves a superseded ruling protects a decision nobody is still making.
     """
     fields = KeyUpdate.model_fields
     assert "privacy_mode" in fields, (
         "#748 ruled the confinement editable; `KeyUpdate` still refuses it, so the docstring claims a "
         "property the schema does not have")
-    assert "priority" not in fields, (
-        "the queue tier became writable too — #748's ruling named the confinement, not the tier")
+    assert "priority" in fields, (
+        "#823 ruled the tier editable in place and the Keys page writes it; if this door refuses it "
+        "again, an owner can do with a mouse what their own script cannot")
     assert "waiting_bound" in fields, "#342's exception must survive the change"
+    assert set(fields) == {"waiting_bound", "privacy_mode", "priority"}, (
+        f"`PATCH /keys/{{id}}` grew a fourth field ({sorted(fields)}) with no ruling naming it")
 
     # An absent field is "changes nothing", which is what lets one PATCH write one of two fields.
     parsed = KeyUpdate.model_validate({"privacy_mode": True})
