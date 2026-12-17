@@ -180,10 +180,16 @@ The ledger follows the decision rather than the clock: `server_id` NULL where th
 and no time to start it, an attempt row naming the machine (`status` 0, charged to no fault column) where
 an engine was asked and spent the time. What it deliberately does **not** do: bound a stream after its
 head, add a `Retry-After`, or change #382's ruling that the client owns its own timeout — 3600 s is a
-backstop for a wait that will never end, not a patience a caller is expected to reach. Its scope today
-is the HTTP door: a realtime (`/v1/realtime`) turn walks the same queue and the same head wait without a
-patience of its own, so the sum is still open on that surface and is tracked as a separate ticket rather
-than claimed by this id.
+backstop for a wait that will never end, not a patience a caller is expected to reach. **Both doors take it,
+at two scopes (#877, ruled 2026-12-17 option A):** once per request at the HTTP door, and once per turn on
+the realtime socket, where `proxy/realtime.py::_run_turn` calls `started_now` at turn entry and passes the
+same object to `acquire_slot` and to `_head_within_patience`, with the between-candidates check at the top of
+its own walk. Per turn is the ruling's words — "a turn is what writes a request-log row, queues, and
+dispatches" — and the cost it accepts with them is that a turn is refused at a deadline unrelated to how long
+its socket has been open, and a session spends its wall clock across several ceilings. What is **not** built
+is a per-session clock: how long a conversation may run is a steering question #616's ruling never asked, the
+surface is designed to outlive an hour, and #270's caps bound how many sockets exist rather than how long one
+lives.
 **Proves it.** Design: `tests/test_design_queue_shape.py::test_one_ceiling_over_a_request_s_life_leaves_the_queue_its_own_answer`
 — one full machine, and the three queue-half claims measured against it: a patience looser than
 `queue_wait_timeout_s` is still refused `queue_timeout` (the ceiling is a minimum, so it may not lengthen a
@@ -196,9 +202,18 @@ that holds its head, two callers: one served, one refused at the ceiling, not at
 no-`Retry-After` rule, the null-server row for a between-candidates stop against the machine-named `status`
 0 row for a spent attempt, the refusal **before** box B is ever asked, the control that a generous ceiling
 still lands the failover, and the boundary case where a stream that begins just inside the ceiling is
-delivered token for token past it. Checked by mutation: skipping the clamp leaves the second caller served
-and the sum unbounded; always attributing to the queue reddens both the code and the hint's absence; moving
-the spent-patience check past the bound reddens the displacement victim.
+delivered token for token past it. Realtime: `tests/test_realtime.py` walks the same ceiling on the socket
+door, one test per point where a turn may wait — the queue half (a turn refused while queued behind a busy
+slot, at 0.4 s against the queue's untouched 600 s default, its row `server_id` NULL with no `retry_after`,
+the holding turn finished and the session served on its next turn), the head half (`rt-late` composing for
+5 s under a 0.6 s ceiling and a 300 s read window, so the refusal is the caller's clock and the row names the
+machine with `status` 0 — #613's sentence would mean the machine's window answered), the walk stopping with
+no candidate started (`request_timeout_s` of 0, which `spent()` treats as spent with certainty, so the engine
+is never asked and the queue never counts the turn), and the control that a ceiling the turn will never reach
+leaves the queue its own `queue_timeout` answer. Checked by mutation: dropping `patience=` from
+`acquire_slot` reddens the queue half; unwrapping the head clamp reddens the head half; neutering the
+loop-top check reddens the stopped walk; hardcoding a short patience reddens the control; deleting the
+door's `OpenAIAPIError` arm reddens the head half again, because nothing is left to answer the turn.
 
 ## SPEC-P1 — ownership lifts a request one tier and no further
 

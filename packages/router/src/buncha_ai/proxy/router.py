@@ -1759,9 +1759,15 @@ def _patience_log(ctx: _Ctx, ch: Choice, patience: RequestPatience, *, where: st
 
 async def _head_within_patience[T](
     step: Awaitable[T], *, patience: RequestPatience, ctx: _Ctx, ch: Choice,
-    resolved: str | None, start: float, handle: ClientHandle, slot: Slot,
+    resolved: str | None, start: float, handle: ClientHandle | None, slot: Slot,
 ) -> T:
     """Await one attempt's response **head**, cut short by the request's own ceiling (#616 option A).
+
+    Shared by both doors since #877 ruled that the ceiling attaches per realtime *turn*: the HTTP walk and
+    `proxy/realtime.py::_run_turn` call this same helper, so "the ceiling bounds waiting, never an answer" is
+    one implementation with one boundary rather than two that can drift. The only difference is what a caller
+    hands in: `handle` is the pooled connection this attempt was made on (#529), or `None` for the realtime
+    door, which still owns a client per attempt and closes it in its own refusal arm.
 
     This is the last point in an attempt where the ceiling may act, and the boundary is the ruling's own:
     it bounds waiting, so the instant an engine's status line and headers exist the request is being
@@ -1802,7 +1808,13 @@ async def _head_within_patience[T](
         step_task.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await step_task
-        await handle.release()
+        if handle is not None:
+            # The pooled case (#529): the connection this attempt was made on goes back before anything
+            # else, in #264's order, because a pool that kept a cancelled connection busy would be a ceiling
+            # quietly shrinking. `handle is None` is the realtime door (#877), which still builds a client
+            # per attempt and closes it in its own refusal arm; #529's remaining half moves that door onto a
+            # handle, and when it lands this line stops being conditional.
+            await handle.release()
         slot.release()
         _record_failure(ctx, ch, resolved, 0, "request_timeout", start, count_error=False)
         _patience_log(ctx, ch, patience, where="head_wait")

@@ -15,6 +15,8 @@ Exercises the client-facing turn protocol end to end against a mock engine:
 - the credential a browser puts in the upgrade URL never reaches uvicorn's access log (#269).
 - session bounds (#270): how many sockets one key or one address may hold open, refused before
   the upgrade; and what one session may bank while its turn runs, refused as an error event.
+- the #616 request ceiling per turn (#877): one turn's queue wait and its waits for an engine's head
+  spend one `request_timeout_s`, and a turn refused by it leaves the session open for the next turn.
 """
 from __future__ import annotations
 
@@ -23,6 +25,7 @@ import json
 import logging
 import os
 import socket
+import time
 from pathlib import Path
 
 import pytest
@@ -68,7 +71,9 @@ from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS
 
-# Long set (#354): 15.3 s measured — the tests wait on real router timers and stub-engine latency.
+# Long set (#354): 30.4 s measured — the tests wait on real router timers and stub-engine latency.
+# The four #877 ceiling tests are most of the growth: each boots a router and then really waits on a
+# 1.2 s stream or a 0.6 s head, because "the sum of a wait and an attempt" cannot be faked.
 pytestmark = pytest.mark.slow
 
 
@@ -77,7 +82,7 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
 # non-colliding models and the engine picks its behaviour from the kind prefix.
 _KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo",
-          "rt-hugejson", "rt-rejecthuge", "rt-late")
+          "rt-hugejson", "rt-rejecthuge", "rt-late", "rt-busy")
 
 engine_app = FastAPI()
 
@@ -167,6 +172,8 @@ async def _chat(request: Request):
         return _sse(model, [f"t={body.get('temperature')}", f"stream={body.get('stream')}"])
     if kind == "rt-slow":  # slow stream so admission/queueing is observable
         return _sse(model, ["slow", "stream"], delay=0.35)
+    if kind == "rt-busy":  # holds its slot for ~1.2 s without the queue test needing 5 s of wall clock
+        return _sse(model, ["b"] * 8, delay=0.15)
     return _sse(model, ["Hel", "lo", " there"])
 
 
@@ -1286,4 +1293,234 @@ async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
             (r.status, r.error_class) for r in rows]
     finally:
         settings.upstream_read_timeout = original
+        await _shutdown(engine, router)
+
+
+async def test_a_turns_own_ceiling_ends_its_queue_wait_and_the_session_lives() -> None:
+    """#877 (option A, maintainer 2026-12-17): `request_timeout_s` attaches per realtime turn.
+
+    One slot, and a turn holding it for ~1.2 s. The second socket's turn queues behind it under a
+    ceiling of 0.4 s, and `queue_wait_timeout_s` is deliberately left at its 600 s default: the only way
+    to tell that the refusal came from the turn's own clock rather than the queue's is for the queue's
+    window to be somewhere else entirely. Before this ticket the turn walked into `acquire_slot` with no
+    patience, so this caller waited the queue out and was served — the sum #616 closed at the HTTP door
+    and #877 rules is the same on this surface.
+
+    The answer is an `error` event, because a socket has no status line, and the ledger row is the
+    queue's own shape: `server_id` NULL (#133, no machine was ever asked) carrying the wait that ended.
+    And the session lives: "per turn" is the ruling's scope, so the next `response.create` takes a fresh
+    ceiling and is served, which is what a conversation that means to outlive an hour needs.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.request_timeout_s
+    busy = f"rt-busy-{engine_port}"
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-patience-q",
+                                                 max_concurrent=1)
+
+        ws1 = await _connect(router_port, busy, key)
+        ws2 = await _connect(router_port, busy, key)
+        async with ws1, ws2:
+            await _recv(ws1)
+            await _recv(ws2)
+            held = asyncio.create_task(_turn(ws1, input="hold the slot", model=busy))
+            await asyncio.sleep(0.15)  # turn 1 is mid-stream, holding the only slot
+
+            settings.request_timeout_s = 0.4
+            started = time.monotonic()
+            events = await _turn(ws2, input="queued", model=busy)
+            waited = time.monotonic() - started
+
+            assert [e["type"] for e in events] == ["error"], events
+            err = events[0]["error"]
+            assert (err["type"], err["code"]) == ("server_error", "request_timeout"), err
+            assert "request_timeout_s" in err["message"], err["message"]
+            assert waited < 1.5, f"waited out the queue's 600 s window, not the turn's 0.4 s: {waited:.2f}s"
+            # A `Retry-After` is #642's rule for the clock that is blocking you, and this is not it:
+            # a retry rejoins the line at the back and pays it fresh. `_send_error` surfaces a hint as
+            # a `retry_after` field, so its absence is this door's version of "no header".
+            assert "retry_after" not in err, err
+
+            # The turn that held the slot still finishes: this refusal is one caller's clock, not an
+            # eviction, and the machine keeps the answer it was already composing.
+            assert await held
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        rows = [r for r in await _log_rows(busy) if r.error_class == "request_timeout"]
+        assert len(rows) == 1, [(r.status, r.error_class, r.server_id) for r in rows]
+        row = rows[0]
+        assert row.status == 504 and row.server_id is None, (
+            "the queue refused this with no machine asked, so no machine owns the row (#133)")
+        assert row.queue_wait_ms is not None and row.queue_wait_ms >= 100, row.queue_wait_ms
+        assert row.queue_bound is None, "this is not a depth refusal; do not borrow the bound column"
+
+        settings.request_timeout_s = original
+        async with await _connect(router_port, f"rt-{engine_port}", key) as ws3:
+            await _recv(ws3)
+            events = await _turn(ws3, input="the queue moved on")
+            assert events[-1]["type"] == "response.completed", events
+    finally:
+        settings.request_timeout_s = original
+        await _shutdown(engine, router)
+
+
+async def test_a_turns_ceiling_ends_the_wait_for_an_engines_head() -> None:
+    """The other half of the sum: an engine that takes the turn and withholds its head is inside it too.
+
+    `rt-late` accepts the request and composes for 5 s, so the only clocks in the run are
+    `upstream_read_timeout` at its 300 s default and this turn's 0.6 s ceiling. #613 rules that a head
+    wait the *read window* ends is `upstream_timeout` naming the machine's window; #877 puts the
+    caller's own clock in front of it, and #616's rule decides which row it writes: an engine really
+    was asked and really spent the time, so the row names the machine with `status` 0 (the ledger's
+    spelling of "nothing answered") and charges no fault column, rather than the null-server row a queue
+    refusal gets. Keeping the two apart is the whole point of the ruling's refusal code, and this is
+    where a reader could reasonably expect the engine's window to still own the answer.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.request_timeout_s
+    late = f"rt-late-{engine_port}"
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-patience-head")
+
+        async with await _connect(router_port, late, key) as ws:
+            await _recv(ws)
+            settings.request_timeout_s = 0.6
+            started = time.monotonic()
+            events = await _turn(ws, input="take your time")
+            waited = time.monotonic() - started
+
+            assert [e["type"] for e in events] == ["error"], events
+            err = events[0]["error"]
+            assert (err["type"], err["code"]) == ("server_error", "request_timeout"), err
+            assert waited < 2.0, f"the read window answered this turn, not its ceiling: {waited:.2f}s"
+            # #613's sentence, which would mean the machine's window spoke instead of this caller's.
+            assert "No server sent any data" not in err["message"], err["message"]
+
+            settings.request_timeout_s = original
+            events = await _turn(ws, input="still usable", model=f"rt-{engine_port}")
+            assert events[-1]["type"] == "response.completed", events  # the session outlived the refusal
+
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+        rows = [(r.status, r.error_class, r.server_id) for r in await _log_rows(late)]
+        assert rows == [(0, "request_timeout", server_id)], rows
+    finally:
+        settings.request_timeout_s = original
+        await _shutdown(engine, router)
+
+
+async def test_a_turn_with_no_ceiling_left_is_refused_before_any_engine_is_asked() -> None:
+    """The between-candidates stop on this door: a walk with no time left starts no engine.
+
+    `request_timeout_s` of 0 is a ceiling with nothing to spend, and `RequestPatience.spent()` is
+    `left_s() <= 0`, so the first candidate is refused with certainty — the state #616 draws as "the
+    walk had a candidate and no time to start it", reached here without racing a millisecond timer
+    against the frame's auth and eligibility work. Three things are worth pinning together, because a
+    realtime turn that stops before its first dispatch touches nothing else in the turn path: the queue
+    never counts the caller (the refusal is ahead of the park, as it is at the HTTP door, which is what
+    keeps #513's displacement honest), no engine is made to generate for a caller the router has already
+    answered, and the only row is the router's own null-server refusal (#133) rather than an attempt row
+    naming a machine that was never asked. The session survives, and the next turn is served.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    original = settings.request_timeout_s
+    asked = f"rt-{engine_port}"
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-patience-walk")
+
+        async with await _connect(router_port, asked, key) as ws:
+            await _recv(ws)
+            settings.request_timeout_s = 0.0
+            events = await _turn(ws, input="no time at all")
+            assert [e["type"] for e in events] == ["error"], events
+            assert events[0]["error"]["code"] == "request_timeout", events[0]
+
+            # No line was ever made for this machine: the refusal sits ahead of `acquire_slot`, so the
+            # queue does not see the turn. An untouched scheduler would be the same fact one step on from
+            # this door, so both shapes are accepted rather than pinning lazy construction.
+            sched = scheduler_registry.peek(server_id)
+            assert sched is None or (sched.active == 0 and sched.queued == 0), (
+                "a turn refused ahead of the park must not join the line it was refused at")
+
+            settings.request_timeout_s = original
+            events = await _turn(ws, input="back for more")
+            assert events[-1]["type"] == "response.completed", events
+
+        rows = [(r.status, r.error_class, r.server_id) for r in await _log_rows(asked)]
+        assert len(rows) == 2, rows
+        assert set(rows) == {(504, "request_timeout", None), (200, None, server_id)}, (
+            f"one refusal naming no machine, one served turn naming it: {rows}")
+    finally:
+        settings.request_timeout_s = original
+        await _shutdown(engine, router)
+
+
+async def test_the_queue_still_answers_for_a_realtime_turn_it_times_out() -> None:
+    """The control on the new hand-off: a ceiling a turn will never reach leaves the queue in charge.
+
+    Passing `patience` to `acquire_slot` is a `min`, never a lengthening and never a replacement — but a
+    door that got the wiring wrong in the other direction (a hardcoded short patience, or one built
+    without the queue's window in the comparison) would refuse this caller `request_timeout` and take the
+    queue's answer with it, along with the fact that it was the line that timed out. So: a generous
+    ceiling, `queue_wait_timeout_s` cut to 0.3 s, and the caller behind a busy slot is still refused
+    `queue_timeout`. SPEC-Q5's two clocks, one budget, and the answer naming whichever stopped it.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    patience_s, queue_s = settings.request_timeout_s, settings.queue_wait_timeout_s
+    busy = f"rt-busy-{engine_port}"
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-patience-ctl",
+                                                 max_concurrent=1)
+
+        ws1 = await _connect(router_port, busy, key)
+        ws2 = await _connect(router_port, busy, key)
+        async with ws1, ws2:
+            await _recv(ws1)
+            await _recv(ws2)
+            held = asyncio.create_task(_turn(ws1, input="hold the slot", model=busy))
+            await asyncio.sleep(0.1)
+
+            settings.request_timeout_s = 3600.0
+            settings.queue_wait_timeout_s = 0.3
+            started = time.monotonic()
+            events = await _turn(ws2, input="queued", model=busy)
+            waited = time.monotonic() - started
+
+            assert [e["type"] for e in events] == ["error"], events
+            err = events[0]["error"]
+            assert err["code"] == "queue_timeout", err
+            assert "request_timeout" not in err["message"], err["message"]
+            assert waited < 1.5, f"the turn's ceiling answered a wait the queue owned: {waited:.2f}s"
+
+            settings.queue_wait_timeout_s = queue_s
+            assert await held
+        # Outside the sockets, and like every other turn test here the accounting ends at zero: the
+        # refused turn never joined the line it was refused at, and the holding turn gave its slot back
+        # when its stream ended (§6.2).
+        sched = scheduler_registry.peek(server_id)
+        assert sched is not None and sched.active == 0 and sched.queued == 0
+    finally:
+        settings.request_timeout_s = patience_s
+        settings.queue_wait_timeout_s = queue_s
         await _shutdown(engine, router)

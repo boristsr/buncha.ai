@@ -31,6 +31,11 @@ Admission: a turn is a streaming chat request and holds one queue slot on its se
 duration (§6.2) — an idle session consumes no capacity, and every realtime turn appears in the
 same active/queued counters, EWMA metrics, and RequestLog as an HTTP streaming request.
 Failover only ever happens before the first byte, exactly as on the HTTP surface (§7).
+The #616 ceiling is taken **per turn** (#877, ruled 2026-12-17): `request_timeout_s` is one absolute
+deadline over a turn's queue wait plus every engine attempt it is given, exactly as at the HTTP door, and
+no per-session clock is built — how long a conversation may run is a question #616 never asked, and a
+session with queued turns spends its wall clock across several per-turn ceilings, which the ruling accepts
+as the cost of mirroring the HTTP door.
 
 Bounds (#270): `realtime_max_sessions_per_key` and `realtime_max_sessions_per_ip` cap how many
 sockets one key or one address may hold open at once, refused before the upgrade is accepted with
@@ -69,10 +74,11 @@ from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..logging_config import get_logger
 from ..models import UPSTREAM_TIMEOUT, KeyPriority
 from ..net import client_ip, ip_in_allowlist
+from ..routing.patience import RequestPatience
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
 from ..tunnel.transport import TunnelHeadTimeout
-from .admission import GAP_MEMORY, AdmissionTrace
+from .admission import GAP_MEMORY, REQUEST_TIMEOUT, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
 from .errors import OpenAIAPIError, QueueDepthRefusal, fmt_cap, stream_failure_message
@@ -91,8 +97,10 @@ from .router import (
     _admission_note_of,
     _Ctx,
     _extract_cached_tokens,
+    _head_within_patience,
     _make_completion,
     _order_choices,
+    _patience_log,
     _patience_refusal,
     _record_failure,
     _record_refusal,
@@ -502,6 +510,22 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     if principal is None:
         await _close_invalid(session)
         return False
+    # #877 (maintainer ruling 2026-12-17, option A): the #616 ceiling attaches per realtime **turn**, so this
+    # is the same absolute deadline the HTTP door takes at its own door (`routing/patience.py`) — one clock
+    # over the turn's queue wait plus every engine attempt it is given, spent in that order, and read again
+    # between candidates and on the wait for a response head. Three things follow from the ruling's choice of
+    # scope and are worth having in one place, because this file is where a reader looks for the session's
+    # shape. (1) There is **no session clock**: `realtime_max_*` (#270) bounds how many sockets exist, never
+    # how long one may live, and a turn refused at this deadline is refused at a time unrelated to how long
+    # the human on that socket has been connected. (2) The clock is taken at the turn's entry, before the
+    # rate checks and the candidate walk, so what it bounds is everything after the frame was accepted — the
+    # HTTP door counts its body read and eligibility work the same way, and a duration handed down instead of
+    # an instant would restart the allowance at every step, which is the bug #616 exists to close. (3) A turn
+    # that spends its ceiling is refused and the **session lives**: the refusal is an `error` event, and the
+    # next `response.create` takes a fresh ceiling, which is what "per turn" buys a conversation that intends
+    # to outlive an hour. `request_timeout_s` is a runtime setting, so a turn carries the number it started
+    # with and is quoted that one, not the current value (#432's rule, read in `patience.refusal()`).
+    patience = RequestPatience.started_now(get_settings().request_timeout_s)
     try:
         check_key_rate(principal.key_id)
         check_authenticated_ip_rate(session.peer_ip)  # #212: off by default
@@ -580,6 +604,28 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     for ch in choices:
         if attempts >= _MAX_ATTEMPTS:
             break
+        # #877 (option A): the ceiling ends a turn **between** candidates exactly where it ends an HTTP
+        # request, and this is the place the two doors' answers differ in shape rather than decision. On the
+        # HTTP door the check raises, and the framework turns the refusal into the caller's response; here it
+        # has to write the turn's answer itself, because a realtime caller is answered with an event on a
+        # socket it already holds. So: the router's own null-server refusal row first (#133 — the decision is
+        # the router's, and an attempt row would name a machine that was never asked), then the `error` event
+        # carrying the same 504 `request_timeout` body an HTTP caller would get, then `return True` so the
+        # session stays open for the next turn. The row's `queue_wait_ms` stays NULL for #616's reason: the
+        # previous candidate's wait is already on its own row and a sum belongs to no one window. It sits
+        # where the HTTP door's check sits — before the gap-skip, before the slot — so a walk with no time
+        # left is refused for that rather than going on sorting candidates it will not start.
+        if patience.spent():
+            trace.exclude(ch.server.id, REQUEST_TIMEOUT)  # #341: the candidate this walk stopped at
+            _record_refusal(
+                principal, ctx.requested, ctx.virtual_profile, status=504,
+                error_class="request_timeout", model_resolved=ch.model,
+                request_priority=ctx.request_priority, streamed=True,
+                admission_note=_admission_note_of(ctx.trace),
+            )
+            _patience_log(ctx, ch, patience, where="between_candidates", attempts=attempts)
+            await _send_error(session, patience.refusal())
+            return True
         if route_gaps.has(ch.server.id, _CHAT_PATH):
             # Same contract as the HTTP walk: no slot, no round trip, no attempt row (#233).
             gap_skipped = True
@@ -595,7 +641,18 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                                       # session's turn, so the bound on one credential's line applies here
                                       # exactly as it does to HTTP traffic.
                                       key_id=principal.key_id,
-                                      waiting_bound=principal.waiting_bound)
+                                      waiting_bound=principal.waiting_bound,
+                                      # #877: this caller's own ceiling, so the queue answers for its expiry
+                                      # and the turn's own clock answers for its sum. Passing it changes three
+                                      # things inside `acquire_slot`, all of them #616's and all of them the
+                                      # ruling's: an arrival whose patience is already gone does not join the
+                                      # line, the wait it is offered is `min(queue_wait_timeout_s, what is
+                                      # left)`, and a wait cut short by that clock raises `request_timeout`
+                                      # rather than `queue_timeout` with a drain hint it did not wait behind.
+                                      # The arm below already writes the null-server row for whatever it is
+                                      # given, because `_TERMINAL_REFUSAL_REASONS` has named
+                                      # `request_timeout` since #616.
+                                      patience=patience)
             ctx.queue_wait_ms = int((time.monotonic() - enqueue_at) * 1000)
         except OpenAIAPIError as exc:
             # queue_full (503) / queue_timeout (504) / server_offline: terminal for the turn
@@ -651,7 +708,17 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                          "accept-encoding": "identity"},
                 content=json.dumps(payload).encode("utf-8"),
             )
-            resp = await client.send(req, stream=True)
+            # #877: the turn's wait for a response **head** is inside the ceiling, on this door as at the
+            # HTTP door, and it is the last point on a turn where the ceiling may act. The helper is the HTTP
+            # walk's own, so the boundary is one rule and not two: an engine whose status line and headers
+            # exist is serving, and nothing here ends an answer that began (#432's structural half, which is
+            # why the body read that follows stays unclamped). `handle=None` because this door still owns its
+            # client per attempt — it moves onto the pooled clients in #529's remaining half — so the arm
+            # below closes the client and this helper gives back only what it was handed: the slot.
+            resp = await _head_within_patience(
+                client.send(req, stream=True), patience=patience, ctx=ctx, ch=ch,
+                resolved=resolved, start=start, slot=slot, handle=None,
+            )
 
             if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
                 await resp.aclose()
@@ -809,6 +876,20 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             })
             return True
 
+        except OpenAIAPIError as exc:
+            # #877: the one refusal that can reach here is the ceiling ending the wait for a head, because
+            # every other refusal in this door's body is raised before the attempt starts or is caught where
+            # it is raised. `_head_within_patience` has already done the attempt's bookkeeping in #616's
+            # shape — slot back, an attempt row naming this machine with status 0 and `request_timeout`,
+            # charged to no fault column, and the `request_patience_spent` line saying `head_wait` — so all
+            # that is left here is the two things this door owns: its client, and the caller's answer. The
+            # answer is an `error` event with the same body an HTTP caller is given (504,
+            # `request_timeout`, the turn's own ceiling quoted, no `Retry-After`), and no
+            # `response.failed` frame, because `created_sent` is False: the client was never told a response
+            # had opened, so there is nothing to close.
+            await client.aclose()
+            await _send_error(session, exc)
+            return True
         except httpx.HTTPError as exc:
             # Transport failure. Before any delta reached the client: failover to the next
             # candidate. After the first delta: no server swap over delivered output — the
