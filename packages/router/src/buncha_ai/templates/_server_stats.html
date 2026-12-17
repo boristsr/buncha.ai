@@ -163,7 +163,7 @@
           <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload. &#8220;unreachable&#8221; means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: &#8220;disabled&#8221; is its owner's switch, &#8220;guard off&#8221; the private-engine URL switch, &#8220;address off&#8221; the engine-address guard. A status alone is not a promise that this machine takes requests: disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
           <th title="{% trans %}The model this server is batching right now, and whether its single-model gate is holding other models in the queue. A `swaps` chip beside it is the router's model-swap cooldown at work on that machine.{% endtrans %}">{% trans %}Serving{% endtrans %}</th>
-          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals are the router's own admission decision, so no server owns that row.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
+          <th class="num" title="{% trans %}Every logged attempt attributed to this server over the period these columns cover, failures included — the pair in the Errors / Unsupported column beside it are two slices of this same total, never an addition to it. Out-of-queue refusals are the router's own admission decision, so no server owns that row. A server with no traffic in the window keeps its row and reads zeroes: silence is a fact about a machine, not a reason to hide it.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
           {#- #489: the two failure columns became one, headed on two lines, because the pair read
               side by side cost a column of width to make a distinction a reader had to hold in their
               head between two adjacent numbers. #234's rule — never fold a route gap into a fault
@@ -302,7 +302,7 @@
             <tr class="tablet-more">
               <td colspan="7">
                 <details class="stats-more" data-section="stats-more-{{ s.id }}">
-                  <summary title="{% trans %}Six figures this row does not show at tablet width: the chain reads that failed here, tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
+                  <summary title="{% trans %}Six figures this row does not show at tablet width (641–1100 px): the chain reads that failed here, tokens, the windowed timing average, the two live-estimate columns and the pin and warm rates. The same values the desktop columns hold, with the same definitions — only the reading order differs. Below that band, on a phone, every column shows and this table scrolls sideways instead.{% endtrans %}">{% trans %}More figures for this server{% endtrans %}</summary>
                   <p class="stats-more-hint">{% trans %}Tap a figure's name for what it means — the same definition the column header gives on a wider screen.{% endtrans %}</p>
                   <dl>
                     <div><dt title="{{ help_relay_failures() }}">{{ label_relay_failures() }}</dt><dd>{{ relay_failures_value(s, detail) }}</dd></div>
@@ -322,70 +322,49 @@
   </div>
 {% endmacro %}
 
-{% macro stats_legend(window_hours, min_samples, min_text_tokens, period='') %}
-  {# The vocabulary, stated once per page so a header cannot be read two ways. The phrases the
-     tests quote stay on one line each — a wrapped phrase is not a substring.
+{% macro stats_legend() %}
+  {# #895 (ruled 2026-12-17, option A): #815's one-line rule reaches this macro.
 
-     #487: what used to open this paragraph — the window the columns cover — now sits above the
-     table, where a reader meets it before the numbers rather than after them. What is left here is
-     the meaning of the marks, which is what a legend is for. -#}
+     What stood here was ~3,400 rendered characters in four paragraphs — the same shape #815's rule ("a
+     hint is one line; anything longer moves to a tooltip or the docs") was written against, and the last
+     place on these three pages still holding it. The line keeps the marks a reader has to recognise and
+     drops the reasons, because every reason was already written once more where the reader is when they
+     need it. That is #216's design reused rather than a new idea, and it is why the cut is a move and not
+     a deletion — each half now has exactly one home:
+
+       * what a second Status badge means, who stopped the engine, and what happens to the traffic already
+         waiting for it — the Status header's own `title` for the three stops, and
+         `engine_policy.disable_note` for the release ("nothing new is routed here, anything still waiting
+         ... goes to another server that can serve it");
+       * what `Tok/s avg` measures and prefill's uncached basis (#486) — the column's `title`, which has
+         been byte-for-byte the Models page's sentence since #815; what `Tok/s (live)` is and why it stays
+         apart — `help_ewma_speed()`; and the gate figures — each `cold` and `no text` cell states the gate
+         it is short of, on the cell, which is #216's ruling and the reason a page-wide paragraph was
+         always the weaker home for them;
+       * what `*` and `not shown to you` mean, and that neither is a zero — `withheld()`, and the live cell
+         that prints the words, beside the figure a grantee cannot read;
+       * the faults/gaps pair, the percentage that counts only faults, and the route-level column — the
+         Errors header and `help_relay_failures()`, which the tablet expansion quotes unchanged (#219's
+         write-it-once rule);
+       * the six hidden columns and the phone band's scrolling table — the `More figures` control's own
+         tooltip, on the control the sentence describes.
+
+     Three decisions this honours rather than breaks: **#204** — one macro, so Dashboard, Servers and
+     Analytics change together and no page keeps a variant; **#486** — prefill's uncached basis is still
+     stated in full, in the tooltip of the column it qualifies; **#487** — the window is still stated once
+     above the table, and every tooltip that needs the horizon still states it. What this supersedes, on
+     the record: #486's *on-page* sentence, and #487's placing of the reasons inside this paragraph. Both
+     were ruled away on #895, and `tests/test_server_stats_unified.py` caps what this may grow into, in
+     the shape #815's guard does, so the next author cuts the copy rather than raising the number.
+
+     The parameters went with the prose. It took `min_samples` and `min_text_tokens` only to restate gates
+     the cells state better on themselves, and a legend that still accepts numbers has nothing standing
+     between it and growing again. -#}
   <p class="muted">
-    {# The badge names inside `<strong>` here are the three `admin/engine_policy` markers, quoted by
-       name — see the note above `disable_badge`. They stay English because the badge they name does. #}
-    {%+ trans trimmed %}A second badge on the Status column says an engine is out of rotation and who stopped it:
-    <strong>disabled</strong> is its owner's switch, <strong>guard off</strong> the private-engine URL
-    switch, <strong>address off</strong> the engine-address guard. Nothing new is routed
-    there: anything still waiting for it goes to another server that can serve it, and only the
-    request already running finishes on its own. The health status beside it still means only what it
-    says — a disabled engine keeps reading <em>online</em>, because disabling is not a connection
-    cut.{% endtrans %}
-    {% if period %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, bounds=period %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
-      <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
-      <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
-      dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
-      than {{ samples }} served requests in {{ bounds }}, since an average needs {{ samples }}.
-      <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
-      generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
-      . Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
-      traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
-      are counted fleet-wide, never against a server.{% endtrans %}
-    {% else %}
-      {%+ trans trimmed samples=min_samples, tokens=min_text_tokens, hours=window_hours %}<strong>Tok/s avg</strong> is the mean of per-request rates (prefill / decode), prefill measured on the prompt tokens the engine had to compute rather than the ones it served back from its own cache;
-      <strong>Tok/s (live)</strong> is the live exponentially weighted estimate over the last few requests that
-      <code>fastest</code> routes on — neither replaces the other. A rate or latency cell shows an em
-      dash below {{ samples }} served requests, and a speed cell says <strong>cold</strong> for fewer
-      than {{ samples }} served requests in the last {{ hours }} h, since an average needs {{ samples }}.
-      <strong>no text</strong> means the row has served requests but fewer than {{ samples }} of them
-      generated at least {{ tokens }} tokens: a shorter reply measures scheduling, not generation
-      . Neither is a zero — a measured rate prints as a number, 0.0 included. A server with no
-      traffic shows zeroes rather than vanishing: silence is a fact about it. Out-of-queue refusals
-      are counted fleet-wide, never against a server.{% endtrans %}
-    {% endif %}
-    {# `*` again unquoted as a word: the legend names the glyph with the same character the cell
-       prints, so the reader can match them, and `not shown to you` quotes the live cell's own words. #}
-    {%+ trans trimmed %}On a server shared with you its owner's capacity, load and windowed numbers are
-    withheld: live cells read <em>not shown to you</em> and measured columns read <strong>*</strong>,
-    which is a figure kept from you and never a zero claiming an idle engine. The chip does name the
-    account that shares it — whose machine you are routing to is yours to know, how loaded it is is
-    not. An em dash means only
-    the other thing — nothing in the window to measure, or nothing loaded — so the two
-    statements cannot read as one another.{% endtrans %}
-    {%+ trans trimmed %}<strong>Errors / Unsupported</strong> is one cell holding two counts: the faults that
-    are the engine's or the router's fault (an engine's own 4xx or 5xx, a transport failure where it
-    never answered, a failed warm-up probe), and the attempts an engine answered "no such route" to
-    . They are printed as a pair and never added, and the percentage under them is faults over
-    requests alone — so a chat-only host asked for speech moves the second number only, and the figure
-    routing is judged by stays a statement about failures. Both counts sit inside the Requests
-    column. <strong>Failed chain reads</strong> is a third thing and sits beside that cell, not inside
-    it: refusals about this machine on the Responses API routes that read a chain's stored state
-    (`GET` or `DELETE /v1/responses/{id}`, or `POST …/cancel`) when the router could not carry the read
-    to the engine that produced it. Those reads never reached an engine, so they are in neither count
-    above and never in the percentage — they are the machine's route-level failure, which is how a host
-    that passes every probe can still be losing someone's conversation. At tablet width (641–1100 px)
-    six of these columns are hidden and every row gains a <strong>More figures</strong> control holding
-    them — the failed chain reads, tokens, the timing average, the two live columns and the pin and warm
-    rates — each with the definition the header above it carries. The numbers are the same there, only
-    the reading order differs; the phone band shows all thirteen columns in a table that scrolls.{% endtrans %}
+    {# The four marks, in the order a reader meets them reading this table left to right. `cold` and
+       `no text` are cell markers the catalogue translates (#216); `—` is a glyph and `*` a punctuation
+       mark, not messages, so naming them here is the only thing that makes them readable at all.
+       "none of them a zero" is #216's and #230's point in the four words it takes to say it once. -#}
+    {% trans trimmed %}<strong>Tok/s avg</strong> is the mean of per-request rates, printed prefill / decode; <strong>cold</strong> and <strong>no text</strong> are sample gates, <strong>—</strong> is a figure not taken, <strong>*</strong> is a figure kept from you — none of them a zero.{% endtrans %}
   </p>
 {% endmacro %}

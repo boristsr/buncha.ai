@@ -179,7 +179,7 @@
        renders its `(<N> h)` labels exactly as the Dashboard and Servers pages do, and only a real
        range replaces them (#351). #}
     {{ stats_table(server_rows, window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
-    {{ stats_legend(window, speed_min_samples, speed_min_text_tokens, period=period or '') }}
+    {{ stats_legend() }}
   {% else %}
     <p class="muted">{% trans %}No servers you can access.{% endtrans %}</p>
   {% endif %}

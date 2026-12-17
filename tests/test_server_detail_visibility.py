@@ -342,10 +342,13 @@ def test_dashboard_page_gives_a_grantee_no_capacity_load_or_model():
     # #489 reversed #206's clause about the name: a grantee may know whose machine they route to.
     assert f'shared · {info["peer"]}' in html
     assert "who shares it with you" in html and "stay its owner's" in html
-    assert "not shown to you" in html and "On a server shared with you" in html
-    # The legend names both markers, so the page and its prose cannot disagree (#230).
-    assert "measured columns read <strong>*</strong>" in html
-    assert "nothing in the window to measure" in html
+    assert "not shown to you" in html
+    # #230's distinction, after #895: the paragraph that explained it below the table is one line, and
+    # the two statements it used to make side by side are now made where the figures are — the legend
+    # names both markers, and every cell that hides something says what it hides and why.
+    assert "<strong>*</strong> is a figure kept from you" in html
+    assert "It is withheld, not zero" in html
+    assert "how busy someone else's engine is" in html
     # #120: the status cell keeps its id so the live poll still refreshes it; the load cells have
     # no ids to refresh, so dashboard.js cannot paint a number into them.
     assert f'id="live-status-{info["sid"]}"' in html

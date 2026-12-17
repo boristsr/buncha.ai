@@ -145,10 +145,12 @@ def test_dashboard_shows_average_tps_beside_the_live_estimate_and_labels_both():
     # #216: the state names itself, in the cell rather than only in a header.
     assert "Needs 3 served requests in the last 24 h" in cold
     # The gate is stated, not implied by a bare header; the window is stated above the table.
-    legend = html[html.index("</table>", html.index("<h2>Servers</h2>")):][:1500]
-    assert "exponentially weighted estimate over the last few requests" in legend
-    assert "last 24 h" in legend
-    assert "fewer than 3 served requests" in legend
+    # #895 moved the definitions out of the paragraph below the table, so this reads the two places
+    # they live now: the live column's own tooltip, and the horizon above the table (#487).
+    head = re.search(r'<table class="data server-stats">\s*<thead>(.*?)</thead>', html, re.S).group(1)
+    assert "live exponentially weighted estimate (EWMA) from the last few requests" in head
+    assert "last 24 h" in head
+    assert "Below 3 served requests the cell reads cold" in head
 
 
 # --------------------------------------------------------------------------- dashboard per model (#216)

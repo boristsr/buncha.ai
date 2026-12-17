@@ -22,6 +22,7 @@ import os
 import re
 import uuid
 from datetime import timedelta
+from html import unescape
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -181,6 +182,23 @@ def _labels(head: str) -> list[str]:
             for h in re.findall(r"<th[^>]*>(.*?)</th>", head)]
 
 
+def _tooltips(head: str) -> dict[str, str]:
+    """Each column header's tooltip, keyed by the label as a reader sees it.
+
+    #895's destinations are per-column, so a definition is checked on the column that owns it: a
+    phrase quoted anywhere on the page is a weak assertion, and a sibling tooltip that happens to
+    use the same words would carry it.
+    """
+    out: dict[str, str] = {}
+    for cell in re.finditer(r"<th([^>]*)>(.*?)</th>", head, re.S):
+        title = re.search(r'title="([^"]*)"', cell.group(1))
+        if title is None:
+            continue
+        label = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", cell.group(2))).strip()
+        out[label] = unescape(title.group(1))
+    return out
+
+
 def _row(html: str, sid: int) -> list[str]:
     """The shared table's `<td>` cells for a server id, as normalised text."""
     start = html.index('<table class="data server-stats">')
@@ -238,17 +256,109 @@ def test_all_three_pages_use_the_same_column_labels():
         assert "Every windowed column below covers the last <strong>24 h</strong>." in html, page
         assert html.count("Every windowed column below covers") == 1, page
     # The two measurements that used to be confusable are labelled apart, and the page says so.
-    legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
-    for phrase in ("mean of per-request rates", "exponentially weighted estimate over the last few requests",
-                   "fewer than 3 served requests", "Out-of-queue refusals"):
-        # The bound keeps these in the opening vocabulary block rather than anywhere on the page.
-        # #486 grew the Tok/s sentence to name prefill's uncached basis, which pushes the fourth
-        # phrase past 1500; the bound moves with the copy, the intent does not.
-        assert phrase in legend[:1800], phrase
-    # #234, as #489 draws it: one cell of two counts, and the legend still separates them and still
-    # says the rate measures faults — the distinction survives the columns being merged.
-    assert '<strong>Errors / Unsupported</strong> is one cell holding two counts' in pages["dashboard"]
-    assert 'percentage under them is faults over' in pages["dashboard"]
+    # #895 (ruled option A) moved that statement out of a paragraph below the table and into the
+    # tooltip of each column it defines, so this reads the headers, which is where a reader who wants
+    # a definition now looks. Each phrase is one of the confusions #204 was written against.
+    head = _stats_head(pages["dashboard"])
+    for phrase in (
+        # `Tok/s avg`: windowed, and prefill on the uncached prompt only (#486).
+        "Each request's own rate is worked out first, then these are averaged",
+        "Prefill counts only the prompt tokens the engine had to compute",
+        # `Tok/s (live)`: the routing estimate, kept deliberately apart from it.
+        "live exponentially weighted estimate (EWMA) from the last few requests",
+        "the number the `fastest` strategy ranks a server on",
+        # what the request total does and does not include (#234's separation, #487's window).
+        "Out-of-queue refusals are the router's own admission decision",
+        # a quiet server keeps its row and reads zeroes rather than vanishing from the table.
+        "A server with no traffic in the window keeps its row and reads zeroes",
+        # the gate a cold cell is short of, stated on the figure rather than in a page-wide legend.
+        "Below 3 served requests the cell reads cold",
+    ):
+        assert phrase in head, phrase
+    # What the reader learns without hovering is now one line, on all three pages at once because
+    # there is one macro. Its own test caps the length; this pins that the line survived on each page.
+    for page, html in pages.items():
+        assert "<strong>Tok/s avg</strong> is the mean of per-request rates" in html, page
+    # #234, as #489 draws it: one cell of two counts, and the header still separates them and still
+    # says the rate measures faults — the distinction survives the columns being merged. #895 moved
+    # this out of the legend into the column's own tooltip, so it reads `head`, not the page.
+    assert "Errors / Unsupported" in _labels(head)
+    assert "Written faults / route gaps over the same period" in head
+    assert "The percentage under the pair is faults over requests" in head
+    assert "Both counts sit inside the Requests total; neither is added to the other." in head
+
+
+def test_the_shared_legend_is_one_line_and_every_definition_stays_with_its_figure():
+    """#895 (ruled 2026-12-17, option A): #815's one-line rule reaches `stats_legend`.
+
+    #815 ruled one sentence for four pages — *a hint is one line; anything longer moves to a tooltip
+    or the docs* — and named the dashboard's Model speeds **and Servers** sections. Model speeds
+    shipped; the Servers half is this macro, which the three pages share (#204), so ~3,400 rendered
+    characters of prose stood below every per-server table on Dashboard, Servers and Analytics until
+    this. #895's ruling cut it to one line and required each definition to land where the reader is
+    when they need it, which is what these assertions check: a paragraph is retired only if the fact
+    it held is still said, once, on the figure.
+
+    The length cap is the guard against the easy failure mode — the next author adding a clause. It
+    is #815's own pattern (see `test_speed_surfaces.py`): cut the copy rather than raise the number.
+    """
+    info = _seed(uuid.uuid4().hex[:8])
+    pages = _pages(info)
+    for name, html in pages.items():
+        stats = re.search(r'<table class="data server-stats">.*?</table>', html, re.S)
+        assert stats, f"{name}: the shared per-server table is missing"
+        # The legend is the paragraph directly below the table it explains, and it ends where the
+        # next table begins — Analytics carries speed tables of its own whose headers legitimately
+        # reuse some of these words.
+        after = html[stats.end():]
+        nxt = after.find("<table")
+        after = after[:nxt] if nxt != -1 else after
+        block = re.search(r'<p class="muted">(.*?)</p>', after, re.S)
+        assert block, f"{name}: no legend paragraph below the shared table"
+        # ...and it is the *first* thing below it that speaks to the reader, not buried under a card.
+        assert block.start() < 200, f"{name}: the legend drifted away from the table it explains"
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", block.group(1))).strip()
+        assert len(text) <= 210, (
+            f"{name}: the per-server legend renders {len(text)} characters. #895 rules it one line; "
+            "the paragraph it replaced rendered ~3,400. Move what you want to add into the tooltip of "
+            "the column it describes rather than raising this number."
+        )
+        assert text.count(". ") <= 1, f"{name}: the legend has become more than one sentence: {text}"
+        # The retired paragraph, by its distinctive turns of phrase, must not be lurking further down
+        # this section: a legend that moves rather than shrinks only hides the prose. Case-folded,
+        # because the same sentence re-added at the start of a new paragraph is capitalised.
+        low = after.lower()
+        for gone in ("is a third thing", "silence is a fact about it", "since an average needs",
+                     "measures scheduling, not generation", "a second badge on the status column",
+                     "which is a figure kept from you and never a zero"):
+            assert gone not in low, f"{name}: retired legend prose came back: {gone!r}"
+    # Each retired statement still exists once, in the tooltip of the column it defines. Checked
+    # column by column, so the assertion cannot be carried by a sibling header that uses the same
+    # words. The withheld-figure half renders only for a grantee and is checked in
+    # `test_server_detail_visibility.py`; the six hidden columns are checked on the tablet control in
+    # `test_tablet_layout.py`.
+    keep = {
+        "Status": ("who stopped the engine, and what a badge does not mean",
+                   "names who stopped the server and why"),
+        "Requests": ("a quiet server keeps its row",
+                     "A server with no traffic in the window keeps its row and reads zeroes"),
+        "Errors / Unsupported": ("the pair, and the rate that counts only faults",
+                                 "Written faults / route gaps over the same period"),
+        "Failed chain reads": ("the route-level column that is not a rate",
+                               "not in the Errors column beside it"),
+        "Tok/s avg": ("prefill's uncached basis",
+                      "Prefill counts only the prompt tokens the engine had to compute"),
+        "Tok/s (live)": ("the live estimate, kept apart",
+                         "live exponentially weighted estimate (EWMA)"),
+    }
+    for name, html in pages.items():
+        tips = _tooltips(_stats_head(html))
+        for label, (why, phrase) in keep.items():
+            assert label in tips, f"{name}: no tooltip on the {label} column"
+            assert phrase in tips[label], (
+                f"{name}: the {label} column lost the definition of {why}: {phrase!r} is not in its "
+                f"tooltip. #895 retired the paragraph that carried it, so this column is its only home."
+            )
 
 
 def test_analytics_no_longer_splits_a_server_across_two_tables():
@@ -416,10 +526,14 @@ def test_a_chain_read_that_never_routed_is_the_machines_column_and_not_its_rate(
         head = _stats_head(html)
         assert "not in the Errors column beside it" in head, name
         assert "that pair counts what this machine answered" in head, name
-    # The legend carries the same separation, for a reader who never hovers a header.
-    legend = pages["dashboard"][pages["dashboard"].index("</table>"):]
-    assert "<strong>Failed chain reads</strong> is a third thing" in legend
-    assert "never in the percentage" in legend
+    # The same separation, in the words the column header carries: a third count that is neither of
+    # the pair and never in the percentage. #895 retired the paragraph that repeated this below the
+    # table, so the header and the tablet expansion — which quotes the identical macro — are its home.
+    for name, html in pages.items():
+        assert "and not in the percentage under it" in _stats_head(html), name
+        assert "The column exists because the two can disagree" in _stats_head(html), name
+    expansion = pages["servers"][pages["servers"].index('data-section="stats-more-'):]
+    assert "and not in the percentage under it" in expansion
 
 
 # --------------------------------------------------------------------------- filters + hooks

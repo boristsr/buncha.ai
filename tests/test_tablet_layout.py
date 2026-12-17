@@ -24,6 +24,7 @@ import asyncio
 import os
 import re
 import uuid
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -481,15 +482,23 @@ def test_the_poll_still_refreshes_the_visible_cells_while_a_row_is_open():
         assert f'getElementById("{hook}" + s.id)' in script, hook
 
 
-def test_the_legend_names_the_control_and_what_it_holds():
-    """The legend is where a reader learns the vocabulary of this table, so the control belongs there:
-    six columns are hidden at tablet width and named, and the phone band is said to show everything."""
+def test_the_more_figures_control_names_what_it_holds():
+    """#895 (ruled option A) moves this sentence from the page-wide legend onto the control it
+    describes: six columns are hidden at tablet width, and the control that reveals them is where a
+    reader learns that, what is behind it, and what a phone does instead. The legend's one line no
+    longer mentions the control at all — a hint about a control belongs on the control."""
     with _seeded_client() as c:
         for path in STATS_PAGES:
-            legend = c.get(path).text.split("</table>", 1)[1]
-            assert "More figures" in legend, path
-            assert "641–1100 px" in legend, path
-            assert "scrolls" in legend, f"{path}: the phone band's behaviour is not stated"
+            html = c.get(path).text
+            legend = html.split("</table>", 1)[1]
+            summary = re.search(r'<summary title="([^"]*)">', html[html.index('class="tablet-more"'):])
+            assert summary, f"{path}: the expansion lost its tooltip"
+            text = unescape(summary.group(1))
+            assert "More figures for this server" in html, path
+            assert "641–1100 px" in text, path
+            assert "scrolls" in text, f"{path}: the phone band's behaviour is not stated"
+            assert "reading order differs" in text, path
+            assert "More figures" not in legend, f"{path}: the legend still describes the control"
 
 
 def test_the_definitions_are_written_once_for_header_and_expansion():

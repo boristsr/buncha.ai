@@ -183,7 +183,7 @@
     <h2>{% trans %}Per-server stats{% endtrans %} <span class="muted">{% trans hours=speed_hours %}· last {{ hours }} hours{% endtrans %}</span></h2>
     {{ stats_table(server_rows, speed_hours, speed_min_samples, speed_min_text_tokens,
                    only=live_servers | map(attribute='id') | list) }}
-    {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
+    {{ stats_legend() }}
   {% endif %}
 
   {% if live_servers %}

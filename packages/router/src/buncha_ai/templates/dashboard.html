@@ -127,7 +127,7 @@
     {# #204: the shared per-server component, so this table, the Servers page and Analytics
        report the same fields over the same window instead of three vocabularies. #}
     {{ stats_table(servers, speed_hours, speed_min_samples, speed_min_text_tokens) }}
-    {{ stats_legend(speed_hours, speed_min_samples, speed_min_text_tokens) }}
+    {{ stats_legend() }}
   {% else %}
     <p class="muted">{% trans %}No servers yet.{% endtrans %} <a href="/servers">{% trans %}Register one{% endtrans %}</a>.</p>
   {% endif %}
