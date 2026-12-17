@@ -195,7 +195,17 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 280 * KB,  # #466 raised this 279 → 280 KB: `conv_residency_enforce_ratio`'s help grew by
+    "/settings": 281 * KB,  # #896 raised this 280 → 281 KB. Two sentences of operator copy were added
+    # after this line was set, and both are the copy the ruling asked for rather than weight that crept:
+    # #896's slot rule ("a hold reserves **one execution slot** — the one the resident's prefix is parked
+    # on — rather than the machine"), which is the sentence that tells an operator with several slots what
+    # turning residency on actually costs, and #877's statement on `Total request timeout` that a realtime
+    # turn takes the same ceiling once each. Measured on this fixture across the two: 286,998 bytes at
+    # `04319555` (#896), 287,336 at `8a612d23` (#877's +338), and 287,322 here — this commit also takes
+    # `(#896)` out of that help text, because #488/#496 rule ticket numbers out of copy a reader reads.
+    # 281 KB = 287,744 leaves ~420 bytes, so this stays the tightest budget here. Nothing was shortened to
+    # fit.
+    # #466 raised this 279 → 280 KB: `conv_residency_enforce_ratio`'s help grew by
     # one sentence, and it is the sentence the operator turning that knob on needs — that the price test now
     # reads **every** class of hold, including one whose resident is still generating, and that a refusal in
     # that class sends the arrival to the queue behind the turn rather than cutting the turn off. Measured on
