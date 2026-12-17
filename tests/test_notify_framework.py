@@ -42,7 +42,7 @@ from buncha_ai.notify import (
 from buncha_ai.notify.detector import TrafficSpikeDetector, spike_cooldown_stats
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.notify.providers import LogProvider
-from buncha_ai.proxy import discovery
+from buncha_ai.proxy import upstream_clients
 from buncha_ai.proxy.discovery import discover_server, set_server_status
 from buncha_ai.security import hash_password
 from buncha_ai.settings_runtime import reset_runtime_settings
@@ -180,13 +180,13 @@ def test_discovery_recovery_and_tunnel_link_changes_are_events(monkeypatch):
     cap = Capture()
     bus.register(cap)
 
-    def fake_client(server) -> httpx.AsyncClient:
+    def fake_client(server, protocol=None) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url="http://engine.invalid",
             transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"data": [{"id": "stub/recovery"}]})),
         )
 
-    monkeypatch.setattr(discovery, "build_client", fake_client)
+    monkeypatch.setattr(upstream_clients, "build_client", fake_client)
     server = _seed_server(ServerStatus.degraded, engine_type="openai")
 
     async def _go() -> None:

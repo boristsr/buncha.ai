@@ -50,6 +50,7 @@ from buncha_ai.models import (
     utcnow,
 )
 from buncha_ai.monitor import analytics
+from buncha_ai.proxy import upstream_clients
 from buncha_ai.routing import prewarm, warmth
 from buncha_ai.routing.log_writer import flush_logs, init_log_queue
 from buncha_ai.routing.pins import pin_table
@@ -120,18 +121,23 @@ class _StubResponse:
 
 @contextlib.contextmanager
 def _engine(status: int = 200):
-    """Replace the probe client `warmth` builds, so "was an engine asked?" is a list to assert on."""
+    """Replace the client the probe asks the cache for, so "was an engine asked?" is a list to assert on.
+
+    #529 moved the seam: `warmth` no longer builds a client of its own, so this patches the one builder the
+    cache calls, and the warm probe is served the stub through the same path a dispatch attempt would use.
+    The stub is the client itself — `shared_client` enters and releases the *handle*, never the client.
+    """
     calls: list[dict] = []
-    real = warmth.build_client
+    real = upstream_clients.build_client
 
     def build_client(server, protocol=None):
         return _StubClient(status, calls)
 
-    warmth.build_client = build_client
+    upstream_clients.build_client = build_client
     try:
         yield calls
     finally:
-        warmth.build_client = real
+        upstream_clients.build_client = real
 
 
 async def _owner() -> int:
@@ -731,8 +737,12 @@ async def test_the_slot_is_returned_when_the_load_is_abandoned():
             return _StubResponse(200)
 
     calls: list[dict] = []
-    real = warmth.build_client
-    warmth.build_client = lambda server, protocol=None: _HangClient(200, calls)  # type: ignore[assignment]
+    real = upstream_clients.build_client
+    # `close_all()` first: the probe asks the cache, and an entry this machine left behind from an
+    # earlier test would be handed over instead of the hanging stub, so the cancellation would have
+    # nothing in flight to abandon.
+    await upstream_clients.close_all()
+    upstream_clients.build_client = lambda server, protocol=None: _HangClient(200, calls)  # type: ignore[assignment]
     try:
         with _settings():
             task = asyncio.create_task(prewarm.prewarm_once())
@@ -747,7 +757,7 @@ async def test_the_slot_is_returned_when_the_load_is_abandoned():
             with contextlib.suppress(asyncio.CancelledError):
                 await task
     finally:
-        warmth.build_client = real
+        upstream_clients.build_client = real
     sched = scheduler_registry.peek(sid)
     assert sched is not None and sched.active == 0, "the slot must not outlive the abandoned load"
     await flush_logs()

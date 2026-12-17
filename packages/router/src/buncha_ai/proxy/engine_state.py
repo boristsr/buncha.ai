@@ -27,7 +27,7 @@ from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import Server, ServerModel
 from .engines import LOADED, LOADING, NOT_LOADED, ProbeCache, state_adapter_for
-from .transport import build_client
+from .upstream_clients import shared_client
 
 # Re-exported from the registry base so existing imports (warmth.py) keep working.
 __all__ = ["LOADED", "LOADING", "NOT_LOADED", "load_state_from", "load_state_map"]
@@ -55,20 +55,21 @@ async def load_state_map(server: Server) -> dict[str, str] | None:
     if state_adapter_for(server.engine_type) is None:
         return None  # the family publishes nothing: don't even open a connection
     try:
-        client = build_client(server)
+        # #529: the load-state read rides the server's shared client rather than building its own, so a
+        # warmth check costs one request over a pool the health cycle and the dispatch walk already hold
+        # open. The context manager is what makes the job shape safe here: nothing this function does
+        # outlives the call, so the handle is given back before it returns, on the error paths included.
+        async with shared_client(server) as client:
+            # The advertised-id read is lazy: Ollama needs the advertised set to mark unlisted
+            # models cold; LM Studio's native endpoint covers everything without it. Transport
+            # failures are swallowed and logged inside `load_state_from`, which is what keeps the
+            # engine opaque rather than raising into the admission path.
+            return await load_state_from(client, server.engine_type, server_id=server.id)
     except EngineKeyUnreadable:
         # #247: the credential is unreadable, so no load-state read can reach the engine and the
         # engine stays opaque this cycle. `decrypt_failed` is already logged naming the server —
         # the generic transport line below would have called a config fault "engine unresponsive".
         return None
-    try:
-        # The advertised-id read is lazy: Ollama needs the advertised set to mark unlisted
-        # models cold; LM Studio's native endpoint covers everything without it. Transport
-        # failures are swallowed and logged inside `load_state_from`, which is what keeps the
-        # engine opaque rather than raising into the admission path.
-        return await load_state_from(client, server.engine_type, server_id=server.id)
-    finally:
-        await client.aclose()
 
 
 async def load_state_from(

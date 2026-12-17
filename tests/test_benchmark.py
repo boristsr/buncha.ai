@@ -26,7 +26,7 @@ unfinished one. Every other test here stops at the runner or at the API response
 never printed a figure, or printed a completed press as `run incomplete`, would pass this file and
 fail only the operator who pressed the button.
 
-No engine is booted. `benchmark.build_client` is replaced by a stub that records the three asks and
+No engine is booted. `upstream_clients.build_client` is replaced by a stub that records the three asks and
 advances a fake clock by a modelled latency, so durations are exact and "what was asked, in what order"
 is a list to assert on.
 """
@@ -63,6 +63,7 @@ from buncha_ai.models import (
     utcnow,
 )
 from buncha_ai.monitor import analytics
+from buncha_ai.proxy import upstream_clients
 from buncha_ai.routing import benchmark
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.routing.startability import START_LOADABLE, START_RESIDENT
@@ -184,7 +185,7 @@ class _Engine:
         self.probe_held: list[bool] = []
 
     # The `timeout` kwarg is here because the real client has it and the runner passes it: the point of
-    # the stub is that `benchmark.build_client` cannot tell the two apart.
+    # the stub is that `upstream_clients.build_client` cannot tell the two apart.
     async def post(self, path, *, json, timeout=None, **kwargs):  # noqa: ASYNC109
         if self.sched is not None:
             self.probe_held.append(json["model"] in self.sched.probing)
@@ -214,50 +215,52 @@ class _Engine:
 
 
 class _EngineFactory:
-    """`build_client` replaced with an engine.
+    """`upstream_clients.build_client` replaced with an engine.
 
-    The call has to hand back something `async with` can drive, because `run_benchmark` uses the real
-    helper's own shape — `async with build_client(server) as client` — so the factory is the context
-    manager and the engine is what it yields. Returning the engine itself here is the mistake this
-    fixture made once: the engine is the *client*, not the context manager around it.
+    #529 moved the seam. `run_benchmark` used to hold its own client through `async with build_client(...)`,
+    so the stub had to be a context manager; now the run asks the per-server cache, and the seam is the one
+    builder the cache calls. It hands back the engine, because the engine *is* the client — and entering or
+    releasing anything is the cache's business, not the stub's.
     """
 
     def __init__(self, engine: _Engine) -> None:
         self.engine = engine
 
-    def __call__(self, server, protocol=None):
-        return self
-
-    async def __aenter__(self) -> _Engine:
+    def __call__(self, server, protocol=None):  # the seam's signature; neither is read
         return self.engine
 
-    async def __aexit__(self, *exc) -> None:
-        return None
 
-
-@contextlib.contextmanager
-def _engine(*, latencies: list | None = None, status: int = 200, fail: bool = False,
-            sched: Any = None, arrives_after: int | None = None):
+@contextlib.asynccontextmanager
+async def _engine(*, latencies: list | None = None, status: int = 200, fail: bool = False,
+                  sched: Any = None, arrives_after: int | None = None):
     """Run a block against a stub engine, and yield it: `engine.calls` is what it was asked, in order.
 
     The engine owns the fake clock as well, so `engine.clock` is there for the rare test that needs it.
-    Replacing `benchmark.build_client` *and* `benchmark.time` is what makes "was an engine asked, and how
-    long did it take" a list and a number rather than a sleep and a hope.
+    Replacing `upstream_clients.build_client` *and* `benchmark.time` is what makes "was an engine asked, and
+    how long did it take" a list and a number rather than a sleep and a hope.
+
+    Since #529 this has to be an async fixture, and it has to drop the cached client at both ends. The stub
+    is installed for one block and the cache is keyed by server row, so a block that ran after another block
+    on the same machine would otherwise be served the *previous* block's engine — an exhausted latency list,
+    which measures a clean zero and quietly passes. `close_all()` is the module's own door: the block that
+    stops being able to answer for the client gives it back rather than reaching into the cache.
     """
     latencies = [COLD_MS, WARM_MS, GEN_MS] if latencies is None else latencies
     clock = _Clock()
     calls: list[dict] = []
     engine = _Engine(clock, calls, latencies=latencies, status=status, fail=fail,
                      sched=sched, arrives_after=arrives_after)
-    real_build = benchmark.build_client
+    real_build = upstream_clients.build_client
     real_clock = benchmark.time
-    benchmark.build_client = _EngineFactory(engine)
+    await upstream_clients.close_all()
+    upstream_clients.build_client = _EngineFactory(engine)  # type: ignore[assignment]
     benchmark.time = clock  # `time.perf_counter` only; the module reads nothing else from it
     try:
         yield engine
     finally:
-        benchmark.build_client = real_build
+        upstream_clients.build_client = real_build
         benchmark.time = real_clock
+        await upstream_clients.close_all()
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -368,7 +371,7 @@ async def test_three_identical_asks_of_one_fixed_prompt_in_one_order() -> None:
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine() as engine:
+    async with _engine() as engine:
         row = await _run(server_id, "bench-model")
     calls = engine.calls
 
@@ -394,7 +397,7 @@ async def test_figures_are_the_differences_of_the_three_answers() -> None:
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
     _resident(server_id, "bench-model")
-    with _engine():
+    async with _engine():
         row = await _run(server_id, "bench-model")
 
     assert (row.first_answer_ms, row.resident_answer_ms, row.generate_ms) == (
@@ -423,7 +426,7 @@ async def test_a_settling_engine_is_reported_as_negative_not_as_zero() -> None:
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine(latencies=[WARM_MS, COLD_MS, COLD_MS]):
+    async with _engine(latencies=[WARM_MS, COLD_MS, COLD_MS]):
         row = await _run(server_id, "bench-model")
     assert row.ok is True
     assert benchmark.derived(row)["discarded_prefill_ms"] == WARM_MS - COLD_MS
@@ -433,7 +436,7 @@ async def test_an_unreachable_engine_stores_a_sentence_not_a_duration() -> None:
     """Transport failure: the run reached nothing, so no column is filled and the note says which."""
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine(fail=True):
+    async with _engine(fail=True):
         row = await _run(server_id, "bench-model")
     assert row.ok is False
     assert (row.first_answer_ms, row.resident_answer_ms, row.generate_ms) == (None, None, None)
@@ -449,7 +452,7 @@ async def test_an_engine_answered_5xx_is_stored_as_an_incomplete_measurement() -
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine(latencies=[125.0], status=500):
+    async with _engine(latencies=[125.0], status=500):
         row = await _run(server_id, "bench-model")
     assert row.ok is False
     assert row.status == 500
@@ -466,7 +469,7 @@ async def test_everything_a_run_did_not_measure_stays_null() -> None:
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
     _resident(server_id, "bench-model")
-    with _engine(latencies=[COLD_MS, (125, 500)]):
+    async with _engine(latencies=[COLD_MS, (125, 500)]):
         row = await _run(server_id, "bench-model")
     assert row.ok is False
     assert row.status == 500
@@ -495,12 +498,12 @@ async def test_a_press_that_cannot_show_it_started_resident_reports_no_prefill_r
     await _user(OWNER_ID, "bench-owner")
 
     unknown = await _machine(["bench-unknown"])
-    with _engine():
+    async with _engine():
         row_unknown = await _run(unknown, "bench-unknown")  # a fresh container: the mirror says nothing
 
     loadable = await _machine(["bench-loadable"])
     scheduler_registry.load_states.note(loadable, "bench-loadable", START_LOADABLE)
-    with _engine():
+    async with _engine():
         row_loadable = await _run(loadable, "bench-loadable")  # the engine said: not in memory
 
     assert row_unknown.start_state is None
@@ -521,7 +524,7 @@ async def test_the_digest_names_the_start_a_withheld_prefill_rate_came_from() ->
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-cold"])
-    with _engine():
+    async with _engine():
         await _run(server_id, "bench-cold")
 
     since = utcnow() - timedelta(hours=1)
@@ -599,11 +602,11 @@ async def test_the_daily_bound_counts_a_rolling_window_and_0_turns_it_off() -> N
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
     with _settings(benchmark_max_runs_per_day=2):
-        with _engine():
+        async with _engine():
             await _run(server_id, "bench-model")
-        with _engine():
+        async with _engine():
             await _run(server_id, "bench-model")
-        with _engine():
+        async with _engine():
             with pytest.raises(benchmark.BenchmarkRefused) as exc:
                 await _run(server_id, "bench-model")
         assert exc.value.status_code == 429
@@ -618,13 +621,13 @@ async def test_the_daily_bound_counts_a_rolling_window_and_0_turns_it_off() -> N
             oldest.at = utcnow() - timedelta(hours=25)
             session.add(oldest)
             await session.commit()
-        with _engine():
+        async with _engine():
             await _run(server_id, "bench-model")
         assert len(await _rows(server_id)) == 3
 
         # 0 is the off value, in the direction #407 says every cap must have.
         with _settings(benchmark_max_runs_per_day=0):
-            with _engine():
+            async with _engine():
                 await _run(server_id, "bench-model")
             assert len(await _rows(server_id)) == 4
 
@@ -640,7 +643,7 @@ async def test_traffic_arriving_after_the_first_ask_stops_the_run_but_keeps_what
     server_id = await _machine(["bench-model"])
     sched = await _scheduler_of(server_id)
     try:
-        with _engine(latencies=[COLD_MS], sched=sched, arrives_after=1) as engine:
+        async with _engine(latencies=[COLD_MS], sched=sched, arrives_after=1) as engine:
             row = await _run(server_id, "bench-model")
         assert row.ok is False
         assert row.first_answer_ms == COLD_MS
@@ -664,7 +667,7 @@ async def test_traffic_arriving_after_the_second_ask_keeps_both_prefill_figures_
     server_id = await _machine(["bench-model"])
     sched = await _scheduler_of(server_id)
     try:
-        with _engine(latencies=[COLD_MS, WARM_MS], sched=sched, arrives_after=2) as engine:
+        async with _engine(latencies=[COLD_MS, WARM_MS], sched=sched, arrives_after=2) as engine:
             row = await _run(server_id, "bench-model")
         assert row.ok is False
         assert (row.first_answer_ms, row.resident_answer_ms, row.generate_ms) == (
@@ -691,7 +694,7 @@ async def test_the_run_holds_the_pair_on_the_warm_gate_lock_while_it_measures() 
     server_id = await _machine(["bench-model"])
     sched = await _scheduler_of(server_id)
     try:
-        with _engine(sched=sched) as engine:
+        async with _engine(sched=sched) as engine:
             await _run(server_id, "bench-model")
         assert engine.probe_held, "the engine saw every ask"
         assert all(engine.probe_held), "every ask ran with the pair held"
@@ -711,7 +714,7 @@ async def test_a_benchmark_writes_no_ledger_row() -> None:
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine():
+    async with _engine():
         row = await _run(server_id, "bench-model")
     factory = get_session_factory()
     async with factory() as session:
@@ -730,7 +733,7 @@ async def test_who_asked_and_what_the_router_believed_are_recorded_on_the_row() 
     server_id = await _machine(["bench-model"])
     scheduler_registry.load_states.note(server_id, "bench-model", START_RESIDENT)
     scheduler_registry.load_states.note_load_ms(server_id, "bench-model", 4100)
-    with _engine():
+    async with _engine():
         row = await _run(server_id, "bench-model")
     assert row.requested_by == OWNER_ID
     assert row.start_state == START_RESIDENT
@@ -743,9 +746,9 @@ async def test_latest_benchmarks_answers_newest_per_pair() -> None:
     """History, not state: the card reads the last press per (server, model), and a newer one wins."""
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["first-model", "second-model"])
-    with _engine():
+    async with _engine():
         await _run(server_id, "first-model")
-    with _engine():
+    async with _engine():
         await _run(server_id, "second-model")
     factory = get_session_factory()
     async with factory() as session:
@@ -754,7 +757,7 @@ async def test_latest_benchmarks_answers_newest_per_pair() -> None:
         older.at = utcnow() - timedelta(days=3)
         session.add(older)
         await session.commit()
-    with _engine():
+    async with _engine():
         await _run(server_id, "first-model")
 
     async with factory() as session:
@@ -778,7 +781,7 @@ async def test_the_card_reads_the_newest_row_by_at_not_by_insertion_order() -> N
     """
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
-    with _engine():
+    async with _engine():
         await _run(server_id, "bench-model")
     factory = get_session_factory()
     async with factory() as session:
@@ -798,7 +801,7 @@ async def test_measured_facts_names_the_server_and_derives_the_figures() -> None
     await _user(OWNER_ID, "bench-owner")
     server_id = await _machine(["bench-model"])
     _resident(server_id, "bench-model")
-    with _engine():
+    async with _engine():
         await _run(server_id, "bench-model")
     factory = get_session_factory()
     async with factory() as session:
@@ -818,7 +821,7 @@ async def test_the_digest_prints_measured_and_observed_as_two_blocks() -> None:
     server_id = await _machine(["bench-model"])
     scheduler_registry.load_states.note_load_ms(server_id, "bench-model", 4100)
     _resident(server_id, "bench-model")
-    with _engine():
+    async with _engine():
         await _run(server_id, "bench-model")
 
     since = utcnow() - timedelta(hours=1)
@@ -921,7 +924,7 @@ async def test_the_rest_route_returns_the_row_and_its_derived_figures() -> None:
     factory = get_session_factory()
     async with factory() as session:
         owner = await session.get(User, OWNER_ID)
-        with _engine():
+        async with _engine():
             out = await servers_api.benchmark_server_model(
                 server_id, BenchmarkRequest(model="bench-model"), user=owner, db=session)
     assert out.ok is True
@@ -960,9 +963,9 @@ def test_the_measured_column_renders_figures_an_incomplete_run_and_the_press() -
         await _user(OWNER_ID, "bench-owner")
         server_id = await _machine(["bench-measured", "bench-unfinished", "bench-never"])
         _resident(server_id, "bench-measured")
-        with _engine():
+        async with _engine():
             await _run(server_id, "bench-measured")
-        with _engine(latencies=[125.0], status=500):
+        async with _engine(latencies=[125.0], status=500):
             await _run(server_id, "bench-unfinished")
         async with get_session_factory()() as session:
             note = (await session.exec(

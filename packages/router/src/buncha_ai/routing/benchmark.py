@@ -71,7 +71,7 @@ from sqlmodel import select
 
 from ..config import get_settings
 from ..models import ModelBenchmark, Server, ServerModel, utcnow
-from ..proxy.transport import build_client
+from ..proxy.upstream_clients import shared_client
 from .scheduler import scheduler_registry
 from .startability import START_RESIDENT
 
@@ -269,7 +269,11 @@ async def run_benchmark(db: AsyncSession, server: Server, model: str, *, user_id
         sched.begin_probe(model)
         probing = model
     try:
-        async with build_client(server) as client:
+        # #529: the run rides the server's shared client, like every other read the router makes of its own
+        # accord. The three asks are one job, so the context manager is the right shape: the handle goes
+        # back whether the run measured all three figures, stopped at a 4xx, or was interrupted by real
+        # traffic between the asks.
+        async with shared_client(server) as client:
             first = await _ask(client, model, prompt, 1, read_timeout=settings.warm_probe_timeout_s)
             if not first.reached_engine:
                 row.note = "The engine never answered: the request failed before any reply, so nothing was measured."

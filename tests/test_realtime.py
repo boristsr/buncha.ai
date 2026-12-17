@@ -57,9 +57,10 @@ from buncha_ai.models import (
     User,
     utcnow,
 )
-from buncha_ai.proxy import ratelimit, realtime
+from buncha_ai.proxy import ratelimit, realtime, upstream_clients
 from buncha_ai.proxy.body_limit import ANSWER_TOO_LARGE
 from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.proxy.protocols import OPENAI
 from buncha_ai.proxy.realtime import _CHAT_PATH
 from buncha_ai.proxy.realtime_sessions import (
     live_session_total,
@@ -82,7 +83,7 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # Model ids are "{kind}-{serving port}", so each test's servers advertise distinct,
 # non-colliding models and the engine picks its behaviour from the kind prefix.
 _KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo",
-          "rt-hugejson", "rt-rejecthuge", "rt-late", "rt-busy")
+          "rt-hugejson", "rt-rejecthuge", "rt-late", "rt-busy", "rt-cold")
 
 engine_app = FastAPI()
 
@@ -165,6 +166,9 @@ async def _chat(request: Request):
             raise RuntimeError("engine died mid-stream")
 
         return StreamingResponse(gen(), media_type="text/event-stream")
+    if kind == "rt-cold":  # not resident on the engine: 503 carrying the drain hint, like a warming model (§6.9)
+        return JSONResponse({"error": {"message": "model is loading", "type": "server_error"}},
+                            status_code=503, headers={"Retry-After": "7"})
     if kind == "rt-late":  # takes the turn and is still composing when the router's read window closes
         await asyncio.sleep(5)
         return _sse(model, ["too late"])
@@ -709,6 +713,7 @@ async def test_realtime_unsupported_engine_fails_the_turn_not_the_session():
         assert len(rows) == 1, "the second turn asked the incapable host instead of skipping it"
         assert rows[0].error_class == "unsupported_endpoint"  # recorded, not counted (§7)
         assert rows[0].gap_reason == GAP_NEVER_TRIED  # #234: this attempt is what taught the router
+        await _pool_handed_back("the capability refusal")  # #529: that arm gives the client back too
     finally:
         route_gaps.clear()
         await _shutdown(nochat, engine, router)
@@ -808,6 +813,7 @@ async def test_realtime_engine_rejection_is_relayed_verbatim():
         rows = await _log_rows(f"rt-reject-{engine_port}")
         assert len(rows) == 1
         assert (rows[0].status, rows[0].error_class) == (400, "upstream_4xx")
+        await _pool_handed_back("a relayed engine 4xx")  # #529: so does the rejection arm
     finally:
         await _shutdown(engine, router)
 
@@ -881,6 +887,9 @@ async def test_realtime_nonstreaming_engine_answer_emulates_a_turn():
             completed = events[-1]["response"]
             assert completed["status"] == "completed"
             assert completed["usage"] == {"input_tokens": 1, "output_tokens": 1}
+            # #529: the buffered-answer path is a different exit from the streamed one, and it is
+            # the one a per-attempt client used to give back by accident of `async with`.
+            await _pool_handed_back("an engine that answered with a JSON body")
     finally:
         await _shutdown(engine, router)
 
@@ -921,6 +930,7 @@ async def test_a_turn_whose_answer_is_over_the_response_cap_is_refused_not_buffe
         rows = await _log_rows(f"rt-hugejson-{engine_port}")
         assert len(rows) == 1
         assert (rows[0].status, rows[0].error_class) == (502, ANSWER_TOO_LARGE)
+        await _pool_handed_back("a body the response cap refused")  # #529: refused mid-read, client back
     finally:
         settings.max_response_body_bytes = prev_cap
         await _shutdown(engine, router)
@@ -953,6 +963,7 @@ async def test_an_oversized_engine_rejection_ends_the_turn_before_it_is_announce
         rows = await _log_rows(f"rt-rejecthuge-{engine_port}")
         assert len(rows) == 1
         assert (rows[0].status, rows[0].error_class) == (502, ANSWER_TOO_LARGE)
+        await _pool_handed_back("a body the response cap refused")  # #529: refused mid-read, client back
     finally:
         settings.max_response_body_bytes = prev_cap
         await _shutdown(engine, router)
@@ -1141,6 +1152,7 @@ async def test_a_session_dying_mid_turn_returns_its_slot():
                 break
             await asyncio.sleep(0.05)
         assert live_session_total() == 0, "the slot outlived the socket"
+        await _pool_handed_back("a session abandoned mid-turn")  # #529: so does the client
 
         ws2 = await _connect(router_port, model, key)
         async with ws2:
@@ -1415,6 +1427,8 @@ async def test_a_turns_ceiling_ends_the_wait_for_an_engines_head() -> None:
         assert sched is not None and sched.active == 0 and sched.queued == 0
         rows = [(r.status, r.error_class, r.server_id) for r in await _log_rows(late)]
         assert rows == [(0, "request_timeout", server_id)], rows
+        await _pool_handed_back("a ceiling that ended the wait for a head")  # #529: the helper gives
+        # the handle back before it raises, which is what makes the door's own arm a belt
     finally:
         settings.request_timeout_s = original
         await _shutdown(engine, router)
@@ -1524,3 +1538,75 @@ async def test_the_queue_still_answers_for_a_realtime_turn_it_times_out() -> Non
         settings.request_timeout_s = patience_s
         settings.queue_wait_timeout_s = queue_s
         await _shutdown(engine, router)
+
+
+async def test_the_realtime_door_shares_the_pool_and_holds_nothing_when_a_turn_ends(monkeypatch):
+    """#529's second commit, measured at the door where the turns are real: one client, zero holders.
+
+    This door used to build a client per candidate attempt and `aclose()` it at eleven exits. It now borrows
+    the per-server entry from `proxy/upstream_clients.py`, which changes what a mistake here looks like: not
+    a leaked socket, which is loud, but a holder that never came back — nothing closes, nothing retires, and
+    that server's pool sits one connection short for the life of the process. The scheduler assertions the
+    other tests make cover the slot half of that bookkeeping; a scheduler has no idea a client exists.
+
+    So both halves are measured. **Reuse**: constructions are counted at the cache's own seam across four
+    turns on one machine, where the old code would have built four. **Release**: the holder count is read
+    after each turn, and each turn leaves the attempt block by a different door — the streamed success, a
+    stream that died after one delta, an engine that answered 500, an engine that answered 503 with the
+    drain hint. The block has seven other places that give the handle back; the tests that already produce
+    those shapes each carry the same one-line assertion now, and the one exit that reaches *no* arm — a
+    client that vanishes mid-turn — is what the attempt's `finally` is for, covered by
+    `test_a_session_dying_mid_turn_returns_its_slot`.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    built: list[tuple[int, str]] = []
+    real_build = upstream_clients.build_client
+
+    def counting(server, protocol=OPENAI):  # type: ignore[no-untyped-def]
+        built.append((int(server.id), protocol))
+        return real_build(server, protocol)
+
+    monkeypatch.setattr(upstream_clients, "build_client", counting)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "rt")
+        # Whatever the create's health check and model read cost is discovery's traffic, and the source
+        # guard in `tests/test_upstream_clients.py` is what keeps that path on the cache. From here, the
+        # only thing asking for a client is a turn.
+        built.clear()
+
+        # Four turns, four sockets. One socket would work, but the arm that dies mid-stream leaves its own
+        # terminal frame behind for the next `_turn` to read, and this test's whole point is that a given
+        # turn has finished with the pool by the time its answer arrives. What each answer looks like is
+        # other tests' business; here it is only the boundary that has to be real.
+        for kind, expected in (("rt", ("response.completed",)),
+                               ("rt-boom", ("response.failed", "error")),
+                               ("rt-500", ("error",)),
+                               ("rt-cold", ("error",))):
+            async with await _connect(router_port, f"rt-{engine_port}", key) as ws:
+                await _recv(ws)
+                events = await _turn(ws, input="hi", model=f"{kind}-{engine_port}")
+                assert events[-1]["type"] in expected, (kind, events)
+                await _pool_handed_back(f"a turn on {kind}")
+
+        assert built == [], f"the realtime door is building a client per attempt again: {built}"
+        assert upstream_clients.stats()["entries"] >= 1, "the turn never used the cache at all"
+    finally:
+        await _shutdown(engine, router)
+
+
+async def _pool_handed_back(exit_name: str) -> None:
+    """Every acquisition this process made has given its hold back.
+
+    Bounded rather than immediate: a background cycle may be mid-request, and a cycle holding a client is
+    not what is being asserted. A holder that leaked never resolves, so a few hundred milliseconds is all
+    the patience this needs and a real leak still fails.
+    """
+    for _ in range(60):
+        if upstream_clients.stats()["holders"] == 0:
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"{exit_name} left {upstream_clients.stats()} — its handle was never released")

@@ -27,7 +27,7 @@ from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, Server, ServerStatus, User, utcnow
 from buncha_ai.notify import ServerStatusChanged, restart
 from buncha_ai.notify.manager import NotificationManager
-from buncha_ai.proxy import discovery
+from buncha_ai.proxy import upstream_clients
 from buncha_ai.proxy.discovery import discover_server, set_server_status
 from buncha_ai.security import hash_password
 from buncha_ai.tunnel.endpoint import _set_status
@@ -279,7 +279,7 @@ def test_a_health_cycle_recovery_of_an_inherited_machine_is_muted_too(monkeypatc
     server = _server(ConnectMode.tunnel, ServerStatus.degraded)
     _snapshot()
 
-    def fake_client(_server) -> httpx.AsyncClient:
+    def fake_client(_server, protocol=None) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url="http://engine.invalid",
             transport=httpx.MockTransport(
@@ -287,7 +287,7 @@ def test_a_health_cycle_recovery_of_an_inherited_machine_is_muted_too(monkeypatc
             ),
         )
 
-    monkeypatch.setattr(discovery, "build_client", fake_client)
+    monkeypatch.setattr(upstream_clients, "build_client", fake_client)
 
     with _bus(monkeypatch) as (bus, cap):
         async def _go() -> None:
@@ -304,7 +304,7 @@ def test_the_same_recovery_is_announced_without_a_pardon(monkeypatch) -> None:
     _ensure_tables()
     server = _server(ConnectMode.tunnel, ServerStatus.degraded)
 
-    def fake_client(_server) -> httpx.AsyncClient:
+    def fake_client(_server, protocol=None) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url="http://engine.invalid",
             transport=httpx.MockTransport(
@@ -312,7 +312,7 @@ def test_the_same_recovery_is_announced_without_a_pardon(monkeypatch) -> None:
             ),
         )
 
-    monkeypatch.setattr(discovery, "build_client", fake_client)
+    monkeypatch.setattr(upstream_clients, "build_client", fake_client)
 
     with _bus(monkeypatch) as (bus, cap):
         async def _go() -> None:

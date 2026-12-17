@@ -69,7 +69,7 @@ from .protocols import ANTHROPIC, OPENAI, detect_protocols, probe_door_capabilit
 from .route_gaps import GAP_FORGOT_REFRESH, GAP_FORGOT_VERSION, route_gaps
 from .route_matrix import detect_routes, load_rows, probed_rows, settled_rows, store_matrix
 from .single_model import single_model_verdict
-from .transport import build_client
+from .upstream_clients import client_for
 
 _READY = {"ready", "loaded", "running", "online"}
 _LOADING = {"loading", "warming", "starting", "partial"}
@@ -497,8 +497,13 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # #139: the explicit nested-router override, read together with the other gates.
         allow_nested = server.allow_nested_router
 
+    # #529: the cycle rides the server's shared client. A health cycle is the router's own unadmitted
+    # traffic, which is what `PROBE_HEADROOM` in `transport.upstream_limits` exists for: a probe that had to
+    # queue behind inference on a saturated machine would time out and be written up as a sick engine. The
+    # handle is acquired here and given back in the `finally` at the end of the probe, and nothing between
+    # the two — a `ProbeCache` construction and a set of local bindings — can raise.
     try:
-        client = build_client(server)
+        handle = await client_for(server)
     except EngineKeyUnreadable:
         # #247: this router cannot read the server's stored credential, so no probe can reach the
         # engine. `decrypt_failed` is already logged naming the server; answering False is the
@@ -516,6 +521,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # credentials in its userinfo (#275) cannot echo them into the log here.
         log.warning("discovery_undialable_url", server_id=server.id, error=str(exc))
         return False
+    client = handle.client
     # One native-GET cache for this cycle (#227): LM Studio's `/api/v0/models` is what engine
     # detection, enrichment and the load-state read all want, and they are the same body when they
     # happen milliseconds apart. Sharing it keeps a cycle at one fetch per native endpoint instead
@@ -598,8 +604,12 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                 # #163 Phase 2: the battery probes Anthropic-wire paths. When the server has a
                 # stored engine key, that probe must carry it the way a Messages-speaking engine
                 # expects (x-api-key too), or a keyed Anthropic engine would 401 the battery and
-                # never claim the protocol. Without a stored key the shared client is identical.
-                battery = build_client(server, ANTHROPIC) if server.engine_api_key_enc else client
+                # never claim the protocol. Without a stored key the Anthropic probes ride the same client
+                # as the OpenAI ones. Since #529 that keyed battery client is itself cached — one per
+                # (server, wire) — so a fingerprint cycle costs no construction at all.
+                battery_handle = (await client_for(server, ANTHROPIC)
+                                  if server.engine_api_key_enc else None)
+                battery = battery_handle.client if battery_handle is not None else client
                 try:
                     protocols, protocol_signals = await detect_protocols(battery)
                     # #64: the same battery, aimed at what each door *cannot* carry. It rides this
@@ -650,8 +660,8 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                         skip_routes=known_routes,
                     )
                 finally:
-                    if battery is not client:
-                        await battery.aclose()
+                    if battery_handle is not None:
+                        await battery_handle.release()
                 log.info(
                     "discovery_protocols", server_id=server_id,
                     protocols=sorted(protocols), signals=protocol_signals,
@@ -789,7 +799,10 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         log.warning("discovery_failed", server_id=server_id, error=str(exc))
         return False
     finally:
-        await client.aclose()
+        # The cycle's own client goes back on every path, including this block's broad `except`: a cycle
+        # that died halfway is the common case, and a holder it left behind would keep a retired entry
+        # open forever (#529).
+        await handle.release()
 
     # #139: a router behind engine_url is unsupported nesting — queues and timeouts stack,
     # health checks double, and `server/model` ids arrive inside model ids. Without the

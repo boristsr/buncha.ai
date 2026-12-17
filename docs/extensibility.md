@@ -115,11 +115,22 @@ protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
 6. **Transport is engine-agnostic.** `proxy/upstream_clients.client_for(server, protocol=OPENAI)`
    yields a leased `httpx.AsyncClient` at the server's base URL over the chosen transport, and knows
    nothing about engine families — the client is one per server, reused, and released back rather than
-   closed (#529), so a new caller asks for a lease and does not own the socket. `transport.build_client`
-   is what the cache calls; it is public because its construction shape is what tests assert on. Its
-   one protocol input (#163 Phase 2) is the *credential shape*: the wire adapter's
-   `engine_auth_headers` picks the header names, so a stored engine key reaches an Anthropic-speaking
-   engine as `x-api-key` as well as `Authorization` (`proxy/transport.py:29-36`).
+   closed (#529), so a new caller asks for a lease and does not own the socket. Ask one of two ways:
+   `client_for` when the answer outlives the call (a dispatch holds the handle into its streaming
+   generator and releases it when the stream ends), or `async with shared_client(server)` when nothing
+   does — the health cycle, discovery, a warm probe, a load-state read, a benchmark press, and a
+   realtime turn's engine leg all take the second form, so the router's own unadmitted traffic and its
+   routed traffic reach one engine over one pool (#529's second commit, ruling 26583). Nothing else
+   engine-facing builds one, and the guard
+   `tests/test_upstream_clients.py::test_only_the_cache_builds_an_upstream_client` fails the suite if
+   something starts to. `transport.build_client` stays public because its construction shape is what
+   tests assert on, and because `python -m scripts.bench_upstream_construction` prices what a
+   construction costs in router CPU. A cached entry is re-checked at every acquisition against the row
+   it was built for and against the **event loop** it was opened on: a connection pool belongs to the
+   loop that opened it, and a probe that runs off the serving loop must not leave one behind for the
+   requests that follow. Its one protocol input (#163 Phase 2) is the *credential shape*: the wire
+   adapter's `engine_auth_headers` picks the header names, so a stored engine key reaches an
+   Anthropic-speaking engine as `x-api-key` as well as `Authorization` (`proxy/transport.py:29-36`).
 
 **Net:** an outside contributor can already add an OpenAI-compatible engine as one new adapter module, and
 the tests are a strong safety net around detection, enrichment and protocol detection

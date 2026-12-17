@@ -30,7 +30,10 @@ Wire shape — JSON text frames in both directions:
 Admission: a turn is a streaming chat request and holds one queue slot on its server for its
 duration (§6.2) — an idle session consumes no capacity, and every realtime turn appears in the
 same active/queued counters, EWMA metrics, and RequestLog as an HTTP streaming request.
-Failover only ever happens before the first byte, exactly as on the HTTP surface (§7).
+Failover only ever happens before the first byte, exactly as on the HTTP surface (§7). The engine leg rides
+the client `proxy/upstream_clients.py` caches per server (#529), so a turn and an HTTP request to the same
+machine share one pool and one credential shape, and the turn hands its handle back at every exit of every
+candidate attempt.
 The #616 ceiling is taken **per turn** (#877, ruled 2026-12-17): `request_timeout_s` is one absolute
 deadline over a turn's queue wait plus every engine attempt it is given, exactly as at the HTTP door, and
 no per-session clock is built — how long a conversation may run is a question #616 never asked, and a
@@ -107,7 +110,7 @@ from .router import (
     _record_rejection,
     _transport_failure_error,
 )
-from .transport import build_client
+from .upstream_clients import client_for
 
 router = APIRouter(prefix="/v1", tags=["openai-realtime"])
 
@@ -687,7 +690,12 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
         start = time.monotonic()
         try:
-            client = build_client(ch.server)
+            # #529: this door asks the per-server cache the way the HTTP walk does, so one engine is dialed
+            # over one client by both doors rather than over one client per attempt. What this file gives
+            # back at each exit is the handle, never the client, and `release()` is idempotent — the arms
+            # below can each hand their own entry back without a flag tracking who got there first.
+            handle = await client_for(ch.server)
+            client = handle.client
         except EngineKeyUnreadable:
             # #247: this router cannot read this server's stored key, so the engine is never
             # reached. Skip the candidate (retrying it cannot help) and let the turn fall through
@@ -712,17 +720,18 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # HTTP door, and it is the last point on a turn where the ceiling may act. The helper is the HTTP
             # walk's own, so the boundary is one rule and not two: an engine whose status line and headers
             # exist is serving, and nothing here ends an answer that began (#432's structural half, which is
-            # why the body read that follows stays unclamped). `handle=None` because this door still owns its
-            # client per attempt — it moves onto the pooled clients in #529's remaining half — so the arm
-            # below closes the client and this helper gives back only what it was handed: the slot.
+            # why the body read that follows stays unclamped). It is handed this attempt's handle, so the
+            # arm inside it gives the pooled client back before it raises (#529) — handle first, then the
+            # slot, in #264's order — and this door's own arms release the same handle, which is a no-op
+            # once the helper has handed it back.
             resp = await _head_within_patience(
                 client.send(req, stream=True), patience=patience, ctx=ctx, ch=ch,
-                resolved=resolved, start=start, slot=slot, handle=None,
+                resolved=resolved, start=start, slot=slot, handle=handle,
             )
 
             if resp.status_code == 503 and "retry-after" in resp.headers:  # cold model (§6.9)
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
                 slot.release()
                 await _send(session, "error", error={
@@ -735,7 +744,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 # The engine advertises the model but has no chat route: try the next
                 # candidate — a capability gap is not a health signal (§7).
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
                                 start, count_error=False,
                                 # #234 Part 2: read before `note`, so the row says why this host was
@@ -752,7 +761,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 # reading an engine's 5xx page bought nothing. Closing the response aborts a tunnel
                 # server's in-flight engine request instead of draining it into RAM.
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 last_failure_status = resp.status_code
                 _record_failure(ctx, ch, resolved, resp.status_code, "upstream_5xx", start)
                 slot.release()
@@ -765,13 +774,13 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                     body = await read_answer(resp, get_settings().max_response_body_bytes)
                 except OpenAIAPIError as exc:
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     slot.release()  # capacity first (#264)
                     _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
                     await _send_error(session, exc)
                     return True
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 _record_rejection(ctx, ch, resolved, start, resp)
                 slot.release()
                 await _send_engine_error(session, body)
@@ -828,7 +837,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                     body = await read_answer(resp, get_settings().max_response_body_bytes)
                 except OpenAIAPIError as exc:
                     await resp.aclose()
-                    await client.aclose()
+                    await handle.release()
                     slot.release()  # capacity first (#264), as in the arms below
                     _record_failure(ctx, ch, resolved, 502, ANSWER_TOO_LARGE, start)
                     await _send_error(session, exc)
@@ -837,7 +846,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                         "error": {"code": ANSWER_TOO_LARGE}})
                     return True
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 on_first_chunk()
                 try:
                     answer = json.loads(body)
@@ -865,7 +874,7 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
 
             if "text/event-stream" in media:
                 await resp.aclose()
-                await client.aclose()
+                await handle.release()
                 await on_complete(ok=True, status=resp.status_code)
             await _send(session, "response.output_text.done",
                         response_id=response_id, text="".join(pieces))
@@ -882,19 +891,24 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # it is raised. `_head_within_patience` has already done the attempt's bookkeeping in #616's
             # shape — slot back, an attempt row naming this machine with status 0 and `request_timeout`,
             # charged to no fault column, and the `request_patience_spent` line saying `head_wait` — so all
-            # that is left here is the two things this door owns: its client, and the caller's answer. The
-            # answer is an `error` event with the same body an HTTP caller is given (504,
+            # that is left here is the two things this door owns: the client handle, and the caller's
+            # answer. The answer is an `error` event with the same body an HTTP caller is given (504,
             # `request_timeout`, the turn's own ceiling quoted, no `Retry-After`), and no
             # `response.failed` frame, because `created_sent` is False: the client was never told a response
             # had opened, so there is nothing to close.
-            await client.aclose()
+            #
+            # The release is the belt rather than the braces: `_head_within_patience` gives the handle back
+            # before it raises (#529 moved this door onto the cached client), and `release()` is idempotent,
+            # so this line costs nothing today and keeps the holder count honest if a second refusal ever
+            # starts reaching this arm.
+            await handle.release()
             await _send_error(session, exc)
             return True
         except httpx.HTTPError as exc:
             # Transport failure. Before any delta reached the client: failover to the next
             # candidate. After the first delta: no server swap over delivered output — the
             # turn is closed honestly (§7, mid-stream semantics).
-            await client.aclose()
+            await handle.release()
             if created_sent and hooks is not None:
                 if resp is not None:
                     await resp.aclose()
@@ -949,12 +963,23 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # The realtime client vanished mid-turn (send hit a closed socket): abort the
             # upstream (a tunnel server's in-flight engine request is cancelled too) and log
             # the turn as a completed stream — the HTTP surface's disconnect semantics (§5).
-            await client.aclose()
+            await handle.release()
             if resp is not None:
                 await resp.aclose()
             if hooks is not None:
                 await hooks[0](ok=True)
             return False
+        finally:
+            # #529's belt: whatever left this attempt, the pooled client goes back. Every arm above already
+            # gave it back where it also had a slot and a row to settle, in #264's order; this is for the way
+            # out that reaches no arm, and it matters more now than it did. While each attempt owned its
+            # client, an exit that forgot was an unclosed object the garbage collector would eventually
+            # collect; on a shared pool it is a *holder* that never comes back, which retires nothing, closes
+            # nothing, and quietly leaves that server's pool one connection short for the life of the process.
+            # `release()` is idempotent, so this cannot hand someone else's entry over, and its bookkeeping
+            # is synchronous — the only await inside it is the close of an entry that was retired while this
+            # attempt held it.
+            await handle.release()
 
     if gap_skipped and not missing_endpoint and last_failure_status is None and last_error is None:
         # Every remaining candidate was skipped on remembered knowledge and nobody else said anything,

@@ -46,7 +46,8 @@ was built for on **every** acquisition (`_identity` plus the revision), rather t
 stored — which is why this cache can retire entries from a flush hook without the two-generation dance
 `proxy/admission_cache.py` needs: a stale entry is not *served* after a write, it is replaced at the next
 use, and a request whose row was already stale would have dialed the old address under the old design
-too.
+too. The loop a client was opened on is checked by the same look (`_serves_now`), because a connection
+pool belongs to its loop and a probe path does not always run on the serving loop.
 
 **What is not shared.** One entry per (server, protocol), because a stored engine key rides the client as
 a default header and the header's *name* depends on which wire is being spoken (#163 Phase 2) — a
@@ -66,6 +67,7 @@ extended to `Setting` rows, which #630 explicitly ruled out of that cache's watc
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -106,14 +108,17 @@ _ready: list[_Entry] = []
 class _Entry:
     """One live client, what it was built from, and who is holding it."""
 
-    __slots__ = ("client", "identity", "protocol", "retired", "revision", "users")
+    __slots__ = ("client", "identity", "loop", "protocol", "retired", "revision", "users")
 
     def __init__(self, client: ServerClient, protocol: str, identity: tuple[Any, ...],
-                 revision: int) -> None:
+                 revision: int, loop: asyncio.AbstractEventLoop) -> None:
         self.client = client
         self.protocol = protocol
         self.identity = identity
         self.revision = revision
+        # The loop this client's connection pool was opened on — the fourth thing a reused client has to
+        # re-check, for the reason in `_serves_now`.
+        self.loop = loop
         self.users = 0
         self.retired = False
 
@@ -176,6 +181,32 @@ def _identity(server: Server) -> tuple[Any, ...]:
     )
 
 
+def _serves_now(entry: _Entry, server: Server, identity: tuple[Any, ...], revision: int) -> bool:
+    """May this cached entry answer a request from *here, now*?
+
+    The first three tests are #529's freshness rule: an entry built for a different address, credential or
+    ceiling, or under a retired settings generation, is not this server's client any more.
+
+    The fourth is what the probe paths made load-bearing. An `httpx.AsyncClient` is not a factory — its
+    pool holds live connections, and anyio binds those, and the locks around them, to the event loop that
+    opened them. Handing that client to a coroutine running on a different loop raises
+    `RuntimeError: Event loop is closed` (or `... bound to a different event loop`) from somewhere deep in
+    the transport, which the dispatch walk records as an aborted attempt. While only the dispatch loop used
+    the cache this could not happen, because the dispatch loop runs on the app's loop and the app's loop is
+    the only one in a serving process. Now that discovery, the load-state read, the warmth probe and a
+    benchmark run acquire through here too, a caller on a loop of its own — a `asyncio.run` in a seeding
+    helper, a script, a thread that spins up a loop to reconcile something — would leave the cache holding
+    a client that every later request on the real loop inherits. That is not a slow leak and not something
+    an operator could fix from the panel: it is one poisoned entry per server until the process restarts, so
+    the loop is checked, not assumed.
+    """
+    return (
+        entry.identity == identity
+        and entry.revision == revision
+        and entry.loop is asyncio.get_running_loop()
+    )
+
+
 async def client_for(server: Server, protocol: str = OPENAI) -> ClientHandle:
     """The client for one server, building it if this process has no current one.
 
@@ -189,14 +220,14 @@ async def client_for(server: Server, protocol: str = OPENAI) -> ClientHandle:
     identity = _identity(server)
     key = (server.id, protocol)
     entry = _entries.get(key)
-    if entry is not None and (entry.identity != identity or entry.revision != revision):
-        # Stale by construction: built for a different address, credential, ceiling, or settings
-        # generation. Retired here, closed when its last holder lets go.
+    if entry is not None and not _serves_now(entry, server, identity, revision):
+        # Stale by construction: built for a different address, credential, ceiling, settings generation,
+        # or event loop. Retired here, closed when its last holder lets go.
         _retire(key, entry)
         entry = None
     if entry is None:
         client = build_client(server, protocol)
-        entry = _Entry(client, protocol, identity, revision)
+        entry = _Entry(client, protocol, identity, revision, asyncio.get_running_loop())
         _entries[key] = entry
         # The operator-facing statement of #529's second obstacle: this is the ceiling the router will
         # actually hold against this engine, and it is one line to read beside the `max_concurrent` the
@@ -294,6 +325,16 @@ def _retire(key: tuple[int, str], entry: _Entry) -> None:
 
 async def _close(entry: _Entry) -> None:
     """Close one entry's client, never raising into whoever triggered it."""
+    if entry.loop is not asyncio.get_running_loop():
+        # The client belongs to a loop that is not running this code, and an anyio resource cannot be
+        # closed from outside the loop that created it — `aclose()` would raise exactly the error the
+        # acquisition check exists to avoid. There is nothing to do about the sockets but stop holding the
+        # object: the entry is already out of `_entries`, and when the last reference goes the interpreter
+        # closes the transport with the loop it knows. Logged at debug because the honest statement is
+        # "abandoned", not "failed": this is the loop-affinity rule in `_serves_now` being paid for.
+        log.debug("upstream_client_close_skipped", protocol=entry.protocol,
+                  reason="built on another event loop")
+        return
     try:
         await entry.client.aclose()
     except Exception as exc:  # a failed close is not the caller's fault and not a reason to fail a request

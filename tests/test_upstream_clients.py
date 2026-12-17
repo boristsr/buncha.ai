@@ -28,9 +28,18 @@ cookie reaching a caller — and neither test can catch the other's regression.
 
 The two fleet tests at the bottom are the only ones that drive the real dispatch walk; everything
 above works at the seam the walk uses, because cache semantics do not need uvicorn to be wrong about.
+
+The first commit of #529 moved the dispatch walk and deliberately left the router's own probe traffic —
+the health cycle, discovery, the warmth probe, the load-state read, a benchmark press, and the realtime
+door — building a client per call, because giving a shared client back is a different obligation from
+closing one you made, and #529's ruling did not settle which door owns that. The amendment (26583)
+ruled it: the probe paths use the cache too, through `shared_client`, and the realtime door releases its
+handle at every exit of its attempt. Those paths are what the first section of this file covers, and
+section 8 is the matching source guard: nothing engine-facing may build a client again.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import re
@@ -60,6 +69,7 @@ from buncha_ai.proxy.transport import (
     ServerClient,
     upstream_limits,
 )
+from buncha_ai.proxy.upstream_clients import shared_client
 
 
 @pytest.fixture(autouse=True)
@@ -102,6 +112,93 @@ async def _count_builds(monkeypatch) -> list[tuple[int, str]]:
 
 
 # ------------------------------------------------------------------ 1. reuse is what happens
+#
+# `shared_client` is in this group too, and not by accident: it is the door the router's own unadmitted
+# traffic — the health cycle, discovery, the warmth probe, the load-state read, a benchmark press — asks
+# through, and those are the paths the first commit deliberately left building their own clients. Same
+# cache, same identities, same rules; the only difference is that the helper owns the release because the
+# job that asked is over when its block is.
+
+
+async def test_the_shared_door_reuses_one_client_per_server(monkeypatch):
+    """Every probe path, one construction: what #529's remaining half was for.
+
+    The dispatch walk reusing its client proves nothing about the probe paths — they ask through
+    `shared_client`, and the point of the amendment (26583) is that a health cycle and a dispatch
+    attempt to the same engine are one machine's traffic over one pool. So the count is taken through
+    the helper the probes use, across both wires.
+    """
+    built = await _count_builds(monkeypatch)
+    server = _server()
+
+    async with shared_client(server) as first:
+        async with shared_client(server) as again:
+            assert first is again, "the probe path was handed a client of its own"
+        async with shared_client(server, ANTHROPIC) as other_wire:
+            assert other_wire is not first
+
+    assert built == [(7001, OPENAI), (7001, ANTHROPIC)]
+    assert upstream_clients.stats()["holders"] == 0, "the helper did not give the handle back"
+
+
+async def test_the_shared_door_gives_back_after_a_body_that_raised():
+    """A probe that raises still leaves no holder — the paths that most often break a leak check.
+
+    A cycle that dies is the common case, not the exception: discovery swallows a transport failure and
+    `warmth` catches its own, so a holder left by an exception escaping the block would keep a retired
+    entry open forever, and it would do it once per failed cycle.
+    """
+    server = _server()
+    with pytest.raises(RuntimeError):
+        async with shared_client(server) as client:
+            raise RuntimeError("the probe blew up")
+
+    assert upstream_clients.stats()["holders"] == 0
+    handle = await upstream_clients.client_for(server)
+    assert handle.client is client, "a failed probe lost the pool it was holding"
+    assert not handle.client.is_closed, "a failed probe must not close the server's pool"
+    await handle.release()
+
+
+async def test_the_shared_door_leaves_no_holder_when_a_cancellation_hits():
+    """Cancellation is the shape of a settings edit landing mid-cycle (#486).
+
+    `close_all()` is called from a synchronous path and from shutdown, and a warm-up task is cancelled on
+    reload. Whatever interrupts the block, the acquisition's own exit runs — the helper is
+    `@asynccontextmanager`, so that is the mechanism this pins rather than any code at the call sites.
+    """
+    server = _server()
+    task = asyncio.create_task(_hold_shared_until_cancelled(server))
+    await asyncio.sleep(0)
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+
+    assert upstream_clients.stats()["holders"] == 0
+
+
+async def _hold_shared_until_cancelled(server: Server) -> None:
+    async with shared_client(server):
+        await asyncio.sleep(30)
+
+
+async def test_a_settings_edit_reaches_a_probe_that_is_holding_the_old_entry():
+    """The invalidation half, at the probe door: a held entry retires, the next block rebuilds.
+
+    The first commit pinned this for the dispatch path. It has to be true at the other door too — a
+    long-lived probe loop holding a client through an edit is the case where a stale pool would be read
+    as an engine that had gone quiet.
+    """
+    from buncha_ai.config import bump_runtime_revision
+
+    server = _server()
+    async with shared_client(server) as before:
+        bump_runtime_revision()
+        async with shared_client(server) as after:
+            assert after is not before, "the probe kept dialling through a client an edit had superseded"
+        assert not before.is_closed, "the entry still being held was closed under its holder"
+
+    assert upstream_clients.stats()["holders"] == 0
 
 
 async def test_the_same_server_gets_the_same_client(monkeypatch):
@@ -224,7 +321,7 @@ async def test_a_tunnel_client_still_has_no_pool_to_bound():
         await handle.release()
 
 
-# ------------------------------------------------------------------ 3. freshness, three ways
+# ------------------------------------------------------------------ 3. freshness, four ways
 
 
 async def test_moving_the_engine_url_rebuilds_the_client(monkeypatch):
@@ -379,6 +476,55 @@ async def test_the_per_key_write_doors_move_the_generation_too():
     assert same.client is before, "an unrelated per-key edit retired the fleet's pools"
     await same.release()
     await clear_runtime_setting("queue_wait_timeout_s")
+
+
+def test_a_client_built_on_one_event_loop_is_never_handed_to_another():
+    """The fourth reason a cached client stops being current: the loop under it stopped being current.
+
+    The amendment that put the probe paths on this cache is what made the loop a fact worth checking.
+    While only the dispatch walk asked, every acquisition happened on the app's loop and the loop could be
+    assumed. Discovery does not: it runs from wherever a server was created, which for a seeding helper,
+    a script, or this repo's own `asyncio.run` harness is a loop that closes when the call is over. What
+    that leaves behind is not a leak with a stack trace — it is a perfectly-shaped client in the cache
+    whose connection pool belongs to a dead loop, and every later request on the real loop inherits it and
+    fails in the transport with `Event loop is closed`. One poisoned entry per server, for the life of the
+    process, with nothing in the panel to click.
+
+    Measured across two real loops, because the bug is the loop's and not the code path's.
+    """
+    server = _server()
+
+    async def acquire_and_let_go() -> ServerClient:
+        handle = await upstream_clients.client_for(server)
+        client = handle.client
+        await handle.release()
+        return client
+
+    first = asyncio.run(acquire_and_let_go())  # loop A, closed by asyncio.run on the way out
+    assert upstream_clients.stats()["holders"] == 0, "the first loop kept a holder"
+
+    second = asyncio.run(acquire_and_let_go())  # loop B, the one that would serve
+
+    assert second is not first, "a client whose pool belongs to a closed loop was handed to a live one"
+    after = upstream_clients.stats()
+    assert (after["entries"], after["held"], after["holders"], after["servers"]) == (1, 0, 0, 1)
+    # The dead-loop entry is still in the reaper's queue: `_close_ready` pops it at the next acquisition
+    # and `_close` declines to close across loops, because an anyio resource cannot be closed from outside
+    # the loop that made it. What matters is that it left `_entries` — that dict is what decides what gets
+    # served — and it never comes back as a holder, so `close_server` and `close_all` still see it.
+    assert after["retired_awaiting_close"] == 1, after
+
+    # And the same entry still answers twice on the loop that owns it — this is loop affinity, not
+    # build-every-time.
+    async def twice_on_one_loop() -> bool:
+        a = await upstream_clients.client_for(server)
+        b = await upstream_clients.client_for(server)
+        same = a.client is b.client
+        await a.release()
+        await b.release()
+        return same
+
+    assert asyncio.run(twice_on_one_loop()), "one loop built twice for the same server"
 
 
 # ------------------------------------------------------------------ 4. who closes it
@@ -748,6 +894,89 @@ async def test_a_health_cycle_write_keeps_the_client():
     assert again.client is handle.client
     await handle.release()
     await again.release()
+
+
+# ------------------------------------------------------------------ 8. nobody else builds one
+
+
+def test_only_the_cache_builds_an_upstream_client():
+    """#529's remaining half, guarded at the source: one builder, one owner of the lifetime.
+
+    The rule this enforces is not stylistic. A call site that calls `transport.build_client` itself gets a
+    client the cache cannot see, so it is *outside* every property this file tests: it is not reused, it is
+    not retired when the server's address moves, and it is not closed when the server is switched off — it
+    is closed only if that call site happens to remember, which is the arrangement #529 replaced. Per-attempt
+    construction was never a leak because someone was careful; it was a leak that happened to be closed.
+
+    So the engine-facing constructions allowed anywhere in this repository are: `proxy/transport.py`, which
+    defines them; `proxy/upstream_clients.py`, which calls the builder once per (server, wire); and the
+    bench that prices the difference, which has to build the old way to have a before-arm. `scripts/` is in
+    the scan because a maintenance script that dials an engine is exactly the caller that would otherwise
+    opt out of this module unnoticed — and unlike a request-path caller, it has no response to `aclose()`.
+    """
+    repo = Path(__file__).resolve().parents[1]
+    root = Path(upstream_clients.__file__).parent.parent
+    builders = {"build_client", "ServerClient"}
+    allowed = {
+        "packages/router/src/buncha_ai/proxy/transport.py": {"ServerClient"},
+        "packages/router/src/buncha_ai/proxy/upstream_clients.py": {"build_client"},
+        "scripts/bench_upstream_construction.py": {"build_client"},
+    }
+    offenders: list[str] = []
+    scanned = 0
+    for base in (root, repo / "scripts"):
+        for path in sorted(base.rglob("*.py")):
+            rel = path.relative_to(repo).as_posix()
+            scanned += 1
+            for lineno, name in _client_constructions(path):
+                if name in builders and name not in allowed.get(rel, set()):
+                    offenders.append(f"{rel}:{lineno} calls {name}")
+
+    assert scanned > 100, f"the scan covered {scanned} files, so it proves nothing"
+    assert not offenders, (
+        "an engine-facing client is built outside `proxy/upstream_clients.py`, so the cache cannot reuse, "
+        f"refresh, or close it: {offenders}"
+    )
+
+
+def test_the_http_constructions_that_remain_are_named():
+    """The other half of the guard: the `httpx.AsyncClient` calls that stay are listed, not tolerated.
+
+    A notifier posting to a webhook is not inference traffic — it has no server row, no engine credential,
+    and no pool worth sharing — so it is correct outside the cache, and the file is in this list to say so
+    by name. Adding a *second* entry is the moment to ask which side of that line the new caller is on;
+    silently allowing a pattern would leave the guard asserting nothing.
+
+    This scan is package-scoped, unlike the one above. `scripts/loadtest` and `scripts/queue_guard.py`
+    dial engines with their own clients by design — they are inference *clients*, and #529's rule is about
+    the router proxying to engines it routes to — and `packages/agent/src` is a separate deployed package
+    whose one outbound WebSocket is its whole design. Constraining those would assert the wrong rule.
+    """
+    root = Path(upstream_clients.__file__).parent.parent
+    http_builders: list[str] = []
+    for path in sorted(root.rglob("*.py")):
+        if any(name == "httpx.AsyncClient" for _, name in _client_constructions(path)):
+            http_builders.append(path.relative_to(root).as_posix())
+
+    assert http_builders == ["notify/providers.py"], (
+        "the list of non-engine-facing `httpx.AsyncClient` constructions moved; decide which side of "
+        f"#529's line the new caller is on before updating it: {http_builders}"
+    )
+
+
+def _client_constructions(path: Path) -> list[tuple[int, str]]:
+    """Every call in a file that could be a client being constructed, as `(line, spelled name)`."""
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name):
+            if func.id in {"build_client", "ServerClient", "AsyncClient"}:
+                found.append((node.lineno, func.id))
+        elif isinstance(func, ast.Attribute) and func.attr == "AsyncClient":
+            found.append((node.lineno, ast.unparse(func)))
+    return found
 
 
 # ------------------------------------------------------------- the same properties, end to end

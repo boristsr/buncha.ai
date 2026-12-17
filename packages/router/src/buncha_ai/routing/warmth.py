@@ -118,7 +118,7 @@ from ..models import ModelStatus, Server, utcnow
 from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.engines import infers_residency_for
 from ..proxy.protocols import OPENAI
-from ..proxy.transport import build_client
+from ..proxy.upstream_clients import shared_client
 from . import claims
 from .scheduler import scheduler_registry
 from .startability import (
@@ -1537,8 +1537,11 @@ async def _probe_under_gate(
     status: int | None = None
     key_unreadable = False
     try:
-        client = build_client(server, protocol)
-        try:
+        # #529: the probe rides the server's shared client. This is the case the shared pool was held back
+        # for in the first commit — a probe is the router's own unadmitted traffic, and `PROBE_HEADROOM`
+        # in `transport.upstream_limits` is what keeps it from queueing behind inference on a saturated
+        # machine, which would time out and be recorded as a sick engine.
+        async with shared_client(server, protocol) as client:
             resp = await client.post(
                 path,
                 json=probe_body,
@@ -1550,8 +1553,6 @@ async def _probe_under_gate(
                 ),
             )
             status = resp.status_code
-        finally:
-            await client.aclose()
     except EngineKeyUnreadable:
         # #247: the probe never reached the engine because this router cannot read the server's
         # stored credential (`decrypt_failed` is already logged naming the server). Keep it apart
