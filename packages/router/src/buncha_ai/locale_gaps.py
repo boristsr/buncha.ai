@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_400,
+        Gap("setting help prose", ("button.tip",), 23_502,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -196,7 +196,14 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "hold, including one whose resident is still generating, and that a refusal in that class queues "
             "the arrival behind the turn instead of cutting it off — because the sentence an operator needs "
             "before turning this knob on is what the knob will start refusing, and #466's ruling is exactly "
-            "that the class it now refuses is the expensive one."),
+            "that the class it now refuses is the expensive one. Measured 23,502 after #877: `Total request "
+            "timeout`'s help now says a realtime turn is bounded once each rather than once per connection, "
+            "which is the difference between an hour of patience and an hour for the whole of a long "
+            "conversation, and the first thing an operator holding `/v1/realtime` sessions needs before "
+            "moving this number at all. Note that the page reached this commit already 36 words past "
+            "its own declaration — the entry above claimed 23,298 while the fixture measured 23,436 — so this "
+            "line moves to the new measurement and the unclaimed words are credited here rather than "
+            "reconstructed ticket by ticket."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
