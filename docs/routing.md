@@ -1323,7 +1323,11 @@ superseded on 2026-11-18 (comment 13440), because the warm-up belongs to the mac
 
 **The socket door is different, and not by accident.** A realtime client vanishing mid-turn aborts the
 upstream and logs the turn as a **completed stream** — there is no `499 client_cancelled` row on that
-path, and #322's polling does not run there. What that door does share with the HTTP one is every fact
+path, and #322's polling does not run there. That the turn is logged as completed is what makes the
+capacity return, because the completed-stream hook is what releases the queue slot: an exit from the turn
+that skips it spends one of the server's `max_concurrent` slots for the life of the process, which is how
+a healthy idle machine ends up refusing turns it could serve (#901, held by
+`tests/test_realtime.py::test_a_turn_abandoned_mid_stream_gives_its_queue_slot_back`). What that door does share with the HTTP one is every fact
 about the engine in front of its first delta (#615): a turn is dispatched through the same candidate walk
 and the same transport, so a `tunnel_head_timeout_s` expiry writes `upstream_timeout` with
 `count_error=False` there too — and since #613 so does a direct server's read window closing before its

@@ -959,13 +959,31 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             last_error = exc
             last_error_read_before_head = read_before_head
             continue
-        except (WebSocketDisconnected, ConnectionError):
+        except (WebSocketDisconnect, WebSocketDisconnected, ConnectionError):
             # The realtime client vanished mid-turn (send hit a closed socket): abort the
             # upstream (a tunnel server's in-flight engine request is cancelled too) and log
             # the turn as a completed stream — the HTTP surface's disconnect semantics (§5).
-            await handle.release()
+            #
+            # #901: `WebSocketDisconnect` had to be added, because it is the class this failure
+            # actually raises. Starlette raises it twice over for a vanishing client — from `receive()`
+            # on the disconnect frame, and from `send()` by rewriting the transport's `OSError` into it
+            # (`starlette/websockets.py:92-96`), which is also why the `ConnectionError` next to it can
+            # only come from something that is not the socket. `WebSocketDisconnected` is a different
+            # animal: an api-misuse `RuntimeError` for using a session that is not connected, reachable
+            # here if we had already closed one. It stays because catching it costs nothing, and it is
+            # not the reason this arm was dead.
+            #
+            # Why missing it was expensive: dropping out of the `try` instead skipped every effect this
+            # arm has. The completion hook is what releases the queue slot and writes the row, so the
+            # server lost one `max_concurrent` slot permanently per abandoned turn while its health check
+            # went on reporting it online, and the turn left no row at all. `docs/routing.md` already
+            # ruled what this door answers — a completed stream, with #322's `499 client_cancelled`
+            # deliberately left on the HTTP door — so this restores the documented behaviour rather than
+            # deciding anything. Session lifetime is unchanged: the exception used to reach the handler's
+            # own `except WebSocketDisconnect`, which ended the session just the same.
             if resp is not None:
                 await resp.aclose()
+            await handle.release()
             if hooks is not None:
                 await hooks[0](ok=True)
             return False

@@ -1163,6 +1163,111 @@ async def test_a_session_dying_mid_turn_returns_its_slot():
         await _shutdown(engine, router)
 
 
+async def _wait_for_free_slot(server_id: int, expect: int = 0) -> None:
+    """Poll a machine's live scheduler until its in-flight count reaches `expect`.
+
+    Bounded like `_pool_handed_back`: a release that happens runs within a frame or two of the socket
+    closing, and a release that never happens never will, which is exactly the failure being tested.
+    """
+    for _ in range(60):
+        sched = scheduler_registry.peek(server_id)
+        if sched is not None and sched.active == expect:
+            return
+        await asyncio.sleep(0.05)
+    sched = scheduler_registry.peek(server_id)
+    pytest.fail(f"scheduler still reports active={sched.active if sched else None}, wanted {expect}")
+
+
+async def test_a_turn_abandoned_mid_stream_gives_its_queue_slot_back():
+    """#901: the queue slot a turn holds is the server's capacity, and this path dropped it.
+
+    The session count next door (#270) is not this. That one is a socket the router is holding open and
+    is released by the handler's `finally`; this one is one of `max_concurrent` slots granted by
+    `acquire_slot`, and it is returned by the completion hook — which only the attempt's own exits run.
+    The exit written for a vanishing client caught `WebSocketDisconnected`, and a client vanishing raises
+    `WebSocketDisconnect` (Starlette turns the send's `OSError` into that class), so the exit never ran:
+    the slot stayed spent, the engine streamed into a dead response, and the turn left no ledger row at
+    all. What `docs/routing.md` already promises for this door is that a vanishing client "aborts the
+    upstream and logs the turn as a completed stream", so a row exists and the capacity returns.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-abandon", max_concurrent=1)
+        model = f"rt-slow-{engine_port}"  # ~0.7 s of stream, so the turn is still running
+        reset_live_sessions()
+
+        ws = await _connect(router_port, model, key)
+        await ws.send(json.dumps({"type": "response.create", "input": "one"}))
+        await asyncio.sleep(0.15)
+        assert scheduler_registry.peek(server_id).active == 1, "the turn never held a slot"
+        await ws.close()  # abandons the in-flight turn
+
+        # The session ending is not the assertion — it passed before this ticket too. The queue slot is.
+        for _ in range(100):
+            if live_session_total() == 0:
+                break
+            await asyncio.sleep(0.05)
+        await _wait_for_free_slot(server_id)
+        await _pool_handed_back("a turn abandoned mid-stream")
+
+        rows = await _log_rows(model)
+        assert len(rows) == 1, f"an abandoned turn left {len(rows)} rows, wanted its one completed row"
+        # `docs/routing.md`: a vanishing client aborts the upstream and logs the turn as a *completed
+        # stream* — there is deliberately no `499 client_cancelled` row on this door (#322's scope).
+        assert (rows[0].status, rows[0].streamed) == (200, True), (
+            f"the row this door is ruled to write is a completed stream, got "
+            f"status={rows[0].status} streamed={rows[0].streamed} error={rows[0].error_class}")
+    finally:
+        reset_live_sessions()
+        await _shutdown(engine, router)
+
+
+async def test_the_next_turn_is_admitted_after_one_is_abandoned():
+    """The operator-visible half of #901: a spent slot has to come back or the machine is gone.
+
+    One-slot server, so the leak is one abandonment wide. Before the fix the second turn queues behind a
+    slot no live socket holds and the door answers its own queue refusal — an engine that is idle, healthy
+    and in the panel, permanently unable to serve, one closed browser tab at a time.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    settings = get_settings()
+    prev_wait = settings.queue_wait_timeout_s
+    settings.queue_wait_timeout_s = 5  # so a leaked slot answers quickly rather than holding the line
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-after", max_concurrent=1)
+        model = f"rt-slow-{engine_port}"
+        reset_live_sessions()
+
+        ws = await _connect(router_port, model, key)
+        await ws.send(json.dumps({"type": "response.create", "input": "one"}))
+        await asyncio.sleep(0.15)
+        await ws.close()
+        await _wait_for_free_slot(server_id)
+
+        ws2 = await _connect(router_port, f"rt-{engine_port}", key)
+        async with ws2:
+            assert (await _recv(ws2))["type"] == "session.created"
+            events = await _turn(ws2, input="two")
+            types = [e["type"] for e in events]
+            assert "error" not in types, f"the next turn was refused: {events[-1]}"
+            assert "response.completed" in types
+            assert _text(events)
+        await _wait_for_free_slot(server_id)
+    finally:
+        settings.queue_wait_timeout_s = prev_wait
+        reset_live_sessions()
+        await _shutdown(engine, router)
+
+
+
 async def test_the_per_address_cap_bounds_sockets_across_keys_sharing_one_address():
     """The per-address half is off by default and opt-in: two different keys from one NAT used to
     accumulate sockets without any shared bound, and the per-key cap alone cannot see that."""
