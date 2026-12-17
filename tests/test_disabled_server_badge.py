@@ -311,7 +311,13 @@ def test_the_badge_names_which_stop_left_the_row_off():
 
 
 def test_the_legend_says_what_the_badge_means():
-    """A badge nobody can read is a second thing to guess at, so the legend names all three."""
+    """A badge nobody can read is a second thing to guess at, so the page names all three.
+
+    #895 retired the shared paragraph under the table and moved these definitions into the `Status` column
+    header — the figure the badges sit in — where they now quote each mark (`&#8220;disabled&#8221;`) rather
+    than bold it. So the assertions read the causes, which is what the sentence promises and what survives
+    either punctuation: a badge always names who stopped the server, and each one names a different one.
+    """
     admin_id = _ensure_admin()
     _seed_server(admin_id, "badge-legend", enabled=False)
 
@@ -319,13 +325,13 @@ def test_the_legend_says_what_the_badge_means():
         _login_admin(c)
         for path in ("/", "/servers", "/analytics?window=24"):
             body = c.get(path).text
-            assert "out of rotation and who stopped it" in body, path
-            assert "<strong>disabled</strong> is its owner's switch" in body, path
-            assert "<strong>guard off</strong> the private-engine URL" in body, path
-            assert "<strong>address off</strong> the engine-address guard" in body, path
+            assert "names who stopped the server and why" in body, path
+            assert "is its owner's switch" in body, path
+            assert "the private-engine URL switch" in body, path
+            assert "the engine-address guard" in body, path
             # The sentence that keeps the two statements apart: a disabled engine still reads online,
             # because disabling is not a connection cut (#245).
-            assert "disabling is not a connection cut" in body, path
+            assert "disabling leaves the health status alone" in body, path
 
 
 # --------------------------------------------------------------------------- the poll
