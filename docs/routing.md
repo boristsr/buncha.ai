@@ -607,9 +607,10 @@ Queue bounds and drain order:
   the one the resident's prefix is parked in, and such a slot is taken rather than waited beside — the
   arrival is served, the resident keeps its prefix, and the row records `spare-slot` (§12). The resident's
   own slot is inside that count whether or not it is generating, which is what leaves a one-slot box
-  answering exactly as it did before the ruling. #897 measured the behaviour the ruling replaced: a held
-  arrival waited beside a free slot on a two-slot box, and the box served new conversations one at a time
-  whatever it advertised. Nothing else in §6 is unchanged: a standing caller is
+  answering exactly as it did before the ruling; the effect on a box with more than one is that its
+  concurrency for **new** conversations is its slot count and not 1. #897 measured the behaviour the ruling
+  replaced: a held arrival waited beside a free slot on a two-slot box, and the box served new conversations
+  one at a time whatever it advertised. Nothing else in §6 changes: a standing caller is
   counted in `queued` like any other waiter, its hold is still paid outside a slot, and the hold is still
   recorded in `residency_wait_ms` rather than `queue_wait_ms`, which is measured from the instant the stand
   opened.
@@ -2116,11 +2117,12 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     slot that frees mid-wait is the instant the wait stops defending anything; that release names nothing on
     the row, as no release does except a ceiling (#446), and a row that paid seconds **and** reads
     `spare-slot` is #572's double ask — the seconds defended one box, the box that granted answered — which
-    `scripts/queue_guard.py` counts apart rather than interpreting. Simulated on a two-slot box before the ruling:
-    two new conversations from two accounts finished in the time a one-slot box finishes them, while a request
-    for a *different* pair and the resident's own next turn walked into the spare slot at once
-    (`tests/test_design_residency_slots.py`, which is now the rig's before/after control); the live fleet agreed
-    — on a 12 h read of 2026-12-15 the two-slot `box-anon` paid 27 holds of 183, and the three-slot
+    `scripts/queue_guard.py` counts apart rather than interpreting. What the rig shows on either side of the
+    ruling: on a two-slot box two new conversations from two accounts used to finish in the time a one-slot
+    box finishes them, while a request for a *different* pair and the resident's own next turn walked into the
+    spare slot at once (`tests/test_design_residency_slots.py`, whose four tests are the before/after pair).
+    The live fleet agreed — on a 12 h read of 2026-12-15 the two-slot `box-anon` paid 27 holds of 183,
+    and the three-slot
     `box-anon` 19 of 29, with fewer requests in flight on the box than it has slots, against **0 of 7** on the
     one-slot `box-anon`, which cannot (method and its error recorded on #896, where the figures were
     first written). Those are the figures the ruling was made from, and they are what stops being true: a
