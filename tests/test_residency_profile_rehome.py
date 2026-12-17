@@ -590,7 +590,23 @@ async def test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_th
 
         assert resp.status_code == 200, await resp.aread()
         assert row.server_id == fleet.server_ids["resid"]
-        assert (row.queue_wait_ms or 0) > 0, "the request was not moved by the fleet award"
+        # #887 (ruled 2026-12-17): a floor, not a knife-edge. What this line claims is that the caller was
+        # *moved* by the fleet award, and the only duration the rig states for that wait is `resid`'s
+        # resident turn the award has to wait behind. Measured at these settings: 376-386 ms of slot wait
+        # against the 400 ms turn, and 883 ms when the turn is lengthened to 900 ms — the wait scales with
+        # the rig, which is what makes a fraction of the turn an honest bound and a millisecond allowance a
+        # number that would drift. Half the turn keeps the margin this corpus states outright in
+        # `tests/test_design_thrash_interleaving.py` — "keeps a 2x margin so it fails on a mechanism that
+        # stops rationing rather than on measurement noise" — and still fails the mechanism failure #25953
+        # measured: this same row reading `queue_wait_ms` 0 on a starved box.
+        min_waited_ms = _ENGINE_RESID.turn_ms * 0.5
+        assert (row.queue_wait_ms or 0) >= min_waited_ms, (
+            f"the row shows a {row.queue_wait_ms} ms slot wait against a {min_waited_ms:.0f} ms floor — half "
+            f"of `resid`'s {_ENGINE_RESID.turn_ms} ms resident turn, the duration the fleet award waits for. "
+            "The fraction, not a zero-test, is #887's ruling for this family of timing proofs: a wait that "
+            "registers 0 on a starved box was never the shape under test, and the row cannot be the sum of "
+            "the cold box's zero and the warm box's hold if it records no wait at all"
+        )
         # The parking box *was* consulted about the model under discussion, and said nothing was owed.
         assert row.residency_asked_server_id == fleet.server_ids["gatey"], (
             "the cold `shared` pair on `gatey` did not record its answer, so a reader cannot tell it was "

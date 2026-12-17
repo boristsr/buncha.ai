@@ -207,6 +207,18 @@ async def test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants
 LEASE_SCALE = 100.0
 LEASE_S = 180.0 / LEASE_SCALE          # 1.8 s in corpus time
 LEASE_GRACE_S = 60.0 / LEASE_SCALE     # 0.6 s in corpus time
+# #887 (ruled 2026-12-17, option A): the two lease floors below take a stated fraction of the lease rather
+# than the lease exactly. Both are read load-start to load-start (`entry["asked_at"]` in `_agent_runs`)
+# while the lease itself runs from the residency grant, so the two clocks differ by the router's own
+# dispatch phase, and that phase is not a constant: #529's removal of one connection-setup hop moved the
+# measured interval by 5-9 ms, which is what put #884's proof red 2 runs in 8 at 1.7935 s against a 1.80 s
+# lease. The rule held; the ruler moved. A **fraction** rather than a millisecond allowance is ruled
+# because the phase is a share of the margin, not a fixed cost — it moves with `LEASE_SCALE` and with every
+# request-path change, so a bespoke constant would be the next knife-edge. `0.9` is the corpus precedent
+# (`SPEC-Q4`'s `spent >= TURN_MS / 1000.0 * 0.9` in `tests/test_design_inflight.py`), and it is nowhere
+# near a mechanism failure: what #478's lease is defending against is a box that re-loads on every turn,
+# which lands ~0.2 s after a load — a factor of 9 outside this floor, not 10 %.
+LEASE_TOLERANCE = 0.9
 LEASE_TURNS = 20        # each model's own demand outlasts a lease, so a short run is a yield, not a drain
 LEASE_KNOBS = {
     "model_lease_s": LEASE_S,                     # the bound #478 added: 180 s scaled
@@ -321,9 +333,12 @@ async def test_a_wanted_model_is_not_handed_over_inside_its_lease():
         fastest = min(intervals, default=float("inf"))
         per_load = engine.turns_per_load()
         served = {m: sum(1 for c in codes if c == 200) for m, codes in per_agent.items()}
-        assert fastest >= LEASE_S and per_load >= 2.0, (
+        assert fastest >= LEASE_S * LEASE_TOLERANCE and per_load >= 2.0, (
             f"SPEC-M1/SPEC-M4: {len(runs)} runs on one box, fastest change of resident model "
-            f"{fastest:.3f}s against a {LEASE_S:.2f}s lease; {engine.agent_turn_count()} turns needed "
+            f"{fastest:.3f}s against a {LEASE_S * LEASE_TOLERANCE:.2f}s floor (the {LEASE_S:.2f}s lease "
+            f"less the {1 - LEASE_TOLERANCE:.0%} dispatch-phase tolerance #887 rules for this family, the "
+            f"same fraction SPEC-Q4's proof in tests/test_design_inflight.py takes); "
+            f"{engine.agent_turn_count()} turns needed "
             f"{engine.load_count()} model loads — {per_load:.2f} turns per load, "
             f"{engine.avoidable_time_s():.2f}s of the box's time spent loading models it did not have to "
             f"re-load. Served 200s per agent: {served}. Ruled 2026-11-26: 'when a model is loaded, it is "
@@ -339,6 +354,10 @@ async def test_a_model_is_not_dropped_and_brought_back_inside_its_lease():
     cycle shorter than the lease is the definition of paying for the same model twice. And no model may
     be loaded more often than the number of leases that fit in the time the box spent busy, which is the
     same claim counted from the engine's side instead of from the schedule's.
+
+    #887's tolerance is on the first bound only, and the second is left exact on purpose: it already holds
+    a whole lease of slack (the `+ 1`), so the dispatch phase the allowance pays for could not flip it, and
+    widening a bound that was never at risk only hides where the next margin goes.
     """
     async with sim_fleet(**_lease_box()) as fleet:
         per_agent, _rows = await _two_agents(fleet)
@@ -352,10 +371,13 @@ async def test_a_model_is_not_dropped_and_brought_back_inside_its_lease():
         busiest_model, busiest_loads = max(loads.items(), key=lambda kv: kv[1], default=("-", 0))
         shortest_visit = min((r["dropped_after_s"] for r in returns), default=0.0)
         refused = {m: sum(1 for c in codes if c >= 500) for m, codes in per_agent.items()}
-        assert fastest_cycle >= LEASE_S and busiest_loads <= leases_that_fit, (
+        assert fastest_cycle >= LEASE_S * LEASE_TOLERANCE and busiest_loads <= leases_that_fit, (
             f"SPEC-M4: {len(returns)} ping-pong cycles, shortest {fastest_cycle:.3f}s against a "
-            f"{LEASE_S:.2f}s lease (a model was dropped {shortest_visit:.3f}s after being loaded, then "
-            f"re-loaded {fastest_cycle:.3f}s after that load). `{busiest_model}` was loaded "
+            f"{LEASE_S * LEASE_TOLERANCE:.2f}s floor (the {LEASE_S:.2f}s lease less the "
+            f"{1 - LEASE_TOLERANCE:.0%} dispatch-phase tolerance #887 rules for this family — this interval "
+            f"spans two hand-overs, so the phase can enter it twice; the same fraction SPEC-Q4's proof in "
+            f"tests/test_design_inflight.py takes), while a model was dropped {shortest_visit:.3f}s after "
+            f"being loaded and re-loaded {fastest_cycle:.3f}s after that load). `{busiest_model}` was loaded "
             f"{busiest_loads} times in {busy:.2f}s of busy time, which fits {leases_that_fit:.1f} leases. "
             f"Refusals per agent: {refused} — #400 ruled a hand-over is a wait, never a refusal, so a "
             f"lease that starts refusing callers fails this test too. Ruled: ping-pong is prevented, so "
