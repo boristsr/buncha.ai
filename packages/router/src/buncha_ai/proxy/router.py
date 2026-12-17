@@ -4038,6 +4038,56 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     exclude.add(owner)
                 return sched.pair_waiters(asked.model, exclude=frozenset(exclude))
 
+            def _spare_slot() -> bool | None:
+                """#896 (SPEC-H1's scope, ruled 2026-12-17): does `asked` have a slot beyond the
+                resident's for **this** arrival?
+
+                Handed in for the same reason `pair_waiters` is — `routing/residency.py` does not reach into
+                the queue — and re-counted on every re-ask like it, because the event that matters here is a
+                slot freeing *during* a wait: SPEC-F2's stand keeps that slot for this caller, and #896 says
+                the wait for the pair is what ends when it arrives.
+
+                Three answers, because an instrument may not answer a question it could not ask (#66).
+                None means there is no scheduler to ask, and the planner holds as it did before this rule.
+                Otherwise it is read off the machine's own `headroom(model)` — capacity, with #98's
+                single-model gate folded in so that a box busy on another model reads as a busy box rather
+                than as one with a slot to spare, and with #697's unlimited box reporting room because it has
+                no ceiling to fill. #103's probe window is deliberately not asked: a model mid-load has no
+                warm prefix for a hold to defend, and the arrival queues for that load whichever answer this
+                gives.
+
+                **The resident's own slot is not spare, and it is not counted twice.** The ruling's shape is
+                *"the resident keeps its slot (its prefix stays warm there) and the arrival occupies a
+                different slot"* — so the resident's conversation holds a slot of the machine's capacity for
+                as long as its claim stands, generating or not. That is what the second test below does: an
+                **idle** machine (the resident finished its turn and is in its think-gap, which is exactly
+                when a grace is being spent) has one fewer slot than `max_concurrent`, not `max_concurrent`,
+                because the free one is the slot its warm prefix is parked in. A one-slot residency box
+                therefore keeps every answer it gave before this rule — the whole of #441, #632, #714, #664
+                and #624 is unchanged on such a machine, which is also what the residency suite is written
+                against — and the ruling changes a box's answers from two slots up.
+
+                Whether the resident is generating is asked of the queue rather than of the planner, and
+                conservatively: any turn running for this model on this machine is treated as the resident's
+                occupying a live slot. Guessing the other way would let an idle resident's prefix be pushed
+                out by an arrival the ruling never promised anywhere to put, which is #439's whole cost.
+
+                One boundary worth naming: this is the machine's **capacity**, not the queue's turn order. A
+                slot that just freed and is reserved for a better-ranked waiter mid-hold (`_stand_head`) still
+                reads as room, so such an arrival is not held and then waits on rank — and its row says exactly
+                that, `spare-slot` beside a non-zero `queue_wait_ms`. #896 rules what a residency claim covers,
+                not who is served first; SPEC-F2's reservation stays the queue's to keep.
+                """
+                sched = scheduler_registry.peek(asked.server.id)
+                if sched is None:
+                    return None
+                room = sched.headroom(asked.model)
+                if room <= 0:
+                    return False
+                if sched.active_by_model.get(asked.model):
+                    return True  # the resident's slot is one of the busy ones, so `room` is beyond it
+                return room > 1  # an idle resident still owns its slot; the arrival needs one past that
+
             try:
                 hold = residency_planner.hold_before_dispatch(
                     asked.server.id,
@@ -4051,6 +4101,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # #446: whose claim this is being contested. Counted again on every re-ask, since
                     # the line behind a pair is not the same line it was 250 ms ago.
                     pair_waiters=_pair_waiters(),
+                    # #896 (SPEC-H1's scope): does this machine have a slot for this arrival. Read from the
+                    # queue at the same instant as the waiter count and for the same reason: #896 is a rule
+                    # about the slots the machine has, and the planner is never handed the queue itself.
+                    spare_slot=_spare_slot(),
                     # #569: the two accounts the answer's relations are computed from, both handed in
                     # rather than looked up — `routing/residency.py` reaches into neither the auth layer
                     # nor a Server row, the same discipline `pair_waiters` keeps with the scheduler.
@@ -4176,6 +4230,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 # the exclusion is not decorative: without it every held caller would see
                                 # itself as contention and shorten its own hold to the floor.
                                 pair_waiters=_pair_waiters(),
+                                # #896: re-read on every slice, which is where this rule does its work — the
+                                # slot that frees during a wait is the moment the wait stops defending
+                                # anything, and SPEC-F2's stand means the caller is the one that gets it.
+                                spare_slot=_spare_slot(),
                                 # #569: the same two accounts on every slice. The relations describe the
                                 # claim this evaluation was about, and a slice that re-asks the same box
                                 # with no account handed in would answer "unknown" for a fact the first

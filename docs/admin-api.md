@@ -3063,7 +3063,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   lands in `declines`, and it counts in **neither** `holds` nor `wait_ms`: that arrival was held for nothing,
   and the wait the ruling causes is the queue's, which `queue_wait_ms` already carries (#439 keeps the two
   windows apart). Its rate is the count of runs that ended and knew it, where `window-elapsed` counts
-  strangers being told not to wait. The root
+  strangers being told not to wait. The fifth name this build writes, #896's `spare-slot`, is the box having
+  room rather than a claim having ended: this machine had an execution slot free for **this** arrival, so the
+  defended pair was never in its way and the caller was served instead of held — #896's Option B ruling that a
+  residency claim reserves the slot its conversation is warm on, not the machine's whole capacity, because a
+  normal engine keeps one prefix per slot. Like `claim-expired` it counts in neither `holds` nor `wait_ms`;
+  unlike it, this arrival waited for nothing anywhere, because the queue had a slot to hand it. On a box with
+  more than one slot it is the answer whenever a slot absorbs an arrival that would otherwise have stood for a
+  pair, so a multi-slot residency box reporting no `spare-slot` is a window over a build older than the
+  ruling rather than a box that stopped enforcing. The root
   adds `servers`, the names of the
   machines
   consulted at all, because #438 measured the economics per box and a blended fleet figure would hide

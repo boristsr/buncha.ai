@@ -2584,6 +2584,19 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     claim_expiries = [r for r in rows if r.residency_declined_by == "claim-expired"]
     claim_expiry_queued = [r for r in claim_expiries if (r.queue_wait_ms or 0) > 0]
     claim_expiry_wait_ms = sum(r.queue_wait_ms or 0 for r in claim_expiry_queued)
+    # #896 (maintainer, 2026-12-17, Option B): the answer a residency box with **slots** is meant to give. A
+    # stand reserves the execution slot its conversation is warm on rather than the machine's whole capacity,
+    # so an arrival the box can put in a different slot is served and reads `spare-slot`. This is the only
+    # read here of what the ruling changed, and it has to be a count of its own: the traffic it affects never
+    # appears in a wait column at all, because it was never held — before the ruling a defended pair made a
+    # two-slot box serialise new conversations whatever `max_concurrent` said, and `holds` alone reads the
+    # same either way. `…_that_also_paid_a_hold` is the population the column cannot state by itself: the
+    # decline is written by the answer that last spoke, and #572 rules that a caller the fleet award moved is
+    # asked twice, so a row can pay seconds defending one box and then be answered `spare-slot` by the box
+    # that granted. Those seconds are real and the wait column keeps them; the count exists so a reader sees
+    # the two-sided rows rather than reading them as a rule that held and released in the same instant.
+    spare_slots = [r for r in rows if r.residency_declined_by == "spare-slot"]
+    spare_slots_paying = [r for r in spare_slots if (r.residency_wait_ms or 0) > 0]
     # #632 (#570's ruled cap): how many holds this window actually ended at the borrower bound, and what
     # that saved. `ends` alone cannot say — a capped hold is a *short* hold, so it shows up as one fewer
     # long one rather than as anything, and the mechanism's own evidence is the wait that did not happen.
@@ -2751,11 +2764,19 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         "claim_expiries": len(claim_expiries),
         "claim_expiries_that_queued": len(claim_expiry_queued),
         "queue_wait_ms_after_claim_expiry": claim_expiry_wait_ms,
+        # #896: the box's slots used rather than defended. `…_that_also_paid_a_hold` is the instrument's own
+        # contradiction — the decline means the caller was never held — so a non-zero figure is a router
+        # writing the name in the wrong branch, not a fleet result to interpret.
+        "spare_slot_serves": len(spare_slots),
+        "spare_slot_rows_that_also_paid_a_hold": len(spare_slots_paying),
     }
     # An expiry-only window is not an empty one: a box whose residency stopped imposing holds and started
     # handing pairs over is exactly the state a reader needs this check to talk about, and routing it to the
-    # NODATA branch below would report the mechanism working as a window with nothing in it.
-    if not holds and not any(ends.values()) and not claim_expiries:
+    # NODATA branch below would report the mechanism working as a window with nothing in it. Since #896 the
+    # same is truer of a `spare-slot`-only window: a box that answered every arrival with "there is a slot,
+    # go" imposed no hold because it had no reason to, which is the ruling's intended steady state and is
+    # precisely what a reader would otherwise be told they have no data about.
+    if not holds and not any(ends.values()) and not claim_expiries and not spare_slots:
         h1 = Check(
             spec="SPEC-H1", title="a hold ends when the machine stops changing hands",
             ruling="A machine holding a model serves the requests that want it for a reasonable time "
@@ -2816,7 +2837,11 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                    "rather than deciding it. What #624 adds is the other side of that boundary: a run "
                    "that has spent both halves does not re-arm its own claim when another conversation is "
                    "standing for the pair — the freed pair goes to the conversation that has waited "
-                   "longest, and the expiry does not fire with nobody waiting.",
+                   "longest, and the expiry does not fire with nobody waiting. #896 (maintainer, "
+                   "2026-12-17, Option B) settles how far a stand reaches: it reserves the execution "
+                   "slot the resident is warm on, not the machine's whole capacity, because a normal "
+                   "engine keeps one prefix per slot — so an arrival the box can put in another slot "
+                   "is served rather than held, and its row reads `spare-slot`.",
             how="holds whose wait ended at `conv_residency_hold_cap_s` — the `hold-cap-reached` verdict "
                 "where a row carries it, the timing read otherwise — split by `residency_pair_waiters`, "
                 "against the `grace-elapsed` / `window-elapsed` / `cap-spent` / `award-elsewhere` / "
@@ -2825,7 +2850,8 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                 "each held "
                 "row carries, and #532's two residency machine ids against the machine that served; plus "
                 "#624's `claim-expired` rows and how many of them then waited in the queue for the pair "
-                "they just gave up",
+                "they just gave up, and #896's `spare-slot` rows — the arrivals a residency box served out of "
+                 "of a second slot instead of queueing them behind a defended pair",
             verdict=GAP if at_cap else INFO,
             summary=(f"{len(holds)} hold(s) waited {_fmt_ms(h1_metrics['hold_wait_ms']['p50'])} median; "
                      f"{len(at_cap)} of them ran to the {cap_s:.0f} s cap, for "
@@ -2883,7 +2909,22 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                          f"{borrower_ms / 1000.0:.1f} s had been paid against them"
                          if borrower_ended else
                          (f"; #632's cap is on ({borrower_cap_ms / 1000.0:.0f} s) and nothing ended at it "
-                          f"in this window" if borrower_cap_ms else ""))),
+                          f"in this window" if borrower_cap_ms else "")
+                      # #896: the box's slots used rather than defended, and the only figure here that shows
+                      # the ruling at work. Said even when it is 0, because a 0 has two readings a reader has
+                      # to be able to tell apart: a fleet where nothing ever met a residency box with a slot
+                      # free, and a router that predates the ruling and still lets one defended pair hold
+                      # every slot the machine has.
+                      + (f"; {len(spare_slots)} arrival(s) went straight through because the box had a slot "
+                         f"for them, which is #896's ruling working — a stand reserves the resident's slot, "
+                         f"not the machine"
+                         + (f", though {len(spare_slots_paying)} of those rows also carry a hold wait, which "
+                            f"this rule cannot produce: reported rather than interpreted"
+                            if spare_slots_paying else "")
+                         if spare_slots else
+                         "; no row names `spare-slot`: either nothing met a residency box with a slot free, "
+                         "or this router predates #896 and one defended pair still reserved the machine's "
+                         "whole capacity"))),
             metrics=h1_metrics,
             hints=([f"{len(at_cap)} hold(s) reached the cap ({cap_meaning}). {fault}"]
                    if at_cap else

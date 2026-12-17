@@ -624,9 +624,30 @@ ruling's, not inference: it does not fire below the reply floor or inside the wi
 `pair-contended` reversal #664 retired — a waiter never shortens a run), and it does not fire with the line
 empty, because an uncontested erasure would end a warm claim to hand the machine to nobody. Nothing is pushed
 at the waiting conversation: it learns at its own #441 re-ask, the pull-only way `forget_server` has always
-worked, and the queue's `enqueue` re-runs the machine's dispatch. `routing/residency.py`; #446's ruling is
-comment 15333, #570's is comment 16107, #664 carries the maintainer's reversal verbatim, and #624's Option A is
-comment 22882.
+worked, and the queue's `enqueue` re-runs the machine's dispatch. **#896 (maintainer 2026-12-17, comment
+26686, Option B) settles how far one stand reaches.** Until it, a defended pair reserved the machine: on a
+two-slot box a stranger queued behind the resident's prefix while the second slot sat idle, which #897 had
+pinned as behaviour rather than endorsed. The ruling is that *"the reservation would almost treat each slot
+as a separate entity"*, resting on the engine premise that *"Most engines do support 1 prefix per slot, so
+that's a normal condition"*: the resident keeps the slot its prefix is warm on, and an arrival the box can
+serve from **another** slot is served, its row reading `spare-slot`. The acting path therefore hands the
+planner a fourth fact, `spare_slot`, counted from the machine's headroom **less the resident's own slot**
+and re-counted on every #441 slice — so a box busy to its ceiling, a box whose only slot is the one under
+defence, and a box the queue cannot answer for all keep the answer they gave before the rule. Because the
+resident's slot is inside the count, this is a change from two slots up: every bound above is untouched on a
+one-slot machine, which is the shape the residency corpus is written against, and #466's price question,
+#441/#480's bounds, #632's cap, #714's owner gap, #664's clocks and #624's expiry all still fire there. The
+decline is read ahead of those because none of them is a trade this caller is part of — it is served either
+way, in a slot of its own — and ahead of #624's expiry, which is a statement about a run a free slot says
+nothing about. What the ruling explicitly does not buy is a per-machine prefix count: the router still holds
+no fact about how many prefixes an engine retains, it is told one per slot, and
+`tests/test_design_residency_slots.py` says plainly that its sim engine keeps one chain warm per box, so
+what the rig proves is what the router admitted and recorded, never re-prefill saved. SPEC-P1 is untouched:
+no request is reordered and no rung changes, and the queue's turn order stays the queue's — a slot freed
+while a better-ranked caller is mid-hold (`_stand_head`) still reads as room, so that caller's row can say
+`spare-slot` beside a non-zero `queue_wait_ms`, which is a fact about rank rather than about this rule.
+`routing/residency.py`; #446's ruling is comment 15333, #570's is comment 16107, #664 carries the
+maintainer's reversal verbatim, #624's Option A is comment 22882, and #896's Option B is comment 26686.
 **Proves it.** `scripts/queue_guard.py` SPEC-H1 reads the hold distribution against the cap taken from the
 router being measured and the endings recorded on the rows, and since #446 reports the two readings the
 cap-only view could not tell apart — a cap-length wait behind a queue, and a cap-length wait with nobody
@@ -688,18 +709,22 @@ the ruling's scope by its three siblings:
 not reach, and `test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace` keeps #66 on the new
 predicate; `test_the_owner_s_gap_still_pays_at_the_hold_cap` is the arrival's side of the bargain, and
 `test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody` is what the knob's 0 means.
-**At two execution slots**, which is `box-anon`'s own shape and the shape no residency test ran before
-#897: `tests/test_design_residency_slots.py`'s first two tests are controls that keep the later two honest —
-`test_a_residents_own_next_turn_takes_the_second_slot` generates a conversation's own next turn beside the
-turn that made it warm (a continuation owes nothing, and the box's second slot takes it), and
-`test_a_hold_on_one_pair_leaves_the_other_pair_the_second_slot` walks a request for another pair straight in
-while a stranger stands held for the first — because the third reading is only credible against them:
-`test_a_second_pair_waits_for_the_pair_although_a_slot_is_spare` shows an arrival that is not the resident
-paying a hold for a defended pair **while the machine has a slot to spare**, so a two-slot residency box
-serves two new conversations in the time a one-slot box does, with the same rig run with residency off
-peaking at two generations in the same test. That is the acting gate as it was ruled, and it is on the record
-because **#896 asks whether a spare slot should be allowed to take the arrival instead** — open with the
-maintainer, so the assertion states today's shape rather than a decision, and an answer edits it by name.
+**And by the slots the machine has (#896)**, at the shape `box-anon` runs and no residency test used to:
+`tests/test_design_residency_slots.py::test_the_spare_slots_of_a_box_are_used_while_a_pair_is_defended` is
+the ruling itself — a three-slot box with a resident generating, a stranger on the defended pair, and a
+request for another pair, all three generating at once (`_peak_concurrency() == 3`), the stranger's row
+reading `spare-slot` with neither wait. It replaced
+`test_a_second_pair_waits_for_the_pair_although_a_slot_is_spare`, which #897 wrote to pin the old reading
+and which #896 named as the assertion to flip. Two edges hold it in:
+`test_a_one_slot_box_still_defends_the_pair_against_a_stranger` — the resident's own slot counts even while
+it is idle, so a one-slot box holds and the residency-off control in the same test pays the identical wait
+as **queue** time instead — and
+`test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases`, which is now the corpus's only
+negative proof, three arrivals paying a hold because a two-slot box had no slot besides the residents'.
+`test_a_residents_own_next_turn_takes_the_second_slot` stays as the control that the box really has slots
+and a hold does not idle it. What none of them measures is re-prefill saved: the sim engine keeps one chain
+warm per box, so these are statements about what the router admitted and recorded, and
+`tests/test_design_thrash_interleaving.py` is the one that prices a lost prefix.
 Request level, `tests/test_residency_window_not_the_queue_row.py` is #664's witness on the ledger:
 one box, one resident, two arrivals, and the same rig run twice against `conv_residency_window_s` 15 and 5 —
 inside the window both arrivals are held and pay, past it the arrival is waved through with `window-elapsed`
@@ -1121,8 +1146,9 @@ the box, three conversations arrive for the pair the first is defending, and the
 released **side by side** rather than one after another. On a one-slot rig the two readings of a stand — that
 it reserves a *turn*, or that it reserves the *machine* — are indistinguishable; at two slots they are not,
 and this release is the witness that the stand reserves a turn. (What keeps a stranger off the box's spare
-slot is the acting gate in front of the queue, a different mechanism, and it is #896's open question — see
-SPEC-H1's entry.)
+slot is the acting gate in front of the queue, a different mechanism, and #896 ruled it: a spare slot takes
+the arrival, so this rig's three waiters are standing because the box had none to give — see SPEC-H1's
+entry.)
 `scripts/queue_guard.py` SPEC-F2 reads two populations. The direct one is the router's own displacement
 record (#513) on rows that paid a residency hold — `queue_times_displaced` against
 `queue_pushed_by_rank` — which is the only live figure that shows the mechanism deciding an order, and the

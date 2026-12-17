@@ -20,6 +20,10 @@ Covered, in the order the risk sits:
 * **The capacity gate in both directions.** A prefix larger than the context window the engine
   reported protects nothing; an engine that reported no window declines nothing, because refusing on
   a guess would be inventing a fact.
+* **A slot the machine has free is used, not defended (#896).** The acting path hands the planner
+  `spare_slot` — does this arrival have somewhere to go — and a `True` answers `spare-slot` ahead of the
+  floor, the capacity gate and the price question. `None` means the queue could not be asked, and an
+  unknown is never a no: the answer is the one this rule's absence gave.
 * **The starvation floor.** `conv_residency_hold_cap_s` is what a hold can never exceed.
 * **The yield rule (#480, as rewritten by #664).** A conversation's run ends when
   `conv_residency_window_s` of unbroken ownership **and** `conv_residency_min_replies` replies
@@ -92,6 +96,7 @@ from buncha_ai.routing.residency import (
     HOLD_DECLINED_PRICE,
     HOLD_DECLINED_PRICE_IN_FLIGHT,
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR,
+    HOLD_DECLINED_SPARE_SLOT,
     HOLD_DECLINED_TURNS,
     HOLD_DECLINED_WINDOW,
     HOLD_WAIT_BOUNDS,
@@ -1959,6 +1964,169 @@ def test_the_claim_expiry_name_is_writable_everywhere_a_reader_meets_it() -> Non
             f"{HOLD_DECLINED_CLAIM_EXPIRED!r}: a column value with no entry where the column is documented "
             "is how a fleet reads a verdict it cannot explain")
 
+
+
+# ------------------------------------------------------- the machine's slots (#896)
+# #896 (maintainer, 2026-12-17, Option B) re-scopes what a residency claim **covers**: a claim reserves
+# the execution slot its conversation is warm on, not the machine's whole capacity, because — the
+# ruling's premise — *"Most engines do support 1 prefix per slot, so that's a normal condition"*. The
+# planner is therefore handed one more fact, `spare_slot`, and answers `spare-slot` when the machine has
+# somewhere to put the arrival. What is proved here is the planner's half: the decline, its place in the
+# order of questions, and what it refuses to touch. The queue's half — that the fact is the machine's own
+# `headroom`, that it is re-read on every slice, and that a box with N slots therefore serves N
+# conversations — is `tests/test_design_residency_slots.py`, and #896 explicitly leaves the hold's bounds
+# (#441, #632, #714, #664, #624) alone, which is why two of the tests below are controls for exactly that.
+
+def _finished_resident(chars: int = 40_000, *, conv: str = "big") -> None:
+    """One completed turn on pair (1, "m"): a resident in its think-gap, so a hold is worth making."""
+    residency_planner.note_dispatch(1, "m", _conv(conv, chars), now=1_000.0)
+    residency_planner.note_completion(1, "m", conv, ok=True, latency_ms=1_000, now=1_001.0)
+
+
+def test_a_spare_slot_serves_the_arrival_instead_of_defending_the_pair() -> None:
+    """A box with room is not a box to wait for (#896).
+
+    One resident, one stranger, asked twice at the same instant and differing only in whether the
+    machine had a slot for the arrival: the saturated box holds, as it always did, and the box with a
+    spare slot serves and records why. Asked in one test because the pair of answers is the finding —
+    either half on its own reads as a rule that simply switched holding off.
+    """
+    with _planner(**_enforce()):
+        _finished_resident()
+        full = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=False)
+        assert full is not None and full.wait_ms is not None and full.declined_by is None, (
+            "a machine with no slot for the arrival stopped holding the pair: #896 narrows what a stand "
+            "covers, it does not abolish the stand")
+
+        spare = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=True)
+        assert spare is not None and spare.wait_ms is None, (
+            "an arrival with a slot of its own was still made to wait for another conversation's prefix")
+        assert spare.declined_by == HOLD_DECLINED_SPARE_SLOT, (
+            f"the row would read {spare.declined_by!r}, which is not the rule that let this caller "
+            "through: a residency box's concurrency is now its slot count, and the reason has to say so")
+        assert spare.pair_waiters is None, (
+            "the waiter count is a condition of #624's ruling and no part of this one, and "
+            "`residency_pair_waiters` is NULL wherever the caller never waited")
+
+
+def test_a_machine_the_queue_cannot_answer_for_still_holds() -> None:
+    """`None` means *could not ask*, and an unknown is never a no (#66).
+
+    Every planner test in this file predates #896 and passes no `spare_slot`, so this is the witness that
+    the default is the old answer and not a silent new decline: an arrival asked of a machine with no
+    scheduler in the registry keeps the wait it would have been given before the rule existed. The
+    acting path is the only producer of `None` — it asks `scheduler_registry.peek()` and gets nothing for
+    a machine the queue does not know — and a change that read "no scheduler" as "plenty of room" would
+    turn a bookkeeping gap into free rein over every defended pair.
+    """
+    with _planner(**_enforce()):
+        _finished_resident()
+        omitted = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0)
+        unknown = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=None)
+        assert omitted is not None and omitted.wait_ms is not None
+        assert omitted.declined_by is None
+        assert unknown is not None and unknown.wait_ms == omitted.wait_ms, (
+            "an unmeasurable machine answers differently from an omitted one, so the two are no longer "
+            "the same fact and `None` has become a verdict")
+
+
+def test_the_spare_slot_is_read_before_the_floor_the_capacity_gate_and_the_price() -> None:
+    """#896 answers before anything that prices a hold, because this caller has no wait to price.
+
+    Three neighbours, each switched off by the same fact: a resident too small to defend, a prefix that
+    cannot fit the engine's window, and a hold the ratio refuses. Each of those three names its own rule
+    when the machine is full, and each must yield `spare-slot` when it is not — otherwise a row says the
+    pair was given up for a reason that had nothing to do with why this caller went through.
+    """
+    with _planner(**_enforce()):
+        _finished_resident(chars=_FLOOR - 1, conv="small")
+        full = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=False)
+        spare = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=True)
+        assert full.declined_by == HOLD_DECLINED_RESIDENT_BELOW_FLOOR
+        assert spare.declined_by == HOLD_DECLINED_SPARE_SLOT
+
+    with _planner(**_enforce()):
+        _finished_resident()
+        full = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_SMALL_WINDOW, now=1_002.0,
+            spare_slot=False)
+        spare = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_SMALL_WINDOW, now=1_002.0,
+            spare_slot=True)
+        assert full.declined_by == HOLD_DECLINED_CAPACITY
+        assert spare.declined_by == HOLD_DECLINED_SPARE_SLOT
+
+    # #466's gate at the numbers `test_the_price_gate_refuses_only_when_it_is_asked_to` uses: ratio 2.0
+    # demands 20,000 ms of avoided work against a 10,000 ms wait, so the full box refuses the hold by
+    # price and the box with room never reaches the arithmetic.
+    with _planner(**_enforce(conv_residency_enforce_ratio=2.0, conv_residency_window_s=10)):
+        _finished_resident()
+        full = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=False)
+        spare = residency_planner.hold_before_dispatch(
+            1, "m", _conv("other", 40_000), context_length=_CTX_WINDOW, now=1_002.0,
+            spare_slot=True)
+        assert full.declined_by == HOLD_DECLINED_PRICE
+        assert spare.declined_by == HOLD_DECLINED_SPARE_SLOT
+
+
+def test_a_spare_slot_does_not_relieve_a_run_that_has_ended() -> None:
+    """#896 is about which slots a stand covers; #624 decides whose claim it is (#624 untouched).
+
+    The ruling's own scope note: *"the hold's bounds stand as ruled"*. So the owner whose run has spent
+    `conv_residency_window_s` **and** `conv_residency_min_replies` with somebody standing for the pair is
+    still answered `claim-expired` and still has its claim deregistered even when the machine has a slot
+    free — the expiry is a statement about the run, and a free slot says nothing about it. Had the order
+    been reversed, a spare slot would have re-armed finished runs on a busy box, which is the failure
+    #624 was opened to measure.
+    """
+    with _planner(**_enforce(conv_residency_window_s=2, conv_residency_grace_s=8,
+                             conv_residency_min_replies=3)):
+        _run_turns(3, start=1_000.0)  # 7 s of ownership against a 2 s window, 3 replies
+        h = residency_planner.hold_before_dispatch(
+            1, "m", _conv("big", 40_000), context_length=_CTX_WINDOW, pair_waiters=1,
+            now=1_007.0, spare_slot=True)
+        assert h is not None and h.declined_by == HOLD_DECLINED_CLAIM_EXPIRED, (
+            f"a spent run was handed the pair as a continuation ({h.declined_by!r}) because a slot was "
+            "free: #896 does not re-arm a run #664 has ended")
+        assert residency_planner.resident_conv(1, "m") is None, (
+            "the claim survived its own expiry, so the free slot the ruling mentions is not the one "
+            "the waiting conversation gets")
+
+
+def test_the_spare_slot_name_is_writable_everywhere_a_reader_meets_it() -> None:
+    """A value this build writes has to be named where a `residency_declined_by` row is read.
+
+    #896's decline is the one residency answer that will show up on **most** rows of a busy
+    residency-enabled box — every arrival a slot absorbed rather than queued behind a warm prefix — so a
+    reader who has never seen the word would read a healthy box as one that stopped enforcing. Same list
+    of readers #624's name is checked against, `scripts/queue_guard.py` included: a value the guard does
+    not name is a value its SPEC-H1 read silently drops.
+    """
+    repo = Path(__file__).resolve().parent.parent
+    assert HOLD_DECLINED_SPARE_SLOT in DECLINED_BY
+    assert HOLD_DECLINED_SPARE_SLOT not in DECLINED_BY_LEGACY, (
+        "this build writes the name, so a reader must never be told it is history")
+    for name in ("docs/routing.md", "docs/admin-api.md", "docs/routing-spec.md",
+                 "scripts/queue_guard.py",
+                 "packages/router/src/buncha_ai/models.py"):
+        text = (repo / name).read_text(encoding="utf-8")
+        assert "`spare-slot`" in text, (
+            f"{name} speaks for the `residency_declined_by` column and does not name "
+            f"{HOLD_DECLINED_SPARE_SLOT!r}: a column value with no entry where the column is documented "
+            "is how a fleet reads a verdict it cannot explain")
 
 
 # --------------------------------------------------------------------------- ownership (#141)

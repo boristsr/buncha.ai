@@ -966,7 +966,17 @@ class RequestLog(SQLModel, table=True):
     # windows (#439). Its rate is the count of the event itself — a run that ended and knew it — where
     # `window-elapsed` counts a stranger being told it need not wait; #624 measured a residency box reading
     # 99 replies as 98 silent continuations plus one boundary verdict, which is the population this name
-    # makes visible. Since #465 each reason says which conversation it measured: the reasons
+    # makes visible. And since #896 a name that is about neither conversation: `spare-slot`. This machine had
+    # an execution slot free for this arrival, so the defended pair was never in its way and no hold was
+    # owed — #896's Option B ruling, that a residency claim reserves the slot its conversation is warm on and
+    # not the machine's whole capacity, because a normal engine keeps one prefix per slot. Like
+    # `claim-expired` it reads beside `residency_wait_ms` 0, and unlike every priced decline above it the
+    # planner never asks the floor, the capacity gate or the price question: with a slot to spare there is no
+    # trade to weigh. SPEC-H2 is not offended, because the fact is the machine's own capacity for *this*
+    # arrival and not a verdict on some other conversation's chain. On a residency box with N slots it is why
+    # N conversations are served at once rather than one, and a window on such a box that never shows it means
+    # the build being read predates the ruling.
+    # Since #465 each reason says which conversation it measured: the reasons
     # that speak for the pair name it (`resident-below-floor`, `cap-spent`), and the ones this caller
     # can read as being about itself are `hold-cap-reached`, `borrower-cap-spent` and `claim-expired`. A
     # build older than #465 wrote the first as

@@ -185,14 +185,14 @@ record**, unlike the fairness rulings below, which quote the maintainer directly
 record is needed before a residency change is scheduled against them.
 
 ### SPEC-H1 — A hold ends when the machine stops changing hands
-A residency hold is a short intervention: it protects the warm prefix of a conversation that is actually
-coming back, and ends when its window **and** its reply floor are both spent, or at the think-gap. A queue
-for the same pair ends a claim neither early nor short (#664, reversing #446): waiters are counted, never
-acted on. Every wait names the bound that produced it — a measured turn, the window, the think-gap, or the
-hold ceiling — and the ceiling is a starvation floor, never a service length.
-**Decides:** a cap-length hold says which bound was reachable, not whether the mechanism failed — and the
-waiter count beside it tells a contested pair from a patient caller, because the count decides neither.
-— #165, #441, #446, #664
+A residency hold is short: it protects the warm prefix of a conversation coming back, and ends when
+its window **and** its reply floor are spent, or at the think-gap. A queue for the pair ends a claim
+neither early nor short (#664): waiters are counted, never acted on. Every wait names its bound, and
+the ceiling is a starvation floor, never a service length. A claim reserves **one execution slot**,
+not the machine: an arrival with a slot of its own is served beside the resident (#896).
+**Decides:** a cap-length hold says which bound was reachable, not whether the mechanism failed; a
+box of N slots still admits N conversations, and a one-slot box has none to spare.
+— #165, #441, #446, #664, #896
 
 ### SPEC-H2 — The reason a hold was declined describes the arrival
 Every declined hold records which rule declined it, in terms of the request that asked for it. A reason

@@ -141,7 +141,8 @@ class ResidencyHold:
     this pair when the question was asked. It is echoed rather than reconstructed by the caller so that
     the count and the bound on a row describe the same evaluation: a re-ask re-counts, and the pair that
     was empty at the first ask may not be empty at the last. None on the answers that never reached the
-    contention question — nothing resident, a continuation, below the floor, over capacity.
+    contention question — nothing resident, a continuation, below the floor, over capacity, or #896's
+    machine with a slot to spare.
 
     `holder_same_account` and `holder_owns_asked` (#569) say **whose warm claim the caller is behind**.
     A residency hold is owner-blind in the sense #570 ruled: the box's owner waits like anybody else
@@ -304,12 +305,31 @@ HOLD_DECLINED_BORROWER = "borrower-cap-spent"
 # condition to gate on — "the expiry only fires when someone is genuinely waiting" — because an un-contested
 # expiry would erase a claim that was still defending a warm cache against nobody.
 HOLD_DECLINED_CLAIM_EXPIRED = "claim-expired"
+# #896 (maintainer ruling 2026-12-17, option B): **the machine had a slot free for this arrival**, so there
+# is nothing for a hold to defend against it. The ruling re-scopes what a residency claim covers: a warm
+# prefix lives on the execution slot that computed it, and a second conversation served in a different slot
+# does not evict it — *"Most engines do support 1 prefix per slot, so that's a normal condition"*. A stand
+# therefore reserves the resident's own slot rather than the machine's whole capacity, and an arrival that
+# can be put in another slot is put in another slot. Such a row reads this value: residency was consulted, a
+# pair really was defended, and the arrival went straight through because the box had somewhere to put it.
+#
+# SPEC-H2 is satisfied because the fact is about the arrival's own path — this caller had a slot — and not a
+# verdict on another conversation's chain, which is what that ruling is about. It is deliberately the
+# first decline read after the resident is identified: with a slot to spare there is no trade to price, so
+# the floor, the capacity gate and #466's price question are never asked.
+#
+# **The premise is on #896, not measured here.** The maintainer's position is that one prefix per slot is
+# the normal engine, and that a box keeping a single prefix across several slots is *"the engine's problem,
+# we can't work miracles on weird stuff like this"*. So option C's per-machine "keeps several prefixes" fact
+# is **not** built as a gate: this decline is unconditional, and a residency box with N slots admits up to
+# N conversations while `conv_residency_*` bounds what happens when all N are busy.
+HOLD_DECLINED_SPARE_SLOT = "spare-slot"
 
 DECLINED_BY: tuple[str, ...] = (
     HOLD_DECLINED_RESIDENT_BELOW_FLOOR, HOLD_DECLINED_CAPACITY, HOLD_DECLINED_WINDOW,
     HOLD_DECLINED_GRACE, HOLD_DECLINED_CAP_SPENT, HOLD_DECLINED_PRICE,
     HOLD_DECLINED_PRICE_IN_FLIGHT, HOLD_DECLINED_HOLD_CAP, HOLD_DECLINED_AWARD_ELSEWHERE,
-    HOLD_DECLINED_BORROWER, HOLD_DECLINED_CLAIM_EXPIRED,
+    HOLD_DECLINED_BORROWER, HOLD_DECLINED_CLAIM_EXPIRED, HOLD_DECLINED_SPARE_SLOT,
 )
 # What a reader may find in the column, written by this build or by one older than #465. Kept apart
 # from `DECLINED_BY` because nothing may be written from it: a value that is only ever read is the one
@@ -490,7 +510,8 @@ class ResidencyPlanner:
                              context_length: int | None = None, pair_waiters: int = 0,
                              now: float | None = None, caller_account_id: int | None = None,
                              asked_owner_id: int | None = None,
-                             held_ms: int = 0) -> ResidencyHold | None:
+                             held_ms: int = 0,
+                             spare_slot: bool | None = None) -> ResidencyHold | None:
         """The acting path (#439, corrected by #441): may this arrival take the pair, or wait.
 
         #441 measured what the first shape of this function did on a live fleet and it was not what
@@ -508,7 +529,11 @@ class ResidencyPlanner:
 
         What acts now, which is the shape the maintainer described:
 
-        * **In flight, protected.** While the resident's turn is running, the arrival waits. The turn
+        * **A slot the machine has free is used, not defended (#896).** If this arrival can be put in
+          another execution slot, it is put in another execution slot and nothing is owed. See `spare_slot`
+          below for what that rests on.
+        * **In flight, protected.** While the resident's turn is running, and while the machine has no
+          other slot for the arrival, the arrival waits. The turn
           is never cut off mid-message — there is no engine-level cancellation to do it with. What an
           arrival may be told *not* to pay for is the price test's business, not this bullet's: since #466
           a positive `conv_residency_enforce_ratio` asks the in-flight class the same question it asks the
@@ -550,6 +575,31 @@ class ResidencyPlanner:
         `evict_verdict` keeps with the pin table and the wait facts. The acting path re-counts on every
         re-ask and echoes the count it was given onto the answer, so the bound and the count on a row
         describe one evaluation.
+
+        **`spare_slot` is #896's ruling (maintainer, 2026-12-17, option B), and it is read before anything
+        that prices a hold.** The question it answers is "does this machine have an execution slot for *this*
+        arrival **besides** the one the resident's prefix is parked in", and a `True` answer means the arrival
+        is put in that slot instead of standing behind the conversation whose prefix is warm: a stand reserves
+        one slot, not the machine. The resident's own slot is inside the count, generating or not — the
+        ruling's words are "the resident keeps its slot (its prefix stays warm there) and the arrival occupies
+        a different slot" — so a one-slot residency box never has a slot to spare and keeps every answer it
+        gave before this rule. That is what makes this ruling narrow: it changes a box's behaviour from two
+        slots up, and leaves #441, #632, #714, #664 and #624 exactly as they were on the one-slot machine
+        most of the fleet and all of this module's history are written against. The premise is the maintainer's — a normal engine keeps **one prefix per
+        slot**, so a second conversation in a second slot does not evict the resident's — and a box that
+        keeps one prefix across N slots is named on the ticket as the engine's problem rather than being
+        defended against, which is why this decline is unconditional and no per-machine fact gates it.
+        `None` means the acting path could not ask the machine (no scheduler for it), and an unknown is
+        never a no: the answer is what it was before this rule existed. Like `pair_waiters` the fact is
+        re-counted on every re-ask, so a slot that frees mid-wait releases the caller — the machine keeps
+        that slot for it under SPEC-F2's stand, so what ends is the wait for the *pair*, and #896's whole
+        point is that a box with a place to put the arrival has nothing left to wait for.
+        A residency box with N slots therefore serves N conversations, and the residency bounds below decide
+        what happens when all N are busy: `conv_residency_hold_cap_s` is not a machine-idleness ceiling, and
+        a two-slot box no longer serialises new conversations through it.
+        The decline stays behind #624's expiry check above, because that ruling is about *whose* claim the
+        pair still is and #896 does not touch it, and ahead of the floor, the capacity gate and the price
+        question, because with a slot to spare there is no trade left to weigh.
 
         `conv_residency_deficit_turns` no longer feeds this path. It still shapes the shadow's
         counterfactual and #344's eviction window, which stay on #165's arithmetic so their history
@@ -626,6 +676,23 @@ class ResidencyPlanner:
                                      holder_owns_asked=holder_owner, caller_owns_asked=caller_owner)
             return ResidencyHold(None, None, None, None, holder_same_account=holder_same,
                                  holder_owns_asked=holder_owner, caller_owns_asked=caller_owner)
+        # #896 (maintainer, 2026-12-17, option B): the machine has a slot for *this* arrival besides the
+        # resident's own, so the defended pair is not in its way and nothing is owed. Read ahead of the floor,
+        # the capacity gate and #466's price question, because those three weigh a wait against a cache and
+        # this caller has neither to weigh: it is going to be served either way, in a slot of its own. The
+        # fact is handed in rather than looked up, and it is the acting path's job to have subtracted the
+        # resident's slot from the machine's capacity — a machine whose only slot is free is a machine with
+        # nothing to put this arrival in but the one being defended. `None` is "the acting path could not ask
+        # the queue", and an unknown is never a no (#66) — an unmeasured machine keeps the answer it gave
+        # before this rule existed.
+        if spare_slot:
+            # `pair_waiters` is deliberately not echoed here, unlike #624's answer above: the count is a
+            # condition of that ruling and is no part of this one, and `residency_pair_waiters` is NULL by
+            # rule wherever the caller never waited (docs/routing.md §10). The three relations do travel,
+            # because they describe the claim this question was about, as on every other answer.
+            return ResidencyHold(None, None, None, HOLD_DECLINED_SPARE_SLOT,
+                                 holder_same_account=holder_same, holder_owns_asked=holder_owner,
+                                 caller_owns_asked=caller_owner)
         if resident.chain_chars < settings.conv_residency_floor_chars:
             # The floor is a fact about the pair, not about the caller: this arrival may have a chain
             # several times `conv_residency_floor_chars` and still be waved through, because what would

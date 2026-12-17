@@ -1,4 +1,5 @@
-"""Residency on a machine with **two execution slots** — the acting path's blind spot (#897).
+"""Residency on a machine with **more than one execution slot** — the acting path's blind spot (#897), and
+the ruling that closed it (#896, maintainer 2026-12-17, Option B).
 
 The maintainer asked for this rig on 2026-12-11 (the feedback dump, carried on #439 comment 19179 and in #384's
 plan), verbatim:
@@ -16,25 +17,33 @@ two-slot residency server in the corpus (`tests/test_residency_stateless_endpoin
 of 1, 2 and 3 slots, and the two rulings that were measured on them — #570's borrower cap and #714's owner gap were
 both read off `box-anon`, which has two — have never been reproduced at their own slot count.
 
-**What the rig found**, and what the four tests below pin. Two of them are controls, and they are the reason the
-other two can be read as findings rather than as a box that has one slot:
+**What the rig pins**, in the order the risk sits. The first test is the control that says the box really has
+slots and a hold does not idle a machine that has allowed work it could be doing:
 
-* a conversation's own next turn takes the second slot while its turn is in flight, and
-* a request for a **different pair** is admitted into the second slot while a stranger is held for the first pair,
+* a conversation's own next turn takes the second slot while its turn is in flight.
 
-so the box really has two slots and a hold really does not idle a machine that has allowed work it could be doing.
-Given those, the third and fourth tests say what a hold does to the traffic it is aimed at: waiters held for a
-defended pair keep their place and are taken by **both** slots when the pair releases (SPEC-F2's stand, and the
-round-robin half of the ask), and an arrival that is not the resident conversation waits for the pair **even though
-a slot sits spare** — which makes a two-slot box serve two new conversations in the time a one-slot box does.
+The other three are #896's answer and its two edges. The maintainer ruled on 2026-12-17 (**Option B**, on the
+question this file raised) that **a residency claim reserves the execution slot its conversation is warm on, not
+the machine's whole capacity** — *"the reservation would almost treat each slot as a separate entity, allowing
+other conversations onto other slots, with a reservation per slot"*, resting on the engine premise that
+*"Most engines do support 1 prefix per slot, so that's a normal condition"*. So:
 
-That last one is pinned, not endorsed. Whether a hold should fire when the machine has capacity to serve the arrival
-now is **#896**, an open question for the maintainer: what a hold defends is a warm conversation prefix, and the
-router holds no fact about whether an engine keeps one prefix or several, so `max_concurrent` is the wrong place to
-read it from. The test therefore states the behaviour it pins, in the third person, with the residency-off control
-beside it — so that an answer of B or C to #896 arrives as a named edit here rather than as a silent flip. The other
-three tests outlive that question: they are what the acting path owes the two-slot boxes regardless of how #896 is
-answered.
+* a box with slots beyond the resident's **uses** them: a stranger on the defended pair, and a request for a
+  different pair, are served beside the resident instead of queueing behind its prefix (`spare-slot` on the row);
+* a box with no slot beyond the resident's still holds — the ruling narrows what a stand covers, it does not
+  abolish the stand, and three waiters on a saturated box are released into **both** slots together when a slot
+  frees (SPEC-F2's stand, and the round-robin half of the maintainer's ask);
+* and the resident's **own** slot is inside the count even while it is idle: on a one-slot box an arrival is
+  still held for the pair, because the free slot is the one the resident's warm prefix is parked in. That is the
+  edge that keeps #441, #632, #714, #664 and #624 intact on the one-slot machines the whole residency suite was
+  written against, so it is pinned here at the request level rather than left to the planner's arithmetic.
+
+One thing this rig cannot measure, said plainly because the ticket that produced it is about prefixes: the sim
+engine keeps **one** chain warm per box (`sim_fleet._cost_s` re-prefills whenever the conversation changes),
+which is the single-prefix box #896's ruling calls *"the engine's problem, we can't work miracles on weird stuff
+like this"*. Every assertion below is therefore about what the **router** admitted and recorded — waits, rows,
+concurrency — and none of them is about re-prefill saved, which is `tests/test_design_thrash_interleaving.py`'s
+currency on an engine that models retention honestly.
 
 The conversation-**pin** half of the maintainer's wording is not here: pinning across two slots is the flip/steering
 surface (`#352`'s shadow, `tests/test_pin_*.py`), and #897's body says so rather than stretching this file to cover
@@ -50,6 +59,13 @@ from sqlmodel import select
 
 from buncha_ai.db import get_session_factory
 from buncha_ai.models import KeyPriority, RequestLog
+from buncha_ai.routing.residency import (
+    HOLD_BOUND_GRACE,
+    HOLD_BOUND_TURN,
+    HOLD_BOUND_WINDOW,
+    HOLD_DECLINED_SPARE_SLOT,
+    HOLD_WAIT_BOUNDS,
+)
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
 # Each rig waits out one or two resident turns (1.2 s each) plus a think-gap; the whole file is ~40 s.
@@ -214,44 +230,60 @@ async def test_a_residents_own_next_turn_takes_the_second_slot() -> None:
             "no longer a two-slot box, and every other test in this file reads it as one")
 
 
-async def test_a_hold_on_one_pair_leaves_the_other_pair_the_second_slot() -> None:
-    """Control two: a stand reserves the pair, not the machine.
+async def test_the_spare_slots_of_a_box_are_used_while_a_pair_is_defended() -> None:
+    """#896's finding: a defended pair reserves **its** slot, and the machine's other slots work.
 
-    `alice` holds pair (box, shared) with a turn in flight; `bob` arrives for that same pair and is held;
-    `carol` arrives a moment later for **another** model, which is another pair, and is served immediately
-    beside the resident. #446's count and #570's relations are all about a pair, and this is the rig that
-    shows the residency gate cannot spend a slot on work that belongs to no contested pair.
+    `alice` holds pair (box, shared) with a turn in flight on a three-slot box. `bob` arrives for **that same
+    pair** — the traffic the pre-#896 gate queued behind her prefix for the length of her turn — and `carol`
+    arrives a moment later for another pair. All three are generated at once, and `bob`'s row says why: the
+    machine had a slot for him besides the one the resident's prefix is parked in, so nothing was owed.
+
+    Three slots rather than two because that is the reading the ruling gives: `max_concurrent` is the
+    concurrency a residency box has for new conversations again, one prefix per slot, and a pair under defence
+    spends exactly one of them. Before #896 the same traffic peaked at one generation and finished in the time
+    a one-slot box takes.
     """
-    async with sim_fleet(**_rig(slots=2)) as fleet:
+    async with sim_fleet(**_rig(slots=3)) as fleet:
         assert (await _ask(fleet, "a", chain="alice", turn=1)).status_code == 200
         resident = asyncio.create_task(_ask(fleet, "a", chain="alice", turn=2))
         await _in_flight(fleet, "alice")
 
         held = asyncio.create_task(_ask(fleet, "b", chain="bob", turn=1))
-        await asyncio.sleep(0.2)  # let the held caller reach its hold before the control arrives
+        await asyncio.sleep(0.2)  # let the stranger reach the gate before the other pair arrives
         other = await _ask(fleet, "c", chain="carol", turn=1, model="other")
-        assert (await held).status_code == 200, "the held caller should still be served once the pair frees"
+        bob_response = await held
+        assert bob_response.status_code == 200, await bob_response.aread()
         await resident
-
         assert other.status_code == 200, await other.aread()
+
         rows = await _rows(fleet, 4)
         by_uid = {r.user_id: r for r in rows}
-        carol = by_uid[fleet.users["carol"]]
         bob = by_uid[fleet.users["bob"]]
+        carol = by_uid[fleet.users["carol"]]
 
-        assert carol.residency_wait_ms == 0, (
-            "the second pair was made to wait for the first "
-            f"(wait={carol.residency_wait_ms}, bound={carol.residency_wait_bound}): a hold is no longer "
-            "a fact about one (machine, model) pair, and it now idles machines that have other work")
+        assert bob.residency_wait_ms == 0, (
+            "a stranger was made to wait for a pair the machine had a slot to serve it beside "
+            f"(wait={bob.residency_wait_ms}, bound={bob.residency_wait_bound}): #896's reservation is "
+            "one slot again, and a box with room is not a box to queue behind")
+        assert bob.residency_declined_by == HOLD_DECLINED_SPARE_SLOT, (
+            f"the row that let this caller through names {bob.residency_declined_by!r}, so a reader "
+            "cannot tell the box having room from the pair having been given up")
+        assert bob.residency_pair_waiters is None, (
+            "the waiter count is no part of this rule and is NULL wherever the caller never waited")
+        assert bob.queue_wait_ms == 0, (
+            f"the machine's spare slot was written as queue time ({bob.queue_wait_ms} ms) rather than "
+            "served — the residency gate declined to hold, and the queue did not take the hold back")
+        assert carol.residency_wait_ms == 0 and carol.residency_declined_by is None, (
+            "a request for another pair stopped walking straight in "
+            f"(wait={carol.residency_wait_ms}, declined={carol.residency_declined_by})")
         assert carol.queue_wait_ms == 0, (
-            f"the second pair queued {carol.queue_wait_ms} ms behind a hold that was never about its pair")
-        assert bob.residency_wait_ms and bob.residency_wait_ms > 0, (
-            "the stranger walked onto the defended pair unheld "
-            f"(wait={bob.residency_wait_ms}, declined={bob.residency_declined_by}): the acting gate has "
-            "stopped holding the pair it was asked about")
-        assert _overlaps(fleet, "alice", "carol"), (
-            "the other pair was not served beside the resident's turn, so the box's second slot went "
-            "unused while a hold was owed — the claim this control exists to keep honest")
+            f"the second pair queued {carol.queue_wait_ms} ms for a hold that was never about its pair")
+        assert _overlaps(fleet, "alice", "bob", "carol"), (
+            "the three conversations were not generated side by side, so the box spent a defended pair "
+            "on more of its capacity than the ruling allows")
+        assert _peak_concurrency(fleet) == 3, (
+            f"the box ran {len(_generations(fleet))} generations and never three at once: either this rig "
+            "is not a three-slot box or a residency claim is spending slots again")
 
 
 async def test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases() -> None:
@@ -273,6 +305,11 @@ async def test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases(
     `tests/test_design_claim_expiry.py`'s and
     `tests/test_residency_window_not_the_queue_row.py`'s rule, and this rig's release timing depends on
     which waiter meets which bound, so a copy of it here would be a flake wearing another ticket's name.
+
+    Since #896 this rig is also the **negative** proof of that ruling, and it is the only one the corpus has:
+    three arrivals paid a hold because the box had no slot besides the resident's, which is what keeps a rule
+    written as "a spare slot serves the arrival" from quietly switching holding off. If `spare_slot` ever
+    stops asking the queue, `len(held)` drops to zero here long before any residency suite notices.
     """
     async with sim_fleet(**_rig(slots=2)) as fleet:
         for label, chain, model in (("a", "alice", "shared"), ("b", "bob", "other")):
@@ -298,9 +335,27 @@ async def test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases(
             f"{len(held)} of the three arrivals for a defended pair paid a residency wait: "
             f"{[(r.user_id, r.residency_wait_ms, r.residency_declined_by) for r in rows]}")
         for row in held:
-            assert row.residency_wait_bound in {"turn", "grace", "window"}, (
-                f"a held row names {row.residency_wait_bound!r}, which is not the resident's turn, its "
-                "remaining think-gap, or the slice — the three things a pair can be defended by")
+            # The vocabulary rather than a hand-picked triple, because one of these three rows can
+            # legitimately name the caller's own ceiling: a released pair re-admits its first waiter as
+            # the pair's new resident, and a resident that has not completed a turn has no measured turn
+            # to put in front of the next caller, so #441/#480 leave the bound as `hold-cap` rather than
+            # invent one. What must never appear is a bound outside the vocabulary — `None` beside a
+            # non-zero wait is a wait whose length the router did not have to name (#446).
+            assert row.residency_wait_bound in HOLD_WAIT_BOUNDS, (
+                f"a held row names {row.residency_wait_bound!r}, which is none of the bounds a pair can "
+                "be defended by — the resident's turn, its remaining think-gap, the slice, or the "
+                "caller's own ceiling when nothing measured was shorter")
+        # And none of the three waited anywhere near the ceiling. This is the cross-check that matters,
+        # because `hold-cap` is a legitimate bound on this rig: a released pair re-admits its first waiter
+        # as the pair's new resident, and a resident with no completed turn yet has no measured turn to
+        # price the next caller against, so #441/#480 name the caller's own ceiling rather than invent a
+        # figure. What that name means depends on the number beside it: a 10 s wait on a rig capped at
+        # 10 s is a residency clock that stopped firing, and a short one is a pair that freed. This rig
+        # caps at 10 s and turns at 1.2 s, so anything past a couple of turns is the first reading.
+        assert max(r.residency_wait_ms or 0 for r in held) < 5_000, (
+            f"a held row waited {max(r.residency_wait_ms or 0 for r in held)} ms against a "
+            f"{KNOBS['conv_residency_hold_cap_s']} s ceiling: the wait ended at the starvation floor, "
+            "not at the pair, and the three rows above are measuring the ceiling")
         # #446's count, on a rig where three conversations really are standing for one pair. Read as
         # `any`, not per-row, for a reason worth recording: the count excludes whoever is resident at the
         # instant of the ask, and a released pair re-admits its first waiter as that resident — so the
@@ -316,58 +371,71 @@ async def test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases(
             "twice: once for the pair and once for a slot the box had")
 
 
-async def test_a_second_pair_waits_for_the_pair_although_a_slot_is_spare() -> None:
-    """What a hold costs a box with capacity: pinned, with the control beside it, and open on #896.
+async def test_a_one_slot_box_still_defends_the_pair_against_a_stranger() -> None:
+    """#896's edge, and the reason the ruling left the rest of residency intact: the resident's own slot
+    counts against the machine, so a box with one slot has no slot to spare.
 
-    Two cold conversations from two accounts arrive at an **idle** two-slot residency box. One is served;
-    the other is held for a pair that had nothing else in flight but the resident's own turn, and the box's
-    second slot is never used: the peak is one generation, and it stays one until the pair is released.
+    Two cold conversations from two accounts reach a **one-slot** residency box. One is served; the other is
+    held for a pair whose only defence is the resident's own turn, because the machine's single free slot is
+    the slot that prefix is parked in — the ruling's words are *"the resident keeps its slot (its prefix stays
+    warm there) and the arrival occupies a different slot"*, and on this box there is no different slot. Read
+    beside `tests/test_design_thrash_interleaving.py`, which prices exactly this wait, and beside the control
+    below: with residency switched off the same arrival pays the same wall time as **queue** waiting, which is
+    what keeps this a statement about the acting gate rather than about a busy box.
 
-    The rig is then run again with residency switched off, which is the same box, the same traffic, and a
-    peak of two. That is why this test asserts the pair of outcomes together — either half on its own could
-    be read as a one-slot box or as ordinary queueing.
-
-    **This is the behaviour #896 asks about, not a ruling.** It is written down so the answer changes a
-    named assertion: if the maintainer rules that a spare slot may serve the arrival, the expectation here
-    becomes two generations and a zero residency wait for the second row, and the change lands in the
-    acting gate rather than in this file's reading of it.
+    This is the test that would have caught the arithmetic mistake this ticket was nearly shipped with. A first
+    reading of *"a spare slot serves a non-resident arrival"* counted the idle box's free slot as spare, which
+    would have ended every grace on every one-slot residency machine in the fleet — #570's cap, #714's owner
+    gap, #664's yield and #624's expiry are all measured on such boxes, and none of them would have held.
     """
-    async with sim_fleet(**_rig(slots=2)) as fleet:
-        both = await asyncio.gather(*[_ask(fleet, k, chain=c, turn=1)
-                                      for k, c in (("a", "alice"), ("b", "bob"))])
-        assert [r.status_code for r in both] == [200, 200]
-        rows = await _rows(fleet, 2)
-        waits = sorted(int(r.residency_wait_ms or 0) for r in rows)
+    async with sim_fleet(**_rig(slots=1)) as fleet:
+        assert (await _ask(fleet, "a", chain="alice", turn=1)).status_code == 200
+        resident = asyncio.create_task(_ask(fleet, "a", chain="alice", turn=2))
+        await _in_flight(fleet, "alice")
+        stranger = await _ask(fleet, "b", chain="bob", turn=1)
+        assert stranger.status_code == 200, await stranger.aread()
+        await resident
 
-        assert waits[0] == 0, (
-            f"neither conversation got the pair outright ({waits}): whoever arrived first should be "
-            "admitted with nothing owed")
-        assert waits[1] >= 1_200, (
-            f"the second conversation paid only {waits[1]} ms for a pair whose turn is 1,200 ms — it was "
-            "not held for the resident's generation, and this rig is measuring a poll instead")
-        held_row = next(r for r in rows if (r.residency_wait_ms or 0) > 0)
-        assert held_row.residency_wait_bound in {"turn", "grace", "window"}
-        assert held_row.residency_pair_waiters == 0, (
-            f"#446's count says {held_row.residency_pair_waiters} others stood for a pair with one "
-            "resident and one caller: the exclusions have moved")
-        assert held_row.queue_wait_ms == 0, (
-            f"the wait was booked as queue time ({held_row.queue_wait_ms} ms) rather than residency, "
-            "which is what a hold that stopped being a hold would look like on a row")
+        rows = await _rows(fleet, 3)
+        by_uid = {r.user_id: r for r in rows}
+        alice = by_uid[fleet.users["alice"]]
+        bob = by_uid[fleet.users["bob"]]
+        assert (alice.residency_wait_ms or 0) == 0, (
+            "the resident was charged for its own pair")
+        assert (bob.residency_wait_ms or 0) >= 1_000, (
+            f"a one-slot box let a stranger walk onto a defended pair after "
+            f"{bob.residency_wait_ms} ms against a 1,200 ms turn: the resident's slot is being counted as "
+            "spare, which is every residency grace in the fleet switched off by arithmetic")
+        assert bob.residency_declined_by is None, (
+            f"the row names {bob.residency_declined_by!r} beside a real hold — the arrival was held, so "
+            "nothing was declined")
+        assert bob.residency_wait_bound in {
+            HOLD_BOUND_WINDOW, HOLD_BOUND_GRACE, HOLD_BOUND_TURN}, (
+            f"a held caller on a one-slot box names {bob.residency_wait_bound!r}, which is none of the "
+            "three things a pair can be defended by")
+        assert bob.queue_wait_ms == 0, (
+            f"the hold was booked as queue time ({bob.queue_wait_ms} ms): #439's two windows are one "
+            "column again, which is what #896 was careful not to change")
         assert _peak_concurrency(fleet) == 1, (
-            f"the box ran {len(_generations(fleet))} generations, two at once, with residency on: "
-            "#896's question has been answered in code without a ticket, and this is the assertion that "
-            "has to be rewritten when it is answered on purpose")
+            "a one-slot box generated two conversations at once, so this rig is not measuring a one-slot "
+            "machine and the assertion above is measuring nothing")
 
-    # The control: the same box, the same two arrivals, residency off. Two slots means two.
-    async with sim_fleet(**_rig(slots=2, residency=False)) as fleet:
-        both = await asyncio.gather(*[_ask(fleet, k, chain=c, turn=1)
-                                      for k, c in (("a", "alice"), ("b", "bob"))])
-        assert [r.status_code for r in both] == [200, 200]
-        rows = await _rows(fleet, 2)
-        assert _peak_concurrency(fleet) == 2, (
-            "the rig's two slots are not both usable even with residency off, so the comparison above "
-            "measured a one-slot box and this file's conclusion with it")
-        for row in rows:
-            assert row.residency_asked_server_id is None, (
-                "a box with residency off was asked the residency question, so the control is not a "
-                "control")
+    # The control: the same box, the same two arrivals, residency off. The wait is still there — the box only
+    # has one slot — but it belongs to the queue and the acting gate is never consulted, which is the pair of
+    # readings #896 must not blur.
+    async with sim_fleet(**_rig(slots=1, residency=False)) as fleet:
+        assert (await _ask(fleet, "a", chain="alice", turn=1)).status_code == 200
+        resident = asyncio.create_task(_ask(fleet, "a", chain="alice", turn=2))
+        await _in_flight(fleet, "alice")
+        stranger = await _ask(fleet, "b", chain="bob", turn=1)
+        assert stranger.status_code == 200, await stranger.aread()
+        await resident
+
+        rows = await _rows(fleet, 3)
+        bob = next(r for r in rows if r.user_id == fleet.users["bob"])
+        assert bob.residency_asked_server_id is None, (
+            "a box with residency off was asked the residency question, so the control is not a control")
+        assert (bob.residency_wait_ms or 0) == 0
+        assert (bob.queue_wait_ms or 0) > 0, (
+            "the stranger neither waited for the pair nor queued for the slot, so this rig served two "
+            "conversations at once on a box that says it has one slot")
