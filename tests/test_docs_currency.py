@@ -60,6 +60,9 @@ ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
 AGENTS = REPO / "AGENTS.md"
 SELF_HOST_HTTPS = REPO / "docs" / "self-host-https.md"
+# A test file, not a document: #879's guard reads the settings pair it hardcodes, because that file is
+# `slow` and the inner loop therefore never checks its copy of the count.
+ACCOUNT_GATE_TEST = REPO / "tests" / "test_account_disable_gate.py"
 
 ADMIN_PREFIX = "/admin/api/v1"
 PROXY_PREFIX = "/v1"
@@ -733,6 +736,16 @@ def test_the_security_reference_guard_fails_on_a_stale_default_and_a_deleted_row
     )
 
 
+def registry_pair() -> tuple[int, int]:
+    """The pair every settings-currency guard is stated against: `(fields, runtime-editable)`.
+
+    One function so the prose guards below and #879's guard on the slow file's copy cannot each compute
+    it a slightly different way. Cheap by design — two `len()` calls on objects this module already
+    imports — because #879's ruling is that this runs in the inner loop on every change.
+    """
+    return len(Settings.model_fields), len(RUNTIME_SETTINGS)
+
+
 def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() -> None:
     """The signpost sentences are checked against derived values, so the test carries no count either.
 
@@ -740,7 +753,8 @@ def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() 
     rebuilt from `Settings` and `RUNTIME_SETTINGS` here: a field added without restating a sentence fails
     with that sentence named, which is the drift #291 exists to stop.
     """
-    fields, runtime, boot = len(Settings.model_fields), len(RUNTIME_SETTINGS), len(boot_only_fields())
+    fields, runtime = registry_pair()
+    boot = len(boot_only_fields())
     deployment = _flat(DEPLOYMENT.read_text(encoding="utf-8"))
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in deployment
     assert f"The Settings page shows all {runtime} in cards" in deployment
@@ -759,6 +773,42 @@ def test_the_guide_counts_are_the_registry_counts_not_numbers_someone_retyped() 
 
     assert f"{runtime} of the router's {fields} settings fields" in _flat(
         admin_api.read_settings.__doc__ or "")
+
+
+# The only shape #879's guard parses: the slow file's own hardcoded pair. Indentation is part of the
+# line, so it is matched rather than assumed away.
+_SLOW_PAIR_RE = re.compile(r"^\s*assert \(fields, runtime\) == \((\d+), (\d+)\)$", re.MULTILINE)
+
+
+def test_the_slow_file_that_hardcodes_the_settings_pair_is_not_left_behind() -> None:
+    """#879 (ruled 2026-12-17, option A): the inner loop polices the copy that lives in the slow set.
+
+    `test_account_disable_gate.py::test_the_ticket_adds_no_setting_and_no_notification_switch` asserts the
+    same `(fields, runtime)` pair, beside a comment block that is the ticket-by-ticket history of the
+    settings surface — the part worth keeping, which is why option B (delete the copy and snapshot the
+    fact here instead) was rejected. That file is `pytestmark = pytest.mark.slow`, so until this guard a
+    setting added in the ~4-minute inner loop left the copy stale until someone ran the ~6-minute long
+    set, or until someone noticed by hand: #668, #714 and #616 each moved the numbers without touching it,
+    which is the three-times-in-a-week the file's own comment records.
+
+    The cost the ruling accepts on the record is that the failure arrives as "go edit a file you are not
+    running", so the message names that file and prints both pairs. What the pair's history block is for —
+    the sentence about *why* the numbers moved — stays where it was.
+    """
+    pairs = _SLOW_PAIR_RE.findall(ACCOUNT_GATE_TEST.read_text(encoding="utf-8"))
+    assert len(pairs) == 1, (
+        f"{ACCOUNT_GATE_TEST.relative_to(REPO)} has {len(pairs)} hardcoded (fields, runtime) assertions, "
+        f"not the one this guard reads ({pairs}). Point the guard at the right line or fold the copies "
+        "together; a guard that silently reads the wrong one is worse than the drift it replaces."
+    )
+    hardcoded = (int(pairs[0][0]), int(pairs[0][1]))
+    live = registry_pair()
+    assert hardcoded == live, (
+        f"{ACCOUNT_GATE_TEST.relative_to(REPO)} hardcodes the settings pair as {hardcoded}, but the "
+        f"registry is {live}. Edit that file: its `assert (fields, runtime) == {hardcoded}` line, and the "
+        "history block above it that names the ticket which moved the numbers. The file is marked slow, "
+        "which is exactly why the inner loop is telling you now instead of the long set finding it later."
+    )
 
 
 def test_the_starter_file_names_only_real_settings_or_declared_non_settings() -> None:
