@@ -473,7 +473,7 @@ five: on the declared trigger a chained turn has exactly one candidate, so the r
 prefix-hash turn has a whole candidate list, and its `queue_wait_ms` is the wait this caller spent, not a
 holder's — which is one of two readings the widened population changes. The other is the holder itself: a
 declared chain's holder is a machine the caller named, a widened one's is **inferred** as the machine this
-turn would have been offered first (§6.4's pin for this key and model, else the walk's first choice), so
+turn would have been offered first (§6.4's pin for this conversation and model, else the walk's first choice), so
 the figure means *would a conversation this router guessed have been replayable*. `referenced` cannot occur
 on the widened population, since a `messages` body is self-contained and its `tool_call_id`s name calls
 inside that same body. The two populations are separable on the row without a fifth column:
@@ -496,9 +496,10 @@ with the record's (#633)**: what may still be moved is only a chain its caller d
 the router inferred moves for no reason at all, and the widened columns exist to decide whether that is
 worth changing.
 **Whether it stays a separate mechanism is ruled (#476, comment 15147, 2026-11-28): three records, one
-primitive.** The chain, the pin and a residency hold are three claims on a warm machine, keyed on three
-different objects — a response id the client named, a credential, and a conversation the router inferred —
-and they fail differently: a pin's machine holds only warmth, which another machine can repay by paying a
+primitive.** The chain, the pin and a residency hold are three claims on a warm machine, keyed on different
+objects — a response id the client named, and a conversation the router inferred that the pin and the hold
+*both* name, since #868 moved the pin off the credential (the one way these keys have moved since the
+ruling) — and they fail differently: a pin's machine holds only warmth, which another machine can repay by paying a
 prefill, while a chain's machine holds the parent response itself, and `proxy/router.py` strips
 `previous_response_id` from a forwarded body rather than send an id the target engine never produced. No
 unification and no `strength` field: what they share is the bounded-claim primitive, and the guarantee that a

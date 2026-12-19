@@ -1,11 +1,17 @@
 """#394: the pin table can be read and dropped, so a contaminated routing A/B is visible.
 
 The ticket measured a measurement, not a bug. A two-arm A/B over one client key is one arm, because
-every successful dispatch pins `(key_id, requested-model)` to the server it landed on and that pin
+every successful dispatch pinned `(key_id, requested-model)` to the server it landed on and that pin
 splices the same server to the front of the other arm's candidate list for `pin_ttl_s`. Arm B chose
 what arm A chose — six requests each, arms 32 s apart — and the ledger said it was the pin rather
 than the ranking the arms were meant to be testing. Nothing could see the pin from outside the
 process, so the run looked like a result.
+
+**#868 re-keyed the pin onto the conversation**, which removes that specific mechanism — two arms
+under one key are two conversations, and two conversations hold two pins — while leaving the route's
+reason for existing intact: it is still the only way to see a pin from outside the process. The
+`key_id` below is what a test hands `displacement.note` to arm the flip window, which #352 still
+counts per credential; the pin itself is keyed on the `conv_id`.
 
 The two routes exist for that. What is guarded here is the contract each half has to have for the
 run to be honest:
@@ -19,7 +25,7 @@ run to be honest:
 * both are admin-only: a pin is one caller's affinity, and dropping everybody's is an operator's act.
 
 The dispatch-side half of the mechanism is guarded elsewhere (`test_api_surface.py` asserts
-`pin_table.get(key_id, model)` after a real completion). These tests hold the surface that exposes
+`pin_table.get(conversation_id, model)` after a real completion). These tests hold the surface that exposes
 it, driven through the same `set`/`flush_pending` calls the completion path makes.
 """
 from __future__ import annotations
@@ -61,8 +67,14 @@ def _empty_pin_table():
 
 
 # --------------------------------------------------------------------------- harness
-async def _seed_pair(tag: str) -> tuple[int, int]:
-    """A real `(key, server)` pair: `connection_pin` carries foreign keys to both."""
+async def _seed_pair(tag: str) -> tuple[str, int, int]:
+    """A conversation id, a real server, and a real key.
+
+    The conversation id is the pin's key (#868) and needs no row anywhere — it is a content hash the
+    registry computes, and `connection_pin` holds no foreign key to it. The server does (its FK survives).
+    The key is here because #352's flip window is still counted per credential, and the test that holds a
+    write needs one to arm the clock with.
+    """
     async with get_session_factory()() as session:
         admin = (await session.exec(select(User).where(User.username == ADMIN_USER))).first()
         assert admin is not None and admin.id is not None
@@ -79,13 +91,13 @@ async def _seed_pair(tag: str) -> tuple[int, int]:
         await session.commit()
         await session.refresh(key)
         await session.refresh(server)
-        return key.id, server.id
+        return f"adm-conv-{tag}", server.id, key.id
 
 
-async def _pin_row_count(key_id: int) -> int:
+async def _pin_row_count(conversation_id: str) -> int:
     async with get_session_factory()() as session:
         rows = (await session.exec(
-            select(ConnectionPin).where(ConnectionPin.key_id == key_id)
+            select(ConnectionPin).where(ConnectionPin.conversation_id == conversation_id)
         )).all()
     return len(rows)
 
@@ -105,8 +117,9 @@ def _admin_headers(client: TestClient) -> dict[str, str]:
     return {"authorization": f"Bearer {created.json()['token']}"}
 
 
-def _mine(body: dict, key_id: int, model: str) -> list[dict]:
-    return [p for p in body["pins"] if p["key_id"] == key_id and p["model"] == model]
+def _mine(body: dict, conv_id: str, model: str) -> list[dict]:
+    return [p for p in body["pins"]
+            if p["conversation_id"] == conv_id and p["model"] == model]
 
 
 # --------------------------------------------------------------------------- the read
@@ -117,28 +130,28 @@ def test_the_read_reports_a_pin_as_routing_holds_it_and_says_whether_the_row_has
     has not flushed is still a preference routing will honour, so a run that read only the rows to
     prove itself clean would have read zero and been pinned anyway.
     """
-    key_id, server_id = asyncio.run(_seed_pair("read"))
+    conv_id, server_id, _ = asyncio.run(_seed_pair("read"))
     model = f"pin-read-{uuid.uuid4().hex[:8]}"
     with TestClient(router_app) as client:
         headers = _admin_headers(client)
 
-        pin_table.set(key_id, model, server_id, get_settings().pin_ttl_s)  # the completion path's call
+        pin_table.set(conv_id, model, server_id, get_settings().pin_ttl_s)  # the completion path's call
         got = client.get("/admin/api/v1/pins", headers=headers)
         assert got.status_code == 200, got.text
         body = got.json()
         assert body["ttl_s"] == get_settings().pin_ttl_s
         assert body["truncated"] is False
-        mine = _mine(body, key_id, model)
+        mine = _mine(body, conv_id, model)
         assert len(mine) == 1, f"the pin a completion left is not visible to the read: {body}"
         assert mine[0]["server_id"] == server_id
         assert 0 < mine[0]["expires_in_s"] <= body["ttl_s"]
-        assert asyncio.run(_pin_row_count(key_id)) == 0, "the row landed before this test flushed it"
+        assert asyncio.run(_pin_row_count(conv_id)) == 0, "the row landed before this test flushed it"
         assert body["pending"] >= 1, "a pin whose row has not been written is still a live preference"
 
         assert asyncio.run(pin_table.flush_pending()) >= 1
         after = client.get("/admin/api/v1/pins", headers=headers).json()
         assert after["pending"] == 0, "the queue emptied and the read did not notice"
-        assert _mine(after, key_id, model), "the pin was live before the flush and gone after it"
+        assert _mine(after, conv_id, model), "the pin was live before the flush and gone after it"
 
 
 def test_the_read_counts_the_writes_the_flip_window_refused():
@@ -149,26 +162,26 @@ def test_the_read_counts_the_writes_the_flip_window_refused():
     nothing about whether the limit changed any behaviour. The route is the natural home: it is already
     the live read of this table, and the figure is a process one, exactly like `pending`.
     """
-    key_id, server_id = asyncio.run(_seed_pair("held"))
+    conv_id, server_id, key_id = asyncio.run(_seed_pair("held"))
     model = f"pin-held-{uuid.uuid4().hex[:8]}"
     with TestClient(router_app) as client:
         headers = _admin_headers(client)
         before = client.get("/admin/api/v1/pins", headers=headers).json()["writes_held"]
         try:
             ttl = get_settings().pin_ttl_s
-            pin_table.set(key_id, model, server_id, ttl)
+            pin_table.set(conv_id, model, server_id, ttl, key_id=key_id)
             displacement.note(displacement.VERDICT_DISPLACED, key_id, model)
-            assert pin_table.set(key_id, model, server_id + 1, ttl) is False
+            assert pin_table.set(conv_id, model, server_id + 1, ttl, key_id=key_id) is False
 
             body = client.get("/admin/api/v1/pins", headers=headers).json()
             assert body["writes_held"] == before + 1, (
                 f"a refused pin write was not counted: {before} -> {body['writes_held']}")
-            assert _mine(body, key_id, model)[0]["server_id"] == server_id, (
+            assert _mine(body, conv_id, model)[0]["server_id"] == server_id, (
                 "the count moved but the pin did not stay")
 
             # And a write that was allowed is not counted: otherwise this number would be "pin writes",
             # which the ledger already reports, rather than the refusals it exists to count.
-            assert pin_table.set(key_id, model, server_id, ttl) is True
+            assert pin_table.set(conv_id, model, server_id, ttl, key_id=key_id) is True
             assert (client.get("/admin/api/v1/pins", headers=headers).json()["writes_held"]
                     == before + 1)
         finally:
@@ -177,29 +190,29 @@ def test_the_read_counts_the_writes_the_flip_window_refused():
 
 def test_an_expired_pin_is_not_reported_as_live():
     """A preference past its deadline is gone; the read must not show it with a negative countdown."""
-    key_id, server_id = asyncio.run(_seed_pair("expired"))
+    conv_id, server_id, _ = asyncio.run(_seed_pair("expired"))
     model = f"pin-expired-{uuid.uuid4().hex[:8]}"
     with TestClient(router_app) as client:
         headers = _admin_headers(client)
 
-        pin_table.set(key_id, model, server_id, -1)  # the deadline is already behind us
-        assert pin_table.get(key_id, model) is None  # routing agrees: nothing to honour
+        pin_table.set(conv_id, model, server_id, -1)  # the deadline is already behind us
+        assert pin_table.get(conv_id, model) is None  # routing agrees: nothing to honour
 
         body = client.get("/admin/api/v1/pins", headers=headers).json()
-        assert _mine(body, key_id, model) == []
+        assert _mine(body, conv_id, model) == []
         assert [p for p in body["pins"] if p["expires_in_s"] <= 0] == [], "a listed pin is already dead"
 
 
 def test_the_read_lists_a_head_and_says_so_when_the_table_is_bigger():
     """`truncated` is a promise about the list, not about the counts: the numbers stay whole."""
-    key_id, server_id = asyncio.run(_seed_pair("many"))
+    conv_id, server_id, _ = asyncio.run(_seed_pair("many"))
     with TestClient(router_app) as client:
         headers = _admin_headers(client)
 
         # Set after startup: the app's own boot calls `load`, which clears memory and the queue, so
         # pins written before it would be gone before the read could count them.
         for i in range(PIN_PREVIEW_LIMIT + 7):
-            pin_table.set(key_id, f"pin-many-{i}", server_id, 600)
+            pin_table.set(conv_id, f"pin-many-{i}", server_id, 600)
         body = client.get("/admin/api/v1/pins", headers=headers).json()
         assert body["live"] == PIN_PREVIEW_LIMIT + 7
         assert body["truncated"] is True
@@ -218,7 +231,7 @@ def test_the_drop_clears_memory_the_queue_and_the_rows_together():
     the background writer owns the timing between them: a pin can move from the queue into a row
     while the request is in flight, and that is the writer working, not the route lying.
     """
-    key_id, server_id = asyncio.run(_seed_pair("drop"))
+    conv_id, server_id, _ = asyncio.run(_seed_pair("drop"))
     persisted = f"pin-persisted-{uuid.uuid4().hex[:8]}"
     queued = f"pin-queued-{uuid.uuid4().hex[:8]}"
 
@@ -227,13 +240,13 @@ def test_the_drop_clears_memory_the_queue_and_the_rows_together():
 
         # After startup, which calls `load` and wipes both stores: the two halves have to be set in
         # the state the route is asked about — one pin already in the table, one still owed to it.
-        pin_table.set(key_id, persisted, server_id, 600)
+        pin_table.set(conv_id, persisted, server_id, 600)
         assert asyncio.run(pin_table.flush_pending()) == 1
-        pin_table.set(key_id, queued, server_id, 600)  # live in memory, still owed to the table
+        pin_table.set(conv_id, queued, server_id, 600)  # live in memory, still owed to the table
 
-        assert pin_table.get(key_id, persisted) == server_id
-        assert pin_table.get(key_id, queued) == server_id
-        assert asyncio.run(_pin_row_count(key_id)) == 1
+        assert pin_table.get(conv_id, persisted) == server_id
+        assert pin_table.get(conv_id, queued) == server_id
+        assert asyncio.run(_pin_row_count(conv_id)) == 1
 
         cleared = client.post("/admin/api/v1/pins/clear", headers=headers)
         assert cleared.status_code == 200, cleared.text
@@ -241,11 +254,11 @@ def test_the_drop_clears_memory_the_queue_and_the_rows_together():
         assert body["cleared_live"] == 2, body
         assert body["cleared_pending"] + body["deleted_rows"] == 2, body
 
-    assert pin_table.get(key_id, persisted) is None
-    assert pin_table.get(key_id, queued) is None
+    assert pin_table.get(conv_id, persisted) is None
+    assert pin_table.get(conv_id, queued) is None
     preview = pin_table.preview()
     assert preview.live == 0 and preview.pending == 0, "a store survived the drop"
-    assert asyncio.run(_pin_row_count(key_id)) == 0, "a row survived the drop"
+    assert asyncio.run(_pin_row_count(conv_id)) == 0, "a row survived the drop"
 
 
 def test_the_drop_survives_the_restart_it_was_made_for():
@@ -254,11 +267,11 @@ def test_the_drop_survives_the_restart_it_was_made_for():
     This is the failure the route exists to prevent, stated as the test: clear pins, restart, and
     the arm-1 pins come back. Deleting the rows is what separates a drop from a memory wipe.
     """
-    key_id, server_id = asyncio.run(_seed_pair("restart"))
+    conv_id, server_id, _ = asyncio.run(_seed_pair("restart"))
     model = f"pin-restart-{uuid.uuid4().hex[:8]}"
-    pin_table.set(key_id, model, server_id, 600)
+    pin_table.set(conv_id, model, server_id, 600)
     asyncio.run(pin_table.flush_pending())
-    assert asyncio.run(_pin_row_count(key_id)) == 1
+    assert asyncio.run(_pin_row_count(conv_id)) == 1
 
     with TestClient(router_app) as client:
         headers = _admin_headers(client)
@@ -266,7 +279,7 @@ def test_the_drop_survives_the_restart_it_was_made_for():
 
     pin_table.clear()  # the process going away: memory dies, and only the rows are left to load
     asyncio.run(pin_table.load())
-    assert pin_table.get(key_id, model) is None, "the drop did not reach the rows: load revived them"
+    assert pin_table.get(conv_id, model) is None, "the drop did not reach the rows: load revived them"
 
 
 # --------------------------------------------------------------------------- who may call them

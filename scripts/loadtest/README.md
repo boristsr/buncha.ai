@@ -512,8 +512,9 @@ measures dispatch, not the engine.
 | Feature breadth | `features` / `reasoning` / `realtime` | capability matrices and comparison tables — deliberately *not* load |
 
 **A routing A/B needs a fresh client key per arm.** Every successful dispatch writes a pin keyed
-`(key_id, requested)` — `pin_table.set` in `proxy/router.py`, called on the ordinary completion path
-and not only for the reasoning/realtime clients #352 was written for — and `_order_choices` reads it
+`(conversation_id, requested)` — `pin_table.set` in `proxy/router.py`, called on the ordinary completion path
+and not only for the reasoning/realtime clients #352 was written for; #868 moved that key off `key_id` onto
+§6.4's resolved conversation identity — and `_order_choices` reads it
 back and splices that server to the **front** of the candidate list for `pin_ttl_s` (default
 **600 s**). So two arms that differ only in a *request property* and share one key are not two arms:
 arm 1 pins the server it happened to land on, and arm 2 inherits it. The control arm silently repeats
@@ -521,6 +522,12 @@ the experiment arm and reports the agreement as a finding. Measured live on 2026
 #64's ranking pass (#394): one profile, two members, pool order chosen so the arms had to disagree,
 six sequential requests each, arms 32 s apart — both arms chose server 9 all six times, and the
 requestlog rows (604422-604433) showed it was the pin, not the capability rule.
+#868 does not retire this rule, and it is worth being exact about why. The pin now follows the
+conversation, so two arms under one key that carry **different** conversations no longer share a record.
+But a load tool that replays one fixed prompt sends one chain, `routing/conversation.py` resolves that to
+one conversation, and one conversation is one pin — so the contamination above reproduces unchanged
+whenever the arms' bodies match. A distinct conversation per arm is a fix; a shared prompt under one key
+is not.
 Fixes: **one key per arm** (`POST /admin/api/v1/keys`, key shown once), or **clear the pins between
 arms** (`POST /admin/api/v1/pins/clear`, admin only — it drops routing's memory, the write queue and
 the rows together, so nothing comes back at the next restart), or a router restart between arms, or

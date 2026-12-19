@@ -295,6 +295,14 @@ MIN_REPLIES_NAME_REVISION_FILE = "a6c1e4f8b2d7_rename_residency_min_replies_sett
 # settings guards stay where they are and only this chain moves.
 SHARE_WINDOWS_REVISION = "c7d3a5f1e9b4"
 SHARE_WINDOWS_REVISION_FILE = "c7d3a5f1e9b4_share_windows_json.py"
+# #868's `connection_pin` re-key: `(conversation_id, model)` replaces `(key_id, model)` as the primary
+# key. The revision **replaces the table** rather than converting it, which no revision here did before:
+# a pin expires on `pin_ttl_s`, and a `(key_id, model)` row says nothing about which of that key's
+# conversations it was about, so the ruling's "start fresh" is a drop rather than a guess. It is in the
+# chain like any other revision, and named here like any other, because the chain pin is what catches a
+# revision written off a head that has already been superseded.
+PIN_CONVERSATION_KEY_REVISION = "b8d4f1a6c3e2"
+PIN_CONVERSATION_KEY_REVISION_FILE = "b8d4f1a6c3e2_conversation_keyed_pins.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -303,7 +311,7 @@ SHARE_WINDOWS_REVISION_FILE = "c7d3a5f1e9b4_share_windows_json.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = SHARE_WINDOWS_REVISION
+HEAD_REVISION = PIN_CONVERSATION_KEY_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -497,6 +505,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#673's outranking column did not extend #839's revision"
     assert revisions[SHARE_WINDOWS_REVISION] == MIN_REPLIES_NAME_REVISION, \
         "#693's sharing-schedule column did not extend #668's revision"
+    assert revisions[PIN_CONVERSATION_KEY_REVISION] == SHARE_WINDOWS_REVISION, \
+        "#868's conversation-keyed pin table did not extend #693's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

@@ -1480,8 +1480,23 @@ class ModelBenchmark(SQLModel, table=True):
 
 
 class ConnectionPin(SQLModel, table=True):
+    """§6.4's pin: the machine a conversation was last served on, as a preference.
+
+    **Keyed on the conversation, not the credential (#868).** Ruled 2026-12-19 (comment 27103): *"we do
+    actually want per conversation pinning"*, so a key carrying several live conversations stops each one
+    fighting over the single record it used to share. The residency hold was already per-conversation; the
+    pin joins it. Nothing is carried across from the key-keyed table — the ruling is a fresh start, because
+    a pin expires on `pin_ttl_s` anyway and a ten-minute window of lost affinity is cheaper than a migration
+    that guesses which conversation owned each row.
+
+    No foreign key to a conversation: the id is `routing/conversation.py`'s owner-scoped content hash — the
+    chain hash mixed with the credential id and the model, so the same messages sent under two keys are two
+    conversations — and the registry computes it rather than storing it. #476 also rules the pin stays a
+    separate record from the residency hold and the sticky route, precisely so a preference's displacement
+    rule cannot fire on a hard route.
+    """
     __tablename__ = "connection_pin"
-    key_id: int = Field(foreign_key="clientkey.id", primary_key=True)
+    conversation_id: str = Field(primary_key=True)
     model: str = Field(primary_key=True)
     server_id: int = Field(foreign_key="server.id", index=True)
     expires_at: datetime

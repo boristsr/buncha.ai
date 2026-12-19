@@ -505,6 +505,16 @@ async def test_moderations_routes_without_a_model_field():
         await _shutdown(engine, router)
 
 
+def _pins_for(model: str) -> list[int]:
+    """Every machine a live pin names for this model (#868: pins are conversations).
+
+    Assertions that used to read `pin_table.get(key_id, model)` have no credential to ask since the pin
+    was re-keyed, and reading the model is the stronger question anyway: *did this traffic bias the
+    router anywhere*. `preview` is the read-only view, so peeking never sweeps a deadline routing can see.
+    """
+    return [p.server_id for p in pin_table.preview(limit=100_000).pins if p.model == model]
+
+
 async def test_capability_gap_fails_over_without_pin_or_penalty():
     """Case B: the model is advertised, the endpoint is not. Route around it (§7)."""
     engine_port, bare_port, router_port = _free_port(), _free_port(), _free_port()
@@ -515,7 +525,7 @@ async def test_capability_gap_fails_over_without_pin_or_penalty():
     incapable = capable = None
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         incapable = await _create_direct_server(admin_id, bare_port, name="bare")  # lower id: tried first
         capable = await _create_direct_server(admin_id, engine_port, name="full")
         metrics_registry.drop(incapable)
@@ -537,8 +547,10 @@ async def test_capability_gap_fails_over_without_pin_or_penalty():
         # The gap left no health signal: no outcome sample at all for the incomplete server.
         assert metrics_registry.peek(incapable) is None
         assert metrics_registry.peek(capable).error_rate_1h() == 0.0
-        # …and the key is pinned to the server that could actually answer, not the one that 404ed.
-        assert pin_table.get(key_id, model) == capable
+        # …and the conversation is pinned to the server that could actually answer, not the one that
+        # 404ed — and that pin is the only one this model has (#868: the pin follows the conversation
+        # that was served, so the failover leaves affinity on the machine that answered, as before).
+        assert _pins_for(model) == [capable]
     finally:
         for server_id in (incapable, capable):
             if server_id is not None:
@@ -560,7 +572,7 @@ async def test_capability_gap_fails_over_for_stream_requests_too():
     incapable = capable = None
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         incapable = await _create_direct_server(admin_id, bare_port, name="bare")  # lower id: tried first
         capable = await _create_direct_server(admin_id, engine_port, name="full")
         metrics_registry.drop(incapable)
@@ -583,7 +595,7 @@ async def test_capability_gap_fails_over_for_stream_requests_too():
         assert len(gap) == 1 and gap[0].server_id == incapable and gap[0].status == 404
         assert len(served) == 1 and served[0].server_id == capable
         assert metrics_registry.peek(incapable) is None  # the gap still costs no health sample
-        assert pin_table.get(key_id, model) == capable
+        assert _pins_for(model) == [capable]  # #868: the served conversation's pin, and no other
     finally:
         for server_id in (incapable, capable):
             if server_id is not None:
@@ -601,7 +613,7 @@ async def test_endpoint_missing_everywhere_is_an_openai_404():
     server_id = None
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         server_id = await _create_direct_server(admin_id, engine_port, name="bare")
         metrics_registry.drop(server_id)
         model = f"chat-{engine_port}"
@@ -615,7 +627,7 @@ async def test_endpoint_missing_everywhere_is_an_openai_404():
             assert model in body["error"]["message"]
 
         assert metrics_registry.peek(server_id) is None  # a capability gap is not an outage
-        assert pin_table.get(key_id, model) is None
+        assert _pins_for(model) == []  # and a 404 the router answered leaves no affinity anywhere
     finally:
         if server_id is not None:
             metrics_registry.drop(server_id)
@@ -631,7 +643,7 @@ async def test_upstream_rejection_is_forwarded_without_pin_or_verdict():
     server_id = None
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         server_id = await _create_direct_server(admin_id, engine_port, name="direct")
         metrics_registry.drop(server_id)
         model = f"reject-{engine_port}"
@@ -645,7 +657,7 @@ async def test_upstream_rejection_is_forwarded_without_pin_or_verdict():
         rt = metrics_registry.peek(server_id)
         assert rt is not None and not rt.outcomes  # latency sampled, no verdict recorded
         assert rt.ewma_latency_ms is not None
-        assert pin_table.get(key_id, model) is None  # never pinned to a server that refused
+        assert _pins_for(model) == []  # never pinned to a server that refused
 
         rows = await _log_rows(model)
         assert len(rows) == 1 and rows[0].error_class == "upstream_4xx" and rows[0].status == 422
@@ -666,7 +678,7 @@ async def test_stream_upstream_rejection_answers_json_before_any_delta():
     server_id = None
     try:
         admin_id = await _admin_id()
-        key, key_id = await _create_key(admin_id)
+        key, _ = await _create_key(admin_id)
         server_id = await _create_direct_server(admin_id, engine_port, name="direct")
         metrics_registry.drop(server_id)
         model = f"reject-{engine_port}"
@@ -683,7 +695,7 @@ async def test_stream_upstream_rejection_answers_json_before_any_delta():
 
         rt = metrics_registry.peek(server_id)
         assert rt is not None and not rt.outcomes  # latency sampled, no verdict — as on the JSON path
-        assert pin_table.get(key_id, model) is None
+        assert _pins_for(model) == []
     finally:
         if server_id is not None:
             metrics_registry.drop(server_id)

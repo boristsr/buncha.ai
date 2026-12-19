@@ -39,13 +39,13 @@ somewhere else; a **model that was loaded and swapped out** costs again when it 
 model swap discards the prefix cache, so model-thrash prevention tries not to pay that cost,
 prefill-thrash prevention defends exactly that thing, and `SPEC-M1`'s slices manufacture it on purpose.
 
-Three claims can be made about a warm machine, and they are keyed on three *different* objects — which is
-why they are three rules and not one:
+Three claims can be made about a warm machine. They name different objects, and what each is allowed to
+*do* about what it names differs more — which is why they are three rules and not one:
 
 | claim | keyed on | may it make another caller wait? |
 |---|---|---|
 | `SPEC-C1` — a client's declared chain | the response id the client named | only as a consequence |
-| the **pin** | a credential and a model | **never** |
+| the **pin** | a conversation and a model | **never** |
 | `SPEC-H` — a model residency hold | the conversation the router inferred | **yes — that is its entire cost** |
 
 The word for the free rung is **pinning**; **re-prefill** is what it buys down, and **prefill thrash** is

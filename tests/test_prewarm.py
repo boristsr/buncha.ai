@@ -540,8 +540,9 @@ async def test_a_pinned_resident_model_is_not_evicted():
     await _fresh_ledger()
     sid = await _machine(["popular", "other"])
     await _served(sid, "popular", count=4, warm_gate_ms=600)
-    key_id = await _key()
-    pin_table.set(key_id, "other", sid, 600)
+    # #868 keys the pin on the conversation, so the pin this test needs is a conversation id and no
+    # credential at all — `connection_pin` holds no key any more, which is why no `_key()` row is here.
+    pin_table.set("conv-resident", "other", sid, 600)
     warmth.confirm(sid, "other", True)  # the machine now holds `other`
     assert warmth.resident(sid, "other") and warmth.resident_rivals(sid, "popular") == ["other"]
     with _settings(), _engine() as calls:

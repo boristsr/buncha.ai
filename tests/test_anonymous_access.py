@@ -878,20 +878,27 @@ def test_the_door_gives_a_keyless_request_no_priority_of_its_own(monkeypatch):
 
 # --------------------------------------------------------------------------- what it cannot hold
 def test_a_keyless_request_holds_no_pin():
-    """A pin is keyed on (key, model). Recording one for a caller with no key would send every
-    later stranger to whichever server the last one happened to reach — the opposite of isolation."""
+    """A pin is keyed on (conversation, model) (#868), and keyless traffic resolves no conversation.
+
+    The identity instrument is scoped away from anonymous callers (#208), so this population — plus the
+    single-shot routes #690 excludes — is the one the table must refuse on both ends: recording a pin
+    against no conversation would send every later stranger to whichever server the last one happened to
+    reach, and reading one back would hand a stranger an affinity it never earned. The old version of this
+    rule was about the credential; the ruling's "trust the inference" is that there is no fallback to the
+    credential on either side of it either.
+    """
     _ensure_admin()
     with TestClient(app) as c:
         _login(c)
         server_id = _seed_server("pin-server", _admin_id(), ShareScope.all)
-        key_id = c.post("/admin/api/v1/keys", json={"name": "pin-key"}).json()["id"]
 
     pin_table.set(None, "m", server_id, 30)
     assert pin_table.get(None, "m") is None
     assert _row_count(ConnectionPin) == 0
-    # A real key is unaffected: the same call with an id still pins and persists.
-    pin_table.set(key_id, "m", server_id, 30)
-    assert pin_table.get(key_id, "m") == server_id
+    # A caller that does have a conversation is unaffected: the same call with an id still pins and
+    # persists, and the id is the only identity the row needs (#868 drops the key foreign key).
+    pin_table.set("conv-keyed", "m", server_id, 30)
+    assert pin_table.get("conv-keyed", "m") == server_id
     assert asyncio.run(pin_table.flush_pending()) == 1  # #396: the persist is deferred to the writer
     assert _row_count(ConnectionPin) == 1
 

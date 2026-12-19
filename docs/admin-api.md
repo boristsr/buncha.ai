@@ -2506,21 +2506,33 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 
 ### Dispatch pins (#394) — admin only
 
-- `GET /pins` → `{ttl_s, live, pending, pins: [{key_id, model, server_id, expires_in_s}],
+- `GET /pins` → `{ttl_s, live, pending, pins: [{conversation_id, model, server_id, expires_in_s}],
   truncated, writes_held}`. What the dispatch pin table holds right now. `live` is what routing would honour,
   `pending` is pins whose row the background writer has not flushed yet (#396 — a queued pin still
   jumps a server, so a run checking its own contamination must see both counts), and `ttl_s` is the
   current `pin_ttl_s`: the wait that would clear a pin by itself. `expires_in_s` counts down the
   same window rather than carrying a deadline to diff against someone else's clock.
-  - **Why it exists:** every successful dispatch pins `(key_id, requested-model)` to the server it
-    landed on — unless that pair is inside its `pin_flip_cooldown_s` window, when the pin is left
-    where it is instead (#643) — and a live pin splices that server to the **front** of the candidate
-    list. A routing
-    A/B whose two arms share one client key therefore has arm 2 inherit arm 1's server — the control
-    arm silently repeats the experiment arm and reports the agreement as a finding. #394 measured
-    exactly that live: two arms that had to choose different servers, both chose server 9, all six
-    requests each, and the ledger said it was the pin. Nothing could inspect the table before that,
-    so the contamination was only discoverable after the run, by someone who already knew to look.
+  - **The key is the conversation, not the credential (#868).** `conversation_id` is §6.4's resolved
+    identity — the same value the request-log column carries — so a turn's pin is the one its own
+    conversation wrote, and a caller with no resolved conversation (`None`: a keyless request, a
+    single-shot route, the realtime door) holds nothing. It is a hash, not a foreign key:
+    `routing/conversation.py` computes it and stores no table, so a pin row joins to nothing and filtering
+    the table by conversation metadata is not possible by design. The upgrade **replaced the table** rather
+    than converting it — a `(key_id, model)` row says nothing about which of that key's conversations it
+    was about, and the ruling (*"Q3, start fresh"*) chose a drop over a guess — so every deployment's
+    `live` count starts at 0 after the migration and the first turns re-pin (§6.4).
+  - **Why it exists:** every successful dispatch pins `(conversation_id, requested-model)` to the server
+    it landed on — unless that pair is inside its `pin_flip_cooldown_s` window, when the pin is left where
+    it is instead (#643, whose window is still counted **per credential**) — and a live pin splices that
+    server to the **front** of the candidate list. The route was shipped for a measurement problem: a
+    routing A/B whose two arms shared one client key had arm 2 inherit arm 1's server, so the control arm
+    silently repeated the experiment arm and reported the agreement as a finding. #394 measured exactly
+    that live: two arms that had to choose different servers, both chose server 9, all six requests each,
+    and the ledger said it was the pin. Nothing could inspect the table before that, so the contamination
+    was only discoverable after the run, by someone who already knew to look. #868 removed the mechanism
+    for arms that carry **different** conversations, and the read stays because it is still the only way to
+    see a pin from outside the process — with one caveat the re-key sharpens: replaying the same messages
+    through both arms is one conversation, and one conversation is one pin.
   - `truncated` says the list is a head of `live` pins and more exist (200 listed); the counts are
     always the whole table.
   - `writes_held` (#643) counts the pin writes this router refused because the pair's flip window was
@@ -2540,7 +2552,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
     never a constraint (§6.4). Dropping one costs the next request on that pair its affinity — it is
     ordered by the ranking instead — and costs it nothing else.
 - `scripts/loadtest/README.md` carries the measurement-side rule this pair serves: a routing A/B
-  needs one client key per arm, or a clear between arms, or arms further apart than `pin_ttl_s`.
+  needs one client key per arm, or a clear between arms, or arms further apart than `pin_ttl_s` —
+  and since #868 a distinct conversation per arm counts too, provided the arms do not replay one
+  another's messages.
 
 ### Build identity (`/build`) — admin only (#464)
 

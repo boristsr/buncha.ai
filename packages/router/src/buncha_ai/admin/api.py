@@ -566,9 +566,13 @@ async def pin_table_status(admin: User = Depends(require_admin)) -> PinTableStat
     fact; nothing could inspect the table, so the contamination was only discoverable from the
     ledger afterwards, by someone who already knew to look.
 
-    A pin is keyed on `(key_id, requested-model)`, so a caller who wants to know whether *their*
-    comparison is contaminated reads their own `key_id` and their model string out of `pins` —
-    which is why the list carries the key, not just a count. `pending` is reported beside `live`
+    A pin is keyed on `(conversation_id, requested-model)` (#868), so a caller who wants to know whether
+    *their* comparison is contaminated reads their conversation id — the same value their own rows carry in
+    `requestlog.conversation_id` — and their model string out of `pins`, which is why the list carries the
+    id rather than only a count. #394's specific failure is gone by that re-key: two arms under one client
+    key are two conversations, and two conversations hold two pins, so arm 1 no longer pins arm 2's answer.
+    Repeating the **same** messages through two arms is still one conversation and still one pin, so the
+    read is worth taking before treating two runs as independent. `pending` is reported beside `live`
     because of #396: a pin whose row the background writer has not flushed yet is still a pin
     routing will honour, so a run that clears pins and reads only the table's rows would conclude
     it is clean while its pins are still in the queue.
@@ -592,7 +596,7 @@ async def pin_table_status(admin: User = Depends(require_admin)) -> PinTableStat
         ttl_s=get_settings().pin_ttl_s,
         live=preview.live,
         pending=preview.pending,
-        pins=[PinEntryOut(key_id=p.key_id, model=p.model, server_id=p.server_id,
+        pins=[PinEntryOut(conversation_id=p.conversation_id, model=p.model, server_id=p.server_id,
                           expires_in_s=p.expires_in_s) for p in preview.pins],
         truncated=preview.truncated,
         writes_held=pin_writes_held(),

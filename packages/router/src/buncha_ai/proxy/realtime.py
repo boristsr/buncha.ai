@@ -580,7 +580,11 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 )
             await _send_error(session, exc)
             return True
-        choices, pinned_id = await _order_choices(cands, profile, session.request_priority, principal, named)
+        # #868: no `conversation_id`, because a realtime session has no conversation identity to key on.
+        # Until the pin was the credential's, a session here inherited whatever its key's chat traffic had
+        # pinned; with the pin per conversation, the honest answer for this door is "nothing is pinned",
+        # and the ranking is left to decide the machine.
+        choices, pinned_id = await _order_choices(cands, profile, session.request_priority, named)
 
     ctx = _Ctx(principal=principal, requested=named, request_priority=session.request_priority,
                virtual_profile=named if profile is not None else None, path="/v1/realtime",

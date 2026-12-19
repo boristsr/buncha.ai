@@ -956,7 +956,7 @@ class SessionEpochBumped(BaseModel):
 
 # --------------------------------------------------------------------------- dispatch pins (#394)
 class PinEntryOut(BaseModel):
-    key_id: int
+    conversation_id: str  # whose affinity this is (#868); same value as `requestlog.conversation_id`
     model: str  # the model string as the caller requested it — what the pin is keyed on
     server_id: int
     expires_in_s: float  # seconds of `pin_ttl_s` left on this pin

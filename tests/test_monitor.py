@@ -17,15 +17,12 @@ from sqlalchemy import func
 from sqlmodel import select
 
 from buncha_ai import models
-from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app as router_app
 from buncha_ai.models import (
-    ClientKey,
     ConnectionPin,
     ConnectMode,
-    KeyPriority,
     RequestLog,
     ResponseState,
     Server,
@@ -226,23 +223,18 @@ async def test_retention_prunes_old_logs_and_expired_state():
             response_id="live-resp", server_id=sid, model="m", expires_at=now + timedelta(hours=1)
         ))
         # #401: `connection_pin` had foreign keys but no rule, so an expired pin row was permanent.
-        # Seeded through a real key because the pair *is* the pin's identity — a row for a key that
-        # does not exist is the bug the writer already refuses to create.
-        key = ClientKey(
-            user_id=owner, name="retention-pin-key", key_hash=hash_token(generate_client_key()),
-            key_prefix="sk-lr-test", priority=KeyPriority.medium, privacy_mode=False,
-        )
-        session.add(key)
-        await session.commit()
-        await session.refresh(key)
+        # #868 takes the credential out of the pin's identity, so the two rows are seeded on conversation
+        # ids directly; the machine is still a real server, because that foreign key survives.
         session.add(ConnectionPin(
-            key_id=key.id, model="old-pin", server_id=sid, expires_at=now - timedelta(seconds=10)
+            conversation_id="conv-retention-old", model="old-pin", server_id=sid,
+            expires_at=now - timedelta(seconds=10),
         ))
         session.add(ConnectionPin(
-            key_id=key.id, model="live-pin", server_id=sid, expires_at=now + timedelta(hours=1)
+            conversation_id="conv-retention-live", model="live-pin", server_id=sid,
+            expires_at=now + timedelta(hours=1),
         ))
         await session.commit()
-        key_id, pin_sid = key.id, sid
+        pin_sid = sid
 
     counts = await prune_expired()
     assert counts["request_log"] >= 1
@@ -260,10 +252,10 @@ async def test_retention_prunes_old_logs_and_expired_state():
         assert await session.get(ResponseState, "old-resp") is None
         assert await session.get(ResponseState, "live-resp") is not None
         kept = (await session.exec(
-            select(ConnectionPin).where(ConnectionPin.key_id == key_id)
+            select(ConnectionPin).where(ConnectionPin.server_id == pin_sid)
         )).all()
         assert [p.model for p in kept] == ["live-pin"], (
-            f"#401: retention pruned or kept the wrong pins for key {key_id}: "
+            f"#401: retention pruned or kept the wrong pins: "
             f"{[(p.model, p.server_id) for p in kept]} on server {pin_sid}"
         )
 

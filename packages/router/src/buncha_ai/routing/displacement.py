@@ -26,9 +26,11 @@ off. The verdict is the evidence #352 needs before any cache is deliberately spe
 displacement happens, what a flip would cost that client's prefix, and how often the limit would
 have refused to move it twice.
 
-The cooldown clock is the rule's "reasonable limit". It is per `(key, model)` — the pair a pin
-belongs to (`routing/pins.py`'s key) — so one client bouncing between two machines cannot spend its
-cache every turn while the rest of the fleet is untouched. Two decisions inside it are deliberate:
+The cooldown clock is the rule's "reasonable limit". It is per `(key, model)` — the credential's pair,
+**not** the conversation `routing/pins.py` has keyed a pin on since #868, and deliberately so: move the
+clock to the conversation too and a caller mints fresh windows by opening conversations, which is #208's
+mistake in a new place — so one client bouncing between two machines cannot spend its cache every turn
+while the rest of the fleet is untouched. Two decisions inside it are deliberate:
 
 * The clock runs on the flips the shadow **would** have made, because that is the churn the limit
   exists to bound. Today's gate already moves a saturated client off its pin, so those flips are

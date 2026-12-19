@@ -686,12 +686,16 @@ class _Ctx:
     # model resident. Reset per candidate below, so a value from a skipped candidate cannot ride onto the
     # next server's row (#66: absent and zero mean different things).
     warm_gate_ms: int | None = None
-    # #165 Phase 1: conversation identity for the log (None when the instrument is off or the
-    # body carries no canonicalizable chat messages). Instrument only — routing never reads these.
-    # Since #514 these four are the *resolved* identity: what the messages said, unless the caller
-    # named a parent that filled a gap the messages left — then the row follows the parent. Where a
-    # named parent disagrees with a chain the router recognised, the messages keep the identity.
-    # Either way `conv_parent_verdict` records which of those happened.
+    # #165 Phase 1: conversation identity for the log (None when the instrument is off, the caller has
+    # no key, or the body carries no canonicalizable chat messages). Since #514 these four are the
+    # *resolved* identity: what the messages said, unless the caller named a parent that filled a gap the
+    # messages left — then the row follows the parent. Where a named parent disagrees with a chain the
+    # router recognised, the messages keep the identity. Either way `conv_parent_verdict` records which of
+    # those happened.
+    #
+    # `conversation_id` is no longer instrument-only: #868 keys §6.4's connection pin on it, so the pin a
+    # caller benefits from is the one the conversation on this very row wrote, and a request with no
+    # conversation reads nothing and records nothing. The other three stay instrument-only.
     conversation_id: str | None = None
     conv_turn_no: int | None = None
     conv_prefix_blocks: int | None = None
@@ -1868,7 +1872,13 @@ async def _complete_success(ctx: _Ctx, ch: Choice, resolved: str | None, start: 
     # cooling, so the setting limits how often the client is moved, not how often the shadow reports
     # a move. Nothing here reads the answer: the hold is the behaviour, and its count is on
     # `GET /admin/api/v1/pins`.
-    pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+    #
+    # #868: keyed on `ctx.conversation_id`, the resolved identity this row carries. Read and write are
+    # therefore the same value by construction — `_order_choices` is handed `identity.conversation_id` and
+    # `_Ctx` is built from that same object — so a turn can only ever refresh the pin its own conversation
+    # holds. `key_id` rides along for the flip window alone, which #352 still counts per credential.
+    pin_table.set(ctx.conversation_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s,
+                  key_id=ctx.principal.key_id)
     if ctx.path in RESPONSES_FAMILY and isinstance(data, dict):
         rid = data.get("id")
         # A keyless turn records no chain (#208): a response id is a capability, and recording it
@@ -1942,7 +1952,10 @@ def _make_completion(ctx: _Ctx, ch: Choice, resolved: str | None, start: float, 
                 # Raw (non-SSE) streams never fire on_first_chunk; confirm warmth here too.
                 warmth.confirm(ch.server.id, resolved, single_model=ch.server.single_model_mode,
                        engine_type=ch.server.engine_type)
-            pin_table.set(ctx.principal.key_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s)
+            # The streamed twin of the write above, with the same key (#868): the conversation this
+            # request's row carries, and the credential only for the flip window.
+            pin_table.set(ctx.conversation_id, ctx.requested, ch.server.id, get_settings().pin_ttl_s,
+                          key_id=ctx.principal.key_id)
 
     return on_complete, on_first_chunk, on_usage
 
@@ -2834,16 +2847,28 @@ def _caller_named_server(requested: str | None, profile: object | None,
 
 async def _order_choices(
     cands: list[tuple[Server, ServerModel]], profile, request_priority: KeyPriority,
-    principal: KeyPrincipal, requested: str,
+    requested: str,
     requirements: Requirements | None = None, protocol: str = OPENAI,
+    *, conversation_id: str | None = None,
 ) -> tuple[list[Choice], int | None]:
     """Turn eligibility's candidate list into the order the walk will try.
+
+    No principal: nothing here consults the credential any more. #868 took the last read of it — the pin
+    lookup that used to key on `key_id` — and a `KeyPrincipal` parameter left in the signature would say
+    the opposite of what is now true.
 
     `requirements` and `protocol` (#519): eligibility sorted that list by §6.9's capability
     tier, and both orderings below sort it again — by the score, or by the pool's strategy. A
     tier this function does not carry is a tier the request never sees, so the tier is passed
     down instead of left behind. A request with no requirement gives every candidate tier 0,
     which is the order as it was.
+
+    `conversation_id` (#868) is the identity the pin is keyed on: the resolved conversation this
+    request's own row will carry, so the pin a caller benefits from is the one its own traffic
+    wrote. `None` is a request with no conversation to keep — the single-shot routes (#690), a
+    keyless caller (#208, which the identity instrument is scoped away from), and the realtime
+    door, which has no conversation identity at all and therefore stopped reading the
+    credential's pin when the pin stopped being the credential's.
     """
     if profile is not None:
         choices = [Choice(s, sm.model_id, sm)
@@ -2853,7 +2878,7 @@ async def _order_choices(
                    for sc in rank_candidates(cands, request_priority, requirements, protocol)]
 
     # PIN (§6.4): a valid pin jumps to the front when eligible, ready, and not saturated.
-    pinned_id = pin_table.get(principal.key_id, requested)
+    pinned_id = pin_table.get(conversation_id, requested)
     if pinned_id is not None:
         for i, ch in enumerate(choices):
             if ch.server.id == pinned_id:
@@ -3613,8 +3638,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 profile = requested = None
         if cands is not None:
             choices, pinned_id = await _order_choices(
-                cands, profile, request_priority, principal, logged_model,
-                requirements, endpoint.protocol)
+                cands, profile, request_priority, logged_model,
+                requirements, endpoint.protocol,
+                # #868: the pin is read on the identity this request's row will carry, so the affinity a
+                # caller gets is the one its own conversation wrote — and a turn that resolved to no
+                # conversation reads nothing, rather than falling back to its credential's.
+                conversation_id=identity.conversation_id)
 
     # #633 option A: the widened trigger. The ruling arms #355's instrument on the conversation traffic
     # this fleet actually has, so a turn identified by its own prefix hash records the same three facts

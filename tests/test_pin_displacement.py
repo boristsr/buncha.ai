@@ -7,6 +7,9 @@ full — and what leaving it costs. The planner answers that at the dispatch bou
 rides the ledger row; nothing here may move, delay or reorder a request, so the acceptance bar is
 that routing is identical with the shadow on and with it off (§5 discardability).
 
+Both dispatch rigs send one conversation turn by turn (`_Conversation`), because since #868 the pin
+they watch is keyed on the conversation and a fresh message per request would be a fresh pin per request.
+
 Covered: the verdict vocabulary and the reason each one names, the prefix priced with #165's own
 prefill rate, the flip window's bound on repeat displacement (and the rule that a refusal to move
 does not extend it), `outranking_waiters` mirroring `_pop_next`'s owner-then-shared pass, the three
@@ -65,6 +68,7 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 DEAD_ENGINE = "http://127.0.0.1:59995"
 PREFILL_MS_PER_KCHAR = 250.0
+_ENGINE_REPLY = "ok"  # what the mock engine answers every turn with, and what a transcript appends
 
 KNOBS = {
     "conv_prefill_ms_per_kchar": PREFILL_MS_PER_KCHAR,
@@ -227,7 +231,7 @@ def _make_engine(model: str, served_by: str) -> FastAPI:
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:8]}", "object": "chat.completion",
             "created": int(time.time()), "model": model, "served_by": served_by,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"},
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": _ENGINE_REPLY},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
@@ -235,12 +239,55 @@ def _make_engine(model: str, served_by: str) -> FastAPI:
     return app_obj
 
 
+class _Conversation:
+    """A client that keeps its transcript, so every request is the next turn of ONE conversation.
+
+    #868 keys the connection pin on the conversation, and `routing/conversation.py` only resumes an
+    identity when the body reproduces that conversation's deepest chain hash. So a rig that sends one
+    fresh message per request is really a rig about several conversations, and the pin a test is watching
+    belongs to the first of them — every pin assertion would then be about a conversation the next request
+    never reads. These two tests therefore send transcripts.
+
+    The assistant turn is written here rather than lifted from the reply because the mock engine's answer
+    is the constant `_ENGINE_REPLY`, so the next turn's bytes are known before the request returns. That
+    is what lets a request be issued while the one before it is still in flight — which is the whole
+    rig — and it makes the order of the calls load-bearing: a turn resumes the conversation only if the
+    previous turn has already been *looked up*, and each caller sleeps before issuing its successor.
+    """
+
+    def __init__(self) -> None:
+        self._messages: list[dict] = []
+
+    def turn(self, marker: str) -> list[dict]:
+        """The body for the next turn, with the transcript advanced past it."""
+        body = [*self._messages, {"role": "user", "content": marker}]
+        self._messages = [*body, {"role": "assistant", "content": _ENGINE_REPLY}]
+        return body
+
+
+def _pin_for(model: str) -> int | None:
+    """The machine this model is pinned to, or None (#868: pins are per conversation).
+
+    These rigs run one conversation, so "the model's pin" and "the conversation's pin" name the same
+    thing, and the model is the only handle a test has mid-flight: the ledger row carrying the
+    conversation id has not been written yet. `preview(limit=…)` reads past the admin route's head so a
+    pin cannot hide in a list the test asked to be shorter, and it sweeps nothing.
+    """
+    pins = [p.server_id for p in pin_table.preview(limit=100_000).pins if p.model == model]
+    assert len(pins) <= 1, f"this rig means to have one conversation, and it has {len(pins)} pins"
+    return pins[0] if pins else None
+
+
 async def _chat(client: httpx.AsyncClient, key: str, model: str, marker: str,
-                *, delay: float = 0.0) -> httpx.Response:
+                *, delay: float = 0.0, messages: list[dict] | None = None) -> httpx.Response:
+    """Send one turn. `messages` is the whole transcript (#868's conversations); bare `marker` is a
+    single-shot body, which is its own conversation and is what the tests that do not care about the pin
+    send."""
     return await client.post(
         "/v1/chat/completions",
         headers={"Authorization": f"Bearer {key}"},
-        json={"model": model, "messages": [{"role": "user", "content": marker}], "delay": delay},
+        json={"model": model, "messages": messages or [{"role": "user", "content": marker}],
+              "delay": delay},
     )
 
 
@@ -424,6 +471,7 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
             # the server would be measuring the wrong rung.
             stranger_id = await _create_client_user(f"flip-client-{model[:8]}")
             key, key_id = await _create_key(stranger_id, "flip-key")
+            conv = _Conversation()  # #868: every request below is one conversation, so one pin
             server_a = await _create_server(admin_id, port_a, name="flipa")
             server_b = await _create_server(admin_id, port_b, name="flipb")
             assert server_a < server_b  # everything else tied: A ranks first, so the pin lands on A
@@ -433,15 +481,20 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
                 """Hold A's only slot, queue a better-ranked request behind it, send a pinned one.
 
                 Returns (the moved request's reply, the request that held A's slot). `held` finishes
-                last, so it re-pins the key to A — both runs below start from the same pin.
+                last, so it re-pins the conversation to A — both runs below start from the same pin.
+
+                Each turn is issued only after the one before it has been looked up (the 0.3 s below),
+                which is what keeps them turns of one conversation rather than three forks of it.
                 """
-                held_task = asyncio.create_task(_chat(client, key, model, "held", delay=1.5))
+                held_task = asyncio.create_task(
+                    _chat(client, key, model, "held", delay=1.5, messages=conv.turn("held")))
                 await asyncio.sleep(0.3)  # A is now mid-engine on its only slot
                 sched_a = scheduler_registry.peek(server_a)
                 assert sched_a is not None, "A was never dispatched, so it has no scheduler"
                 waiter = await _hold_slot(server_a, 1, model, loop, outranking_user_id=stranger_id)
                 waiters.append((sched_a, waiter))
-                moved = await _chat(client, key, model, "x" * 4_000)
+                moved = await _chat(client, key, model, "x" * 4_000,
+                                    messages=conv.turn("x" * 4_000))
                 sched_a.cancel_waiter(waiter)  # before A drains, so A is free again afterwards
                 held = await held_task
                 assert moved.status_code == 200 and moved.json()["served_by"] == "B", moved.text
@@ -450,7 +503,7 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
 
             displacement.reset()
             with _settings(**KNOBS):
-                warm = await _chat(client, key, model, "warm")
+                warm = await _chat(client, key, model, "warm", messages=conv.turn("warm"))
                 assert warm.status_code == 200 and warm.json()["served_by"] == "A", warm.text
                 await _displace()
                 # Read before the switch-off run below: its `displacement.reset()` clears the clock,
@@ -554,7 +607,8 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
         try:
             admin_id = await _admin_id()
             stranger_id = await _create_client_user(f"hold-client-{model[:8]}")
-            key, key_id = await _create_key(stranger_id, "hold-key")
+            key, _ = await _create_key(stranger_id, "hold-key")
+            conv = _Conversation()  # #868: one conversation, so one pin to watch
             server_a = await _create_server(admin_id, port_a, name="holda")
             server_b = await _create_server(admin_id, port_b, name="holdb")
             assert server_a < server_b
@@ -565,12 +619,14 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
 
                 Returns before the request holding A's slot finishes, for the reason above.
                 """
-                held_task = asyncio.create_task(_chat(client, key, model, "held", delay=1.2))
+                held_task = asyncio.create_task(
+                    _chat(client, key, model, "held", delay=1.2, messages=conv.turn("held")))
                 await asyncio.sleep(0.3)  # A is mid-engine on its only slot
                 waiter = await _hold_slot(server_a, 1, model, loop, outranking_user_id=stranger_id)
                 waiters.append((scheduler_registry.peek(server_a), waiter))
-                moved = await _chat(client, key, model, "x" * 4_000)
-                pinned, held = pin_table.get(key_id, model), displacement.pin_writes_held()
+                moved = await _chat(client, key, model, "x" * 4_000,
+                                    messages=conv.turn("x" * 4_000))
+                pinned, held = _pin_for(model), displacement.pin_writes_held()
                 scheduler_registry.peek(server_a).cancel_waiter(waiter)
                 held_reply = await held_task
                 assert moved.status_code == 200 and moved.json()["served_by"] == "B", moved.text
@@ -579,9 +635,9 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
 
             displacement.reset()
             with _settings(**KNOBS):
-                warm = await _chat(client, key, model, "warm")
+                warm = await _chat(client, key, model, "warm", messages=conv.turn("warm"))
                 assert warm.status_code == 200 and warm.json()["served_by"] == "A", warm.text
-                assert pin_table.get(key_id, model) == server_a  # the warm-up created it
+                assert _pin_for(model) == server_a  # the warm-up created it
                 cooled_pin, cooled_held = await _displace()
 
             # The limit off, and the window the first run armed cleared: `0` stops new windows being
@@ -592,7 +648,7 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
             # reports is its own.
             displacement.reset()
             with _settings(**{**KNOBS, "pin_flip_cooldown_s": 0.0}):
-                assert pin_table.get(key_id, model) == server_a, (
+                assert _pin_for(model) == server_a, (
                     "the pinned machine changed between runs, so the two runs are not comparable")
                 cleared_pin, cleared_held = await _displace()
             return {

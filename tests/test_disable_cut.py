@@ -621,9 +621,9 @@ def test_a_cut_forgets_the_queue_and_the_residency_and_nothing_else():
         assert sched.active == 2, "a cut takes no slot away and cancels no stream"
         # A pin is a conversation's claim on a machine, not a place in a queue: the cut leaves the
         # table alone, and eligibility is what keeps a pinned caller off a disabled row (#245's shape).
-        pin_table.set(key_id=1, model=MODEL, server_id=901, ttl_s=600)
+        pin_table.set(conversation_id="conv-cut", model=MODEL, server_id=901, ttl_s=600)
         take_out_of_service(901, reason="operator switch")
-        assert pin_table.get(1, MODEL) == 901
+        assert pin_table.get("conv-cut", MODEL) == 901
 
         scheduler_registry.clear()
 

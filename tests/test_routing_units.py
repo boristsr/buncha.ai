@@ -354,15 +354,16 @@ def test_virtual_best_and_custom_serve_again_when_the_window_closes():
 
 # --------------------------------------------------------------------------- §6.4 pins
 async def test_pin_set_get_and_invalidate():
-    pin_table.set(key_id=7, model="m", server_id=42, ttl_s=600)
-    assert pin_table.get(7, "m") == 42
+    # The key is a conversation id (#868); the unit is what `invalidate_server` and the TTL act on.
+    pin_table.set(conversation_id="conv-a", model="m", server_id=42, ttl_s=600)
+    assert pin_table.get("conv-a", "m") == 42
     pin_table.invalidate_server(42)
-    assert pin_table.get(7, "m") is None
+    assert pin_table.get("conv-a", "m") is None
 
 
 async def test_pin_expiry():
-    pin_table.set(key_id=8, model="m", server_id=43, ttl_s=0)
-    assert pin_table.get(8, "m") is None
+    pin_table.set(conversation_id="conv-b", model="m", server_id=43, ttl_s=0)
+    assert pin_table.get("conv-b", "m") is None
 
 
 # --------------------------------------------------------------------------- §6.2 scheduler
