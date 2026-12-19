@@ -174,7 +174,7 @@ async def _admin_id() -> int:
 
 
 async def _create_key(user_id: int) -> str:
-    """A fresh key: a successful serve pins (key, model) to the serving server (§6.4), so reusing one
+    """A fresh key: a successful serve pins the served conversation to that server (§6.4), so reusing one
     key across a test would measure the pin rather than the routing decision."""
     raw = generate_client_key()
     async with get_session_factory()() as session:

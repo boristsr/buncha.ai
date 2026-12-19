@@ -18,7 +18,8 @@ last snapshot. What still comes back cold is the engine's own state: which model
 reading which box answered is *not* a clean read of the scores, and the first version of this file
 proved less than it claimed:
 
-* **A pin carries the answer.** The pin is keyed `(key, model)` (`routing/pins.py`) and it jumps to
+* **A pin carries the answer.** The pin is keyed `(conversation_id, model)` (`routing/pins.py`,
+  #868) and it jumps to
   the front of the walk when eligible (#122). The first turn of a phase pins its key, and from then
   on that key's traffic follows the pin whatever the ranking says. Measured on this rig: the same
   ranking that served four turns from the fast box ordered the **slow** one first on the raw walk

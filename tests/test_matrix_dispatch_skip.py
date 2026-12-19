@@ -350,7 +350,7 @@ async def _admin_id() -> int:
 
 
 async def _create_key(user_id: int) -> str:
-    """A fresh key: pins are keyed by (key, model), so a new key starts from the candidate walk."""
+    """A fresh key: its conversations hold no pins yet, so a new caller starts from the candidate walk."""
     raw = generate_client_key()
     async with get_session_factory()() as session:
         session.add(ClientKey(

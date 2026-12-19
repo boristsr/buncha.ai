@@ -625,8 +625,8 @@ class Settings(BaseSettings):
     # puts §6.8's hard route back exactly as it was, `503 sticky_target_unavailable` included.
     chain_rehome_enabled: bool = True
     # The "reasonable limit" half of #352's rule: one client's cache must not be rebuilt every few
-    # seconds. Per (key, model) — the pair a pin belongs to — this window says how long a client may
-    # not be displaced again. Provisional by design: 90 s sits between #333's measured 60 s swap
+    # seconds. Per (key, model) — the credential's pair, which a pin no longer shares (#868 moved
+    # the pin to the conversation) — this window says how long a client may not be displaced again. Provisional by design: 90 s sits between #333's measured 60 s swap
     # window and `pin_ttl_s`, and the shadow verdicts above are what re-choose it once a fleet has
     # shown how often displacement actually repeats. 0 turns the limit off, which makes every
     # displacement verdict eligible and the flip-rate column on Analytics the only bound.

@@ -720,9 +720,10 @@ first sends the request to the idle second entry, and `fastest`/`best` lose thei
 idle peer for the duration of the busy one's queue. The order still decides between machines that are
 comparable on this axis, and a request that must wait still waits on the machine the strategy chose.
 
-**What a pin is costing its client is measured, not acted on (#352).** A connection pin keeps a key's
+**What a pin is costing its client is measured, not acted on (#352).** A connection pin keeps one conversation's
 requests for one model going back to the server that served them, so that engine's prompt cache stays
-warm; §6.4 has always treated it as a preference, and #122 and #314 above already drop or demote it
+warm (#868 moved the pin off the credential onto the conversation; the flip window below stayed on the
+credential on purpose); §6.4 has always treated it as a preference, and #122 and #314 above already drop or demote it
 when that server cannot usefully take the request. What nothing measured was *why* the client lost its
 turn: whether the requests queued on that machine actually outrank this one (§6.1's ranks), or whether
 the client is merely late while the machine is full. The router now asks that at each dispatch and

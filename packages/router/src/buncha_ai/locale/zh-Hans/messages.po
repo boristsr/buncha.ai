@@ -4747,17 +4747,18 @@ msgstr ""
 "之间的时间。若响应没有可测量的生成窗口，则显示为破折号；其他页面引用的窗口平均值同样会排除短于 8 个 Token "
 "的响应，因为那些测量的是调度而非生成。"
 
+# authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"How this dispatch related to the (key, model) connection pin (§6.4): `hit` "
-"served by the server the pin already named, `created` established it, "
-"`renewed` had a pin but served elsewhere, `sticky` was routed by "
-"`previous_response_id` instead of the pin table. An em dash means this path"
-" records no pin."
+"How this dispatch related to the (conversation, model) connection pin "
+"(§6.4): `hit` served by the server the pin already named, `created` "
+"established it, `renewed` had a pin but served elsewhere, `sticky` was "
+"routed by `previous_response_id` instead of the pin table. An em dash means"
+" this path records no pin."
 msgstr ""
-"本次调度与 (密钥, 模型) 连接固定（§6.4）的关系：`hit` 表示由服务器提供已命中的固定；`created` "
-"表示建立了固定；`renewed` 表示原本有固定但由于在别处服务；`sticky` 表示通过 `previous_response_id` "
-"而非固定表进行路由。破折号表示此路径未记录任何固定。"
+"此调度与 (会话, 模型) 连接固定 (§6.4) 的关系：`hit` 表示由该固定已指定的服务器提供服务，`created` "
+"表示建立了该固定，`renewed` 表示原本有固定但服务于其他地方，`sticky` 表示通过 `previous_response_id` "
+"而非固定表进行路由。破折号表示该路径未记录任何固定。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Pin"
