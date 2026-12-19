@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from .spans import Guarded, contains_cjk, identifiers, numbers, word_count
+from .spans import Guarded, added_placeholders, contains_cjk, identifiers, numbers, word_count
 
 # Multi-line spans are written with [\s\S] rather than re.DOTALL: the combined pattern below must not
 # turn on DOTALL, or a greedy "." in the table branch would swallow the file from the first "|" onwards
@@ -197,6 +197,9 @@ def check_document(original: str, rewrite: str, *, max_words: int | None = None)
         return [f"protected blocks: {exc}"]
 
     failures = _structure_failures(original, restored)
+    echoed = added_placeholders(guarded.prose, rewrite)
+    if echoed:
+        failures.append(f"placeholders added: {', '.join(echoed)}")
     added = [char for char in _FORBIDDEN_IN_DOCUMENT if char in rewrite]
     if added:
         failures.append(f"markup characters added: {' '.join(added)} (protected blocks arrive as [[Pn]])")
@@ -213,6 +216,9 @@ def check_document_plain(original: str, candidate: str, *, max_words: int | None
     """
     before, after = guard_document(original), guard_document(candidate)
     failures = _structure_failures(original, candidate)
+    echoed = added_placeholders(original, candidate)
+    if echoed:
+        failures.append(f"placeholders added: {', '.join(echoed)}")
 
     lost = Counter(before.spans) - Counter(after.spans)
     gained = Counter(after.spans) - Counter(before.spans)

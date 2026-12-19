@@ -22,6 +22,12 @@ from dataclasses import dataclass
 # model "tidies" away, and the check has to be able to count occurrences reliably.
 PLACEHOLDER = "[[P{index}]]"
 _PLACEHOLDER_RE = re.compile(r"\[\[P(\d+)\]\]")
+# Every token shaped like a placeholder, including the ones that are not. A model told to "leave the
+# [[Pn]] markers where they are" sometimes leaves that literal `n` in the prose (#905), and only
+# `[[P0]]`-shaped tokens are real markers, so the invented-marker check below cannot see the echo —
+# and `[` and `]` are deliberately not markup characters. Compared as a multiset against the source,
+# so text that quotes a marker on purpose (this package's own docstrings and README) stays clean.
+_ANY_PLACEHOLDER_RE = re.compile(r"\[\[[A-Za-z0-9_]*\]\]")
 
 # Spans that are not prose and must survive byte-for-byte. Ordered; matching is non-greedy so a node
 # with several inline code spans protects each of them separately.
@@ -165,6 +171,13 @@ def word_count(text: str) -> int:
     return len(prose.split())
 
 
+def added_placeholders(before: str, after: str) -> list[str]:
+    """Placeholder-shaped tokens ``after`` carries that ``before`` did not."""
+
+    extras = Counter(_ANY_PLACEHOLDER_RE.findall(after)) - Counter(_ANY_PLACEHOLDER_RE.findall(before))
+    return sorted(extras)
+
+
 def check(
     original: str,
     rewrite: str,
@@ -189,6 +202,10 @@ def check(
         restored = guarded.restore(rewrite)
     except ValueError as exc:
         return [f"protected spans: {exc}"]
+
+    echoed = added_placeholders(guarded.prose, rewrite)
+    if echoed:
+        failures.append(f"placeholders added: {', '.join(echoed)}")
 
     lost = identifiers(original) - identifiers(restored)
     invented = identifiers(restored) - identifiers(original)
@@ -234,6 +251,10 @@ def check_plain(
     """
     failures: list[str] = []
     before, after = guard(original), guard(candidate)
+
+    echoed = added_placeholders(original, candidate)
+    if echoed:
+        failures.append(f"placeholders added: {', '.join(echoed)}")
 
     lost = Counter(before.spans) - Counter(after.spans)
     invented = Counter(after.spans) - Counter(before.spans)

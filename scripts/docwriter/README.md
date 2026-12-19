@@ -334,7 +334,10 @@ markup.
 
 With no model involved, on every answer and on every `--candidate`:
 
-- every placeholder restored exactly once — a lost, duplicated or invented one is a rejection;
+- every placeholder restored exactly once — a lost, duplicated or invented one is a rejection; so is a
+  placeholder-shaped token the source did not carry, which catches a model writing the literal `[[Pn]]`
+  it was told to preserve (#905). Text that quotes a placeholder on purpose — this file does — stays
+  clean, because the comparison is against the source rather than against a pattern;
 - no technical identifier lost or added: ticket numbers, route paths, repo file paths, `BUNCHA_AI_*` names,
   `snake_case` keys, dotted module paths, CamelCase names. Latin abbreviations and dotted initialisms
   (`e.g.`, `U.S.`) are prose, not names: spelling "United States" out is a clarity edit, and every part of

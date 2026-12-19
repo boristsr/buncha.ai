@@ -18,7 +18,7 @@ import pytest
 from scripts.docwriter import gemma, nodes
 from scripts.docwriter.catalog import CATALOG_KINDS
 from scripts.docwriter.cli import REPO_ROOT, build_parser, main
-from scripts.docwriter.documents import guard_document
+from scripts.docwriter.documents import check_document, check_document_plain, guard_document
 from scripts.docwriter.scan import quote_index, rows_for
 from scripts.docwriter.spans import check, check_plain, guard, identifiers, word_count
 
@@ -178,6 +178,32 @@ def test_text_without_a_markup_contract_may_quote_a_term():
     assert any("numbers dropped" in f
                for f in check("Retried after 3 failures.", "Retried after a few more failures.",
                               allow_markup=True))
+
+
+def test_a_placeholder_echoed_from_the_instructions_is_refused():
+    """`[[Pn]]` is how this tool's own prose *names* its markers, so a model repeats it literally.
+
+    Only `[[P0]]`-shaped tokens are placeholders, so the invented-placeholder check cannot see the
+    echo, `[` and `]` are not markup characters, and the artifact reached the printed diff on the end
+    of an otherwise good rewrite (#905). The check refuses it instead of offering it for `--apply`.
+    """
+    original = "Excludes a {{ s.name }} that reports degraded (#143)."
+    assert check(original, "Excludes the [[P0]] that reports degraded (#143).") == []
+    echoed = check(original, "Excludes the [[P0]] that reports degraded (#143). [[Pn]]")
+    assert any("placeholders added" in f and "[[Pn]]" in f for f in echoed)
+    # The hand-written path is held to the same rule, and prose that legitimately *quotes* a
+    # placeholder — this tool's own README and docstrings do — is not a violation of it.
+    assert any("placeholders added" in f
+               for f in check_plain("Excludes a degraded server.", "Excludes a degraded server [[Pn]]."))
+    assert check_plain("Rewrites text, leaving [[Pn]] markers where markup was lifted.",
+                       "Rewrites text and leaves [[Pn]] markers where markup was lifted.") == []
+    # Same rule on the markdown path, which guards fenced blocks rather than inline spans.
+    doc = "The router logs `degraded` servers (#143).\n"
+    assert check_document(doc, "The router logs [[P0]] servers (#143).\n") == []
+    assert any("placeholders added" in f and "[[Pn]]" in f
+               for f in check_document(doc, "The router logs [[P0]] servers (#143). [[Pn]]\n"))
+    assert any("placeholders added" in f
+               for f in check_document_plain(doc, "The router logs `degraded` servers (#143) [[Pn]].\n"))
 
 
 def test_a_dropped_number_is_a_finding():
