@@ -161,7 +161,7 @@ async def test_acquire_slot_carries_the_computed_hint() -> None:
 
 def test_the_hint_survives_the_anthropic_door() -> None:
     """#312's rule: the Messages wire relays the header, so a client there is told the same wait."""
-    err = OpenAIAPIError(503, "Server queue is full; try again shortly", "rate_limit_error",
+    err = OpenAIAPIError(503, "The router's queue is full; try again shortly", "rate_limit_error",
                          code="queue_full", headers={"retry-after": "45"})
     resp = err.to_anthropic_response()
     assert resp.headers["retry-after"] == "45"

@@ -126,7 +126,8 @@ never-flip set). Transport failures are terminal too: the request never reached 
 > queue_full` only when every candidate that could have taken the request was full. A run's
 > `queue_events` therefore drops in **count** (a full machine is now a hop, not an answer) and in
 > **meaning** (a remaining row says the whole fleet was full, not one server). `queue_timeout` is still
-> terminal at the router — that caller already paid `queue_wait_timeout_s` on the machine it chose — so
+> terminal at the router — that caller already paid `queue_wait_timeout_s` in the router's one line, which every
+> machine it may run on was contesting while it waited — so
 > comparing a pre-#314 report with a later one is comparing different questions.
 
 ## Common flags

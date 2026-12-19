@@ -2076,13 +2076,14 @@ class QueueDisplacement:
 class QueueRefusal(OpenAIAPIError):
     """A queue refusal that carries #315's shadow verdict for the waiter it ended.
 
-    `queue_timeout` is the refusal #315's body reverses: today it is terminal because the caller paid
-    the wait on the machine it chose, and in a shared backlog the wait is against the backlog, so the
-    refusal could have been a dispatch elsewhere. The verdict says whether that is true of *this*
-    refusal — a machine allowed to serve this waiter had a free slot while it waited — which is the
-    evidence the acting half needs, and it is also why the class exists: the row that records the
-    refusal has to carry it, so it rides the error the walk already catches rather than a second
-    channel. Everything else about the refusal is unchanged, including the client-facing response
+    `queue_timeout` is the refusal #315's shadow is measured against: SPEC-Q3 rules it terminal, and #393's
+    one fleet line is what makes that the right shape rather than a leftover from the per-machine heaps — the
+    waiter has contested every machine it may run on, so the 504 is a fleet verdict and the caller has already
+    paid the wait. The shadow does not argue against that: it records, at each freed slot, what one fleet-wide
+    queue would have dispatched instead, and this refusal is where a waiter's own verdict has to ride so the
+    row that records the refusal can carry it — a machine allowed to serve this waiter had a free slot while
+    it waited. That is also why the class exists: the verdict has no second channel, so it rides the error the
+    walk already catches. Everything else about the refusal is unchanged, including the client-facing response
     (`to_response` renders the inherited status, message, type, code and headers).
 
     `displacement` (#513) is the same channel for the same reason: a waiter that was pushed back while
@@ -2402,7 +2403,13 @@ async def acquire_slot(
         victim = sched._displace_for(rank, user_id) if settings.queue_displacement_enabled else None
         if victim is None:
             raise QueueDepthRefusal(
-                503, "Server queue is full; try again shortly",
+                # #535 ¶2: the sentence names **the router's** queue, because that is the line that is
+                # full. #393 retired the per-machine cap, so the bound firing here is `queue_global_depth`
+                # and a caller reading "server queue" is told to care about a machine it cannot see and
+                # did not choose — the same misreading ¶1 rejects for the verdict itself. The per-key
+                # refusal above already names its own owner ("this key") for the same reason: one code
+                # covers both bounds (#393 comment 13464), so the sentence is where the two are told apart.
+                503, "The router's queue is full; try again shortly",
                 "rate_limit_error", code=QUEUE_FULL_CLASS, bound=QUEUE_BOUND_FLEET,
                 # #362: the hint is the drain ahead of this caller, not a constant. A queue at its cap is
                 # precisely the situation where 1 second cannot be true — and since SPEC-R1 the cap that

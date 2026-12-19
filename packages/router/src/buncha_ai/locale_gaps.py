@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_502,
+        Gap("setting help prose", ("button.tip",), 23_582,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -203,7 +203,13 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "moving this number at all. Note that the page reached this commit already 36 words past "
             "its own declaration — the entry above claimed 23,298 while the fixture measured 23,436 — so this "
             "line moves to the new measurement and the unclaimed words are credited here rather than "
-            "reconstructed ticket by ticket."),
+            "reconstructed ticket by ticket. Measured 23,582 after #535: the queue's two help strings now "
+            "speak in fleet terms, which is the ruling's ¶2 — `Queue wait timeout`'s help replaces the claim "
+            "that the wait is for a slot on a chosen server with one clock per request that any machine it "
+            "may run on ends, and `Per-key queue depth`'s compares its refusal with the fleet depth rather "
+            "than with a full server, since SPEC-R1 retired the per-machine cap. The old wording was not "
+            "merely dated: it argued against the knob it describes, because an operator who believes only one "
+            "machine can end a wait will not raise the window that bounds every machine's."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

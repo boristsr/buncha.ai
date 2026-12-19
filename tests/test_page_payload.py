@@ -195,7 +195,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 281 * KB,  # #896 raised this 280 → 281 KB. Two sentences of operator copy were added
+    "/settings": 282 * KB,  # #535 raised this 281 → 282 KB. One sentence of operator copy
+    # moved into two existing help strings — the queue wait window now says the wait is one fleet clock that
+    # any machine the request may run on ends, and the per-key depth compares its refusal with the fleet depth
+    # instead of with a full server, which no longer caps its own queue (#393's SPEC-R1). Measured 287,852
+    # bytes on this fixture against the 287,744 this line carried (+108: two longer help strings, each
+    # rendered twice, #543). 282 KB = 288,768 leaves ~900 bytes, so this stays the tightest budget here.
+    # Nothing was shortened to fit.
+    #
+    # #896 raised this 280 → 281 KB. Two sentences of operator copy were added
     # after this line was set, and both are the copy the ruling asked for rather than weight that crept:
     # #896's slot rule ("a hold reserves **one execution slot** — the one the resident's prefix is parked
     # on — rather than the machine"), which is the sentence that tells an operator with several slots what

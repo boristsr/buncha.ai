@@ -4657,10 +4657,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # could have taken the request, and the caller's only information was that some
                 # queue was full.
                 #
-                # `queue_timeout` deliberately stays terminal: that caller has already paid
-                # `queue_wait_timeout_s` on the machine it chose, and queueing again elsewhere
-                # would double a wait the client may no longer have (docs/routing.md §6). It becomes a
-                # backlog wait, and therefore re-dispatchable, when #315 moves the queue.
+                # `queue_timeout` deliberately stays terminal, and SPEC-Q3 is the ruling that says why:
+                # in #393's one fleet line the waiter has already contested every machine it may run on,
+                # so the 504 is a fleet verdict and there is no second line left to join — queueing again
+                # elsewhere would double a wait the client may no longer have (docs/routing.md §6).
+                # Terminality is the shape of the moved queue, not a leftover from the per-machine heaps
+                # it preceded, so nothing here waits on a future reshaping of the queue.
                 # `server_offline` and #169's `client_cancelled` are terminal for the same reason
                 # they always were — the request has nowhere to go, or nobody is left to answer.
                 queue_full_skipped.append(ch.server.name)
