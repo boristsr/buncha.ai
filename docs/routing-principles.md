@@ -77,10 +77,12 @@ silently to the fleet queue — the ones with nowhere to return to are ended the
 ### SPEC-Q2 — Never park a request that can start now
 A request is queued only where no eligible candidate can begin it this instant; a full queue at one
 candidate falls through to the next rather than becoming the answer.
-**Decides:** fullness at the first-choice machine is not a refusal, and a busy candidate stays a
-fallback — the walk reorders, it never drops a machine a flaky peer would have cost the caller. It answers
-"may this be parked", not "should this start cold rather than wait for the warm one": that trade is #475.
-— #314
+**Decides:** fullness at the first-choice machine is not a refusal, and a busy candidate stays a fallback —
+the walk reorders, it never drops. The same read is taken twice, at the ranking and again where the line
+would be joined, because a slot another arrival took in between is the case it is for (#876). It answers
+"may this be parked", not "should this start cold rather than wait for the warm one": that trade is #475, so
+a machine warm for somebody else is no reason, and the only one built is this conversation's own warm pair.
+— #314, #876
 
 ### SPEC-Q3 — A queue timeout is terminal
 When the wait runs out the answer is "nothing in the fleet could start this in time". The waiter is not

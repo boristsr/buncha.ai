@@ -170,6 +170,11 @@ async def _no_room_left(fleet, key_label: str):
     # simultaneous dispatch leaves "every machine holding its slot" waiting for a state the router does
     # not always pass through: 6 rounds in 44 never reached it. Held in hand, the next arrival is scored
     # against the taken slot and goes to the machine with headroom instead (measured 6/6).
+    #
+    # #876 makes the simultaneous form viable as well, since a holder that arrives at a machine which
+    # filled after it was ranked now steps past it rather than queueing there. The held-in-hand fill is
+    # kept anyway, and that is a decision rather than a leftover: this rig is about the wording of a
+    # refusal, and a premise that only holds while a routing rule behaves is a premise about that rule.
     holders: list[asyncio.Task] = []
     holding = 0
     for attempt in (1, 2):

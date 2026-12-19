@@ -1468,6 +1468,13 @@ def check_queue_full_hops(rows: list[Row]) -> Check:
     What this cannot measure is stated rather than guessed at: `queue_wait_ms` on a hop row is the wait at
     the machine that **took** the request, so the failed admission at the other machine has no price on the
     row. Whether a hop costs the caller anything is #609's open half, and no reading here pretends to know.
+
+    Since #876 a hop id does not necessarily mean the machine named *refused*. The park-point fall-through
+    steps past a machine that had no slot without ever being refused by it, and records it in the same
+    column because it is the same operator fact — this box was full when I arrived, and the fleet served me
+    elsewhere. So read `hops_total` as "machines stepped past at a full queue", of which
+    `all_full_refusals` is the part that ended in a `queue_full`. Both kinds honour the one hard rule this
+    check asserts: the machine a row names is never the machine that served it.
     """
     served = [r for r in rows if r.status < 400 and r.server_id is not None]
     hop_rows = [r for r in served if r.queue_full_skipped_ids]

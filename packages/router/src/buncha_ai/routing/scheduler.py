@@ -2178,6 +2178,36 @@ async def watch_client_disconnect(
     return False
 
 
+class StartableElsewhere(Exception):
+    """#876: this machine could not begin the request, and a candidate the walk has not tried can.
+
+    SPEC-Q2 ruled *"a request is queued only where no eligible candidate can begin it this instant"*, and
+    since #314 the walk has honoured it by **reordering** the candidates before the first grab. #870's rig
+    measured what that leaves: two arrivals scored in the same instant both see the same free slot, both
+    rank the same machine first, and the second parks behind the first there while an idle machine never
+    gets a scheduler at all — six rounds in forty-four, with the parked caller paying 903 ms for a slot the
+    fleet did not need to spend. The order was true when it was built and false by the time it was walked,
+    and nothing re-read it. Ruled 2026-12-19 (option A, comment 27090): *"if theres a free machine, a new
+    request should hit it, unless theres some residency pinning"*, and *"unless theres some kind of
+    compelling reason to hold it for a server, then it makes no sense to wait"* — so the rule is re-read at
+    the instant it is acted on, and falling through is the default rather than the exception.
+
+    This is why the signal is an exception rather than a return code. Joining the line is the thing being
+    declined, and it happens at one point in `acquire_slot`: every caller that could not grab a slot would
+    otherwise have to ask the same question before it enqueues, and one caller that forgot to would be a
+    silent return to the stacking this removes. Raising means the decline is impossible to overlook.
+
+    `server_id` names the machine that was stepped past, which is the fact the walk needs for its note and
+    its log line. It says nothing about *why* another candidate was better: that is the caller's predicate,
+    which is where the residency hold-back lives (`acquire_slot` keeps its queue, #624's rule in this
+    module's docstring, and learns only that this machine is not where this request belongs).
+    """
+
+    def __init__(self, server_id: int) -> None:
+        super().__init__(f"another candidate can begin this request; not queueing on server {server_id}")
+        self.server_id = server_id
+
+
 async def acquire_slot(
     server: Server, user_id: int | None, rank: int, model: str = "", family: str = "",
     disconnect_check: Callable[[], Awaitable[bool]] | None = None,
@@ -2189,6 +2219,7 @@ async def acquire_slot(
     conv_id: str | None = None,
     patience: RequestPatience | None = None,
     must_queue: bool = False,
+    startable_elsewhere: Callable[[], bool] | None = None,
 ) -> Slot:
     """Acquire a slot on `server`, queueing (priority-ordered) if it is saturated.
 
@@ -2272,6 +2303,18 @@ async def acquire_slot(
     notices, from the residency gate's answer, and hands the fact in rather than reaching into this module:
     `routing/scheduler.py` keeps its queue, and learns only that this one caller may not skip it.
 
+    `startable_elsewhere` (#876, SPEC-Q2 read strictly) is the caller's answer to a question asked **after
+    the grab failed and before this machine's line is joined**: could a candidate this walk has not tried
+    begin this request this instant? When it answers yes, this function raises `StartableElsewhere` instead
+    of enqueueing, and the walk moves to that candidate. It is injected, like `disconnect_check`, because
+    "can begin this request now" is one rule with one definition — `proxy.router._can_start_now`, the same
+    read §5's ordering was built from — while the candidate list, its route-gap memory and the residency
+    hold-back are the walk's business rather than the queue's. `None` is a caller that asks nothing of the
+    fleet: a realtime session, which reserved its slot before the conversation began, and a pre-warm, which
+    is not competing for a turn. Nothing is declined for a caller that did not ask, and a caller with a
+    `stand` is never declined either: a residency hold owed **here** is #473's place in *this* line, and
+    walking away from it would spend the pair the hold was imposed to protect.
+
     Raises OpenAI-format 503 (queue full), 504 (queue timeout), or 499 (client
     disconnected while queued) per §6.2. A refusal that ended a wait carries #315's verdict as a
     `QueueRefusal`, so the caller's refusal row can say what a shared backlog would have done with it.
@@ -2286,6 +2329,29 @@ async def acquire_slot(
     sched = scheduler_registry.get(server)
     if stand is None and not must_queue and sched.try_acquire(model, family, rank=rank, user_id=user_id):
         return Slot(sched, model, user_id=user_id)
+
+    # #876 (SPEC-Q2, ruled 2026-12-19): this machine cannot begin the request, and the walk says another
+    # candidate it has not tried can. Step past rather than join the line.
+    #
+    # The position is the whole change. §5's ordering asked this question once, before the first grab, and
+    # #870 measured the gap that leaves: two arrivals scored in the same instant both saw the same free
+    # slot on the same machine, so one of them queued there for 903 ms while another machine sat with a
+    # scheduler it never got. Asking again here, after the failed grab, is what makes the ruled sentence
+    # true at the instant it is acted on rather than at the instant the list was ranked — and it is atomic
+    # in a way re-ranking could not be, because `try_acquire` above and `_occupy` inside it run with no
+    # await between the read and the take: whichever of the two arrivals loses the race is the one that
+    # finds the slot gone here, which is exactly the arrival the ruling is about.
+    #
+    # Asked before the depth bounds, not after them. #342's share and the fleet's line both answer a
+    # question about *waiting*, and a request that is about to start somewhere is not waiting; the fleet
+    # bound is a fleet-wide counter, so the candidate it walks on to answers the same question and refuses
+    # the same way if the line really is the problem. `stand is None` is the hold-back this module owns
+    # (#473), and the residency one belongs to the caller's predicate — which is the only reason this is a
+    # callback rather than a read of `allowed` here: `_can_start_now` needs each candidate's `ServerModel`
+    # row, and a queue that reached into model rows would be a second place deciding what "startable"
+    # means (#227 rule 4).
+    if startable_elsewhere is not None and stand is None and startable_elsewhere():
+        raise StartableElsewhere(sched.server_id)
 
     # Busy → enqueue, subject to the depth bounds: #342's bound on this caller's own line, then the
     # machine's share and the fleet's (#386 ruling 6 says the fleet depth is the refusal that should be

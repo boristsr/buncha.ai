@@ -108,6 +108,7 @@ from ..routing.scheduler import (
     QueueRefusal,
     ResidencyStand,
     Slot,
+    StartableElsewhere,
     acquire_slot,
     fleet_drain_retry_after,
     queue_full_hint,
@@ -2682,6 +2683,64 @@ def _prefer_startable(choices: list[Choice], engine_path: str) -> list[Choice]:
     return ready + [c for c, ok in zip(choices, startable, strict=True) if not ok]
 
 
+def _held_for_this_pair(conv: ConvIdentity | None, ch: Choice) -> bool:
+    """#876's "unless": is there a compelling reason to wait for *this* machine?
+
+    The ruling left the test to the build — *"unless theres some kind of compelling reason to hold it for a
+    server"* — and named residency as its example, so the one reason built is the one it named: this
+    conversation is what the pair on this machine is warm for, so the wait defends bytes this caller would
+    otherwise pay to re-prefill anywhere else. Read through `resident_conv`, the same read #446's
+    `pair_waiters` exclusion makes, so "whose pair is this" has one answer in the codebase.
+
+    Three things are deliberately **not** reasons, each worth the sentence:
+
+    * **A machine warm for somebody else.** That is #475's trade — wait for the warm box or start now on
+      another that is just as ready — and the maintainer ruled it stays unpriced: `routing/warm_wait.py`
+      records both sides and dispatches nothing. Making it a hold-back would restore the stacking this
+      ticket exists to remove, because a machine the score ranks first is almost always warm for someone.
+    * **The connection pin.** The pin already jumped this machine to the front of the list. Making a full
+      machine unpassable for a *preference* is the behaviour #868 exists to remove, and #868 rules the pin
+      follows a conversation rather than a key — until it lands, a key's pin must not hold a conversation's
+      request out of an idle machine.
+    * **#624's `must_queue`.** That rule says this machine's free slot belongs to the pair's new owner, so
+      join its line. Walking on to an idle machine is not overtaking anyone, and #876 says the idle machine
+      takes the request.
+    """
+    if conv is None or ch.model is None or not ch.server.residency_enabled:
+        return False
+    return residency_planner.resident_conv(ch.server.id, ch.model) == conv.conversation_id
+
+
+def _park_is_owed_elsewhere(conv: ConvIdentity | None, choices: list[Choice], from_i: int,
+                            engine_path: str | None, asked: Choice) -> bool:
+    """#876: at the instant this walk would join `asked`'s line, does a candidate still ahead beat it?
+
+    SPEC-Q2's **Decides:** line says the walk *reorders*; #876's ruling (2026-12-19, option A) is that a
+    machine which turns out not to be able to start the request is stepped past rather than waited on, even
+    when the order said otherwise: *"if theres a free machine, a new request should hit it, unless theres
+    some residency pinning"*, and *"unless theres some kind of compelling reason to hold it for a server,
+    then it makes no sense to wait"*. §5's ordering asked this once, before the first grab; this asks it
+    again where the answer is acted on, which is the only point the ruled sentence can be true.
+
+    * **Forward only** — `choices[from_i + 1:]`, hence the `enumerate` on the walk's `for`. SPEC-Q2's other
+      half is *"the walk reorders, it never drops"*, and a fall-through that could look backwards has no
+      last machine to park on. Reading forward is what makes the walk terminate: the final candidate always
+      parks, whatever the earlier ones concluded, so a busy candidate stays the fallback exactly as #314
+      left it, and #314's mutation-proof (*filter rather than reorder* turns a parked caller into a refused
+      one) stays red.
+    * **The same rule, not a near-copy** — `_startable_flags` is the read `_prefer_startable` built this
+      very list from, so the two ends of the walk cannot disagree about what "can begin now" means, and both
+      carry #233's `route_gaps` memory (a machine the origin has already refused this route is not headroom,
+      it is a 404) and #103's probe window. That is also what keeps #475 out of this: a fall-through only
+      ever lands on a box that can begin this instant, never on one that would have to load or swap, so
+      nothing here prices a wait for warmth against the cost of a re-prefill.
+    * **Not away from our own warm pair** — `_held_for_this_pair`, the ruling's "unless".
+    """
+    if _held_for_this_pair(conv, asked):
+        return False
+    return any(_startable_flags(choices[from_i + 1:], engine_path))
+
+
 def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, raw_body: bytes,
                       payload: dict | None, endpoint: _Endpoint, path: str,
                       stream: bool, ignore_prev: bool,
@@ -3768,7 +3827,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             # now instead of a quarter-second from now.
             await asyncio.sleep(max(0.0, patience.window_s(backoff)))
 
-    for ch in choices:
+    for walk_i, ch in enumerate(choices):
         if attempts >= _MAX_ATTEMPTS:
             break
         # #616 option A: no patience left means no candidate is started, because a candidate started past
@@ -4407,6 +4466,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # and "the freed pair goes to the conversation that has waited longest" both mean. False
                     # for every other arrival, so nothing else in this fleet can lose its grab.
                     must_queue=claim_expired,
+                    # #876 (SPEC-Q2, ruled 2026-12-19): asked only if the grab below fails — the walk's
+                    # answer to "may I join this line", read at the instant of the answer rather than at the
+                    # instant the list was ranked. The candidate and its position are bound when the callback
+                    # is built, as `_residency_hold_for` binds `asked`, because the question is about the
+                    # machine *this* iteration is standing in front of. A re-entry of the `while` above that
+                    # owes a residency stand (#531) is not asked at all — `acquire_slot` keeps a caller that
+                    # already holds a place in that line — and any other re-entry asks the same machine the
+                    # same question again, which is the point of asking at the instant rather than early.
+                    # Neither of the other two callers passes this: a realtime session already holds its
+                    # slot and a pre-warm is not competing for a turn.
+                    startable_elsewhere=lambda _asked=ch, _i=walk_i: _park_is_owed_elsewhere(
+                        conv, choices, _i, engine_path, _asked,
+                    ),
                 )
                 # Time waiting for a slot (0 on a non-blocking grab, >0 when queued) (§11). Measured from the
                 # instant a residency stand opened when there was one: #211's three windows are windows on a
@@ -4520,6 +4592,30 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     log.warning("residency_planner_failed", stage="note", server_id=ch.server.id,
                                 server=ch.server.name, model=ch.model, error=type(exc).__name__)
                     pass
+        except StartableElsewhere as spread:
+            # #876: this machine could not begin the request, and a candidate still ahead on this walk can.
+            # Nothing was spent getting here — no slot, no queue place, no wait — so the walk moves on,
+            # which is the whole rule: *"if theres a free machine, a new request should hit it"*.
+            #
+            # The note reuses #314's `queue_full` rather than adding a code. `admission.py` defines it as
+            # "the host was at its cap and its queue", which is exactly what happened here; a second word for
+            # the same fact would split one operator question — which box was full when I arrived — across
+            # two Analytics groups, and the note exists so a storm of identical admissions collapses into
+            # one group. For the same reason the machine lands in #609's `queue_full_skipped_ids` like any
+            # other hop: it is the read of *which* machine a served request was stepped past, and #876
+            # steps past one. `queue_guard.py`'s SPEC-Q2 pass therefore counts these spreads in its hop rate
+            # — correct, and its wording is amended there to say a hop no longer implies a refusal. What
+            # stays true is the guard's one hard rule, that a row may not name the machine that served it:
+            # a spread leaves the machine it names unserved, because it never took a slot there.
+            #
+            # `server_id` on the exception is the machine `acquire_slot` was standing in front of, which is
+            # the same machine `ch` names on this iteration; both are logged so a reader can tell the two
+            # apart from the row, where only the id survives.
+            trace.exclude(ch.server.id, QUEUE_FULL)
+            log.info("candidate_spread_fall_through", server_id=spread.server_id, server=ch.server.name,
+                     model=ch.model, engine_path=engine_path, attempts=attempts,
+                     key_id=principal.key_id)
+            continue
         except OpenAIAPIError as exc:
             # #642: the two depth bounds answer with one code, and the raise site is the only place that
             # knows which one spoke. Read it once here so both ways this refusal can leave the walk —

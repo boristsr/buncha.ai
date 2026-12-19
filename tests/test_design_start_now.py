@@ -38,7 +38,7 @@ that booted holding `m1` answers `loaded` for it on `/api/v0/models`, and the ro
 (`_set_status(server_b, model_b, ModelStatus.unloaded)`, `sched.active = 1`) and then test against it;
 a door whose warm side was declared by the test is a door tested against the test.
 
-**The four claims**, each measured on traffic, and the mutation that reddens that claim and only that
+**The five claims**, each measured on traffic, and the mutation that reddens that claim and only that
 claim (each was run against the shipped code before it was written down):
 
 1. A busy first choice does not park the request: it is served on the box the score ranks *behind*,
@@ -50,18 +50,26 @@ claim (each was run against the shipped code before it was written down):
    reorder.
 4. A box that would have to load the model cannot begin this request, so the busy warm machine keeps
    it and the cold idle one pays nothing. Mutation: drop the residency clause from `_can_start_now`.
+5. (#876) An order that goes stale *mid-walk* is re-read at the park point: a machine the order still names
+   first, once it can no longer take the request, is stepped past and the caller is *started* on the next
+   box with `queue_wait_ms == 0`, with the stepped-past machine recorded on the row as a hop. Mutation:
+   never decline the park (`routing/scheduler.py::acquire_slot` ignores `startable_elsewhere`). Its four
+   clauses — the forward-only read, the headroom read, the residency hold-back, and which callers are asked
+   at all — are pinned clause by clause in `tests/test_start_now_spread.py`, and claim 5 explains why this
+   file hands the stale order over rather than racing two arrivals to produce it (#226).
 
-The ruled sentence's other half — a full queue falls through rather than becoming the answer — is not
-claimed here, and saying why is part of this file's job. #393's SPEC-R1 retired the per-machine
-waiting cap (`ServerScheduler.queue_full`, gone since 2026-11-27), so `queue_full` is now raised only
-by the **fleet's** line (`scheduler_registry.global_queued()`) or one credential's share of it
-(#342's `key_waiting`), and `acquire_slot` checks that bound only when it has to *park*: a candidate
-with a free slot grabs it first. Under those rules a refusal at one candidate is a refusal at every
-candidate that must queue, which is what `test_start_now_admission.py::test_every_full_candidate_answers_queue_full_after_the_fleet_was_tried`
+The ruled sentence's other half — *a full queue falls through rather than becoming the answer* — is claimed
+here only for the park point (claim 5). The **refusal** half is not, and saying why is part of this file's
+job. #393's SPEC-R1 retired the per-machine waiting cap (`ServerScheduler.queue_full`, gone since
+2026-11-27), so `queue_full` is now raised only by the **fleet's** line
+(`scheduler_registry.global_queued()`) or one credential's share of it (#342's `key_waiting`), and
+`acquire_slot` checks that bound only when it has to *park*: a candidate with a free slot grabs it first.
+Under those rules a refusal at one candidate is a refusal at every candidate that must queue, which is what
+`test_start_now_admission.py::test_every_full_candidate_answers_queue_full_after_the_fleet_was_tried`
 and `test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
-already measure. A rig could not give that clause a mutation of its own without also disabling the
-door, so it is guarded as behaviour, and the door's half — the request never *needs* the fall-through
-because it was never sent to a machine that could not begin it — is what this file proves.
+already measure. A rig could not give that clause a mutation of its own without also disabling the door, so
+it is guarded as behaviour — and #876 changed none of it: the spread it adds happens before the depth
+bounds are read, because a request that is about to start somewhere is not waiting for a place.
 
 What #475 ruled stays out: `routing/warm_wait.py` and `tests/test_warm_wait_shadow.py` record both
 sides of a start-now/wait-for-warm admission, and the *balance* between them is an open decision
@@ -79,6 +87,7 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.models import ModelStatus, Server, ServerModel
 from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.metrics import metrics_registry
+from buncha_ai.routing.scheduler import scheduler_registry
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet, wait_until
 
 pytestmark = pytest.mark.slow
@@ -524,3 +533,105 @@ async def test_a_box_that_would_have_to_load_the_model_cannot_begin_the_request(
             )
         finally:
             await _drain(*holders)
+
+
+# --------------------------------------------------------------------------- claim 5 (#876)
+async def test_a_machine_that_filled_after_the_order_was_built_is_stepped_past():
+    """#876: the order is re-read at the park point, because between the two it can go stale.
+
+    Claims 1–4 all have a walk obeying an order that was true when it was built. #870 measured the case
+    where it stops being true mid-walk: two arrivals scored in the same instant both see the same free slot
+    on the same machine, one takes it, and the other joins that machine's queue — 903 ms paid for a slot the
+    fleet did not need to spend — while the idle machine keeps its scheduler. #314's reordering cannot help,
+    because the reorder already happened. #876 takes the same read a second time, at the instant the request
+    would join the line: this box cannot begin the request, a candidate still ahead can, so step past
+    (`proxy/router.py::_park_is_owed_elsewhere`, `routing/scheduler.py::acquire_slot` raising
+    `StartableElsewhere`).
+
+    Ruled 2026-12-19 (option A, #876 comment 27090): *"if theres a free machine, a new request should hit
+    it, unless theres some residency pinning"*, and *"unless theres some kind of compelling reason to hold
+    it for a server, then it makes no sense to wait"*. This request shares no conversation with anything and
+    no residency is in the rig, so what is measured is the ruling's default, which is the spread; the
+    "unless" and the boundaries of "can begin now" are pinned clause by clause — each with its own mutation
+    — in `tests/test_start_now_spread.py`.
+
+    **The rig supplies the staleness; it does not race for it.** #226 forbids a design test from sleeping
+    its way into a premise about one event loop, and an earlier draft of this test tried exactly that (six
+    simultaneous arrivals, counted stacks). It is deleted here rather than kept, and what it measured is
+    reported: five runs with #876 reverted, **five green** — this machine admits each arrival's ranking and
+    grab without yielding to the next, so the stacked order #870 saw in six rounds of forty-four does not
+    occur on this fleet at this size. A test that cannot fail when the rule is removed is decoration. So
+    the premise is handed over directly: `fast`'s non-blocking grab is made to fail while its own counters
+    still advertise a free slot. That is not a fabrication of what any rule decides — `try_acquire` is the
+    scheduler's public "can I have it *now*" door, and the state injected is precisely the one the ruling is
+    about: the order says this machine, the machine says no. What the test then reads is entirely the
+    router's and the engines': which box was asked, whether the caller waited, and what the row recorded.
+
+    Four reads, and the mutation that reverts #876 reddens all four at once (measured 5 runs, 5 red):
+
+    * `fast`'s own engine was never asked for the measured chain — the walk stepped past it;
+    * the row credits `mid`, and its `queue_wait_ms` is 0: the request was **started**, not parked, which
+      is the half no comparator test can see (`docs/routing.md` §5 calls the same distinction the reason
+      this file exists);
+    * the row carries `fast` in #609's `queue_full_skipped_ids`, so the machine stepped past is countable
+      on the row the spread produced, and `mid` is not;
+    * `mid` served it, so no machine was dropped: SPEC-Q2's *"the walk reorders, it never drops"* still
+      holds after a fall-through.
+    """
+    async with sim_fleet(**_fleet()) as fleet:
+        earned = await _warm_the_fleet(fleet, ranked=("fast", "mid", "slow"))
+        stored = await _verdicts(fleet)
+        m1 = fleet.model("m1")
+        assert all(stored[b][m1] is ModelStatus.ready for b in ("fast", "mid", "slow")), stored
+
+        fast_id = fleet.server_ids["fast"]
+        fast_sched = scheduler_registry.peek(fast_id)
+        assert fast_sched is not None, "the box the order prefers has no scheduler to make stale"
+        real_try_acquire = fast_sched.try_acquire
+        # The injection, and the state it stands for: `fast` was startable when §5 built the order — its
+        # counters still say so, which is why the order still names it first — but the slot is gone by the
+        # time the walk reaches for it, exactly as it was for the second of #870's two simultaneous
+        # arrivals. Nothing here tells the walk that `mid` exists or where to go.
+        fast_sched.try_acquire = lambda *a, **kw: False  # type: ignore[method-assign]
+        try:
+            resp = await fleet.chat("caller", "m1", chain="measured", turn=1, history=True)
+            assert resp.status_code == 200, (
+                f"the request a machine could not take was refused ({resp.status_code}) rather than "
+                f"walked on: {resp.text}. A spread is a hop, and a hop ends the walk only when the "
+                "candidate list does"
+            )
+            served = resp.json()["served_by"]
+            assert served != "fast", (
+                f"the spread was addressed to {served!r}, the machine that could not take the request, "
+                f"even though the walk had {earned} to rank on and {served!r} had a free slot"
+            )
+            assert _chains_served(fleet.engine("fast"), "measured") == 0, (
+                "the machine the walk stepped past was asked for the chain anyway: a spread that spends "
+                "an engine attempt is a retry, and a retry is what #876 exists to avoid"
+            )
+            assert _chains_served(fleet.engine(served), "measured") == 1
+
+            rows = await _plain_rows(fleet)
+            assert len(rows) == 1, [(r.status, r.queue_wait_ms, r.server_id) for r in rows]
+            row = rows[0]
+            assert row.server_id == fleet.server_ids[served], (
+                f"the ledger credits the request to server {row.server_id}, not to {served!r} "
+                f"({fleet.server_ids})"
+            )
+            assert not row.queue_wait_ms, (
+                f"the row says this request waited {row.queue_wait_ms} ms for a slot while {served!r} "
+                "had one free: that is the 903 ms #870 measured, and the ruling is that it is not what "
+                "a free machine is for"
+            )
+            hops = (row.queue_full_skipped_ids or "").split()
+            assert str(fast_id) in hops, (
+                f"#609's hop record does not name the machine that was stepped past: "
+                f"{row.queue_full_skipped_ids!r}. Without it a spread is invisible on the row it produced, "
+                "which is the gap #609 was opened for"
+            )
+            assert str(fleet.server_ids[served]) not in hops, (
+                f"the row blames {served!r} for its own hop: {row.queue_full_skipped_ids!r}. "
+                "`queue_guard.py`'s SPEC-Q2 pass reports a row that does this as a broken record"
+            )
+        finally:
+            fast_sched.try_acquire = real_try_acquire  # type: ignore[method-assign]
