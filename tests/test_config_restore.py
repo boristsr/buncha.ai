@@ -45,6 +45,7 @@ from buncha_ai.models import (
     User,
 )
 from buncha_ai.notify.manager import NotificationManager
+from buncha_ai.share_windows import ShareWindow, dump_windows
 from buncha_ai.security import hash_password
 from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
 
@@ -149,6 +150,18 @@ def _server(name: str) -> Server:
             return srv
 
     return asyncio.run(_go())
+
+
+def _set_schedule(name: str, windows: list[ShareWindow]) -> None:
+    """Give a server a schedule directly, so a test starts from a drawn one rather than an empty column."""
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            srv = (await session.exec(select(Server).where(Server.name == name))).first()
+            srv.share_windows_json = dump_windows(windows)
+            session.add(srv)
+            await session.commit()
+
+    asyncio.run(_go())
 
 
 def _prices(name: str, model_id: str) -> dict[str, float | None]:
@@ -443,6 +456,61 @@ def test_a_restore_still_refuses_an_engine_url_and_a_widened_share():
         reasons = [e["reason"] for e in logs if e["event"] == "config_server_field_skipped"]
         assert any("owner" in r.lower() for r in reasons), reasons
         assert any(e["event"] == "config_server_share_skipped" for e in logs)
+
+
+def test_a_restore_cannot_give_a_foreign_server_its_first_schedule():
+    """#141's schedule rule survives #243's flag, at the case the minute test used to miss.
+
+    Ruling 24662 ¶4 puts a document's `share_windows` under the same narrowing rule as `share_scope`, and
+    ¶2's parenthetical calls the **first** window on a server that had none a widening. A restore raises
+    a cap and puts prices back, and still cannot do this; the entry's other field lands, because the
+    import skips a field rather than aborting an entry.
+    """
+    _ensure_tables()
+    with TestClient(app) as c:
+        _login(c)
+        name = _add_foreign_server(_add_user(f"own-{uuid.uuid4().hex[:8]}"))[1]
+        with capture_logs() as logs:
+            _import(c, {"servers": [{"name": name, "max_concurrent": 8,
+                                     "share_windows": [{"days": [0], "start": "09:00", "end": "17:00"}]}]},
+                    restore=True)
+        assert any(e["event"] == "config_server_schedule_skipped" for e in logs), logs
+    srv = _server(name)
+    assert srv.max_concurrent == 8, "a refused schedule is a skipped field, not a skipped entry"
+    assert json.loads(srv.share_windows_json) == [], "the first window must not reach the row"
+
+
+def test_a_config_entry_may_cut_a_foreign_schedule_but_not_widen_it():
+    """Both sides of ruling 24662 ¶2 through the import door, which is where #693's review looked next.
+
+    The minute comparison — not the new no-schedule rule — is what decides these two, so they are the
+    pair that keeps the gate honest on a server that already has a schedule: a document may take hours
+    away from somebody else's machine and may not give it back. Each entry carries `max_concurrent`
+    because a skipped field must not become a skipped entry.
+    """
+    _ensure_tables()
+    monday = ShareWindow(days=(0,), start=9 * 60, end=17 * 60)
+    with TestClient(app) as c:
+        _login(c)
+        wide, tight = (_add_foreign_server(_add_user(f"own-{uuid.uuid4().hex[:8]}"))[1] for _ in range(2))
+        _set_schedule(wide, [monday])
+        _set_schedule(tight, [monday])
+
+        with capture_logs() as logs:
+            _import(c, {"servers": [
+                {"name": wide, "display_name": "wide",
+                 "share_windows": [{"days": [0], "start": "08:00", "end": "17:00"}]},
+                {"name": tight, "display_name": "tight",
+                 "share_windows": [{"days": [0], "start": "10:00", "end": "16:00"}]},
+            ]})
+        skipped = [e for e in logs if e["event"] == "config_server_schedule_skipped"]
+        assert [e["name"] for e in skipped] == [wide], skipped
+    narrowed = ShareWindow(days=(0,), start=10 * 60, end=16 * 60)
+    for name, expect, label in ((wide, [monday], "wide"), (tight, [narrowed], "tight")):
+        srv = _server(name)
+        assert json.loads(srv.share_windows_json) == json.loads(dump_windows(expect)), name
+        # The entry was not skipped along with the field: the label beside a refused schedule landed.
+        assert srv.display_name == label, name
 
 
 def test_a_restore_never_mints_or_clears_a_tunnel_token():

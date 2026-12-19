@@ -16,7 +16,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..models import Server, ServerUser, ShareScope, User
-from ..share_windows import narrowing_ok
+from ..share_windows import has_no_schedule, narrowing_ok
 
 # One error string reused by every surface: REST 403 detail, SSR flash, import log reason.
 WIDEN_DETAIL = "Admins may not widen sharing on a server they do not own (they may narrow it)."
@@ -42,11 +42,19 @@ async def sharing_widen_check(
     schedule is a narrowing only when every minute it shares was already shared — so an admin may cut
     an hour off someone's window and may not add one, and `share_windows.narrowing_ok` is the one place
     that question is answered (it reads a window list into minutes first, which is what makes a set of
-    overlapping windows judge correctly).
+    overlapping windows judge correctly). The same ruling's parenthetical makes a **first** window on a
+    server that has no schedule a widening as well, so only the owner ever draws one; that is the one
+    case where the gate and the admission door read `[]` differently, and `has_no_schedule` is how the
+    refusal says which of the two the caller hit.
     """
     if server.owner_id == actor_id:
         return None
     if new_windows is not None and not narrowing_ok(server.share_windows_json, new_windows):
+        if has_no_schedule(server.share_windows_json):
+            # The one refusal whose cause is not the arithmetic: nothing was shared before, so the
+            # proposed windows are the first ones, and ruling 24662 ¶2 gives that act to the owner.
+            return (f"{WIDEN_DETAIL} This edit: the server has no sharing schedule, and only its owner "
+                    "can draw a first window on it.")
         return f"{WIDEN_DETAIL} This edit: the sharing schedule would share minutes it did not share before."
     old_scope = server.share_scope
     scope_after = new_scope if new_scope is not None else old_scope

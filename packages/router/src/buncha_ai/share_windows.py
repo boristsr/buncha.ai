@@ -35,8 +35,12 @@ the cost follows from it:
   when they saved it, and it stays there through April. The UI renders stored windows in the viewer's own
   time, so what the owner sees is honest; what they may not notice is that it drifted. The save form says
   the schedule is stored in UTC, in those words.
-* **The empty schedule means always shared**, which is what every server that has never had a window means
-  today: `[]` is not "never", it is "no schedule", so deploying this changes no fleet's behaviour.
+* **The empty schedule means always shared at the door**, which is what every server that has never had a
+  window means today: `[]` is not "never", it is "no schedule", so deploying this changes no fleet's
+  behaviour. The one place that reads it the other way is #141's narrowing gate, where ruling 24662 ¶2's
+  parenthetical ("the first window on a server that had none is widening") is only true if having none
+  means having nothing to narrow from — see :func:`narrowing_ok` for why the two readings are a ruling
+  rather than a slip.
 """
 from __future__ import annotations
 
@@ -374,6 +378,22 @@ def _shared_mask(raw: str | None) -> int:
     return FULL_WEEK_MASK if not raw else _mask_cached(raw)
 
 
+#: The stored values that mean "no window has ever been drawn on this server", as opposed to a blob this
+#: router cannot read. The two fail differently — see :func:`has_no_schedule`.
+_NO_SCHEDULE = frozenset({"[]", "null"})
+
+
+def has_no_schedule(raw: str | None) -> bool:
+    """Is this stored value *no schedule at all* (absent, blank, `[]`, `null`)?
+
+    Deliberately narrower than :func:`parse_windows` returning nothing: an unreadable blob is not "no
+    schedule", it is "a schedule nobody can read", and #66 keeps its company — the door reads it as
+    always shared and #141's gate reads it the same way, so a data fault costs a server its protection
+    but never costs an administrator the ability to repair it.
+    """
+    return not raw or not raw.strip() or raw.strip() in _NO_SCHEDULE
+
+
 def narrowing_ok(old_raw: str | None, new_raw: str | None) -> bool:
     """#141's rule for a schedule: the new one may share no minute the old one did not (ruling 24662 ¶2).
 
@@ -382,17 +402,24 @@ def narrowing_ok(old_raw: str | None, new_raw: str | None) -> bool:
     pair narrow correctly: `{Mon 09-12, Mon 11-14}` shares through 14:00, so proposing `Mon 09-15` widens
     even though every proposed window "looks like" one that was already there.
 
-    The two consequences worth naming, because both are the kind an operator meets first:
+    Two consequences are the kind an operator meets first, and both are the ruling's own words:
 
     * **Deleting a schedule is widening** — `[]` shares every minute, including the ones the deleted windows
       held closed — so an admin cannot open a window set to always by editing somebody else's server.
-    * **Adding a first schedule to a server that had none is a narrowing** here, since it closes the hours
-      outside it. Ruling 24662 ¶2 says the opposite in a parenthetical (*"including the first window on a
-      server that had none — is widening"*), which reads as written with an empty schedule meaning "shares
-      nothing" while ¶1's default and this module's admission test both mean "shares always". The ruled
-      mechanism is implemented as ruled and the contradiction is asked about on #693 rather than resolved
-      here; if the maintainer wants the literal parenthetical, the change is one line in `_shared_mask`.
+    * **A server that has no schedule has nothing to narrow**, so an administrator may leave it alone and
+      nothing else: *"Anything that adds shared time — including the first window on a server that had
+      none — is widening and answers 403."* Drawing a first window is its owner's act, and the owner is
+      never asked this question at all, because `sharing_widen_check` answers for the owner's own server
+      before this runs.
+
+    Read both sides by the door's rule and the second bullet looks like a contradiction, and that
+    contradiction is what #693's review caught: `[]` shares the whole week there, so a first window reads
+    as a cut. The gate is where the ruling's wording wins, and it wins by naming the case rather than by
+    reading one stored value two ways — which is why an empty-to-empty edit stays the no-op it should be,
+    and why #693's reading 1 (an empty column cannot shut a deployed fleet's sharing) is untouched.
     """
+    if has_no_schedule(old_raw):
+        return has_no_schedule(new_raw)
     old_mask, new_mask = _shared_mask(old_raw), _shared_mask(new_raw)
     return (new_mask & ~old_mask) == 0
 
@@ -488,6 +515,7 @@ __all__ = [
     "WindowError",
     "describe",
     "dump_windows",
+    "has_no_schedule",
     "json_from_payload",
     "mask_at",
     "mask_of",

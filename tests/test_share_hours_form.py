@@ -481,6 +481,31 @@ def test_an_admin_may_not_add_hours_to_another_account_s_schedule_through_the_ca
     assert _stored(server_id) == [MON_9_5]
 
 
+def test_an_admin_cannot_draw_a_first_schedule_on_somebody_elses_server():
+    """Ruling 24662 ¶2's parenthetical on the card: a server with no schedule has nothing to narrow.
+
+    The minute test on its own lets this through — an empty schedule shares the whole week, so a first
+    window reads as a cut — and that reading contradicted the same ruling's own sentence until #693's
+    review caught it. The control is the owner drawing the same window on their own machine, which is the
+    act the ruling reserves: that one lands.
+    """
+    _make_account("hours-owner")
+    server_id = _seed("hours-foreign-first", owner="hours-owner")
+    with TestClient(app) as client:
+        _login(client)
+        r = _post_hours(client, server_id, "hours-foreign-first", days=(0,), start="09:00", end="17:00")
+        assert r.status_code == 303
+        flash = _flash(client, r.headers["location"])
+        assert "only its owner" in flash, flash
+    assert _stored(server_id) == [], "a refused first window must not reach the row"
+
+    own_id = _seed("hours-own-first")
+    with TestClient(app) as client:
+        assert _post_hours(client, own_id, "hours-own-first", days=(0,), start="09:00",
+                           end="17:00").status_code == 303
+    assert _stored(own_id) == [MON_9_5], "the owner still owns their own schedule"
+
+
 def test_the_narrowing_gate_compares_utc_minutes_and_not_the_admin_s_wall_clock():
     """The ordering the clock story turns on.
 

@@ -41,6 +41,7 @@ from buncha_ai.share_windows import (
     WindowError,
     describe,
     dump_windows,
+    has_no_schedule,
     json_from_payload,
     mask_of,
     narrowing_ok,
@@ -121,6 +122,36 @@ def test_no_schedule_means_always_shared_and_an_unreadable_blob_does_too():
     assert payloads_of("[") == []
 
 
+def test_a_first_schedule_on_a_server_that_had_none_is_widening():
+    """The one place the gate reads `[]` as *nothing shared*, and the door still reads it as everything.
+
+    Ruling 24662 ¶2 puts a schedule under #141 with a minute test, then closes the gap that test would
+    otherwise leave: *"Anything that adds shared time — including the first window on a server that had
+    none — is widening and answers 403."* Read purely as minutes, a first window on a server whose empty
+    column means "always shared" cuts hours out and would land. So `narrowing_ok` asks the ruled question
+    first — no schedule, nothing to narrow — and only then compares minutes, with both sides read the way
+    the door reads them. That keeps #693's reading 1 true (an empty column cannot shut a deployed fleet's
+    sharing), keeps an empty-to-empty edit a no-op rather than a refusal, and keeps clearing somebody's
+    schedule the widening it has always been.
+    """
+    biz = dump_windows([BUSINESS])
+    at = datetime(2026, 12, 14, 3, 0, tzinfo=UTC)  # a Monday, outside BUSINESS hours
+    for none in (None, "", "   ", "[]", "null"):
+        assert has_no_schedule(none), none
+        assert not narrowing_ok(none, biz), f"a first schedule on {none!r} is widening"
+        assert narrowing_ok(none, "[]"), "proposing no schedule where there is none is a no-op"
+        assert narrowing_ok(none, none)
+        # The door's reading is untouched — this is the line that keeps #693's reading 1 true: adding the
+        # column must not turn a fleet's sharing off, so an empty schedule is shared right now.
+        assert shared_now(none, at), none
+    # An unreadable blob is a data fault rather than "no schedule": #66 reads it as shared at both doors,
+    # so a corrupt column costs its operator protection but never costs an admin the ability to repair it.
+    assert not has_no_schedule("[")
+    assert narrowing_ok("[", biz)
+    # And the new side keeps the door's reading, so the gate cannot be walked through backwards.
+    assert not narrowing_ok(biz, "[]"), "clearing a schedule still shares the minutes it shut"
+
+
 def test_two_windows_that_overlap_share_the_union_of_their_minutes():
     """The minute-mask representation is what makes the overlapping windows the ruling allows free."""
     split = dump_windows([
@@ -140,8 +171,9 @@ def test_narrowing_is_judged_on_minutes_and_not_on_window_lists():
     The split pair is the case a list comparison gets wrong: `{Mon 09–12, Mon 11–14}` shares through
     14:00, so `Mon 09–15` widens even though its single window "looks like" windows already there.
     Clearing a schedule is widening, because no schedule shares every minute including those the deleted
-    windows held shut — and a first schedule on a server that had none is a narrowing, which is what the
-    minute test says and what `narrowing_ok`'s docstring flags for the maintainer on #693.
+    windows held shut. A **first** schedule on a server that had none is widening too — the ruling's
+    parenthetical, asserted in :func:`test_a_first_schedule_on_a_server_that_had_none_is_widening`
+    because it needs the two readings of `[]` compared side by side, not slipped into this table.
     """
     biz = dump_windows([BUSINESS])
     shorter = dump_windows([ShareWindow(days=(0, 1, 2, 3, 4), start=10 * 60, end=16 * 60)])
@@ -150,7 +182,7 @@ def test_narrowing_is_judged_on_minutes_and_not_on_window_lists():
     assert narrowing_ok(biz, shorter), "an hour cut off each end is exactly the narrowing #141 is for"
     assert not narrowing_ok(biz, longer), "an added hour is not"
     assert not narrowing_ok(biz, "[]"), "clearing a schedule shares everything it had shut"
-    assert narrowing_ok("[]", biz)
+    assert not narrowing_ok("[]", biz), "a first window is widening — ruling 24662 ¶2's parenthetical"
     assert not narrowing_ok(
         dump_windows([ShareWindow(days=(0,), start=9 * 60, end=12 * 60),
                       ShareWindow(days=(0,), start=11 * 60, end=14 * 60)]),

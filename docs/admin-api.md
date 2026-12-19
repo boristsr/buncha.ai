@@ -553,7 +553,8 @@ still applies the entry's other fields.
 
 The #693 schedule is the same rule with a minute-level test: an administrator may cut minutes out of a
 foreign `share_windows` and may not add any, so clearing a schedule (which shares every minute the
-deleted windows held shut) is a widening and answers the same 403. See 4.4j.
+deleted windows held shut) is a widening and answers the same 403 — and a server that has no schedule
+yet has nothing to cut, so only its owner gives it a first window. See 4.4j.
 
 **Authority over someone else's server (#194).** The same rule the sharing policy follows, on the
 on/off switch: an admin may take a server **off** the router — `disable`, `revoke`, un-share,
@@ -1352,8 +1353,10 @@ second writer of a sharing decision is a second thing to audit).
   column existed, is shared whenever `share_scope` allows — so turning the feature on changes nothing on
   a fleet that has not asked for a window. A stored blob that cannot be parsed reads the same way: a
   column nobody can read must not lock a fleet out of its own sharing (#66's rule for an
-  unattributable value), and the same reading is used by the admin gate below, which is why an
-  unreadable schedule offers no protection rather than false comfort.
+  unattributable value), and the admin gate below reads an unreadable blob the same way — which is why an
+  unreadable schedule offers no protection rather than false comfort, and why an administrator can still
+  repair one. The **empty** value is the single reading the gate refuses to share, because the ruling
+  says so; see the #141 bullet.
 - **Times on the wire are UTC** (ruling 24662 ¶1). The settings page renders a schedule in the
   browser's own clock and converts on submit, so an owner writes "09:00" and means their 09:00. The
   conversion happens **once, at save**: the stored interval is fixed minutes, so a zone that moves its
@@ -1371,7 +1374,12 @@ second writer of a sharing decision is a second thing to audit).
   minutes out of a foreign schedule and may not add any. The test is on minutes rather than on window
   lists, so `{Mon 09–12, Mon 11–14}` → `Mon 09–15` is a widening even though every proposed window looks
   like one that was already there, and **clearing** a schedule is a widening too, since no schedule
-  shares the minutes the deleted windows held shut. `PATCH` answers the sharing policy's 403.
+  shares the minutes the deleted windows held shut. A server that has **no** schedule has nothing to
+  cut, so the first window on it is its owner's act (ruling 24662 ¶2's parenthetical: *"including the
+  first window on a server that had none"*); `PATCH` answers the sharing policy's 403, naming that case
+  by cause. It is the one reading the gate does not share with the door — an empty schedule shares the
+  whole week at admission — and a blob that cannot be parsed is a data fault rather than an empty
+  schedule, so an administrator keeps the ability to repair a corrupt one.
 - **The config document carries it** in `servers[].share_windows` and round-trips it (ruling 24662 ¶4),
   so a backup restores a fleet with its hours as they were. An entry that names no key proposes nothing;
   `"share_windows": []` is the statement "no schedule". A foreign entry that widens the schedule is
