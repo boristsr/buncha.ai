@@ -382,8 +382,8 @@ def test_the_window_bounds_repeat_displacement_and_a_refusal_does_not_extend_it(
             assert displacement.note(displacement.VERDICT_COOLDOWN, 1, "m", now=stamp) == 0.0
         assert displacement.cooldown_remaining_s(1, "m", now=189.5) == 0.5
         assert _decide(now=190.5).verdict == displacement.VERDICT_DISPLACED
-        # The window is per (key, model) — the pair a pin belongs to — so one client's churn cannot
-        # hold another's requests in place.
+        # The window is per (key, model) — the credential's pair, which a pin no longer shares (#868) —
+        # so one client's churn cannot hold another key's requests in place.
         assert _decide(now=191.0, key_id=2).verdict == displacement.VERDICT_DISPLACED
         assert _decide(now=191.0, model="other-model").verdict == displacement.VERDICT_DISPLACED
         # A keyless caller has nothing to arm: no key row to identify, so no window to count.

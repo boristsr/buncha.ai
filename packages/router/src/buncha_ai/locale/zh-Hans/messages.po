@@ -386,7 +386,9 @@ msgid ""
 "server owns that row. A server with no traffic in the window keeps its row "
 "and reads zeroes: silence is a fact about a machine, not a reason to hide "
 "it."
-msgstr "在这些列所覆盖的周期内，归属于该服务器的所有已记录尝试（包括失败），其旁边的 「错误 / 不支持」 这一列中的两项是同一总数的两个切片，而非额外增加。不在队列中的拒绝属于路由器的准入决策，因此该行不属于任何服务器。窗口内没有流量的服务器会保留自己的行并显示为零：没有流量本身也是关于这台机器的事实，而不是把它隐藏起来的理由。"
+msgstr ""
+"在这些列所覆盖的周期内，归属于该服务器的所有已记录尝试（包括失败），其旁边的 「错误 / 不支持」 "
+"这一列中的两项是同一总数的两个切片，而非额外增加。不在队列中的拒绝属于路由器的准入决策，因此该行不属于任何服务器。窗口内没有流量的服务器会保留自己的行并显示为零：没有流量本身也是关于这台机器的事实，而不是把它隐藏起来的理由。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #: packages/router/src/buncha_ai/templates/analytics.html
@@ -558,7 +560,10 @@ msgid ""
 "columns hold, with the same definitions — only the reading order differs. "
 "Below that band, on a phone, every column shows and this table scrolls "
 "sideways instead."
-msgstr "此行在平板宽度（641–1100 px）下不显示的 6 个数值：此处失败的链式读取、令牌数、按窗口计算的平均时间、两个实时估计列，以及固定率和预热率。其数值与桌面端列的内容及定义完全一致 —— 只是阅读顺序不同。低于该区间（也就是手机）时，所有列都会显示，此表改为横向滚动。"
+msgstr ""
+"此行在平板宽度（641–1100 px）下不显示的 6 "
+"个数值：此处失败的链式读取、令牌数、按窗口计算的平均时间、两个实时估计列，以及固定率和预热率。其数值与桌面端列的内容及定义完全一致 —— "
+"只是阅读顺序不同。低于该区间（也就是手机）时，所有列都会显示，此表改为横向滚动。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 msgid "More figures for this server"
@@ -576,7 +581,10 @@ msgid ""
 "prefill / decode; <strong>cold</strong> and <strong>no text</strong> are "
 "sample gates, <strong>—</strong> is a figure not taken, <strong>*</strong> "
 "is a figure kept from you — none of them a zero."
-msgstr "<strong>平均 Tok/s</strong> 是每请求速率的平均值，以预填充 / 解码形式表示；<strong>冷启动</strong> 和 <strong>无文本</strong> 是采样阈值，<strong>—</strong> 是未取到的数值，<strong>*</strong> 是不向你展示的数值 —— 它们都不是零。"
+msgstr ""
+"<strong>平均 Tok/s</strong> 是每请求速率的平均值，以预填充 / 解码形式表示；<strong>冷启动</strong> 和 "
+"<strong>无文本</strong> 是采样阈值，<strong>—</strong> 是未取到的数值，<strong>*</strong> "
+"是不向你展示的数值 —— 它们都不是零。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/base.html
@@ -1566,11 +1574,13 @@ msgstr "本行所属请求的 API 密钥。另一个账户的密钥会显示「�
 msgid "Key"
 msgstr "密钥"
 
+# authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "The model name the client asked for. The flip window counts per key and per"
-" model, which is the pair a pin belongs to."
-msgstr "客户端请求的模型名称。翻转窗口按每个密钥和每个模型进行计数，这正是固定所归属的配对。"
+" model, while a pin belongs to one conversation — so one window can hold "
+"several conversations' pins on this model."
+msgstr "客户端请求的模型名称。翻转窗口按每个密钥和每个模型进行计数，而固定属于单个会话 —— 因此一个窗口可以包含该模型上多个会话的固定。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
@@ -1658,17 +1668,19 @@ msgstr ""
 "其他账号的行保留其统计数据和时间数据 —— 这就是你可见机器的负载和费用 —— "
 "并且在其持有的固定位上显示「另一个用户的密钥」和「另一台服务器」。陌生人的请求会返回到哪些机器，那是他们的事，不是你的。"
 
+# authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "Nothing to report: the shadow judged no attempt in this period. That is "
-"\"not measured\", not \"nobody was displaced\". Either Pin displacement "
-"shadow is off on the Settings page, or no request here had a pin to judge —"
-" a pin only exists once a server has served this key for this model, so a "
-"quiet fleet or a fresh start records nothing until a repeat request "
-"arrives."
+"&#8220;not measured&#8221;, not &#8220;nobody was displaced&#8221;. Either "
+"Pin displacement shadow is off on the Settings page, or no request here had"
+" a pin to judge — a pin only exists once a server has served this "
+"conversation for this model, so a quiet fleet or a fresh start records "
+"nothing until a repeat request arrives."
 msgstr ""
-"无报告：影子在此期间未判定任何尝试。这意味着是「未测量」，而非「无人被抢占」。要么是「设置」页面的固定位抢占影子已关闭，要么是此处的请求都不携带可判定的固定位"
-" —— 只有当服务器已为该模型服务过该密钥后，固定位才会存在，因此在重复请求到达之前，安静的集群或全新的启动记录为空。"
+"无报告内容：影子模型在此期间未判定任何尝试。这意味着并非 &#8220;未测量&#8221;，也并非 "
+"&#8220;没有发生抢占&#8221;。可能是设置页面的固定抢占影子模型已关闭，或者是此处没有任何带有固定的请求可供判定 —— "
+"只有当服务器为该模型服务过此会话后，固定才会存在，因此在重复请求到达之前，闲置的集群或全新的开始不会记录任何内容。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Resident-model eviction"
@@ -8617,4 +8629,18 @@ msgstr "· 所有者已删除的用户"
 #~ " 6 列会被隐藏，每行会增加一个包含这些列的 <strong>更多数据</strong> 控制项"
 #~ " —— 包括失败的链式读取、令牌数、时间平均值、两个实时列以及固定率和预热率 —— "
 #~ "每项均带有其上方表头所定义的含义。那里的数字是相同的，只是阅读顺序不同；手机端则在可滚动的表格中显示全部 13 列。"
+
+#~ msgid ""
+#~ "Nothing to report: the shadow judged "
+#~ "no attempt in this period. That is"
+#~ " \"not measured\", not \"nobody was "
+#~ "displaced\". Either Pin displacement shadow "
+#~ "is off on the Settings page, or "
+#~ "no request here had a pin to "
+#~ "judge — a pin only exists once "
+#~ "a server has served this conversation "
+#~ "for this model, so a quiet fleet "
+#~ "or a fresh start records nothing "
+#~ "until a repeat request arrives."
+#~ msgstr ""
 

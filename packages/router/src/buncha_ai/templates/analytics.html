@@ -452,7 +452,7 @@
     <table class="data">
       <thead><tr>
         <th title="{% trans trimmed %}The API key whose requests this row is about. Another account's key reads 'another user's key' — you keep the cost of it, not their identity.{% endtrans %}">{% trans %}Key{% endtrans %}</th>
-        <th title="{% trans trimmed %}The model name the client asked for. The flip window counts per key and per model, which is the pair a pin belongs to.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}The model name the client asked for. The flip window counts per key and per model, while a pin belongs to one conversation — so one window can hold several conversations' pins on this model.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
         <th title="{% trans trimmed %}The server the pin pointed at, and the one left under-used when the client goes elsewhere. Another account's pinned server reads 'another server'.{% endtrans %}">{% trans %}Pinned server{% endtrans %}</th>
         <th class="num" title="{% trans trimmed %}Judged attempts for this key, model and pinned server.{% endtrans %}">{% trans %}Judged{% endtrans %}</th>
         <th class="num" title="{% trans trimmed %}Of those, how many the shadow would have moved.{% endtrans %}">{% trans %}Would flip{% endtrans %}</th>
@@ -490,9 +490,10 @@
     {% endif %}
   {% else %}
     <p class="muted">
-      {% trans trimmed %}Nothing to report: the shadow judged no attempt in this period. That is "not measured", not
-      "nobody was displaced". Either Pin displacement shadow is off on the Settings page, or no
-      request here had a pin to judge — a pin only exists once a server has served this key for
+      {% trans trimmed %}Nothing to report: the shadow judged no attempt in this period. That is &#8220;not
+      measured&#8221;, not &#8220;nobody was displaced&#8221;. Either Pin displacement shadow is off on the Settings
+      page, or no
+      request here had a pin to judge — a pin only exists once a server has served this conversation for
       this model, so a quiet fleet or a fresh start records nothing until a repeat request arrives.{% endtrans %}
     </p>
   {% endif %}
