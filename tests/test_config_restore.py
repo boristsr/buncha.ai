@@ -45,9 +45,9 @@ from buncha_ai.models import (
     User,
 )
 from buncha_ai.notify.manager import NotificationManager
-from buncha_ai.share_windows import ShareWindow, dump_windows
 from buncha_ai.security import hash_password
 from buncha_ai.settings_runtime import reset_runtime_settings, set_runtime_setting
+from buncha_ai.share_windows import ShareWindow, dump_windows
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
