@@ -186,7 +186,7 @@ async def _row(model: str) -> RequestLog:
 IDENTITY_COLS = ("conversation_id", "conv_turn_no", "conv_prefix_blocks", "conv_chain_chars",
                  "conv_parent_verdict")
 RESIDENCY_COLS = ("residency_asked_server_id", "residency_reask_server_id", "residency_wait_ms",
-                  "residency_declined_by")
+                  "residency_reask_wait_ms", "residency_declined_by")
 
 # A chat-shaped body the stateless routes accept unchanged: §2 forwards the envelope to the engine as
 # sent, so `messages` on an image request is a body a client can really send, not a fixture invention.

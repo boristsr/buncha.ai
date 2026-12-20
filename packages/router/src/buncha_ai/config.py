@@ -529,8 +529,9 @@ class Settings(BaseSettings):
     # the ceiling beside it and it is deliberately so — residency stays **owner-blind** (nobody is
     # reordered because of who they are), and what was ruled instead is this one bound on one population:
     # the caller owns the machine asked about, the conversation holding it belongs to a different account,
-    # and the clock is the caller's **cumulative** held-out time, not one slice of it (`residency_wait_ms`
-    # already sums slices, so a per-slice bound would change nothing). 20 s was chosen against #570's
+    # and the clock is the caller's **cumulative** held-out time, not one slice of it (`held_ms` is the two
+    # residency wait columns added together since #532 split them one per ask, so a bound applied to each
+    # ask separately would change nothing). 20 s was chosen against #570's
     # measurement: 463 paid holds in 24 h, 460 of them against the holder's own account, and the 3
     # stranger-held holds accounting for 167.7 s — 1.3 % of the day's hold seconds. It never cuts a turn in
     # flight: the bound ends the *claim to wait*, and the caller goes to the scheduler's queue behind that

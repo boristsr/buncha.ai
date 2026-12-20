@@ -196,6 +196,18 @@ class Row:
     # "nothing was recorded", and treating it as the latter under-reads the waste by a factor of four.
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
+    # #532's Q1 ruling split the hold wait into one column per ask: the ledger's `residency_wait_ms` is
+    # now only the first, and this is the second's. Both readers fill both, and code that wants what the
+    # caller waited reads `hold_wait_ms` below rather than either column, so a dispatch the fleet award
+    # moved cannot be under-counted by a guard — the mistake this script exists to catch. A None here
+    # means what it always meant on an optional read: the router that wrote the row predates the split
+    # and put both asks in the one column.
+    residency_reask_wait_ms: int | None = None
+    # #532's Q1 ruling split the hold wait into one column per ask, each read against the machine id above
+    # it. Read with a default like the others — a router older than the split answers None, which means
+    # "this build put both asks in one column", not "the second ask owed nothing" — and use `hold_ms`
+    # anywhere a figure is what the caller waited, so a guard does not quietly halve a moved row.
+    residency_reask_wait_ms: int | None = None
     # #569: whose warm claim a hold was defending, as two relations rather than an account. Read with
     # `.get` like the optional columns around them — a router older than #569 answers None, and that is
     # "this build recorded nothing", which is a different reading from "the holder was unknown to a
@@ -316,13 +328,23 @@ class Row:
         return self.ts.timestamp() - (self.latency_ms or 0) / 1000.0
 
     @property
+    def hold_wait_ms(self) -> int:
+        """What the residency gate held this caller, counting **both** asks (#532's split).
+
+        The ledger stores one figure per machine so a reader can attribute each term; every check in this
+        script reads a hold as the seconds the caller carried, so it reads this. A moved request pays
+        twice, and adding only the first column would report #531's correction as a saving.
+        """
+        return (self.residency_wait_ms or 0) + (self.residency_reask_wait_ms or 0)
+
+    @property
     def waited_ms(self) -> int:
         """What the caller paid before the engine started: the queue wait plus any residency hold.
 
         #439 moved a hold *before* the slot, so the two windows are consecutive, not alternative.
         Reading only `queue_wait_ms` under-reports a fleet with residency on.
         """
-        return (self.queue_wait_ms or 0) + (self.residency_wait_ms or 0)
+        return (self.queue_wait_ms or 0) + self.hold_wait_ms
 
 
 @dataclass
@@ -409,6 +431,7 @@ async def _read_db(since: datetime, until: datetime, server_ids: list[int] | Non
                 # a current build, and the refusal concentration this feeds is complete here.
                 model_requested=log.model_requested,
                 residency_wait_ms=log.residency_wait_ms, residency_saved_ms=log.residency_saved_ms,
+                residency_reask_wait_ms=log.residency_reask_wait_ms,
                 residency_declined_by=log.residency_declined_by,
                 residency_asked_server_id=log.residency_asked_server_id,
                 residency_reask_server_id=log.residency_reask_server_id,
@@ -523,6 +546,11 @@ async def _read_api(base: str, token: str, since: datetime, until: datetime,
                     status=int(item["status"]), error_class=item.get("error_class"),
                     queue_wait_ms=item.get("queue_wait_ms"),
                     residency_wait_ms=item.get("residency_wait_ms"),
+                    # #532's second term, read with `.get` like the optional columns around it: a router
+                    # older than the split answers None, and that is "both asks were in one column",
+                    # never "the second ask owed nothing" — which is why `hold_wait_ms` adds rather than
+                    # assumes, and why the sum stays right for a row this reader cannot split.
+                    residency_reask_wait_ms=item.get("residency_reask_wait_ms"),
                     residency_saved_ms=item.get("residency_saved_ms"),
                     residency_declined_by=item.get("residency_declined_by"),
                     # #532's ids, read with `.get` like the optional columns around them: a router older
@@ -812,7 +840,7 @@ def check_queue_shape(rows: list[Row], meta: dict[int, dict[str, Any]]) -> Check
     # rival that took the turn it would not hold); a no is pre-#497 history. Neither is proof — the
     # columns say a hold happened on this row, not that the hold is why the verdict was booked — so the
     # split is reported as a reading and not as a diagnosis.
-    locality_with_hold = sum(1 for r in locality_rows if (r.residency_wait_ms or 0) > 0)
+    locality_with_hold = sum(1 for r in locality_rows if r.hold_wait_ms > 0)
     # `idle_fill` with a startable alternative was the sharpest form of the old gap: the machine had
     # nothing to run, and what was waiting elsewhere was not merely permitted here but able to begin.
     # `unknown` is neither: the startability projection held no fact for that (machine, model) pair, so
@@ -2077,7 +2105,7 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     for r in rows:
         if r.served and r.conversation_id:
             turns.setdefault(r.conversation_id, []).append(r)
-    holds = [r for r in rows if (r.residency_wait_ms or 0) > 0]
+    holds = [r for r in rows if r.hold_wait_ms > 0]
     dead_chains = [r for r in rows if r.error_class == "sticky_target_unavailable"]
     unknown_chain = [r for r in rows if r.error_class == "previous_response_id_not_found"]
     # #355 turned one refusal code into two outcomes, and the count has to split the same way or the
@@ -2144,8 +2172,10 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
     far = [g for g in gaps if g > 60.0]
     # `residency_wait_ms` is NULL when the rule was never consulted and 0 when it was consulted and
     # the arrival went straight through, so "no holds" means two very different things depending on
-    # which of the two the window is full of.
-    consulted = sum(1 for r in rows if r.residency_wait_ms is not None)
+    # which of the two the window is full of. #532 split the wait one column per ask, so this reads the
+    # same `_residency_consulted` the SPEC-H4 check uses: either column, or a named decline, proves the
+    # box was asked.
+    consulted = sum(1 for r in rows if _residency_consulted(r))
     paid_resume = [r for r in rows if r.served and (r.warm_gate_ms or 0) > cold_resume_ms]
     sum(1 for r in paid_resume if r.conversation_id in turns)
     metrics = {
@@ -2156,7 +2186,7 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
         "gaps_over_60s": len(far),
         "gaps_over_1h": sum(1 for g in gaps if g > 3600.0),
         "holds": len(holds),
-        "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
+        "hold_wait_ms": _pct(holds, lambda r: r.hold_wait_ms),
         # A hold's credit is booked on the turn the hold *enabled*, not on the turn that waited for it,
         # so the two sums differ by an order of magnitude and only the second one is the mechanism's
         # earnings. #438 is an argument about which of these a price gate is allowed to see.
@@ -2209,7 +2239,7 @@ def check_prefill_thrash(rows: list[Row], *, cold_resume_ms: float) -> Check:
         hints.append(f"{len(far)} turn(s) came back more than a minute later and {len(paid_resume)} "
                      f"paid a cold load window: a prefix that did not survive the gap")
     if holds:
-        hold_wait_total = sum(r.residency_wait_ms or 0 for r in holds)
+        hold_wait_total = sum(r.hold_wait_ms for r in holds)
         hints.append(f"the holds in this window cost {hold_wait_total / 1000.0:.0f} s of caller wait "
                      f"and were credited {metrics['saved_ms_credited_rows'] / 1000.0:.0f} s of "
                      f"re-prefill — read #466 and #438 before treating that ratio as the gate's work")
@@ -2394,8 +2424,9 @@ def _defended_by(r: Row) -> set[int]:
     """Which machines this row's residency wait could have defended, from the two ids #532 writes.
 
     `residency_asked_server_id` is the box the candidate walk queued against, `residency_reask_server_id`
-    (#531) the box SPEC-Q1's fleet award handed the slot from; `residency_wait_ms` is the sum of what the
-    asks of those two machines imposed. A NULL is not a hole in the evidence the way it is for most
+    (#531) the box SPEC-Q1's fleet award handed the slot from. #532 files each ask's wait in its own column
+    and this script reads them added (`Row.hold_wait_ms`), so a set with two machines in it is a row whose
+    wait was priced against both. A NULL is not a hole in the evidence the way it is for most
     columns here: a first hop onto a box with `residency_enabled` off is never asked at all —
     `_residency_hold_for` returns before the planner is consulted — so every second of such a row belongs
     to its re-ask box. Reading `asked = NULL` as "unrecorded, exclude me" is what made `router.example`'s
@@ -2543,8 +2574,8 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     """
     cap_s = float(knobs.get("conv_residency_hold_cap_s") or DEFAULT_HOLD_CAP_S)
     cap_ms = cap_s * 1000.0
-    holds = [r for r in rows if (r.residency_wait_ms or 0) > 0]
-    consulted = [r for r in rows if r.residency_wait_ms is not None]
+    holds = [r for r in rows if r.hold_wait_ms > 0]
+    consulted = [r for r in rows if _residency_consulted(r)]
     declined: dict[str, int] = {}
     for r in rows:
         if r.residency_declined_by:
@@ -2555,9 +2586,9 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     # build — which is exactly the state this check used to have to report as "22 holds at the cap,
     # `cap-spent` 0 times" and could not distinguish from a mechanism that never had a chance to fire.
     cap_verdicts = [r for r in holds if r.residency_declined_by == "hold-cap-reached"]
-    at_cap_timing = [r for r in holds if (r.residency_wait_ms or 0) >= cap_ms * 0.98]
+    at_cap_timing = [r for r in holds if r.hold_wait_ms >= cap_ms * 0.98]
     at_cap = cap_verdicts or at_cap_timing
-    total_hold_wait = sum(r.residency_wait_ms or 0 for r in holds)
+    total_hold_wait = sum(r.hold_wait_ms for r in holds)
     # #466's ruling ¶4 put the price test on the in-flight class as well, and gave that refusal its own
     # name, so the verdict counts both: a window that has refused only grace-class holds has not priced the
     # class this ticket measured, and reading that as "the gate works" is the exact confusion #438 reported
@@ -2607,7 +2638,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     # that granted. Those seconds are real and the wait column keeps them; the count exists so a reader sees
     # the two-sided rows rather than reading them as a rule that held and released in the same instant.
     spare_slots = [r for r in rows if r.residency_declined_by == "spare-slot"]
-    spare_slots_paying = [r for r in spare_slots if (r.residency_wait_ms or 0) > 0]
+    spare_slots_paying = [r for r in spare_slots if r.hold_wait_ms > 0]
     # #632 (#570's ruled cap): how many holds this window actually ended at the borrower bound, and what
     # that saved. `ends` alone cannot say — a capped hold is a *short* hold, so it shows up as one fewer
     # long one rather than as anything, and the mechanism's own evidence is the wait that did not happen.
@@ -2615,7 +2646,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     # #569 relations), so the sparing is measured the way #570 measured the cost it capped — the row's own
     # wait, against the borrower bound the router was configured with at the time of the read.
     borrower_ended = [r for r in holds if r.residency_declined_by == "borrower-cap-spent"]
-    borrower_ms = sum(r.residency_wait_ms or 0 for r in borrower_ended)
+    borrower_ms = sum(r.hold_wait_ms for r in borrower_ended)
     borrower_cap_ms = int(float(knobs.get("conv_residency_borrower_cap_s") or 0) * 1000)
     # #572: how much of this window's hold time was paid against a machine that **did not serve** the
     # request. SPEC-Q1's fleet award can grant a slot on a box the walk never asked, and until #572 the
@@ -2623,12 +2654,15 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     # counts here when none of the machines named by `_defended_by` is the one that served — which, on
     # `router.example`'s 2026-12-05 window, is half of all hold time, not the 13 % an earlier version of this
     # read reported by treating a NULL `asked` id as unread (see that helper). A row whose wait belongs to
-    # no recorded machine at all is counted apart, never as waste.
+    # no recorded machine at all is counted apart, never as waste. #532's split means the seconds spent on
+    # the machine that did not serve are now separable from the rest of the same row's hold; this figure
+    # deliberately keeps the row-level total so it stays comparable with the windows #541 read, and the
+    # per-term reading is `residency_wait_ms` against `residency_asked_server_id` on the row itself.
     elsewhere = [r for r in holds
                  if r.server_id is not None and _defended_by(r)
                  and r.server_id not in _defended_by(r)]
     unattributed = [r for r in holds if not _defended_by(r)]
-    elsewhere_ms = sum(r.residency_wait_ms or 0 for r in elsewhere)
+    elsewhere_ms = sum(r.hold_wait_ms for r in elsewhere)
     # Named on the row by #572's `award-elsewhere`: the request was **still in the hold** when a fleet
     # award handed it a slot on another box. This is the number that makes the count above readable
     # rather than alarming, and it only exists on a build with #572. Waste with no name beside it is not
@@ -2698,7 +2732,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             holder_owner["machine_owner"] += 1
         else:
             holder_owner["not_machine_owner"] += 1
-    holder_owner_ms = sum(r.residency_wait_ms or 0 for r in holds
+    holder_owner_ms = sum(r.hold_wait_ms for r in holds
                           if r.residency_holder_owns_asked is False)
     # #765: the two holder relations above are **not** the capped population, and the guard said they
     # were until this. `_borrower_left_ms` tests three facts, and the first is about the caller: is it
@@ -2720,7 +2754,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
     capped_bounded = [r for r in capped_population if r.residency_wait_bound == "borrower-cap"]
     h1_metrics = {
         "holds": len(holds),
-        "hold_wait_ms": _pct(holds, lambda r: r.residency_wait_ms or 0),
+        "hold_wait_ms": _pct(holds, lambda r: r.hold_wait_ms),
         "holds_at_cap": len(at_cap),
         "holds_at_cap_recorded": len(cap_verdicts),
         "holds_at_cap_by_timing": len(at_cap_timing),
@@ -2762,7 +2796,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
         # superset above up as the population. `holds_cap_bounded` is holds the cap was the *narrowest*
         # bound on: it was in play, and something else ended the wait first.
         "holds_borrower_cap_population": len(capped_population),
-        "hold_wait_ms_borrower_cap_population": sum(r.residency_wait_ms or 0
+        "hold_wait_ms_borrower_cap_population": sum(r.hold_wait_ms
                                                     for r in capped_population),
         "holds_borrower_cap_ended": len(capped_ended),
         "holds_borrower_cap_bounded": len(capped_bounded),
@@ -2814,12 +2848,14 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
             if cap_verdicts:
                 counted = "read from `hold-cap-reached`"
             elif behind["unknown"] == len(at_cap):
-                counted = ("inferred from `residency_wait_ms` >= 98 % of the cap, and these rows carry "
-                           "neither of #446's columns either: the build predates both instruments")
+                counted = ("inferred from the caller's hold wait >= 98 % of the cap (both wait columns, "
+                           "since #532), and these rows carry neither of #446's columns either: the build "
+                           "predates both instruments")
             else:
-                counted = ("inferred from `residency_wait_ms` >= 98 % of the cap: the rows carry #446's "
-                           "columns but no `hold-cap-reached` verdict, so the wait stopped at the ceiling "
-                           "without this caller being recorded as having paid it")
+                counted = ("inferred from the caller's hold wait >= 98 % of the cap (both wait columns, "
+                           "since #532): the rows carry #446's columns but no `hold-cap-reached` verdict, "
+                           "so the wait stopped at the ceiling without this caller being recorded as "
+                           "having paid it")
             if behind["contended"]:
                 cap_meaning = (f"{behind['contended']} of them had another conversation waiting for the "
                                f"same pair, so the wait ran its ceiling with a queue behind it")
@@ -2903,7 +2939,7 @@ def check_residency_rules(rows: list[Row], knobs: dict[str, Any]) -> list[Check]
                        # and 0 classifiable rows read as a contradiction rather than as an instrument
                        # that had not been installed.
                        + (f"; #570's cap could reach {len(capped_population)} of them "
-                          f"({sum(r.residency_wait_ms or 0 for r in capped_population) / 1000.0:.1f} s), "
+                          f"({sum(r.hold_wait_ms for r in capped_population) / 1000.0:.1f} s), "
                           f"of which it ended {len(capped_ended)} and bounded {len(capped_bounded)}"
                           if capped_population else
                           (f"; #570's cap could not be classified on any of them, yet "
@@ -3085,13 +3121,14 @@ def _residency_consulted(row: Row) -> bool:
 
     #541's reading, hoisted out of SPEC-H4's check because #749 gave SPEC-F1 the same question: a run
     kept past its slice is only a broken rule where a slice was being enforced, and the only record of
-    that on the row is a residency answer. Any one of the four columns proves it — a wait paid, a
-    decline named (including `0`, "asked and owed nothing", which is why this tests `is not None`), or
-    either of #532's machine ids. None of them is what an off machine writes: `proxy/router.py` returns
-    before the gate when the server's `residency_enabled` is off, so a row from such a box carries
-    nothing, and neither does a row from a build older than the columns.
+    that on the row is a residency answer. Any one of them proves it — a wait paid for either ask
+    (#532's two columns), a decline named (including `0`, "asked and owed nothing", which is why this
+    tests `is not None`), or either of #532's machine ids. None of them is what an off machine writes:
+    `proxy/router.py` returns before the gate when the server's `residency_enabled` is off, so a row
+    from such a box carries nothing, and neither does a row from a build older than the columns.
     """
-    return (row.residency_wait_ms is not None or row.residency_declined_by is not None
+    return (row.residency_wait_ms is not None or row.residency_reask_wait_ms is not None
+            or row.residency_declined_by is not None
             or row.residency_asked_server_id is not None
             or row.residency_reask_server_id is not None)
 
@@ -3140,9 +3177,9 @@ def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> C
     # carries a conversation id; it is named in `no_identity` rather than dropped, so a read that leans
     # on this check can see how much of that bucket is pre-warm.
     served_here = [r for r in rows if r.served and r.server_id in res_ids and not r.router_work]
-    held = [r for r in served_here if (r.residency_wait_ms or 0) > 0]
+    held = [r for r in served_here if r.hold_wait_ms > 0]
     asked_no_hold = [r for r in served_here
-                     if not (r.residency_wait_ms or 0) > 0 and consulted(r)]
+                     if not r.hold_wait_ms > 0 and consulted(r)]
     no_identity = [r for r in served_here if not r.conversation_id and not consulted(r)]
     never_asked = [r for r in served_here if r.conversation_id and not consulted(r)]
     reasked = [r for r in rows if r.residency_reask_server_id is not None]
@@ -3170,7 +3207,7 @@ def check_residency_asked(rows: list[Row], meta: dict[int, dict[str, Any]]) -> C
         "reask_rows": len(reasked),
         "moved_without_second_ask": len(moved_unreasked),
         "residency_columns_written_in_window": any_answer,
-        "hold_wait_ms_here": sum(r.residency_wait_ms or 0 for r in held),
+        "hold_wait_ms_here": sum(r.hold_wait_ms for r in held),
     }
 
     if not res_ids:
@@ -3423,10 +3460,10 @@ def _sat_out(turns: list[Row]) -> dict[str, int]:
     starts = [r.start_s for r in turns]
     worst_turns = worst_convs = held_rows = 0
     for r in turns:
-        if (r.residency_wait_ms or 0) <= 0:
+        if r.hold_wait_ms <= 0:
             continue
         held_rows += 1
-        frm = r.start_s - r.residency_wait_ms / 1000.0
+        frm = r.start_s - r.hold_wait_ms / 1000.0
         during = [x for x in turns[bisect_left(starts, frm):bisect_left(starts, r.start_s)]
                   if str(x.conversation_id) != str(r.conversation_id)]
         worst_turns = max(worst_turns, len(during))
@@ -3967,22 +4004,22 @@ def check_priority_holds(rows: list[Row], knobs: dict[str, Any]) -> Check:
         # onto an empty queue is not evidence for or against anyone's rank, and mixing those rows in is
         # what made every tier read 0 ms and the comparison read as a gap (#622).
         queued = [r for r in cohort if (r.queue_wait_ms or 0) > 0]
-        held = [r for r in cohort if (r.residency_wait_ms or 0) > 0]
+        held = [r for r in cohort if r.hold_wait_ms > 0]
         by_tier[tier] = {
             "rows": len(cohort),
             "queued_rows": len(queued),
-            "wait_ms": _pct(cohort, lambda r: (r.queue_wait_ms or 0) + (r.residency_wait_ms or 0)),
+            "wait_ms": _pct(cohort, lambda r: (r.queue_wait_ms or 0) + r.hold_wait_ms),
             "queued_wait_ms": _pct(queued, lambda r: r.queue_wait_ms or 0),
             "holds": len(held),
-            "hold_wait_ms": _pct(held, lambda r: r.residency_wait_ms or 0),
-            "holds_at_cap": sum(1 for r in held if (r.residency_wait_ms or 0) >= cap_ms * 0.98),
+            "hold_wait_ms": _pct(held, lambda r: r.hold_wait_ms),
+            "holds_at_cap": sum(1 for r in held if r.hold_wait_ms >= cap_ms * 0.98),
         }
 
     # The direct read: the router's own record that a rank decided an order (#513). A caller that paid a
     # residency hold and was then sent back to the tail by an arrival it outranks is the exact shape the
     # stand built for this (#473 item 1) exists to prevent, and the victim's own row is enough to see it.
     pushed = [r for r in rows if (r.queue_times_displaced or 0) > 0]
-    held_pushed = [r for r in pushed if (r.residency_wait_ms or 0) > 0]
+    held_pushed = [r for r in pushed if r.hold_wait_ms > 0]
     held_pushed_down = sum(1 for r in held_pushed
                            if r.queue_pushed_by_rank is not None
                            and r.queue_pushed_by_rank < _row_rank(r))

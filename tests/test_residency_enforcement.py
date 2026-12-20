@@ -1402,10 +1402,11 @@ def test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total():
 def test_the_borrower_cap_is_the_caller_s_total_and_not_one_slice():
     """¶1 of the ruling: the clock is what this caller has already been kept out, summed.
 
-    `residency_wait_ms` already adds every residency ask a request has answered to, so a bound applied to
-    each slice separately would be a bound on nothing — #531 lets one request be asked twice, and ¶1 says
-    the total is what the 20 s was chosen against. `held_ms` is how the acting path says "this much is
-    already spent", and the answer has to shrink by exactly that.
+    #531 lets one request be asked twice, so a bound applied to each slice separately would be a bound on
+    nothing, and ¶1 says the total is what the 20 s was chosen against. #532 files the two slices in
+    separate ledger columns, so the acting path passes the sum itself rather than reading one column.
+    `held_ms` is how that path says "this much is already spent", and the answer has to shrink by exactly
+    that.
     """
     with _planner(**_borrower(conv_residency_window_s=60)):
         _borrower_hold()

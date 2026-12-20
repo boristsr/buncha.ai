@@ -30,6 +30,12 @@ asked of the machine that serves. The ruling this file holds the two spellings a
 maintainer's: *whether you are using a virtual pool or a full machine name and model, it shouldn't
 matter. The residency hold should work as expected on both.*
 
+Every residency wait below is read from #532's two columns, one per ask: `residency_wait_ms` is the hold the
+machine this attempt queued against imposed, `residency_reask_wait_ms` the one the machine that granted the
+slot imposed, each beside its own machine id. What the caller actually waited is their sum, and the split is
+what makes the half spent on a box the request walked away from countable on its own — the measurement the
+report above could only describe.
+
 Seven tests, same contention, same landing machine — only the spelling, the pool's order, which models each
 box serves, and which boxes have residency enabled change:
 
@@ -43,14 +49,16 @@ box serves, and which boxes have residency enabled change:
 * `test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box` — #532's record half, on the shape
   #531's fix does **not** remove: with residency on both boxes the walk's ask was correctly made about the
   wrong one, the caller paid a hold priced against the box it parked at, and the fleet award then handed it
-  a slot elsewhere. The row now names both machines, so that wasted half is countable instead of invisible.
+  a slot elsewhere. The row now names both machines and carries each ask's wait in its own column, so that
+  wasted half is countable instead of invisible.
 * `test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parked_at` — the residency question is
   about a **(machine, model)** pair, and on a pool whose entries live on different boxes the walk's pair
   and the served pair are not the same thing. Asked about the wrong one, the re-ask answers "nothing
   resident" and the row reads as a legitimate zero.
 * `test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_the_awards_hold` — the one shape
   where the two asks disagree: the parking box is residency-enabled but cold on the model being asked
-  about, so it writes the row's first `0`, and the warm box's real hold has to be **added** to it.
+  about, so it writes `0` in its own column, and the warm box's real hold lands in the second column
+  beside its own machine id — neither answer can reach the other's column.
 * `test_a_hold_the_award_moves_off_its_box_ends_at_the_grant` — #572. The shape those columns made
   countable, with its cost now removed: residency on the parking box, **off** on the box that serves, so
   the caller is held where it parked, granted elsewhere, and never re-asked at all. The wait stops at the
@@ -326,9 +334,11 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
     Read the assertions as the ledger reads them:
     * `server_id` is the residency box — the request really did land there;
     * `queue_wait_ms > 0` — it got there through the fleet award, not by the walk choosing it;
-    * `residency_wait_ms` non-NULL and above zero — the acting gate ran against **the box that serves**,
-      found its pair worth defending, and made this caller pay for it. Before #531 this column was NULL
-      here, which is not "owed nothing" (that is `0`) but never asked;
+    * `residency_reask_wait_ms` non-NULL and above zero, and `residency_wait_ms` NULL — the acting gate ran
+      against **the box that serves** and made this caller pay for it, and #532's split puts that wait in
+      the column beside the machine that priced it. Before #531 this figure was missing here altogether,
+      which is not "owed nothing" (that is `0`) but never asked: the walk's box runs no residency, so its
+      wait column stays NULL rather than borrowing the granting box's seconds;
     * `residency_declined_by` NULL and `residency_wait_bound` `grace` — an answer, bounded by the rule
       that says so: the resident's turn had just completed, so what the re-ask found running was its
       think-gap (#441);
@@ -359,14 +369,19 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
             "the request did not reach the residency box through the queue: without a queue wait the "
             "walk chose it directly, and the acting gate would have run"
         )
-        assert row.residency_wait_ms is not None, (
-            "the acting gate was still not asked of the machine the fleet award served "
-            f"(wait={row.residency_wait_ms}, declined_by={row.residency_declined_by}) — #531's re-ask is "
-            "not running downstream of `fleet_award_rehome`"
+        assert row.residency_wait_ms is None, (
+            f"the first ask's wait column carries {row.residency_wait_ms} on a row whose walk queued on a "
+            "box with residency off (#532): the column is the box this attempt asked, not whatever wait "
+            "the request ended up paying"
         )
-        assert row.residency_wait_ms > 0, (
+        assert row.residency_reask_wait_ms is not None, (
+            "the acting gate was still not asked of the machine the fleet award served "
+            f"(reask_wait={row.residency_reask_wait_ms}, declined_by={row.residency_declined_by}) — "
+            "#531's re-ask is not running downstream of `fleet_award_rehome`"
+        )
+        assert row.residency_reask_wait_ms > 0, (
             "the box owed this pair a hold — its resident conversation had just finished and was inside "
-            f"its think-gap — yet the re-ask imposed none (wait={row.residency_wait_ms}, "
+            f"its think-gap — yet the re-ask imposed none (reask_wait={row.residency_reask_wait_ms}, "
             f"declined_by={row.residency_declined_by})"
         )
         assert row.residency_declined_by is None, (
@@ -398,6 +413,15 @@ async def test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_th
             "acting verdict against"
         )
         assert (row.shadow_hold_ms or 0) > 0
+        # #532's Q2 ruling on the same row: the counterfactual above was asked of a machine, and the row
+        # has to say which one. It is not `server_id` here — the shadow is evaluated inside the candidate
+        # walk, so on a dispatch the award later moves it is priced against the box the walk queued on,
+        # while the acting hold further down is priced against the box that served. Without this column
+        # the two halves of the row look like two verdicts about one machine.
+        assert row.shadow_residency_server_id in fleet.server_ids.values(), (
+            f"the residency shadow's machine is not on the row ({row.shadow_residency_server_id}), so the "
+            "counterfactual cannot be told apart from one about the box that answered the request"
+        )
 
         # And the box kept its claim: the resident's turn ran to its end before the moved request's turn
         # began, which is the ordering #439's hold exists to hold. `victim` is still a new chain, so its
@@ -472,6 +496,12 @@ async def test_the_same_ask_spelled_for_one_server_is_asked_and_held():
         assert row.residency_reask_server_id is None, (
             "a request the fleet award never moved reports a second residency machine it was never asked about"
         )
+        # #532's counterpart: no second ask means no second term, not a `0` that reads as a free hold the
+        # granting box waved through. This is the control for the moved rows below, where the two terms are
+        # both present and belong to different machines.
+        assert row.residency_reask_wait_ms is None, (
+            f"a single-ask dispatch carries a second wait ({row.residency_reask_wait_ms}) it never paid"
+        )
 
 
 async def test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parked_at(capfd):
@@ -485,8 +515,10 @@ async def test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parke
     resident conversation is live. If the re-ask reused the walk's candidate instead of `ch` after the
     re-home, it would ask `resid` about `other` — a pair `resid` has never dispatched — answer "nothing
     resident", and let the caller walk straight onto a warm prefix it was supposed to defend, with
-    `residency_wait_ms` reading `0` rather than NULL. That reading is the reason this shape needs its own
-    witness: a wrong model here looks exactly like a legitimate "nothing owed" answer.
+    its wait column reading `0` rather than NULL. That reading is the reason this shape needs its own
+    witness: a wrong model here looks exactly like a legitimate "nothing owed" answer. #532's split makes
+    the same failure louder: the ask that should have paid belongs to `resid`, and `holdy` runs no
+    residency, so a wrong pair leaves both wait columns reading as though nobody was held.
     """
     async with sim_fleet(**_pair_rig()) as fleet:
         profile = f"pool-{fleet.uid}"
@@ -529,10 +561,14 @@ async def test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parke
             "the re-ask is missing, so nothing on this row says which pair its hold was priced against "
             f"(asked={row.residency_asked_server_id}, reask={row.residency_reask_server_id})"
         )
-        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
+        assert row.residency_reask_wait_ms is not None and row.residency_reask_wait_ms > 0, (
             "the re-ask owed nothing on a pair that had a live resident: it was asked about the walk's "
-            f"candidate (`other`) rather than the model actually served (wait={row.residency_wait_ms}, "
+            f"candidate (`other`) rather than the model actually served (reask_wait={row.residency_reask_wait_ms}, "
             f"declined_by={row.residency_declined_by})"
+        )
+        assert row.residency_wait_ms is None, (
+            f"the walk's box `holdy` runs no residency, yet its wait column carries "
+            f"{row.residency_wait_ms}: the first ask's column is only written by an ask of that box"
         )
         assert row.residency_wait_bound == "grace", (
             f"the hold was bounded by {row.residency_wait_bound!r}; the resident `shared` turn had just "
@@ -553,16 +589,17 @@ async def test_the_reask_names_the_pair_the_award_landed_on_not_the_one_it_parke
 
 
 async def test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_the_awards_hold():
-    """#531's summation rule, on the one shape where the two asks give opposite answers.
+    """Two asks that give opposite answers, each kept in the column of the box that answered it.
 
     Both boxes have residency switched on, but `gatey` is busy on `other` — so the pair the walk asks
     about, `gatey/shared`, has never dispatched and the gate answers honestly "nothing resident, nothing
-    to protect". That is a `0` on the row, not a NULL (#66), and it is also the value that #531's
-    second-ask guard is most at risk of writing over: the re-ask on `resid`, where the same model *is*
-    warm and does owe a hold, has to **add** to it rather than have the earlier zero stand as the whole
-    verdict. Read against `test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked`, which
-    has one ask and one machine, this is the row where `residency_wait_ms` is the sum of a zero and a
-    real hold, and the only way to tell that apart is the two ids.
+    to protect". That is a `0`, not a NULL (#66), and #531's worry was that the re-ask on `resid`, where
+    the same model *is* warm and does owe a hold, would write over that zero or be written over by it.
+    #532's ruling settles it by construction rather than by a guard: the first ask's `0` stays in
+    `residency_wait_ms` beside `residency_asked_server_id`, the second ask's hold goes in
+    `residency_reask_wait_ms` beside `residency_reask_server_id`, and neither can reach the other's
+    column. Read against `test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked`, which
+    has one ask and one machine, this is the row that shows why one column could not carry both answers.
     """
     async with sim_fleet(**_cold_pair_rig()) as fleet:
         profile = f"pool-{fleet.uid}"
@@ -604,8 +641,8 @@ async def test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_th
             f"the row shows a {row.queue_wait_ms} ms slot wait against a {min_waited_ms:.0f} ms floor — half "
             f"of `resid`'s {_ENGINE_RESID.turn_ms} ms resident turn, the duration the fleet award waits for. "
             "The fraction, not a zero-test, is #887's ruling for this family of timing proofs: a wait that "
-            "registers 0 on a starved box was never the shape under test, and the row cannot be the sum of "
-            "the cold box's zero and the warm box's hold if it records no wait at all"
+            "registers 0 on a starved box was never the shape under test, and the row cannot report the "
+            "wait the fleet award made it pay if it records no wait at all"
         )
         # The parking box *was* consulted about the model under discussion, and said nothing was owed.
         assert row.residency_asked_server_id == fleet.server_ids["gatey"], (
@@ -615,9 +652,14 @@ async def test_the_parking_box_that_was_asked_and_owed_nothing_does_not_erase_th
         assert row.residency_reask_server_id == fleet.server_ids["resid"], (
             "the warm box's ask is missing, so the row still cannot say which machine its wait was owed by"
         )
-        assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
-            "the zero the cold box wrote was left as the row's whole verdict — the warm box's hold was "
-            f"never added (wait={row.residency_wait_ms}, declined_by={row.residency_declined_by})"
+        assert row.residency_wait_ms == 0, (
+            "the cold box's own answer is missing from its column: it was asked and waved the caller "
+            f"through, which is `0` there, not NULL (wait={row.residency_wait_ms})"
+        )
+        assert row.residency_reask_wait_ms is not None and row.residency_reask_wait_ms > 0, (
+            "the warm box's hold is missing from its own column — the row cannot report a hold the "
+            f"granting box imposed (reask_wait={row.residency_reask_wait_ms}, "
+            f"declined_by={row.residency_declined_by})"
         )
         assert row.residency_wait_bound == "grace", (
             f"the bound reads {row.residency_wait_bound!r}, which does not describe `resid`'s resident "
@@ -660,6 +702,9 @@ async def test_the_same_pool_lists_the_residency_box_first_and_the_hold_is_asked
         assert row.residency_reask_server_id is None, (
             "a dispatch the fleet award never moved reports a second residency machine"
         )
+        assert row.residency_reask_wait_ms is None, (
+            "and a second wait it never paid (#532): the second column is written only by a second ask"
+        )
 
 
 async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
@@ -679,9 +724,10 @@ async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
     count #532 was opened to allow (`asked != server_id`).
 
     The pre-ask's wait is *not* removed by #531's correction and this test does not pretend otherwise:
-    `residency_wait_ms` is the sum of both asks by that ruling, so the row reports what the caller really
-    waited and the two ids say what was summed. Whether the sum should become two columns is the half of
-    #532 still open.
+    #532's ruling gives each ask its own column, so `residency_wait_ms` is the seconds paid to `gatey` and
+    `residency_reask_wait_ms` the ones paid to `resid`. The first term is the waste this ticket was opened
+    to count — a hold bought for a box the request never entered — and it is now readable on its own,
+    without subtracting the granting box's hold from a summed figure to get at it.
     """
     async with sim_fleet(**_rig(gatey_residency=True)) as fleet:
         profile = f"pool-{fleet.uid}"
@@ -699,7 +745,7 @@ async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
             "the fleet award did not move this request, so the row is not the shape under test"
         )
         assert row.residency_wait_ms is not None and row.residency_wait_ms > 0, (
-            f"no residency wait was imposed on either ask (wait={row.residency_wait_ms}, "
+            f"no residency wait was imposed at the parking box (wait={row.residency_wait_ms}, "
             f"declined_by={row.residency_declined_by}), so there is nothing here to attribute"
         )
         # The whole point of the column: the wait this caller paid was priced against the box it parked
@@ -715,8 +761,14 @@ async def test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box():
         )
         # #531's correction ran afterwards, so the serving box was asked too and names itself as such.
         assert row.residency_reask_server_id == fleet.server_ids["resid"], (
-            "the second ask is missing from the row, so the sum in `residency_wait_ms` still has no "
-            "second term to read it against"
+            "the second ask is missing from the row, so its wait has no machine to read it against"
+        )
+        # #532's Q1 ruling: the second ask's seconds are in their own column, so `residency_wait_ms` on
+        # this row is the parking box's hold and nothing else — the waste is readable without subtracting
+        # the granting box's wait from a summed figure to get at it.
+        assert row.residency_reask_wait_ms is not None, (
+            f"the box that granted the slot was asked and its wait column reads {row.residency_reask_wait_ms}, "
+            "so the first term cannot be separated from the second"
         )
         # `queue_wait_ms` reads 0 on this row and that is not a contradiction: #211's windows are windows on a
         # *slot*, and the wait this caller paid was a residency hold, already booked in `residency_wait_ms`.
@@ -802,6 +854,9 @@ async def test_a_hold_the_award_moves_off_its_box_ends_at_the_grant(capfd):
         assert row.residency_reask_server_id is None, (
             "the serving box runs no residency: this row must read 'never re-asked', which is the 37-row "
             "population the live measurement found")
+        assert row.residency_reask_wait_ms is None, (
+            "#532: the second wait column belongs to the granting box, and this row's granting box was "
+            "never asked. Its whole hold is the first column, priced against the parking box")
         assert row.residency_wait_ms and row.residency_wait_ms > 0, (
             f"no hold was owed at the parking box (wait={row.residency_wait_ms}, "
             f"declined_by={row.residency_declined_by}), so there was nothing here to release")

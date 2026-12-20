@@ -716,6 +716,9 @@ class _Ctx:
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    # #532's Q2 ruling: the machine the four figures above were computed from. The shadow is asked of the
+    # candidate the walk queued against, which is not necessarily the machine that answers.
+    shadow_residency_server_id: int | None = None
     # #439 Phase 3 residency enforcement for this attempt, filled only where a hold could have been
     # made at all: `conv_residency_enabled` on *and* this server flagged `residency_enabled`.
     # `residency_wait_ms` is what this caller actually waited before a slot was taken (0 when
@@ -735,17 +738,25 @@ class _Ctx:
     # All five stay None when residency was never consulted, which keeps "not evaluated" distinct
     # from "evaluated and admitted" (#66).
     residency_wait_ms: int | None = None
+    # #532's Q1 ruling (2026-12-20): one wait column per ask, so each number attaches to the machine
+    # recorded beside it. `residency_wait_ms` is the **first** ask's — the box this attempt queued against,
+    # `residency_asked_server_id` — and this is the **second**'s, the box SPEC-Q1's fleet award granted
+    # after it moved the request, `residency_reask_server_id`. It stays None whenever no second ask
+    # happened, including every row that was not moved. What this caller really waited is the sum of the
+    # two; every aggregate that means "seconds spent holding" adds them.
+    residency_reask_wait_ms: int | None = None
     residency_saved_ms: int | None = None
     residency_declined_by: str | None = None
     residency_wait_bound: str | None = None
     residency_pair_waiters: int | None = None
     # #532's record half: which machine each of those asks was about. The gate is asked per candidate, and
-    # SPEC-Q1's fleet award can grant the slot elsewhere, so `residency_wait_ms` on its own cannot say
-    # whether the seconds defended the box that served or one the request walked away from.
+    # SPEC-Q1's fleet award can grant the slot elsewhere, so a wait cannot say on its own whether the seconds
+    # defended the box that served or one the request walked away from.
     # `residency_asked_server_id` is the machine asked on the candidate walk (the box this attempt queued
-    # against); `residency_reask_server_id` is the machine asked after the award moved the request (#531),
-    # and its being non-NULL is also the record that this dispatch was moved at all. None where that
-    # question was never asked, like the five above (#66).
+    # against), and its wait is `residency_wait_ms`; `residency_reask_server_id` is the machine asked after
+    # the award moved the request (#531), and its wait is `residency_reask_wait_ms`. A reask id being
+    # non-NULL is also the record that this dispatch was moved at all. None where that question was never
+    # asked, like the waits and the verdicts above (#66).
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
     # #569: whose warm claim this row's wait was defending, as two relations rather than an account id
@@ -1008,9 +1019,17 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # #165 Phase 2b: the residency counterfactual evaluated at this dispatch — what a
         # protection window would have held and saved. NULL unless the shadow is on, so an
         # untouched deployment reads "not evaluated" rather than "no protection needed" (#66).
+        # #532's Q2 ruling adds the machine those figures were computed from, so a counterfactual
+        # priced against a box this request did not serve cannot be read as one about the box that
+        # answered it. Masked like the residency machine ids below, for the same reason (#206).
         "shadow_conv_eligible": ctx.shadow_conv_eligible, "shadow_hold_ms": ctx.shadow_hold_ms,
         "shadow_saved_ms": ctx.shadow_saved_ms, "shadow_interrupt_id": ctx.shadow_interrupt_id,
-        "residency_wait_ms": ctx.residency_wait_ms, "residency_saved_ms": ctx.residency_saved_ms,
+        "shadow_residency_server_id": ctx.shadow_residency_server_id,
+        "residency_wait_ms": ctx.residency_wait_ms,
+        # #532's Q1 ruling: the second ask's wait, beside the second ask's machine id. A report that
+        # wants what this caller really waited adds the two columns.
+        "residency_reask_wait_ms": ctx.residency_reask_wait_ms,
+        "residency_saved_ms": ctx.residency_saved_ms,
         "residency_declined_by": ctx.residency_declined_by,
         # #532: which machine each of this row's residency answers was about. `residency_asked_server_id`
         # is the box the candidate walk queued against, `residency_reask_server_id` the box the fleet award
@@ -3905,11 +3924,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         ctx.backlog_shadow = None
         # #531: the residency answer is a fact about the machine that serves, and the acting gate is asked
         # per candidate, so a previous candidate's answer is cleared here like the verdicts above (#66).
-        # #439's hold ceiling is read back off `residency_wait_ms` when the fleet award re-asks (#531), so
-        # an inherited figure would also spend a ceiling the caller never paid. A candidate that paid a hold
-        # and then hopped (#314) leaves the next machine's row NULL rather than wearing a hold that machine
-        # was never asked about; the wait the caller spent is still in `latency_ms`.
+        # #439's hold ceiling is read back off the two wait columns when the fleet award re-asks (#531,
+        # split into one column per ask by #532's Q1 ruling), so an inherited figure would also spend a
+        # ceiling the caller never paid. A candidate that paid a hold and then hopped (#314) leaves the next
+        # machine's row NULL rather than wearing a hold that machine was never asked about; the wait the
+        # caller spent is still in `latency_ms`.
         ctx.residency_wait_ms = None
+        ctx.residency_reask_wait_ms = None
         ctx.residency_saved_ms = None
         ctx.residency_declined_by = None
         ctx.residency_wait_bound = None
@@ -4025,6 +4046,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 ctx.shadow_hold_ms = shadow.hold_ms
                 ctx.shadow_saved_ms = shadow.saved_ms
                 ctx.shadow_interrupt_id = shadow.interrupt_id
+                # #532's Q2 ruling: name the machine those four describe. This is the box the candidate walk
+                # queued against, so on a dispatch the fleet award later moves the row carries a hold the
+                # shadow would have imposed on a box the request never entered — the same ambiguity this
+                # ticket's Q1 ruling removed from the acting half, and now just as countable. It travels
+                # with the figures rather than being derived from `server_id`, because this family (unlike
+                # #344's and #381's shadows) is not cleared between candidates: where a hopped-over
+                # candidate's answer is the one on the row, the id names the box that was actually asked.
+                ctx.shadow_residency_server_id = ch.server.id
 
         # #439 Phase 3: the acting half of the residency rule, and the only point in this walk where
         # the router makes a caller wait for something other than a free slot. Consulted per request,
@@ -4041,9 +4070,10 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # (`queue_wait_timeout_s`) starts when the hold ends rather than being spent on the hold. The depth
         # bounds answer the arrival **before** that first hold is paid (#342, SPEC-R1), so a caller refused
         # for depth never pays seconds it will not use; the re-entry after a fleet award is a second
-        # admission, and the bound answers it there (#531). The hold is recorded in `residency_wait_ms` and
-        # not `queue_wait_ms` because #211's three windows describe waiting for a slot and this is waiting
-        # for a pair. Reading a held request means adding the windows.
+        # admission, and the bound answers it there (#531). The hold is recorded in the residency wait
+        # columns — `residency_wait_ms` for the box this walk asked, `residency_reask_wait_ms` for the box
+        # the award granted (#532's split) — and not `queue_wait_ms`, because #211's three windows describe
+        # waiting for a slot and this is waiting for a pair. Reading a held request means adding the windows.
         #
         # A planner fault must not affect routing, same discipline as the Phase-1 instrument and the
         # shadow immediately above: on an exception the request proceeds exactly as it would have.
@@ -4243,8 +4273,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # window already spent), which is how a reader tells "residency consulted, nothing to
                 # protect" from "residency never consulted" (#66). `declined_by` names the rule for the
                 # ones that had a resident and still let the arrival through, and it records the *first*
-                # answer: a release part-way through a wait shows on the row as a shorter
-                # `residency_wait_ms`, the same spent-not-planned discipline the queue's wait follows.
+                # answer: a release part-way through a wait shows on the row as a shorter figure in that
+                # ask's own wait column, the same spent-not-planned discipline the queue's wait follows.
                 ctx.residency_declined_by = hold.declined_by
                 ctx.residency_saved_ms = hold.saved_ms
                 # #572: this assignment is also what keeps a released hold from being mis-read on a row asked
@@ -4254,10 +4284,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # Rows the award moved onto a box with residency off are never re-asked, so on those the
                 # release reason is the row's final verdict, which is exactly the population #572 measured.
                 # #532: the answer is written beside the machine it was given about. A request the fleet
-                # award moved is asked twice, `residency_wait_ms` adds the two waits together, and without
-                # these ids a row cannot say whether its seconds defended the box that served it or one it
-                # walked away from. Set wherever an answer was given, so the two ids are NULL on exactly the
-                # rows where the residency verdicts are NULL (#66) and the family reads as one fact.
+                # award moved is asked twice, and since this ticket's Q1 ruling each ask's wait is in the
+                # column beside its own id — `residency_wait_ms` with the first, `residency_reask_wait_ms`
+                # with the second — so a row says which box its seconds defended rather than summing two
+                # boxes into one number. Set wherever an answer was given, so the two ids are NULL on
+                # exactly the rows where the residency verdicts are NULL (#66) and the family reads as one
+                # fact.
                 if after_award:
                     ctx.residency_reask_server_id = asked.server.id
                 else:
@@ -4373,11 +4405,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                             borrower_ms=hold.borrower_left_ms,
                         )
                         # #531: a request the fleet award moved can be asked twice, once of the machine
-                        # it queued on and once of the machine that granted. The column counts what the
-                        # caller actually waited, so the second hold **adds** rather than replaces; the
-                        # descriptive columns below keep the last answer's rule, which is the one about
-                        # the machine that served.
-                        ctx.residency_wait_ms = (ctx.residency_wait_ms or 0) + held.waited_ms
+                        # it queued on and once of the machine that granted. #532's Q1 ruling puts each
+                        # wait in the column beside the machine that priced it, so the two asks are no
+                        # longer summed into one figure a reader cannot attribute; the caller's total is
+                        # still their sum, and `spent_ms` above is computed from both. The descriptive
+                        # columns below keep the last answer's rule, which is the one about the machine
+                        # that served.
+                        if after_award:
+                            ctx.residency_reask_wait_ms = (ctx.residency_reask_wait_ms or 0) + held.waited_ms
+                        else:
+                            ctx.residency_wait_ms = (ctx.residency_wait_ms or 0) + held.waited_ms
                         # #446: which rule bounded this wait, and how many others were standing for the
                         # pair when that was decided. Both come from the last answer that imposed a wait,
                         # so the two describe one evaluation rather than two moments. `bound_by` is what
@@ -4429,10 +4466,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
                     hold_wait = _hold_then_open
                 else:
-                    # #531: "asked and owed nothing" may only be written by an ask that found nothing to
-                    # replace — a request the award moved can be asked twice, and a second answer of
-                    # "nothing owed" must not erase the hold the first ask already made it pay.
-                    if ctx.residency_wait_ms is None:
+                    # "Asked and owed nothing" goes in the column belonging to **this** ask (#532's Q1
+                    # split): a request the award moved is asked twice, and the second ask answering
+                    # "nothing owed" must not overwrite the wait the first ask already made it pay — which
+                    # is #531's reason, now kept by construction rather than by a test for None. Each
+                    # column keeps that test anyway, so a row says NULL ("never asked about this box")
+                    # rather than borrowing an answer from the other one (#66).
+                    if after_award:
+                        if ctx.residency_reask_wait_ms is None:
+                            ctx.residency_reask_wait_ms = 0
+                    elif ctx.residency_wait_ms is None:
                         ctx.residency_wait_ms = 0
             return stand, hold_wait, expired
 
@@ -4573,7 +4616,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                  server=ch.server.name, model=ch.model, reason="reask-spent")
                     break
                 stand, hold_wait, claim_expired = _residency_hold_for(
-                    ch, arrival_at=arrival_at, spent_ms=ctx.residency_wait_ms or 0, after_award=True)
+                    ch, arrival_at=arrival_at,
+                    # #439's ceiling and #632's borrower total are per **request**, not per ask, so they are
+                    # charged against everything this caller has already waited — which since #532's split
+                    # means both wait columns, not the one the row used to carry alone.
+                    spent_ms=(ctx.residency_wait_ms or 0) + (ctx.residency_reask_wait_ms or 0),
+                    after_award=True)
                 # #624 step 2: `claim_expired` is refreshed here because this answer is about the machine the
                 # caller is about to queue on again, and the flag has to describe *that* box. The slot it was
                 # just granted is kept even when the answer is `claim-expired`: that grant came out of the
@@ -4587,7 +4635,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 log.info("fleet_award_residency_requeue", admitted_to=admitted_to,
                          granted_server_id=ch.server.id, server=ch.server.name, model=ch.model,
                          pair_waiters=ctx.residency_pair_waiters,
-                         already_waited_ms=ctx.residency_wait_ms or 0)
+                         already_waited_ms=(ctx.residency_wait_ms or 0) + (ctx.residency_reask_wait_ms or 0))
                 # The slot goes back before the wait, which is the whole point: the hold is what protects
                 # a conversation that is still generating, so holding the capacity through it would spend
                 # the engine's turn on a caller that is not dispatching (#439's rule). This is the one path

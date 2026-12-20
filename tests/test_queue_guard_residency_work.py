@@ -249,3 +249,41 @@ def test_h3_counts_the_mid_turn_class_apart_from_the_class_it_joined():
     assert "0 mid-turn" in h3.summary, (
         f"a window that has priced only between turns reads {h3.summary!r}: the reader has to be able to see "
         "that the class #466 measured is the one this window never refused")
+
+
+def test_a_hold_split_across_two_columns_is_counted_as_the_wait_the_caller_paid() -> None:
+    """#532: the ledger files each ask separately, and every reading here adds them back.
+
+    The split is the record's gain — each wait beside the machine that priced it — and its risk is a
+    reader that takes `residency_wait_ms` for the whole hold. A dispatch the fleet award moved would then
+    report half of what its caller waited, and the guard exists to catch that class of mis-reading on
+    someone's fleet. These are the readings that would do it, pinned on the row shape that has two asks.
+    """
+    moved = _turn("conv-a", 0, 4_000, 500, 0, residency_wait_ms=300_000,
+                  residency_reask_wait_ms=40_000, residency_asked_server_id=2,
+                  residency_reask_server_id=1, residency_saved_ms=10_000)
+    single = _turn("conv-b", 1, 5_000, 500, 4_000, residency_wait_ms=63_000,
+                   residency_asked_server_id=1, residency_saved_ms=10_000)
+    never_asked = _turn("conv-c", 2, 6_000, 500, 0)
+
+    assert moved.hold_wait_ms == 340_000, "the two asks are not summed, so a moved row is half-reported"
+    assert moved.waited_ms == 340_000, "the queue window lost the hold term"
+    assert single.hold_wait_ms == 63_000, "a one-ask row gained a term it never paid"
+    assert never_asked.hold_wait_ms == 0, "a row residency never consulted reads as a free hold"
+
+    _h1, _h2, h3 = check_residency_rules([moved, single, never_asked], _RESIDENCY_ON)
+    assert h3.metrics["holds"] == 2, h3.metrics
+    assert h3.metrics["total_hold_wait_ms"] == 403_000, (
+        f"the window's hold time is {h3.metrics['total_hold_wait_ms']} ms, which is not the 403,000 ms its "
+        "callers waited: a summed-column reading of a split row")
+
+
+def test_a_row_written_before_the_split_is_still_the_whole_hold() -> None:
+    """A `None` second term means "this build put both asks in one column", never "the second owed nothing".
+
+    The guard reads live deployments, so it will see ledgers written before #532 for as long as any router
+    in the fleet is old. Halving those rows would look like the mechanism got cheaper.
+    """
+    old = _turn("conv-a", 0, 4_000, 500, 0, residency_wait_ms=340_000)
+    assert old.residency_reask_wait_ms is None
+    assert old.hold_wait_ms == 340_000, "a pre-split row was read as owing only part of its hold"

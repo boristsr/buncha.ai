@@ -303,6 +303,16 @@ SHARE_WINDOWS_REVISION_FILE = "c7d3a5f1e9b4_share_windows_json.py"
 # revision written off a head that has already been superseded.
 PIN_CONVERSATION_KEY_REVISION = "b8d4f1a6c3e2"
 PIN_CONVERSATION_KEY_REVISION_FILE = "b8d4f1a6c3e2_conversation_keyed_pins.py"
+# #532's build ruling (2026-12-20), on the two questions its record half left open. Two nullable
+# `requestlog` columns: `residency_reask_wait_ms` — the second ask's wait, which reverses #531's summed
+# `residency_wait_ms` and makes that column the first ask's — and `shadow_residency_server_id`, the
+# machine the residency shadow priced, the acting columns' attribution copied to the counterfactual.
+# Nullable with no default and no backfill like every instrument before them, and the split's meaning
+# change is the one thing in this chain a reader cannot infer from the column names: a row written
+# before this revision holds a sum in a column that now holds one term, which is exactly why no backfill
+# pretends otherwise (#66).
+SPLIT_WAIT_REVISION = "d2a6f4c8b3e1"
+SPLIT_WAIT_REVISION_FILE = "d2a6f4c8b3e1_residency_reask_wait_and_shadow_asked.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -311,7 +321,7 @@ PIN_CONVERSATION_KEY_REVISION_FILE = "b8d4f1a6c3e2_conversation_keyed_pins.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = PIN_CONVERSATION_KEY_REVISION
+HEAD_REVISION = SPLIT_WAIT_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -507,6 +517,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#693's sharing-schedule column did not extend #668's revision"
     assert revisions[PIN_CONVERSATION_KEY_REVISION] == SHARE_WINDOWS_REVISION, \
         "#868's conversation-keyed pin table did not extend #693's revision"
+    assert revisions[SPLIT_WAIT_REVISION] == PIN_CONVERSATION_KEY_REVISION, \
+        "#532's split wait and shadow machine columns did not extend #868's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -707,6 +719,96 @@ def test_a_database_written_before_the_attribution_columns_upgrades_to_rows_that
         assert conn.execute(sa.text(
             "SELECT residency_asked_server_id, residency_reask_server_id FROM requestlog WHERE id = 2"
         )).one() == (9, 4), "a hold priced against a box other than the serving one is not recorded as such"
+    engine.dispose()
+
+
+def test_the_split_wait_and_shadow_machine_columns_are_nullable_with_no_default():
+    """Each ask's wait, and the shadow's machine, must keep "never happened" from "owed nothing" (#66).
+
+    #532's Q1 ruling made `residency_wait_ms` the **first** ask's wait and added a second column for the
+    second, so the pair is read the way the two machine ids were: `residency_reask_wait_ms` NULL means
+    there was no second ask — every row that was not moved, and every row written before the split — and
+    `0` means the granting box was asked and owed nothing. A default of `0` would put a free second ask on
+    every row residency never consulted, which is the same mistake the ids above were written to avoid, one
+    column over.
+
+    `shadow_residency_server_id` follows the ids exactly: a bare integer, no foreign key, because the row
+    has to outlive the machine the counterfactual was priced against (#206), and NULL because a deployment
+    with the shadow switch off never asked the question (#66).
+    """
+    for name in ("residency_reask_wait_ms", "shadow_residency_server_id"):
+        column = models.RequestLog.__table__.columns[name]
+        assert column.nullable is True, name
+        assert column.default is None and column.server_default is None, (
+            f"{name} defaults, which answers a question its rows were never asked")
+        assert not column.foreign_keys, f"{name} must stay a bare id, not a link a server removal maintains"
+
+
+def test_a_database_written_before_the_split_upgrades_to_rows_that_read_null(tmp_path):
+    """Round trip on #532's build: a `requestlog` with the summed wait and the ids, but not the split.
+
+    The half that matters is what an old row must *not* claim. Its `residency_wait_ms` may be the sum of
+    two asks and may be one ask — the router that wrote it never said which — so the second term has to
+    come back NULL, and a reader can tell a row whose second ask was free from a row whose second ask was
+    never measured. A backfilled `0` here would report every pre-split move as having owed nothing twice.
+
+    A new row must keep the three states apart on both columns at once, including the shape the split
+    exists for: a wait paid to a box the request did not serve (`residency_wait_ms` non-NULL, its id not
+    `server_id`) beside a granting box that asked and owed nothing (`0`, not NULL).
+    """
+    spec = importlib.util.spec_from_file_location(
+        "residency_split_migration", os.path.join(VERSIONS_DIR, SPLIT_WAIT_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'split-ledger.db'}"))
+    legacy = Table(
+        "requestlog", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("model_requested", String, nullable=False),
+        Column("status", Integer, nullable=False),
+        Column("server_id", Integer, nullable=True),
+        Column("residency_wait_ms", Integer, nullable=True),
+        Column("residency_asked_server_id", Integer, nullable=True),
+        Column("residency_reask_server_id", Integer, nullable=True),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, model_requested="old/moved", status=200,
+                                            server_id=4, residency_wait_ms=3_100,
+                                            residency_asked_server_id=9, residency_reask_server_id=4))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+    with engine.connect() as conn:
+        columns = {c["name"]: c for c in inspect(conn).get_columns("requestlog")}
+        for name in ("residency_reask_wait_ms", "shadow_residency_server_id"):
+            assert name in columns, f"{name} missing after the migration"
+            assert columns[name]["nullable"] is True, f"{name} is NOT NULL"
+        linked = {fk["constrained_columns"][0] for fk in inspect(engine).get_foreign_keys("requestlog")}
+        assert not ({"residency_reask_wait_ms", "shadow_residency_server_id"} & linked), \
+            f"a split column gained a foreign key: {linked}"
+        row = conn.execute(sa.text(
+            "SELECT residency_reask_wait_ms, shadow_residency_server_id FROM requestlog WHERE id = 1"
+        )).one()
+        assert row == (None, None), f"a pre-split row reads as an answer it never gave: {row}"
+        conn.execute(sa.text(
+            "INSERT INTO requestlog (id, model_requested, status, server_id, residency_wait_ms,"
+            " residency_asked_server_id, residency_reask_server_id, residency_reask_wait_ms,"
+            " shadow_residency_server_id)"
+            " VALUES (2, 'moved/row', 200, 4, 3_100, 9, 4, 0, 9)"
+        ))
+        conn.commit()
+        assert conn.execute(sa.text(
+            "SELECT residency_reask_wait_ms, shadow_residency_server_id FROM requestlog WHERE id = 2"
+        )).one() == (0, 9), (
+            "a granting box that owed nothing, or a shadow priced against the parking box, is not storable"
+        )
     engine.dispose()
 
 
@@ -1019,9 +1121,11 @@ def _seed_hold_rows() -> dict[str, str]:
         "contended": f"hold-contended-{tag}",
     }
     shapes = {
-        "unasked": (None, None, None),
-        "alone": (63_000, "grace", 0),
-        "contended": (300_000, "hold-cap", 3),
+        "unasked": (None, None, None, None),
+        "alone": (63_000, "grace", 0, None),
+        # The moved dispatch waits twice, so its two terms arrive separately: 300 s priced against the
+        # parking box, 40 s more against the granting box (#532's Q1 ruling).
+        "contended": (300_000, "hold-cap", 3, 40_000),
     }
     # (asked, re-asked): the two machines this row's residency answers describe.
     machines = {
@@ -1059,7 +1163,7 @@ def _seed_hold_rows() -> dict[str, str]:
                 "user_id": admin.id, "key_id": key.id, "status": 200,
                 "latency_ms": 222, "ttft_ms": 11, "queue_wait_ms": 5,
             }
-            for shape, (wait_ms, bound, waiters) in shapes.items():
+            for shape, (wait_ms, bound, waiters, reask_wait_ms) in shapes.items():
                 asked, reasked = machines[shape]
                 session.add(RequestLog(
                     ts=utcnow(), model_requested=models_by_shape[shape],
@@ -1067,6 +1171,7 @@ def _seed_hold_rows() -> dict[str, str]:
                     prompt_tokens=1, completion_tokens=1,
                     residency_wait_ms=wait_ms, residency_wait_bound=bound,
                     residency_pair_waiters=waiters,
+                    residency_reask_wait_ms=reask_wait_ms,
                     residency_asked_server_id=asked, residency_reask_server_id=reasked,
                     **common,
                 ))
@@ -1173,6 +1278,39 @@ def test_the_requests_listing_names_the_machine_each_residency_hold_was_priced_a
     )
 
 
+def test_the_requests_listing_keeps_each_residency_ask_in_its_own_column():
+    """#532's Q1 ruling is only measurable if the read keeps the two terms apart.
+
+    The wait column is now the **first** ask's, so a listing that added the second term back in — or dropped
+    it — would put the reader back exactly where #531's summed column left them: 340 s on a moved row, and
+    no way to say how much of it defended the box that served. `alone` is the control: one ask, so its
+    second term stays NULL rather than becoming a free 0.
+    """
+    rows = _seed_hold_rows()
+    with TestClient(app) as c:
+        _login(c)
+        payload = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
+
+    by_model = {row["model"]: row for row in payload}
+    assert (by_model[rows["unasked"]]["residency_wait_ms"],
+            by_model[rows["unasked"]]["residency_reask_wait_ms"]) == (None, None), (
+        "a row residency never consulted answers both asks as though they happened"
+    )
+    assert (by_model[rows["alone"]]["residency_wait_ms"],
+            by_model[rows["alone"]]["residency_reask_wait_ms"]) == (63_000, None), (
+        "a row with one ask invented a second term, or lost the one it had"
+    )
+    moved = by_model[rows["contended"]]
+    assert (moved["residency_wait_ms"], moved["residency_reask_wait_ms"]) == (300_000, 40_000), (
+        "the two asks are not separable on the read, which is the summing this ruling reversed"
+    )
+    # The waste #532 asked to be able to count: the first term, on a row whose first id is not `server_id`,
+    # is seconds spent defending a machine this request never entered. It has to be readable on its own.
+    assert moved["residency_asked_server_id"] != moved["server_id"], (
+        "the moved dispatch stopped being the moved dispatch, so its first term is no longer the waste"
+    )
+
+
 def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait():
     """Which box a stranger's conversation was defending is that account's map, not the machine owner's (#206).
 
@@ -1203,6 +1341,9 @@ def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait
                 "server_id": machine.id, "status": 200, "latency_ms": 300, "queue_wait_ms": 800,
                 "residency_wait_ms": 1_400, "residency_wait_bound": "grace", "residency_pair_waiters": 0,
                 "residency_asked_server_id": machine.id, "residency_reask_server_id": machine.id,
+                # #532's Q2 column: the machine the residency *shadow* priced. Same disclosure class as the
+                # two ids above — a box in the caller's routing map — so it rides the same rule here.
+                "shadow_residency_server_id": machine.id,
             }
             s.add(RequestLog(ts=utcnow(), user_id=owner.id, model_requested=f"hold-mine-{tag}", **common))
             s.add(RequestLog(ts=utcnow(), user_id=theirs.id, model_requested=f"hold-foreign-{tag}", **common))
@@ -1224,6 +1365,9 @@ def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait
     assert (mine["residency_asked_server_id"], mine["residency_reask_server_id"]) == (
         seed["machine_id"], seed["machine_id"],
     )
+    assert mine["shadow_residency_server_id"] == seed["machine_id"], (
+        "the machine the caller's own residency shadow was priced against was withheld from them"
+    )
     # Another account's row on the same box: the wait and its bound describe this router's own admission
     # decision on the machine the viewer owns, so they stay; the machines that decision was about do not.
     foreign = by_model[f"hold-foreign-{tag}"]
@@ -1232,6 +1376,9 @@ def test_the_listing_withholds_a_strangers_residency_machines_and_keeps_the_wait
     assert (foreign["residency_wait_ms"], foreign["residency_wait_bound"]) == (1_400, "grace")
     assert foreign["residency_asked_server_id"] is None, "a stranger's residency machine was published"
     assert foreign["residency_reask_server_id"] is None, "a stranger's residency machine was published"
+    assert foreign["shadow_residency_server_id"] is None, (
+        "a stranger's residency shadow machine was published, which names the same box by another route"
+    )
     assert seed["stranger_name"] not in str(payload)
 
 

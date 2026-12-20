@@ -916,16 +916,31 @@ class RequestLog(SQLModel, table=True):
     # saved, and which conversation it protected. All four are NULL unless `conv_shadow_enabled` is
     # on, so the default state is "not evaluated" rather than a fabricated verdict (#66). Mining
     # them (monitor/thrash.py) is what decides Phase 3's per-server enforce/do-not-enforce call.
+    # `shadow_residency_server_id` names the machine those three figures were computed from (#532's Q2
+    # ruling, 2026-12-20). The shadow is asked of the machine the candidate walk queued against, which on
+    # a dispatch SPEC-Q1's fleet award later moves is not `server_id` — so without it a row can report a
+    # hold the shadow would have imposed on a box this request never entered. #381's ¶2 ruling gave a
+    # shadow measurement a deciding role behind a knob, and that makes the same ambiguity #532 removed
+    # from the acting half worth naming here too. Bare id, no foreign key, NULL where the question was
+    # never asked (#206, #66).
     shadow_conv_eligible: bool | None = None
     shadow_hold_ms: int | None = None
     shadow_saved_ms: int | None = None
     shadow_interrupt_id: str | None = None
+    shadow_residency_server_id: int | None = None
     # Conversation residency enforcement (#439 Phase 3), recorded when a hold was actually possible
     # to make — `conv_residency_enabled` on and this request's server flagged `residency_enabled`.
     # `residency_wait_ms` is what this caller was held for *before* taking a slot, 0 when residency
     # was consulted and the arrival was allowed straight through (a continuation of the resident, or
     # an unprotected conversation). Spent, not proposed: #441 re-asks the planner in slices, so a pair
     # that frees early releases the caller and the row carries the shorter figure.
+    # **Its meaning narrowed on 2026-12-20 (#532's ruling):** it is the **first ask's** wait — the one
+    # priced against `residency_asked_server_id` — not the caller's whole residency wait. A request the
+    # fleet award moved is asked twice and pays twice; the second term is
+    # `residency_reask_wait_ms`, priced against `residency_reask_server_id`, and a report that wants what
+    # this caller really waited adds the two. Before this ruling the one column held that sum, so rows
+    # written before it are the sum and rows after it are the first term, which is exactly why the sum
+    # cannot be read against the pair of machine ids and had to split.
     # `residency_declined_by` names the rule that stopped a hold when one was considered and refused,
     # from the first answer: `resident-below-floor`, `over-capacity`, `grace-elapsed`, `window-elapsed`,
     # `cap-spent`, `price` or `price-in-flight`. The last two are one rule (#466's ruling ¶4: every hold
@@ -991,8 +1006,10 @@ class RequestLog(SQLModel, table=True):
     # `grace` for the rest of its think-gap, `borrower-cap` for what was left of the ruled total another
     # account's warm claim may keep this caller out of the machine its own account owns (#632), and
     # `hold-cap` when nothing measured bounded it and only
-    # `conv_residency_hold_cap_s` did. Non-NULL exactly where a wait was imposed, so it never
-    # contradicts `residency_wait_ms`: 300 s with `hold-cap` is a pair the router could not price, 300 s
+    # `conv_residency_hold_cap_s` did. Non-NULL exactly where a wait was imposed, and since #532's split it
+    # describes the **last wait-bearing ask**, so it pairs with whichever of the two wait columns is non-zero:
+    # `residency_wait_ms` 0 beside a named bound is a first ask that owed nothing and a re-ask that held the
+    # caller. 300 s with `hold-cap` is a pair the router could not price, 300 s
     # with `grace` is a grace configured past the ceiling, and a short wait is a bound doing its job.
     # `residency_pair_waiters` (#446) counts the requests standing for this same machine and model that
     # are neither this caller nor the pair's own owner — the read that turns a cap-length hold from an
@@ -1002,6 +1019,14 @@ class RequestLog(SQLModel, table=True):
     # (#66: residency never asked). Both columns are echoed from the planner's answer rather than
     # reconstructed here, so the bound and the count on a row describe one evaluation.
     residency_wait_ms: int | None = None
+    # The second ask's wait (#532's Q1 ruling, 2026-12-20). A request SPEC-Q1's fleet award (#497) moved is
+    # asked twice, once of each machine, and can pay twice: this is the wait the **re-ask** imposed, the one
+    # that pairs with `residency_reask_server_id`, exactly as `residency_wait_ms` pairs with
+    # `residency_asked_server_id`. NULL is "no second ask happened" — which is every row that was not moved,
+    # and every row written before this revision — and 0 is "asked and owed nothing", so the two waits keep
+    # #66's discipline independently of each other. The caller's whole residency wait is the sum of the two:
+    # every aggregate in this codebase that means "seconds spent holding" adds them.
+    residency_reask_wait_ms: int | None = None
     residency_saved_ms: int | None = None
     residency_declined_by: str | None = None
     residency_wait_bound: str | None = None
@@ -1016,13 +1041,14 @@ class RequestLog(SQLModel, table=True):
     # `residency_reask_server_id` is the machine it was asked about afterwards, after the award moved the
     # request (#531's correction) — which also makes it the ledger's only record that a dispatch was moved
     # by the fleet award at all, a fact this build otherwise only logs (`fleet_award_rehome`).
-    # Both are NULL exactly where that question was never asked (#66), like the five columns above, and a
+    # Both are NULL exactly where that question was never asked (#66), like the columns above, and a
     # row whose first id is not `server_id` is the shape #532 asked to be able to count: a hold paid for a
     # machine the request did not serve. Bare ids with no foreign key, as `flip_pinned_server_id` and
     # `chain_rehome_server_id` below are: the row outlives the machine, and an instrument column must not
-    # become a link a server removal has to maintain (#206). What neither id can do is split
-    # `residency_wait_ms` between the two asks — the total is a sum by #531's ruling, and whether it should
-    # become two columns is the half of #532 still open.
+    # become a link a server removal has to maintain (#206). Each id now has the wait it priced beside it —
+    # `residency_wait_ms` against the first, `residency_reask_wait_ms` against the second — which is #532's
+    # Q1 ruling of 2026-12-20 reversing #531's summed column: a waste is one subtraction
+    # (`residency_wait_ms` where `residency_asked_server_id != server_id`) instead of a reading of the code.
     residency_asked_server_id: int | None = None
     residency_reask_server_id: int | None = None
     # #569: whose warm claim this row's residency answer was about, as two relations — never an account

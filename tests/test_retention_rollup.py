@@ -284,6 +284,52 @@ def test_a_day_that_measured_no_wait_reports_no_mean():
     assert rows[0]["server_named"] is True
 
 
+def test_a_day_of_split_residency_waits_folds_into_the_seconds_the_callers_paid():
+    """#532: a day total is "hold seconds this fleet spent", so it adds both wait columns.
+
+    The split put each ask beside its own machine, and a fold that read only `residency_wait_ms` would
+    silently under-report every dispatch the fleet-wide queue moved — a day whose callers waited 360 s
+    would report 300 s, and the 20 s the moved rows paid on the box that granted would disappear from
+    history rather than being attributed elsewhere. The count is the number of rows residency was asked
+    about, which since #66 is not the same question as "did this row wait": a row the award moved onto a
+    residency-off box was asked once, owes nothing to that box, and still counts once.
+    """
+    uid = _run(_account(f"rollup-split-wait-{uuid.uuid4().hex[:8]}", admin=True))
+    sid = _run(_machine(uid))
+    model = _model("split-wait")
+    ts = (utcnow() - timedelta(days=11)).replace(hour=5, minute=0, second=0, microsecond=0)
+    _seed(model, [
+        # A dispatch the award moved: held by the box it queued on, then held again by the box that gave.
+        {"ts": ts, "server_id": sid, "latency_ms": 40,
+         "residency_wait_ms": 300_000, "residency_reask_wait_ms": 40_000},
+        # The shape the old column could not write: asked once, by the box that granted, and the box it
+        # queued against ran no residency at all.
+        {"ts": ts + timedelta(minutes=1), "server_id": sid, "latency_ms": 40,
+         "residency_wait_ms": None, "residency_reask_wait_ms": 20_000},
+        # Asked and owed nothing.
+        {"ts": ts + timedelta(minutes=2), "server_id": sid, "latency_ms": 40,
+         "residency_wait_ms": 0, "residency_reask_wait_ms": None},
+        # Never asked: both columns NULL, so this row is not in the count.
+        {"ts": ts + timedelta(minutes=3), "server_id": sid, "latency_ms": 40},
+    ])
+    _fold(ts + timedelta(hours=1))
+
+    async def _read() -> list[dict]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return await analytics.daily_history(session, days=30)
+    rows = [r for r in _run(_read()) if r["model"] == model]
+    assert len(rows) == 1
+    residency = rows[0]["residency_wait_ms"]
+    assert residency["sum"] == 360_000, (
+        f"the day folded {residency['sum']} ms of hold, not the 360,000 ms its three asked rows paid: a "
+        "rollup reading one wait column")
+    assert residency["count"] == 3, (
+        f"{residency['count']} rows counted, not the 3 residency was asked about: the count is rows asked, "
+        "not rows that paid")
+    assert residency["avg"] == 120_000
+
+
 def test_the_history_route_reads_days_the_window_cannot(monkeypatch):
     """A day older than retention is in the summary table and nowhere else, and admins read it."""
     uid = _run(_account(f"rollup-route-{uuid.uuid4().hex[:8]}", admin=True))

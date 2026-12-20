@@ -935,15 +935,23 @@ planner (`hold_before_dispatch`, the shadow's `decide`, and `note_dispatch`). Th
 is the one whose failure changes behaviour rather than a column — skip it and the pair is not recorded as
 resident, so that conversation's next turn is asked about a machine with no resident. Whether any of them is
 what produced the live population is #783's open half, and needs a window of traffic on a build carrying this
-line. Both waits sum into
-`residency_wait_ms` and `queue_wait_ms`; the bound and decline columns describe the machine that answered last.
+line. Each ask's wait is recorded in its own column — `residency_wait_ms` is the hold the box this walk queued
+against imposed, `residency_reask_wait_ms` the one the box that granted imposed — and `queue_wait_ms` stays one
+window measured from the instant the stand opened; the bound and decline columns describe the machine that
+answered last.
 Since #532 the row also names **the machine each ask was about**: `residency_asked_server_id` is the box the
 candidate walk queued against and priced its wait against, `residency_reask_server_id` the box the award granted
 from, both NULL exactly where that question was never asked (#66), both bare ids withheld from another account's
 row like the pin's and the chain re-home's (#206). `residency_reask_server_id` being non-NULL is also the ledger's
 only record that a dispatch was moved by the fleet award at all — until now that fact existed only as the
-`fleet_award_rehome` log line, which is how #531 was found by reading a ledger by hand. What the pair does **not** do is split the summed wait: the pre-queue hold at box A is not removed by #531's correction, and whether
-`residency_wait_ms` should become its two terms is the half of #532 still open. **What #572 changed is the length
+`fleet_award_rehome` log line, which is how #531 was found by reading a ledger by hand. #532's ruling of
+2026-12-20 settled the question its record half left open (option B): the summed column is split one per ask, so
+the pre-queue hold at box A is no longer removed by #531's correction and no longer summed with box B's either —
+each sits beside its own id, and the caller's total is the two added. That reverses the summed reading #531
+wrote, so every consumer that wants one figure adds the columns: `monitor/retention.py`'s rollup,
+`monitor/thrash.py`'s enforcement view, and `scripts/queue_guard.py`'s `Row.hold_wait_ms`. #532's second ruling
+(option A) gave the residency *shadow* the same attribution — `shadow_residency_server_id` names the machine the
+counterfactual was priced against, which the award can move after it was asked. **What #572 changed is the length
 of that pre-queue hold.** A stand binds box A, so box B has always been free to grant this waiter mid-hold under
 SPEC-Q1 — but the caller could not *take* the grant: it was inside `hold_wait()`, and it paid the rest of A's hold
 before serving on B, while B's slot sat occupied and idle. Now `_dispatch_next` stamps a foreign stand with
@@ -956,7 +964,7 @@ The residency switches are the only switches this obeys — #532 ruled against a
 (the award refusing to move a residency-eligible request), which stays open on #499.
 **Proves it.** **Witness:** `tests/test_residency_profile_rehome.py::test_a_profile_turn_the_queue_moves_onto_the_residency_box_is_asked_there`
 — a two-box rig (one residency-enabled, one not) in which a pool turn is admitted against the non-residency
-box and granted the residency box's freed slot; the moved row is asked (`residency_wait_ms` > 0,
+box and granted the residency box's freed slot; the moved row is asked (`residency_reask_wait_ms` > 0,
 `residency_wait_bound` `grace`, `residency_declined_by` NULL, `residency_reask_server_id` naming the box that
 served), the router logs the re-home and the requeue, and the box's resident turn ends before the moved turn
 begins. The file's two controls hold the direct `server/model` spelling and the pool-listed-first case against
@@ -984,7 +992,7 @@ declined writes no wait either. SPEC-H1's metrics carry the other half — the w
 `holds_served_a_different_machine`, `hold_wait_ms_on_a_machine_that_did_not_serve` and
 `holds_served_a_different_machine_named`: they hold a row when **neither** of its residency ids is the machine that
 served — and a NULL first id is not a missing fact, because a hop onto a residency-off box is never asked at
-all, so such a row's whole wait belongs to its re-ask box. The measured cost of
+all, so such a row's whole wait is `residency_reask_wait_ms`, beside its re-ask id. The measured cost of
 the half #531's correction cannot remove — a hold paid for a box the request never served — was 63 of 136 held
 rows and 3,209 s of 6,490 s of hold, 49 % of the window, on `router.example`'s 24 h read of 2026-12-05. Since #572 the
 movable part of that names itself on the row rather than by a join: `residency_declined_by` `award-elsewhere`
@@ -1169,8 +1177,9 @@ asked first, a free waiter that outranks the held one on the ladder takes the tu
 most one served turn on that machine, priced from the same EWMA #362's `Retry-After` drains a queue against.
 The stand binds the machine the residency decision was made against; a freed slot on another allowed machine
 still awards the waiter (#497). A held caller is still never granted a slot mid-hold — #439's reason for
-keeping the wait outside a slot is untouched — and its wait is still recorded as `residency_wait_ms`, with
-`queue_wait_ms` measured from the instant the stand opened.
+keeping the wait outside a slot is untouched — and its wait is still recorded outside `queue_wait_ms`, in the
+residency wait column belonging to the box that imposed it (#532), with `queue_wait_ms` measured from the
+instant the stand opened.
 **Proves it.** `tests/test_design_fairness.py::test_a_higher_priority_request_beats_the_machine_even_while_a_hold_is_in_play`
 — **green**; `test_rank_orders_the_queue_when_no_hold_is_in_play` — **green control**, the residency-off
 comparison that shows the queue's own order was never the problem.

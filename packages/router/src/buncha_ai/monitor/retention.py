@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import and_, case, delete, func
+from sqlalchemy import and_, case, delete, func, or_
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlmodel import select
@@ -81,8 +81,17 @@ async def roll_up_requests(session, cutoff: datetime) -> tuple[int, int]:
                 func.count(RequestLog.ttft_ms).label("ttft_ms_count"),
                 func.coalesce(func.sum(RequestLog.queue_wait_ms), 0).label("queue_wait_ms_sum"),
                 func.count(RequestLog.queue_wait_ms).label("queue_wait_ms_count"),
-                func.coalesce(func.sum(RequestLog.residency_wait_ms), 0).label("residency_wait_ms_sum"),
-                func.count(RequestLog.residency_wait_ms).label("residency_wait_ms_count"),
+                # #532's Q1 ruling split the residency wait into one column per ask, and this rollup has
+                # always meant "seconds this fleet spent holding", so it sums both: a moved request pays
+                # twice, and rolling up only the first term would under-report its day by every hold the
+                # fleet award re-priced. The count is rows where *either* ask imposed a wait — one term
+                # being NULL is "that box was never asked", not a row that owed nothing.
+                func.coalesce(func.sum(func.coalesce(RequestLog.residency_wait_ms, 0)
+                                       + func.coalesce(RequestLog.residency_reask_wait_ms, 0)),
+                              0).label("residency_wait_ms_sum"),
+                func.sum(case((or_(RequestLog.residency_wait_ms.isnot(None),
+                                   RequestLog.residency_reask_wait_ms.isnot(None)), 1),
+                              else_=0)).label("residency_wait_ms_count"),
                 func.coalesce(func.sum(RequestLog.residency_saved_ms), 0).label("residency_saved_ms_sum"),
                 func.coalesce(func.sum(RequestLog.warm_gate_ms), 0).label("warm_gate_ms_sum"),
                 func.count(RequestLog.warm_gate_ms).label("warm_gate_ms_count"),

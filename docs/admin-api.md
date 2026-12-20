@@ -1259,8 +1259,8 @@ schedule, so a hold there defends nothing and only adds waiting — against a 1.
 penalty on another box that retains a prefix and loses it under contention, where the same hold is
 worth roughly 16.6 seconds a turn. One global switch would have been the wrong answer on both.
 
-What enforcement did is on the row (`residency_wait_ms`, `residency_saved_ms`,
-`residency_declined_by`), which is what makes a machine's enforced week comparable with the same
+What enforcement did is on the row (`residency_wait_ms` and `residency_reask_wait_ms`, one per ask since
+#532, `residency_saved_ms`, `residency_declined_by`), which is what makes a machine's enforced week comparable with the same
 machine unenforced, and is also how a reader distinguishes "on and holding nothing" from "off".
 
 Both switches default off; a deployment that touches neither dispatches exactly as it did before
@@ -3056,13 +3056,15 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `not-worth-enforcing`, `no-holds`, or `not-evaluated`, and each server's `recommendation`
   combines that with the mined history (`enforce-ready` only where both agree; enforcement is a
   Phase-3 decision). The decision is recorded on every served row
-  (`shadow_conv_eligible`, `shadow_hold_ms`, `shadow_saved_ms`, `shadow_interrupt_id`) and never
+  (`shadow_conv_eligible`, `shadow_hold_ms`, `shadow_saved_ms`, `shadow_interrupt_id`, and since #532
+  `shadow_residency_server_id`, the machine those figures were computed from) and never
   acts: enabling the shadow changes no admission decision, and while `conv_shadow_enabled` is off
   (the default) those columns stay NULL and the router does no residency reasoning.
 - Enforcement (#439) is that block's measured half. The same endpoint and the same report root also
   carry an `enforcement` block: `evaluated_dispatches` (rows the acting path was *asked* about — a
-  NULL `residency_wait_ms` means never asked, not declined, so a machine nobody switched on reports
-  0 rather than a verdict), `holds`, `wait_ms` / `wait_p50_ms` / `wait_max_ms` (what callers really
+  NULL in **both** wait columns means never asked, not declined, so a machine nobody switched on reports
+  0 rather than a verdict; #532 files each ask separately, so a row the fleet award moved can read
+  `residency_wait_ms` NULL beside a real `residency_reask_wait_ms`), `holds`, `wait_ms` / `wait_p50_ms` / `wait_max_ms` (what callers really
   waited **before** taking a slot, not modelled), `saved_ms` (the re-prefill those holds were
   buying), `saved_declined_ms` (the figures the rule weighed and refused to pay for, kept out of
   `saved_ms` so the total is only what the waiting bought), and `declines`: the arrivals the gate
@@ -3103,8 +3105,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   adds `servers`, the names of the
   machines
   consulted at all, because #438 measured the economics per box and a blended fleet figure would hide
-  which machine was ever asked. It reads the three log columns `residency_wait_ms`,
-  `residency_saved_ms`, `residency_declined_by`, and `scripts/thrash_report` prints it beside the
+  which machine was ever asked. It reads four log columns — `residency_wait_ms`,
+  `residency_reask_wait_ms` (#532: this report has always meant what the caller really paid, so it sums the
+  two and attributes each term to its own machine id) — plus `residency_saved_ms` and
+  `residency_declined_by`, and `scripts/thrash_report` prints it beside the
   shadow's counterfactual — predicted savings against paid waits on one window is the A/B the acting
   path exists to answer.
 - All eleven conversation-residency knobs — `conv_shadow_enabled`, `conv_residency_enabled`,

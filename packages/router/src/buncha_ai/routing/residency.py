@@ -1395,8 +1395,10 @@ def _borrower_left_ms(settings: Settings, caller_account_id: int | None, asked_o
       #208, must not be capped by a bound the ruling cannot speak about.
     * `held_ms` is what this caller has already been held for, summed over every residency ask it has
       answered to — including an ask of a machine the fleet award later moved it off. ¶1 of the ruling is
-      explicit that the total is what counts, because `residency_wait_ms` already sums slices and *"a
-      bound applied to each slice would change nothing"*.
+      explicit that the total is what counts, because the caller's wait has always been cumulative across
+      asks and *"a bound applied to each slice would change nothing"*. #532's split of the ledger's wait
+      into one column per ask is what makes the caller pass this explicitly rather than read it back off
+      `residency_wait_ms` alone.
 
     The cap switching itself off (`conv_residency_borrower_cap_s` at 0) answers None rather than 0 ms, so
     switching it off restores every population's pre-#632 behaviour instead of ending every hold against
@@ -1510,9 +1512,9 @@ def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_repl
     only escalation left since #664 — `bound_by` has one value now, so the key changes when the wait's
     bound changes and nothing else.
 
-    Nothing is lost by demoting the repeats. #446's instrument already writes `residency_wait_ms`,
-    `residency_wait_bound` and `residency_pair_waiters` once per request onto the ledger row, which is
-    where the total belongs, and the release itself is still an INFO line.
+    Nothing is lost by demoting the repeats. #446's instrument already writes the residency waits,
+    `residency_wait_bound` and `residency_pair_waiters` onto the ledger row, which is where the total
+    belongs, and the release itself is still an INFO line.
     """
     fields = {"server_id": server_id, "model": model, "conv_id": resident.conv_id,
               "run_replies": resident.run_replies, "floor_replies": floor_replies,

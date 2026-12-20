@@ -4451,6 +4451,14 @@ msgid "buying about %(saved)s s of warm prefix"
 msgstr "购买约 %(saved)s 秒的预热前缀"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
+#, python-format
+msgid ""
+"%(first)s ms defending the first machine this request queued on, then "
+"%(second)s ms more defending the machine that gave it the slot after the "
+"fleet award moved it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "
@@ -8689,4 +8697,12 @@ msgstr "· 所有者已删除的用户"
 #~ msgstr ""
 #~ "在想要移动的尝试中，有多少被翻转窗口拦截。接近 0 表示从不使用该窗口，窗口可以更短；接近 100%%"
 #~ " 表示这些客户端被反复抢占，窗口正在发挥作用。"
+
+#~ msgid ""
+#~ "%(first)s ms defending the machine this"
+#~ " request first queued on, then "
+#~ "%(second)s ms more defending the machine"
+#~ " that gave it the slot after the"
+#~ " fleet award moved it."
+#~ msgstr ""
 

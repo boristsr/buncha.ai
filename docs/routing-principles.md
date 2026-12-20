@@ -216,8 +216,8 @@ A residency hold belongs to the machine that will dispatch, so when the fleet's 
 a different box, the hold is asked again of that box: the slot is given back before the wait and the caller
 stands in the new machine's queue, at its own arrival, until the hold ends — one re-ask per request, inside
 one hold ceiling.
-**Recorded:** the row names both boxes — the one the walk queued against and the one that granted — so a wait
-spent defending a box the request never served is countable rather than invisible.
+**Recorded:** each ask's wait is in its own column beside the box that priced it (`residency_wait_ms`,
+`residency_reask_wait_ms`), so a wait spent on a box the request never served is countable on its own.
 **Decides:** a virtual pool and a direct `server/model` spelling are held the same way — which machine serves
 decides the ask, not how the model was named. — #531, #532
 

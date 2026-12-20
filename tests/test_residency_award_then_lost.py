@@ -237,10 +237,11 @@ async def test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_
     caller *take* it, so the wait recorded is what was actually spent, not the whole grace.
 
     What this pins that the existing witnesses do not: `residency_asked_server_id` is NULL on this row
-    because the walk's box ran no residency at all, and `residency_reask_server_id` names `resid`, which
-    is the box the seconds were spent on and *not* the box that served. `scripts/queue_guard.py` counts
-    exactly this pair of ids as waste (`holds_served_a_different_machine`), so a row that lost either id
-    would make the guard's headline number — 49 % of one day's hold seconds on `router.example` — unreadable.
+    because the walk's box ran no residency at all, `residency_reask_server_id` names `resid` — the box the
+    seconds were spent on and *not* the box that served — and #532 files those seconds in
+    `residency_reask_wait_ms`, beside that id. `scripts/queue_guard.py` counts exactly this pair of ids as
+    waste (`holds_served_a_different_machine`), so a row that lost either id would make the guard's headline
+    number — 49 % of one day's hold seconds on `router.example` — unreadable.
     """
     async with sim_fleet(**_rig(drift_residency=False)) as fleet:
         profile = f"pool-{fleet.uid}"
@@ -263,8 +264,12 @@ async def test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_
         assert row.residency_reask_server_id != row.server_id, (
             "a hold paid on a box the request never served reads like a hold that defended the serving "
             f"box (reask={row.residency_reask_server_id}, served={row.server_id})")
-        assert row.residency_wait_ms and row.residency_wait_ms > 0, (
-            f"nothing was paid at the residency box (wait={row.residency_wait_ms}, "
+        assert row.residency_wait_ms is None, (
+            "#532: the first wait column belongs to the box the walk queued against, and that box runs no "
+            f"residency here, so it must stay NULL rather than carry {row.residency_wait_ms} of the hold "
+            "paid at `resid`")
+        assert row.residency_reask_wait_ms and row.residency_reask_wait_ms > 0, (
+            f"nothing was paid at the residency box (reask_wait={row.residency_reask_wait_ms}, "
             f"declined_by={row.residency_declined_by}), so there is no moved hold here to measure")
         # A second net under the two facts below — the row reads `award-elsewhere`, and
         # `residency_hold_released_for_award` fires with the row's own wait figure — which is where a world
@@ -273,8 +278,8 @@ async def test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_
         # release's measured distance (see `conv_residency_grace_s` in `KNOBS`): a released hold costs a
         # few seconds, a hold paid out costs the whole 6,000 ms. No tighter — the release's distance is
         # engine-clock driven, and the rig's own spread is the floor for any fraction here.
-        assert row.residency_wait_ms < int(KNOBS["conv_residency_grace_s"] * 1000), (
-            f"the caller paid {row.residency_wait_ms} ms of a {KNOBS['conv_residency_grace_s']} s grace "
+        assert row.residency_reask_wait_ms < int(KNOBS["conv_residency_grace_s"] * 1000), (
+            f"the caller paid {row.residency_reask_wait_ms} ms of a {KNOBS['conv_residency_grace_s']} s grace "
             "for a slot another box had already granted it: it is paying a hold out, not being released")
         assert row.residency_declined_by == "award-elsewhere", (
             f"the row reads {row.residency_declined_by!r}, so the ledger cannot tell this hold from one "
@@ -298,7 +303,9 @@ async def test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_
         assert len(released) == 1, [e["event"] for e in events]
         assert released[0]["held_server_id"] == fleet.server_ids["resid"], (
             "the release line names a box other than the one this caller paid its hold on")
-        assert released[0]["residency_wait_ms"] == row.residency_wait_ms, (
+        # The release line reports the wait of the hold it ended, which is this row's second-ask figure:
+        # the hold was asked of `resid`, and #532 files a wait under the box that priced it.
+        assert released[0]["residency_wait_ms"] == row.residency_reask_wait_ms, (
             "the log and the row disagree about what the released hold cost")
         # `drift` runs no residency, so the second hop had nothing to withhold: this is the control on the
         # next test, and it keeps that test's event from being this rig's ordinary behaviour.
@@ -338,7 +345,10 @@ async def test_the_second_hop_with_no_reask_left_serves_the_residency_box_unaske
         # The box it landed on was never asked, so it is neither of the row's two ids. That asymmetry is
         # the whole point of the log line: the ledger cannot express "asked about nothing".
         assert row.residency_asked_server_id is None
-        assert row.residency_wait_ms and row.residency_wait_ms > 0, (
+        assert row.residency_wait_ms is None, (
+            "#532: nothing was asked of the walk's box, so the first wait column is NULL rather than "
+            "holding the re-ask's seconds")
+        assert row.residency_reask_wait_ms and row.residency_reask_wait_ms > 0, (
             "no hold was paid at all, so this row did not travel the shape under test")
 
         resident = residency_planner.resident_conv(fleet.server_ids["drift"], fleet.model("shared"))

@@ -5201,6 +5201,17 @@ msgid "buying about %(saved)s s of warm prefix"
 msgstr "buying about %(saved)s s of warm prefix"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
+#, python-format
+msgid ""
+"%(first)s ms defending the first machine this request queued on, then "
+"%(second)s ms more defending the machine that gave it the slot after the "
+"fleet award moved it."
+msgstr ""
+"%(first)s ms defending the first machine this request queued on, then "
+"%(second)s ms more defending the machine that gave it the slot after the "
+"fleet award moved it."
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
 "The rule that let this request through although a conversation held the "
 "machine. `grace-elapsed` means its reply had finished and it did not come "

@@ -309,14 +309,20 @@
           <td colspan="2" class="muted">{% trans trimmed %}The residency shadow did not weigh this dispatch, so it has no hold and no saving to report.{% endtrans %}</td>
         </tr>
       {% endif %}
-      {% if row.residency_wait_ms is not none %}
+      {% if row.residency_wait_ms is not none or row.residency_reask_wait_ms is not none %}
         {# #439: the acting half, kept apart from the shadow block above on purpose. The rows above
            say what a hold would have cost; these say what this one cost, and what stopped it where
-           a hold was considered and refused. #}
+           a hold was considered and refused. #532 stores one wait per machine, but this page answers
+           "how long was I held?", so it shows the caller's total and breaks it down when a dispatch
+           was held twice. #}
         <tr>
           <th title="{% trans trimmed %}What this request actually waited before a slot was taken. The router re-asks the planner while it waits, so a pair that frees early — the resident's reply finished, or its grace ran out — releases the caller then, and the figure here is the time really spent, not the one first proposed.{% endtrans %}">
             {% trans %}Held for residency{% endtrans %}</th>
-          <td>{{ row.residency_wait_ms | nsep }} ms{% if row.residency_saved_ms %} <span class="muted">({% trans saved=(row.residency_saved_ms / 1000) | round(1) %}buying about {{ saved }} s of warm prefix{% endtrans %})</span>{% endif %}</td>
+          <td>{{ ((row.residency_wait_ms or 0) + (row.residency_reask_wait_ms or 0)) | nsep }} ms{% if row.residency_saved_ms %} <span class="muted">({% trans saved=(row.residency_saved_ms / 1000) | round(1) %}buying about {{ saved }} s of warm prefix{% endtrans %})</span>{% endif %}
+            {% if row.residency_reask_wait_ms is not none %}
+              <div class="hint">{% trans trimmed first=(row.residency_wait_ms or 0) | nsep, second=(row.residency_reask_wait_ms or 0) | nsep %}{{ first }} ms defending the first machine this request queued on, then {{ second }} ms more defending the machine that gave it the slot after the fleet award moved it.{% endtrans %}</div>
+            {% endif %}
+          </td>
         </tr>
         {% if row.residency_declined_by %}
           <tr>

@@ -341,6 +341,19 @@ def test_shadow_columns_record_the_counterfactual():
     # same server, and `queue_wait_ms` is still the real queue time, not a residency hold.
     assert all(r.status == 200 and r.server_id is not None for r in rows)
     assert all(r.queue_wait_ms is not None for r in rows)
+    # #532's Q2 ruling: the figures above have to name the box they were computed from, or a dispatch the
+    # fleet award later moves leaves `router.example`'s hold attributed to the machine that served. Here the walk
+    # asked one machine and served on it, so the id matches `server_id` — which is the point: the column
+    # is the ask's, and `server_id` is the answer's, and the ledger can now say they differed. A
+    # shadow-off row keeps NULL, because nothing was computed to attribute (#66).
+    assert first.shadow_residency_server_id == first.server_id, (
+        "the first ask's counterfactual has no machine on its row, so its figures are unattributable")
+    assert second.shadow_residency_server_id == second.server_id, (
+        f"a row that paid nothing still names no machine for its hold (asked={second.shadow_residency_server_id})")
+    assert third.shadow_residency_server_id is None, (
+        "the shadow was never asked and its machine id reads as though it was")
+    assert fourth.shadow_residency_server_id is None, (
+        "the second shadow-off row answered with a machine id")
 
 
 # --------------------------------------------------------------------------- report

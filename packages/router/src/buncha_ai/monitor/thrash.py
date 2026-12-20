@@ -81,7 +81,10 @@ _THRASH_COLS = (
     RequestLog.warm_gate_ms, Server.single_model_mode, Server.engine_type,
     # #439: what enforcement actually spent on this machine, as opposed to what the shadow above
     # predicted. The A/B the acting path exists for is this against that, on the same server.
-    RequestLog.residency_wait_ms, RequestLog.residency_saved_ms, RequestLog.residency_declined_by,
+    # `residency_reask_wait_ms` (#532's split) travels beside it because this report's figure has always
+    # been "what the caller really paid", which is now two columns; see `_wait_paid`.
+    RequestLog.residency_wait_ms, RequestLog.residency_reask_wait_ms,
+    RequestLog.residency_saved_ms, RequestLog.residency_declined_by,
     # #475: the other trade this machine's admission made — the warm box it was sent past, how long that
     # box was projected to free up, and what rebuilding this client's prompt here was priced at. Read
     # per machine because the question is per machine: a fleet where the order costs nothing on one box
@@ -96,8 +99,8 @@ _THRASH_COLS = (
 )
 (_SID, _SNAME, _MRES, _CONV, _TURN, _CHARS, _ST, _LAT, _TTFT, _PROMPT, _CACHED, _QUEUE,
  _SH_EL, _SH_HOLD, _SH_SAVED, _SH_INT, _GATE, _SINGLE, _ENGINE,
- _RS_WAIT, _RS_SAVED, _RS_DECL,
- _WW_VERDICT, _WW_SPARED, _WW_WAIT, _WW_COST, _WW_MEASURED, _ERRCLS) = range(28)
+ _RS_WAIT, _RS_REASK, _RS_SAVED, _RS_DECL,
+ _WW_VERDICT, _WW_SPARED, _WW_WAIT, _WW_COST, _WW_MEASURED, _ERRCLS) = range(29)
 
 # Prompt-size bands (tokens) for the cached-ratio regime view. None = open-ended top band.
 _SIZE_BANDS: tuple[tuple[int, int | None], ...] = (
@@ -497,8 +500,13 @@ def _enforcement_view(rows: list[tuple]) -> dict:
     """What enforcement actually did on this machine (#439), as opposed to what the shadow above
     only predicted.
 
-    A hold's cost here is the wait the caller *really* paid — `residency_wait_ms` is measured, not
-    modelled — which is the whole reason the acting path writes it. `declines` is the interesting
+    A hold's cost here is the wait the caller *really* paid — the residency waits are measured, not
+    modelled — which is the whole reason the acting path writes them. Since #532 split them one per ask,
+    this view sums both (`_wait_paid`), and that is the reading this report has always had: a dispatch the
+    fleet award moved owes seconds to two machines, and what this machine's A/B needs is the cost the
+    caller carried. It is also the reason the two columns cannot be read as one here — the split is what
+    lets a reader attribute each term to the box that priced it (`residency_asked_server_id`,
+    `residency_reask_server_id`), which is #541's measurement, not this one. `declines` is the interesting
     half for an operator who switched a machine on and sees nothing happen: it counts the arrivals
     that were asked and admitted, by the rule that refused the hold, so "residency is on and holding
     nothing" reads as *the resident below the floor*, *over the row's context window*, *the grace or
@@ -513,9 +521,20 @@ def _enforcement_view(rows: list[tuple]) -> dict:
     what the waiting actually bought, `saved_declined_ms` is what the rule looked at and refused to
     pay for, and adding them would report a saving that never happened.
     """
-    evaluated = [r for r in rows if r[_RS_WAIT] is not None]
-    held = [r for r in evaluated if r[_RS_WAIT]]
-    waits = [r[_RS_WAIT] for r in held]
+    def _wait_paid(r: tuple) -> int | None:
+        """The seconds this row's caller was held, from the two per-ask columns (#532's split).
+
+        NULL only where neither ask was made; a term being NULL means that box was never asked, not that
+        it owed nothing, so an ordinary single-ask row keeps its shape exactly and a moved row reports
+        what it waited rather than only the first half of it.
+        """
+        if r[_RS_WAIT] is None and r[_RS_REASK] is None:
+            return None
+        return (r[_RS_WAIT] or 0) + (r[_RS_REASK] or 0)
+
+    evaluated = [r for r in rows if _wait_paid(r) is not None]
+    held = [r for r in evaluated if _wait_paid(r)]
+    waits = [_wait_paid(r) or 0 for r in held]
     declines: dict[str, int] = {}
     for r in evaluated:
         if r[_RS_DECL]:
@@ -531,7 +550,7 @@ def _enforcement_view(rows: list[tuple]) -> dict:
         # the total would let the line claim waiting bought savings it refused to spend for.
         "saved_ms": int(sum(r[_RS_SAVED] or 0 for r in held)),
         "saved_declined_ms": int(sum(r[_RS_SAVED] or 0 for r in evaluated
-                                     if r[_RS_DECL] and not r[_RS_WAIT])),
+                                     if r[_RS_DECL] and not _wait_paid(r))),
         "declines": declines,
     }
 

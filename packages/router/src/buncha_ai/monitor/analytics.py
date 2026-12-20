@@ -3715,17 +3715,27 @@ def _request_row(
         # `shadow_conv_eligible` says the residency question was asked and answered false or true; NULL
         # means it was never asked (#66). `shadow_hold_ms`/`shadow_saved_ms` are the two sides of the
         # hold #381's lease is priced from, and `shadow_interrupt_id` names the conversation a load
-        # would have interrupted.
+        # would have interrupted. `shadow_residency_server_id` (#532's Q2 ruling) is the machine those
+        # three were computed from — not necessarily `server_id`, because the fleet award can move the
+        # dispatch after the shadow is asked — so on another account's row it is withheld exactly as the
+        # residency machine ids below are (#206).
         "shadow_conv_eligible": log.shadow_conv_eligible, "shadow_hold_ms": log.shadow_hold_ms,
         "shadow_saved_ms": log.shadow_saved_ms, "shadow_interrupt_id": log.shadow_interrupt_id,
+        "shadow_residency_server_id": None if pinned_masked else log.shadow_residency_server_id,
         # #439: the acting half on this same row, kept beside the counterfactual rather than merged
-        # into it. `residency_wait_ms` is what this caller actually waited **before** a slot was taken
+        # into it. A residency wait is what this caller actually waited **before** a slot was taken
         # — 0 means residency was consulted and the arrival went straight through, NULL that it never
         # was — `residency_declined_by` names the rule that refused a considered hold, and
         # `residency_saved_ms` is the re-prefill the hold was buying. A request page that showed the
         # shadow and not this half would let an operator read "the rule would have held" while the
         # router really did hold, or the other way round.
-        "residency_wait_ms": log.residency_wait_ms, "residency_saved_ms": log.residency_saved_ms,
+        # #532's Q1 ruling splits the wait one column per ask: `residency_wait_ms` is the box the
+        # candidate walk asked, `residency_reask_wait_ms` the box the fleet award granted. What this
+        # caller really waited is the sum, so a reader who wants one number adds the two, and the pair of
+        # machine ids below is what each term is read against.
+        "residency_wait_ms": log.residency_wait_ms,
+        "residency_reask_wait_ms": log.residency_reask_wait_ms,
+        "residency_saved_ms": log.residency_saved_ms,
         "residency_declined_by": log.residency_declined_by,
         # #446: the two facts that make a long hold a reading. `residency_wait_bound` names the rule that
         # produced the wait — `turn` / `window` / `grace`, or `hold-cap` when nothing measured bounded it
@@ -3736,10 +3746,12 @@ def _request_row(
         "residency_pair_waiters": log.residency_pair_waiters,
         # #532: which machine each answer above was about — the box this request's candidate walk queued
         # against, and the box the fleet award handed its slot from after it moved the request (#531). They
-        # are what makes a residency wait attributable: `residency_wait_ms` alone cannot say whether those
-        # seconds defended the machine that served or one the request walked away from. Both name a machine
-        # in the caller's routing map, so on another account's row they are withheld exactly as the pin's
-        # and the chain re-home's are (#206). NULL means that question was never asked (#66).
+        # are what makes a residency wait attributable now that each ask has its own column: read
+        # `residency_wait_ms` against the first id and `residency_reask_wait_ms` against the second, and a
+        # term whose id is not `server_id` is seconds spent defending a machine the request walked away
+        # from. Both name a machine in the caller's routing map, so on another account's row they are
+        # withheld exactly as the pin's and the chain re-home's are (#206). NULL means that question was
+        # never asked (#66).
         "residency_asked_server_id": None if pinned_masked else log.residency_asked_server_id,
         "residency_reask_server_id": None if pinned_masked else log.residency_reask_server_id,
         # #569: whose warm claim the wait above was defending, as two relations rather than an account.

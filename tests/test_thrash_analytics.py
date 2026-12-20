@@ -1089,6 +1089,69 @@ def test_the_cli_prints_the_measured_half_only_where_it_ran():
     assert "enforced residency" not in quiet_text.lower()
 
 
+async def _seed_split_waits() -> dict:
+    """One machine whose rows carry #532's two wait columns in every shape the split allows.
+
+    `held-again` is the dispatch the fleet award moved: 300 s imposed by the box it queued on, then 20 s
+    more imposed by the box that gave it the slot. `granted` is the shape the old single column could not
+    write — held once, by the box that granted, after a first hop that ran no residency and was therefore
+    never asked, so its first term is NULL rather than 0. `free` was asked and owed nothing. This report's
+    figure has always been what the caller really waited, so the report has to add the two, and a reader
+    comparing the same machine before and after the split has to see the same seconds.
+    """
+    await _ensure_tables()
+    suffix = uuid.uuid4().hex[:8]
+    factory = get_session_factory()
+    async with factory() as s:
+        admin = User(username=f"split-admin-{suffix}", password_hash=hash_password("splitpass123"),
+                     is_admin=True, is_active=True)
+        s.add(admin)
+        await s.commit()
+        await s.refresh(admin)
+        box = Server(owner_id=admin.id, name=f"split-box-{suffix}", connect_mode=ConnectMode.direct,
+                     engine_url=DEAD_ENGINE, share_scope=ShareScope.owner, residency_enabled=True)
+        s.add(box)
+        await s.commit()
+        await s.refresh(box)
+
+        def row(conv: str, turn: int, *, first: int | None, reask: int | None,
+                saved: int | None = None) -> RequestLog:
+            return RequestLog(
+                user_id=admin.id, server_id=box.id, model_requested="big", model_resolved="big",
+                status=200, conversation_id=conv, conv_turn_no=turn, conv_chain_chars=40_000,
+                prompt_tokens=20_000, cached_tokens=0, ttft_ms=4_000, latency_ms=5_000, streamed=True,
+                residency_wait_ms=first, residency_reask_wait_ms=reask, residency_saved_ms=saved,
+            )
+
+        s.add(row("held-again", 1, first=300_000, reask=20_000, saved=6_000))
+        s.add(row("granted", 1, first=None, reask=40_000, saved=1_500))
+        s.add(row("free", 1, first=0, reask=None, saved=900))
+        await s.commit()
+        return {"box_id": box.id, "suffix": suffix}
+
+
+def test_a_hold_split_across_two_asks_is_reported_as_the_wait_the_caller_paid():
+    """#532: the split is the ledger's gain and this report's hazard — half-reported seconds look cheaper.
+
+    `wait_ms` is the sum this report has always printed, so three rows that paid 320 s, 40 s and nothing
+    have to come out at 360 s whatever column each term arrived in. A rollup that read only the first
+    column would call the moved dispatch cheaper than it is and hide the re-priced half entirely, which is
+    the reading this ticket exists to prevent.
+    """
+    seed = asyncio.run(_seed_split_waits())
+    enf = _report([seed["box_id"]])["enforcement"]
+    assert enf["evaluated_dispatches"] == 3, (
+        f"{enf['evaluated_dispatches']} dispatches read as asked: a row whose only term is the re-ask is "
+        "asked, not un-asked")
+    assert enf["holds"] == 2
+    assert enf["wait_ms"] == 360_000, (
+        f"the fleet waited {enf['wait_ms']} ms according to this report, not the 360,000 ms its callers "
+        "waited: one wait column read alone")
+    assert enf["wait_max_ms"] == 320_000, (
+        f"the longest hold reads {enf['wait_max_ms']} ms, which is one ask of a row that paid two")
+    assert enf["saved_ms"] == 7_500
+
+
 async def _seed_start_or_wait() -> dict:
     """#475's five columns, on a fleet whose trades are hand-countable.
 

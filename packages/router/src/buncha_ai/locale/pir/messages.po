@@ -5195,6 +5195,17 @@ msgstr "Kept in the hold"
 msgid "buying about %(saved)s s of warm prefix"
 msgstr "spendin' about %(saved)s s o' warm prefix"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/request_detail.html
+#, python-format
+msgid ""
+"%(first)s ms defending the first machine this request queued on, then "
+"%(second)s ms more defending the machine that gave it the slot after the "
+"fleet award moved it."
+msgstr ""
+"%(first)s ms guardin' the first hull this request joined, then %(second)s "
+"ms more guardin' the hull that gave it a berth after the fleet moved it."
+
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid ""
 "The rule that let this request through although a conversation held the "
