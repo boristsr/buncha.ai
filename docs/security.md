@@ -37,6 +37,7 @@ error responses**. Everything below maps to a concrete setting or code path.
 | Upstream engine API key | never again | Fernet-encrypted at rest | encrypted with `engine_secret`; the stored value names its key id. For a tunnel server it is decrypted per request and delivered to that row's **own** agent over the tunnel — deliberate, see below |
 | A deleted account's identity (#293) | only on an explicit, reason-stated admin read | Fernet-encrypted at rest | encrypted with its own `pii_secret`, purged at `deleted_account_pii_retention_days` (ceiling 90). The router's only decrypting route is `GET /admin/api/v1/users/{id}/pii-vault/identity`, and every read is logged — see the vault section below |
 | Gotify app token (#110, #325) | never — the page shows a marker saying a value is set | Fernet-encrypted at rest | a runtime setting stored with #247's envelope under `engine_secret`, so it is re-encrypted by the engine-key rotation like any other stored credential. `GET /settings` reports it as `(set, hidden)` in all three of its maps, a config export drops the key, a whole-document import naming it is refused, and it is decrypted only inside the send that posts it as the `X-Gotify-Key` header — see §5 (#274) |
+| A per-account notification channel (#683) | never — the page and the API show the scheme, host and port only | Fernet-encrypted at rest | `notify_channel.target_enc` and `.token_enc`, the same envelope and key as the row above. Which column holds the secret depends on the provider: a Discord webhook URL **is** the credential (its path is the whole secret, so the path is masked on every read), while a Gotify target is an ordinary base URL and the app token is the credential. Decrypted only inside the send that dials it, or inside the duplicate check that reads this account's own rows. No route, page or export returns either column |
 | Session cookie (`lr_session`) | n/a | signed, not stored | itsdangerous `URLSafeTimedSerializer`, payload = user id + session epoch (#247) + issue stamp (#276) |
 | CSRF token (`lr_csrf`) | n/a | double-submit cookie + form field | guards SSR forms only |
 | Session epoch | n/a | one row in `sessionepoch` | rides in every cookie; bumping it refuses cookies that are still signed correctly |
@@ -860,6 +861,17 @@ settings form and the bulk config import (`admin/server_authority.py`):
   **grantee** — an account a server is merely shared with — still gets no settings form at all, since
   #206 withholds the configuration from them and a disabled input would print its value.
 
+- **Notification channels are the one object an administrator cannot reach at all (#683).** Every
+  surface above is owner-**or**-admin; `notify_channel` rows are owner-only, and no handler on that
+  surface reads `is_admin`. The maintainer ruled it 2026-12-20 (comment 27451) on the argument that a
+  notification preference is a personal preference rather than a shared resource — *"I see no reason an
+  admin should change a users notification preferences"* — which reverses the recommendation that #141
+  apply here. It holds both ways: an administrator cannot add a channel to somebody else's account, and
+  cannot quiet one already there. An id naming a foreign channel answers `404`, the same answer an
+  unknown id gets, so an attempt cannot even confirm that the id belongs to someone; no listing route
+  reads another account's channels either, and no admin page shows them. `admin/channels.py` states the
+  override where an implementer would otherwise reach for the usual helper.
+
 The audit trail is a *notification and record*, not a permission system: it exists so an owner finds
 out afterwards, and so an operator's decision is reconstructable. What an admin may not do is refused
 before the write, not reported after it.
@@ -1099,6 +1111,21 @@ structured events are the request record and per-request chatter cannot print a 
 enforced where the URL is now *typed by a person* (#325): a `notify_gotify_url` carrying a query
 string or `user:password@` userinfo is refused at the write, and the send strips a query from an
 env-supplied URL before it posts, so neither route can put a credential in the request line.
+
+**A target an ordinary account types (#683) is checked for the address tier as well.** #325's rule
+above is about a URL the *operator* typed, and the recorded reason notification URLs have never been
+under the SSRF guard is exactly that: the person entering a LAN Gotify is the person who owns the LAN
+(`settings_runtime.validate_notify_url`). #683 puts ordinary accounts in that seat, a situation the
+exemption did not contemplate, so an account-authored target gets the one tier no policy has ever
+permitted crossing — the **always-blocked** set (#260/#262: link-local and the cloud metadata
+endpoints, multicast, reserved bands) — plus one extra refusal the save-time engine guard does not
+make: a host that does not resolve is refused, because a channel saved with a typo'd host delivers
+nothing and looks healthy until somebody has an event to send. Private and loopback targets stay
+permitted on purpose: the common Gotify is a LAN or same-host container, and a multi-tenant deployment
+already lets an account dial private addresses through its own `direct`-mode servers under the shipped
+`allow_private_engine_urls=True`. Putting user targets under that switch instead would be a new policy
+and a ruling, not a default. `proxy/ssrf.py::notification_target_verdict` is the guard, and it runs on
+the write, never on the dial path (#284's rule that a render pays no DNS).
 
 **Uvicorn's access log is a second stream**, and it prints the request target it was handed rather
 than anything structlog redacts. `/v1/realtime` accepts a browser's credential as `?access_token=…`,

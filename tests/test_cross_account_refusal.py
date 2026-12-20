@@ -28,6 +28,7 @@ from sqlmodel import select
 
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
+from buncha_ai.engine_keys import encrypt_credential
 from buncha_ai.main import app
 from buncha_ai.models import (
     AdminApiToken,
@@ -35,6 +36,7 @@ from buncha_ai.models import (
     ConnectMode,
     InviteCode,
     KeyPriority,
+    NotifyChannel,
     PendingSignup,
     RequestLog,
     Server,
@@ -73,6 +75,7 @@ PARAMS: dict[str, str] = {
     "{code}": "invite",
     "{key}": "setting_key",
     "{entry_id}": "blacklist_entry",
+    "{channel_id}": "channel",
 }
 
 
@@ -168,6 +171,13 @@ def _fixture() -> dict[str, object]:
             # owner deletes it (204), the stranger sees 404 — private state, no different from
             # a missing row.
             s.add(UserBlacklist(user_id=owner_id, server_id=server.id))
+            # #683's notification channels: one owned by the fixture account, its target loopback so a
+            # test-send is refused by the kernel rather than reaching the internet. Private targets are
+            # allowed on purpose (the common Gotify is a LAN container); what the guard refuses is the
+            # always-blocked tier, which the channel's own tests cover.
+            s.add(NotifyChannel(user_id=owner_id, provider="gotify", label="fixture",
+                                target_enc=encrypt_credential("http://127.0.0.1:9"),
+                                token_enc=encrypt_credential("fixture-app-token")))
             await s.commit()
             key = (await s.exec(select(ClientKey).where(ClientKey.name == f"key{tag}"))).first()
             token = (await s.exec(select(AdminApiToken).where(AdminApiToken.name == f"token{tag}"))).first()
@@ -185,6 +195,8 @@ def _fixture() -> dict[str, object]:
             invite = (await s.exec(select(InviteCode))).first()
             blacklist = (await s.exec(select(UserBlacklist).where(
                 UserBlacklist.user_id == owner_id, UserBlacklist.server_id == server.id))).first()
+            channel = (await s.exec(select(NotifyChannel).where(
+                NotifyChannel.user_id == owner_id))).first()
             return {"server": server.id, "doomed": doomed_row.id, "server_name": name,
                     "engine_url": ENGINE_URL, "model": models["alpha"].id,
                     "copy_src": models["beta"].id, "gamma_name": "gamma",
@@ -197,7 +209,7 @@ def _fixture() -> dict[str, object]:
                     "page_profile_name": f"ppool{tag}",
                     "pending": pending.id, "invite": invite.code, "setting_key": "queue_wait_timeout_s",
                     "stranger": stranger_id, "owner": owner_id, "tag": tag,
-                    "blacklist_entry": blacklist.id}
+                    "blacklist_entry": blacklist.id, "channel": channel.id}
 
     return asyncio.run(_go())
 
@@ -223,6 +235,8 @@ WATCHED: dict[str, tuple[str, ...]] = {
     # #691's routing blacklist: a stranger's refused delete must leave the row untouched, so its
     # presence and user_id are watched (None comparison catches a vanished row).
     "blacklist_entry": (None,),
+    # #683's channel, watched the same way: a stranger's refused delete must leave the row standing.
+    "channel": (None,),
 }
 
 
@@ -242,7 +256,7 @@ def _read(ids: dict) -> dict:
                          "token": AdminApiToken, "page_token": AdminApiToken,
                          "profile": VirtualProfile, "page_profile": VirtualProfile,
                          "model": ServerModel, "page_model": ServerModel,
-                         "blacklist_entry": UserBlacklist}[key]
+                         "blacklist_entry": UserBlacklist, "channel": NotifyChannel}[key]
                 rows[key] = await s.get(model, row_id) if row_id is not None else None
             rows["edits"] = list((await s.exec(
                 select(ServerEdit).where(ServerEdit.server_id == ids["server"]))).all())

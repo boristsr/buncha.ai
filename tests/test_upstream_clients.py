@@ -947,6 +947,12 @@ def test_the_http_constructions_that_remain_are_named():
     by name. Adding a *second* entry is the moment to ask which side of that line the new caller is on;
     silently allowing a pattern would leave the guard asserting nothing.
 
+    #683 is that second entry, and the answer is the same side for the same three reasons:
+    `notify/channels.py` dials an account's own Discord webhook or Gotify server, which is not a server row
+    the router routes inference to and has no engine credential. It could not share a pool if it wanted to —
+    the host differs per channel, and the address verdict is per target — and a cached client would keep a
+    connection to a recipient an account has since deleted.
+
     This scan is package-scoped, unlike the one above. `scripts/loadtest` and `scripts/queue_guard.py`
     dial engines with their own clients by design — they are inference *clients*, and #529's rule is about
     the router proxying to engines it routes to — and `packages/agent/src` is a separate deployed package
@@ -958,7 +964,7 @@ def test_the_http_constructions_that_remain_are_named():
         if any(name == "httpx.AsyncClient" for _, name in _client_constructions(path)):
             http_builders.append(path.relative_to(root).as_posix())
 
-    assert http_builders == ["notify/providers.py"], (
+    assert http_builders == ["notify/channels.py", "notify/providers.py"], (
         "the list of non-engine-facing `httpx.AsyncClient` constructions moved; decide which side of "
         f"#529's line the new caller is on before updating it: {http_builders}"
     )

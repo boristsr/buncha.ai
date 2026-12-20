@@ -56,6 +56,25 @@ _EVENT_FLAGS: dict[str, str] = {
 }
 
 
+class ProbeNotApplicable:
+    """What a provider's `probe()` answers when the Settings button's question does not apply to it.
+
+    #390 gave `probe()` two answers — None ("I would try"), or a reason ("I would not reach anyone,
+    and here is why"). #683 needs the third. The account-facing provider has no deployment-wide
+    target: what it dials is decided per event, from rows its owners added, and an operator pressing
+    *Send a test* has not configured anything for it to be wrong about. Reporting that as a
+    `skipped` reason would make a perfectly wired deployment flash red forever, and the operator
+    would hunt for a broken channel that does not exist — which is the same failure #390 is about,
+    pointed the other way. `n/a` therefore says *nothing here is misconfigured*, and the summary does
+    not count it against the channels that were dialled.
+    """
+
+    __slots__ = ("reason",)
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+
 class NotificationManager:
     """The bus: a bounded deque of events + fan-out to enabled providers under the guard."""
 
@@ -164,6 +183,9 @@ class NotificationManager:
         - ``sent`` — the provider was called and did not raise;
         - ``skipped: …`` — the provider declared, from its own configuration, that it would not
           have reached anyone (Gotify's three reasons: no URL, no app token, an undecryptable one);
+        - ``n/a: …`` — the question does not apply to this provider (#683): it has no
+          deployment-wide channel to be wrong about, so it was not called and its answer is not
+          counted against the providers that were;
         - ``disabled: …`` — never called, either because the master switch is off or because this
           provider is named in `notify_disabled_providers`;
         - ``failed: …`` — the provider raised, with its message.
@@ -184,6 +206,8 @@ class NotificationManager:
         Every provider is probed, including the ones a real event would never reach: `notify_servers`
         scopes *which* machines an event is about, not which channels are wired, and a button that
         quietly skipped a provider would leave the operator testing something other than what runs.
+        A provider with no deployment-wide channel at all answers `n/a` rather than a skip reason, so
+        its presence on the bus cannot make a working deployment flash as broken (#683).
         """
         settings = get_settings()
         outcomes: list[tuple[str, str]] = []
@@ -197,6 +221,9 @@ class NotificationManager:
             probe = getattr(provider, "probe", None)
             if probe is not None:
                 reason = probe()
+                if isinstance(reason, ProbeNotApplicable):
+                    outcomes.append((provider.name, f"n/a: {reason.reason}"))
+                    continue
                 if reason:
                     outcomes.append((provider.name, f"skipped: {reason}"))
                     continue

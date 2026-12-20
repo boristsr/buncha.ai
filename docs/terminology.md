@@ -217,6 +217,7 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `OpenAI` | vendor name; the sentence around it is translated |
 | `Anthropic` | vendor name; the sentence around it is translated |
 | `Gotify` | a vendor name |
+| `Discord` | a vendor name, the second notification provider #683 added: it is the word in the option a person picks and in the hint that names it, and Chinese copy writes the service's own name the way it is spelled |
 | `LM Studio` | an engine name |
 | `llama.cpp` | an engine name |
 | `vLLM` | an engine name |
@@ -331,6 +332,7 @@ row that shows why a slash there has to mean a slash.
 | `Mint token` | 签发令牌 | `token` | the button form of the same action |
 | `Regenerate token` | 重新生成令牌 | `token` | credential sense |
 | `Expired tokens` | 已过期令牌 | `token` | credential sense |
+| `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |

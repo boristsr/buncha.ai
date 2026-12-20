@@ -28,6 +28,11 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug
 from ..security import MIN_PASSWORD_LEN
+from ..settings_runtime import (
+    NOTIFY_URL_MAX_CHARS,
+    SECRET_VALUE_MAX_CHARS,
+    is_mask_sentinel,
+)
 from ..storage_range import SQLITE_INT_MAX, SQLITE_INT_MIN
 
 #: An integer a body may name, bounded to what the storage can hold (#778). These are row ids and
@@ -884,6 +889,88 @@ class BlacklistEntryOut(BaseModel):
     server_name: str | None = None
     owner_id: int | None = None
     owner_name: str | None = None
+
+
+# --------------------------------------------------------------------------- per-account notification channels (#683)
+class NotifyChannelCreate(BaseModel):
+    """One channel an account adds for itself (#683, ruled 27451).
+
+    `target` and `token` mean different things per provider, and the schema says so rather than
+    leaving it to the reader, because the distinction is a security one and a silent default would be
+    a bug with a credential in it:
+
+    * **Discord** — `target` is the webhook URL, and that URL **is** the credential (anyone who can
+      read it can post to it). A `token` here means nothing, so it is refused rather than dropped: a
+      caller who sent one believed a different shape and deserves to be told which field they got wrong.
+    * **Gotify** — `target` is the base URL of the Gotify server (not secret) and `token` is the app
+      token (secret). The token is required because a Gotify server that receives no token answers 401;
+      accepting the row and silently delivering nothing is #390's lie, one door later.
+
+    Length caps are the ones `settings_runtime` already enforces on the same two shapes, imported
+    rather than copied so a page that raises one cannot leave the other behind.
+    """
+
+    provider: Literal["gotify", "discord"]
+    label: str = Field(min_length=1, max_length=80)
+    target: str = Field(min_length=1, max_length=NOTIFY_URL_MAX_CHARS)
+    token: str | None = Field(default=None, max_length=SECRET_VALUE_MAX_CHARS)
+
+    @field_validator("label")
+    @classmethod
+    def _label_has_content(cls, value: str) -> str:
+        label = value.strip()
+        if not label:
+            raise ValueError("must name the channel (\"My phone\"), not be blank or spaces")
+        return label
+
+    @field_validator("target")
+    @classmethod
+    def _target_is_not_the_mask(cls, value: str) -> str:
+        # The mask the API returns for an existing row must not round-trip back in as a new target,
+        # which is how a UI that re-posts a read ends up "configuring" `https://host/…`. #325's
+        # `validate_secret_value` refuses the same way on the settings door.
+        if is_mask_sentinel(value) or "…" in value:
+            raise ValueError("must be the full URL, not the masked form the API returns")
+        return value
+
+    @model_validator(mode="after")
+    def _token_matches_provider(self) -> NotifyChannelCreate:
+        token = (self.token or "").strip()
+        if self.provider == "discord":
+            if token:
+                raise ValueError(
+                    "A Discord webhook needs no token — the webhook URL is itself the credential. "
+                    "Leave `token` out."
+                )
+        elif not token:
+            raise ValueError("A Gotify channel needs `token`: the app token Gotify answers with.")
+        return self
+
+
+class NotifyChannelOut(BaseModel):
+    """One of the caller's own channels. The target is masked and the token is never present (#325)."""
+
+    id: int
+    provider: str
+    label: str
+    # Scheme and host only. A Discord webhook's secret is its path, so the path is masked for every
+    # provider rather than only for the one that needs it (`notify/channels.masked_target`).
+    target_masked: str
+    # A boolean rather than a masked token, so a read cannot be turned into a length oracle by
+    # repetition, and a caller can still tell "a token is stored" from "none is".
+    has_token: bool
+    # False when the stored secret sits on a key this router no longer accepts (#247's condition).
+    # Without it a row would read as configured and deliver nothing, which is #390's lie.
+    readable: bool
+    created_at: datetime
+
+
+class NotifyChannelTestOut(BaseModel):
+    """The result of the account's own *Send a test* (#390's rules: the send is the answer)."""
+
+    ok: bool
+    outcome: str  # "sent" | "failed" | "skipped"
+    detail: str
 
 
 class SettingsOut(BaseModel):

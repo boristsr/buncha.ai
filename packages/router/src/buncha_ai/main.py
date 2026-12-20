@@ -22,6 +22,7 @@ from . import models  # noqa: F401  (registers every table on SQLModel.metadata,
 from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import blacklist as admin_blacklist
+from .admin import channels as admin_channels
 from .admin import keys as admin_keys
 from .admin import model_capabilities as admin_model_capabilities
 from .admin import model_capacity as admin_model_capacity
@@ -45,6 +46,7 @@ from .monitor import otel as otel_export
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
 from .monitor.slow_log import SlowResponseLog
+from .notify.channels import maybe_register_account_channels
 from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
@@ -182,6 +184,13 @@ async def lifespan(app: FastAPI):
     # posts an alert and reads nobody's data, and it is stored as #247's envelope, masked on every
     # outward read, and decrypted only inside the send that posts it.
     maybe_register_gotify(get_manager())
+
+    # #683: the account-facing provider, registered the same unconditional way. It reaches an event only
+    # when that event is *about* an account that added a channel (the table in `notify/channels.py`), so
+    # an installation where nobody has added one pays one payload lookup and sends nothing — and an
+    # account that adds its first webhook needs no restart to use it, which is #325's argument applied
+    # one door later.
+    maybe_register_account_channels(get_manager())
 
     # Restart rule (#703): remember the tunnel servers this process inherits, before any loop or
     # agent connection can change one. A tunnel server's liveness is its link to *this* process, so a
@@ -471,6 +480,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_api.router)
     app.include_router(admin_keys.router)
     app.include_router(admin_blacklist.router)  # routing blacklist self-service (#691)
+    app.include_router(admin_channels.router)  # per-account notification channels (#683)
     app.include_router(admin_servers.router)
     app.include_router(admin_models.router)  # discovered-model catalog (#62)
     app.include_router(admin_model_capacity.router)  # per-model concurrency capacity (#83)

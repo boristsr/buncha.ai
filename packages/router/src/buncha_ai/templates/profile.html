@@ -130,6 +130,93 @@
       machines, so nothing has to be extended.{% endtrans %}</small>
     <button type="submit">{% trans %}Add to blacklist{% endtrans %}</button>
   </form>
+  <h2 id="channels">{% trans %}Notification channels{% endtrans %}</h2>
+  {# #683: the account's own destinations, ruled into shape by comment 27451. Three things the page
+     says out loud, because each is a question an account would otherwise ask by testing: what may
+     arrive here (only things about this account — Q1), who still gets everything (the deployment's own
+     channel, which this does not replace — Q2), and who can change this list (nobody but the account —
+     Q3, the override of #141). The last is stated on the page rather than left to be discovered,
+     because an account that believes an administrator can quiet its webhook will ask one to. #}
+  <p>{% trans trimmed %}Where <em>your own</em> alerts go — the servers you own going offline, a machine
+    of yours edited by an administrator, your credentials stopped, your account disabled or restored.
+    Only events about you arrive here; fleet-wide traffic does not. The deployment's own channel keeps
+    receiving everything it received before, and <strong>only you</strong> can add or remove a channel
+    on this list — not an administrator.{% endtrans %}</p>
+  {% if channels %}
+    <table>
+      <thead>
+        <tr>
+          <th>{% trans %}Name{% endtrans %}</th>
+          <th>{% trans %}Provider{% endtrans %}</th>
+          <th>{% trans %}Target{% endtrans %}</th>
+          <th>{% trans %}Added{% endtrans %}</th>
+          <th>{% trans %}Test{% endtrans %}</th>
+          <th>{% trans %}Remove{% endtrans %}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ch in channels %}
+          <tr>
+            <td>{{ ch.label }}</td>
+            <td>{{ ch.provider }}</td>
+            <td>
+              <code>{{ ch.target_masked }}</code>
+              {% if not ch.readable %}
+                {# #247's condition, on the one surface where an account can act on it: the row exists
+                   and reaches nobody, and "re-add it" is the only remedy the account has. #}
+                <small class="hint">{% trans %}This channel's stored address or token can no longer be
+                  read — remove it and add it again.{% endtrans %}</small>
+              {% endif %}
+            </td>
+            <td><time class="ts" datetime="{{ ch.created_at | iso_utc }}">{{ ch.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+            <td>
+              <form method="post" action="/profile/channels/test">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="channel_id" value="{{ ch.id }}">
+                <button type="submit">{% trans %}Send a test{% endtrans %}</button>
+              </form>
+            </td>
+            <td>
+              <form method="post" action="/profile/channels/remove">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="channel_id" value="{{ ch.id }}">
+                <button type="submit">{% trans %}Remove{% endtrans %}</button>
+              </form>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="hint">{% trans %}No channels of your own yet. Until you add one, your alerts reach only
+      the deployment's own channel, which is the operator's — so a server of yours going quiet may go
+      unnoticed.{% endtrans %}</p>
+  {% endif %}
+  <form method="post" action="/profile/channels" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="channel-provider">{% trans %}Provider{% endtrans %}
+      <select id="channel-provider" name="provider" required>
+        <option value="discord">Discord</option>
+        <option value="gotify">Gotify</option>
+      </select>
+    </label>
+    <label for="channel-label">{% trans %}Name{% endtrans %}
+      <input id="channel-label" type="text" name="label" maxlength="80"
+             placeholder="{% trans %}my phone{% endtrans %}" required>
+    </label>
+    <label for="channel-target">{% trans %}Target URL{% endtrans %}
+      <input id="channel-target" type="url" name="target" maxlength="2048" required
+             placeholder="https://discord.com/api/webhooks/…">
+    </label>
+    <label for="channel-token">{% trans %}App token{% endtrans %}
+      <input id="channel-token" type="password" name="token" maxlength="512" autocomplete="off">
+    </label>
+    <small class="hint">{% trans trimmed %}A <strong>Discord</strong> webhook needs only the URL — that
+      URL <em>is</em> the secret, so it is stored encrypted and never shown again, and the token box
+      stays empty. A <strong>Gotify</strong> channel needs the server's base URL here and its app token
+      in the box above.{% endtrans %}</small>
+    <button type="submit">{% trans %}Add channel{% endtrans %}</button>
+  </form>
   <h2>{% trans %}Change password{% endtrans %}</h2>
   {% if revoked %}
     {# #288: an administrator can stop this account's bearer credentials without its owner doing

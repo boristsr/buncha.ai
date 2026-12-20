@@ -267,6 +267,52 @@ def policy_violation(url: str) -> str | None:
     return None
 
 
+def notification_target_verdict(url: str) -> str | None:
+    """#683: why this account-written notification target cannot be dialled, or None when it can.
+
+    The narrowest of the three questions this module answers, and the one whose **author** changed.
+    Notification URLs have never been under the SSRF guard, and the recorded reason
+    (`settings_runtime.validate_notify_url`) is that the person typing them is the operator who owns the
+    deployment — which is why a LAN Gotify is permitted and #277's switch does not govern it. #683 puts
+    ordinary accounts in that seat, a situation the exemption did not contemplate, so an
+    account-authored target gets the one tier no policy has ever permitted crossing: the always-blocked
+    set (#260/#262 — link-local, the cloud metadata endpoints, reserved bands).
+
+    The private/loopback tier stays permitted on purpose, for two reasons that are both recorded
+    elsewhere rather than invented here: the common Gotify deployment is a LAN or same-host container,
+    and a multi-tenant deployment already lets an account dial private addresses through its own
+    direct-mode servers under the shipped default `allow_private_engine_urls=True`. Governing user
+    targets by that switch instead would be a new policy and a ruling, not a default for this door.
+
+    Unlike `policy_violation` — which answers only about the private tier and returns None for anything
+    it cannot classify — this refuses a host that does not resolve. That difference is the #390 lesson:
+    a target saved with a typo'd host delivers nothing and looks healthy, so the door that accepts the
+    string says so while the person is still looking at the form. The lookup runs on a settings write,
+    like the save-time engine guard, and never on the dial path.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        return f"the host {host} does not resolve ({exc.strerror or 'lookup failed'}), so nothing could be delivered to it"
+    if not infos:
+        return f"the host {host} does not resolve, so nothing could be delivered to it"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if _address_tier(ip) == "blocked":
+            return (
+                f"{host} resolves to {ip}, which is in the always-blocked set (link-local, cloud "
+                "metadata and reserved ranges are never a notification target)"
+            )
+    return None
+
+
 @dataclass(frozen=True)
 class EngineAddressVerdict:
     """#289: the one address in a stored engine URL that today's DNS puts outside the policy.

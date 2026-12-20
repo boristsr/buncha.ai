@@ -313,6 +313,13 @@ PIN_CONVERSATION_KEY_REVISION_FILE = "b8d4f1a6c3e2_conversation_keyed_pins.py"
 # pretends otherwise (#66).
 SPLIT_WAIT_REVISION = "d2a6f4c8b3e1"
 SPLIT_WAIT_REVISION_FILE = "d2a6f4c8b3e1_residency_reask_wait_and_shadow_asked.py"
+# #683's `notify_channel`: the alert destination an account adds for itself — a Discord webhook or a
+# Gotify server — under the ruling of 2026-12-20 (comment 27451). A table rather than two more
+# `Setting` rows, because a setting is deployment-wide and this is per account, and because
+# `reset_runtime_settings()` deletes every setting. Both secret columns are ciphertext under #247's
+# envelope, which is the same reason neither is ever read back by a route.
+NOTIFY_CHANNEL_REVISION = "e7b3c9d04a12"
+NOTIFY_CHANNEL_REVISION_FILE = "e7b3c9d04a12_notify_channel_per_account_alerts.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -321,7 +328,7 @@ SPLIT_WAIT_REVISION_FILE = "d2a6f4c8b3e1_residency_reask_wait_and_shadow_asked.p
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = SPLIT_WAIT_REVISION
+HEAD_REVISION = NOTIFY_CHANNEL_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -519,6 +526,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#868's conversation-keyed pin table did not extend #693's revision"
     assert revisions[SPLIT_WAIT_REVISION] == PIN_CONVERSATION_KEY_REVISION, \
         "#532's split wait and shadow machine columns did not extend #868's revision"
+    assert revisions[NOTIFY_CHANNEL_REVISION] == SPLIT_WAIT_REVISION, \
+        "#683's per-account notification channels did not extend #532's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
@@ -1514,4 +1523,71 @@ def test_the_sharing_schedule_column_round_trips_on_a_database_that_predates_it(
         assert [tuple(r) for r in conn.execute(sa.text(
             "SELECT id, share_windows_json FROM server ORDER BY id"
         )).all()] == [(1, "[]"), (2, "[]")], "the re-upgrade left the old servers without a schedule"
+    engine.dispose()
+
+
+def test_the_channel_table_round_trips_on_a_database_that_predates_it(tmp_path):
+    """#683's `notify_channel` on a schema with no per-account channels at all.
+
+    Unlike every column migration in this file, this one adds a relation and touches nothing else, so
+    what is worth pinning is the two ends of the round trip rather than the value in a new column:
+
+    * `upgrade()` creates the table **as the model describes it**, because a column the router does not
+      name is a column the router never writes, and a NOT NULL column the migration invented would make
+      every insert fail at runtime instead of here;
+    * `downgrade()` drops that table and only it — a rollback that rebuilt a neighbouring relation
+      would quietly delete accounts' webhook targets along with the table it was asked to remove.
+
+    The re-`upgrade()` after the downgrade is the same step a §6 rollback-and-return takes, and the
+    migration's helpers are what make it land twice on one file.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "notify_channel_migration",
+        os.path.join(VERSIONS_DIR, NOTIFY_CHANNEL_REVISION_FILE)
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    engine = sa.create_engine(make_url(f"sqlite:///{tmp_path / 'notify-channel.db'}"))
+    legacy = Table(
+        "user", MetaData(),
+        Column("id", Integer, primary_key=True),
+        Column("username", String, nullable=False),
+    )
+    with engine.begin() as conn:
+        conn.execute(CreateTable(legacy))
+        conn.execute(legacy.insert().values(id=1, username="someone"))
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+
+        described = set(models.NotifyChannel.__table__.columns.keys())
+        columns = {c["name"]: c for c in inspect(conn).get_columns("notify_channel")}
+        assert set(columns) == described, (
+            f"the table does not match the model: only-migration {set(columns) - described}, "
+            f"only-model {described - set(columns)}")
+        # Which column is nullable is the whole at-rest contract: a channel cannot exist without its
+        # (encrypted) target, and Gotify's optional app token is the only absence the shape allows.
+        assert columns["target_enc"]["nullable"] is False
+        assert columns["token_enc"]["nullable"] is True
+        assert {i["name"] for i in inspect(conn).get_indexes("notify_channel")} == {
+            "ix_notify_channel_user_id"}, "the owner lookup has no index"
+
+        # Down and back up: only this table moves, and the account that owns channels survives.
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()
+        conn.commit()
+        assert "notify_channel" not in inspect(conn).get_table_names(), (
+            "the downgrade left the channel table behind")
+        assert "user" in inspect(conn).get_table_names(), "the downgrade dropped a relation it kept"
+        assert conn.execute(sa.text("SELECT username FROM user WHERE id = 1")).one() == ("someone",)
+
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+        conn.commit()
+        assert "notify_channel" in inspect(conn).get_table_names(), (
+            "a rollback-and-return left the feature without its table")
     engine.dispose()

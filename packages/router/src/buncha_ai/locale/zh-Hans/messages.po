@@ -738,6 +738,7 @@ msgstr ""
 "这是接入点故障切换时的能力差异，而非该服务器的故障）。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
 msgid "Peak: %(peak)s req per hour."
 msgstr "峰值：每小时 %(peak)s 个请求。"
 
@@ -746,7 +747,6 @@ msgid "Click a bar to read this page for that hour alone."
 msgstr "点击柱条以仅查看该小时的本页数据。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
-#, python-format
 msgid ""
 "Each bar covers one day (blue = served, red = faults, amber = attempts an "
 "engine answered &#8220;no such route&#8221; to — a capability gap the "
@@ -761,7 +761,6 @@ msgid "Peak: %(peak)s req per day."
 msgstr "峰值：每天 %(peak)s 个请求。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
-#, python-format
 msgid "Click a bar to read this page for that day alone."
 msgstr "点击柱条以仅查看当天的本页数据。"
 
@@ -3882,6 +3881,85 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Notification channels"
+msgstr "通知"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"Where <em>your own</em> alerts go — the servers you own going offline, a "
+"machine of yours edited by an administrator, your credentials stopped, your"
+" account disabled or restored. Only events about you arrive here; fleet-"
+"wide traffic does not. The deployment's own channel keeps receiving "
+"everything it received before, and <strong>only you</strong> can add or "
+"remove a channel on this list — not an administrator."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Provider"
+msgstr "档案"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Target"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Added"
+msgstr "已卸载"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Test"
+msgstr "重置"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This channel's stored address or token can no longer be\n"
+"                  read — remove it and add it again."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Send a test"
+msgstr "发送测试通知"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"No channels of your own yet. Until you add one, your alerts reach only\n"
+"      the deployment's own channel, which is the operator's — so a server "
+"of yours going quiet may go\n"
+"      unnoticed."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "my phone"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Target URL"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "App token"
+msgstr "所有令牌"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"A <strong>Discord</strong> webhook needs only the URL — that URL "
+"<em>is</em> the secret, so it is stored encrypted and never shown again, "
+"and the token box stays empty. A <strong>Gotify</strong> channel needs the "
+"server's base URL here and its app token in the box above."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Add channel"
+msgstr "添加已知模型…"
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Change password"
 msgstr "修改密码"
 
@@ -6584,17 +6662,15 @@ msgid ""
 "carries. An em dash means the builder did not know that field — a source "
 "run has no image tag, and a checkout cannot say at runtime whether it was "
 "dirty."
-msgstr "已登录的管理员从 <code>GET /admin/api/v1/build</code> 获得的答案：此进程基于哪个提交、"
-"发布作业写入的镜像标签与构建时间、工作树是否为脏，以及数据库所盖的架构修订。"
-"破折号表示构建者不知道该字段——源码运行没有镜像标签，检出也无法在运行时判断是否脏。"
+msgstr ""
+"已登录的管理员从 <code>GET /admin/api/v1/build</code> "
+"获得的答案：此进程基于哪个提交、发布作业写入的镜像标签与构建时间、工作树是否为脏，以及数据库所盖的架构修订。破折号表示构建者不知道该字段——源码运行没有镜像标签，检出也无法在运行时判断是否脏。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
 "This build is dirty: the checkout it was built from carried uncommitted "
 "changes, so what is running may not be what any commit says."
-msgstr ""
-"此构建为脏构建：构建时所在的检出带有未提交的改动，因此正在运行的内容"
-"可能与任何提交所记录的不一致。"
+msgstr "此构建为脏构建：构建时所在的检出带有未提交的改动，因此正在运行的内容可能与任何提交所记录的不一致。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
@@ -6602,9 +6678,8 @@ msgid ""
 "&#8220;unknown git&#8221; when nothing knew: no baked stamp and no checkout"
 " to read a HEAD from — an honest gap, never a guess."
 msgstr ""
-"此进程所基于的提交，短格式。当没有任何已知信息时——既没有烘焙的戳记，也没有可读取当前"
-"位置所在的检出——提交一格显示 &#8220;无法识别的版本&#8221; 这样的固定占位字符串："
-"这是诚实的缺口，而非猜测。"
+"此进程所基于的提交，短格式。当没有任何已知信息时——既没有烘焙的戳记，也没有可读取当前位置所在的检出——提交一格显示 "
+"&#8220;无法识别的版本&#8221; 这样的固定占位字符串：这是诚实的缺口，而非猜测。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Commit"
@@ -6616,8 +6691,9 @@ msgid ""
 "&#8220;dev-&lt;sha&gt;&#8221;. An em dash: this router is not running from "
 "a published image — a source checkout, or an image built outside the "
 "publish job."
-msgstr "发布作业为此镜像发布的标签，例如 &#8220;dev-&lt;sha&gt;&#8221;。破折号：
-"此路由器并非从已发布镜像运行——而是源码检出，或在发布作业之外构建的镜像。"
+msgstr ""
+"发布作业为此镜像发布的标签，例如 "
+"&#8220;dev-&lt;sha&gt;&#8221;。破折号此路由器并非从已发布镜像运行——而是源码检出，或在发布作业之外构建的镜像。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Image version"
@@ -6628,8 +6704,7 @@ msgid ""
 "When the builder wrote the stamp, in the shape the builder wrote it. An em "
 "dash: a checkout has no build time, and a stamp in a hand-written format "
 "displays as-is rather than failing the page."
-msgstr "构建者写入戳记的时间，格式即构建者所写。破折号：检出没有构建时间；
-"手写格式的戳记将按原样显示，而不会使页面失败。"
+msgstr "构建者写入戳记的时间，格式即构建者所写。破折号：检出没有构建时间手写格式的戳记将按原样显示，而不会使页面失败。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Built at"
@@ -6641,8 +6716,9 @@ msgid ""
 "&#8220;Not checked&#8221; is not &#8220;no&#8221;: a checkout cannot tell "
 "at runtime, and guessing clean would be the invention this stamp exists to "
 "avoid."
-msgstr "构建时检出是否带有未提交的改动。&#8220;未检查&#8221; 不等于 &#8220;否&#8221;：
-"检出无法在运行时判断，而猜测为干净正是此戳记要避免的臆造。"
+msgstr ""
+"构建时检出是否带有未提交的改动。&#8220;未检查&#8221; 不等于 "
+"&#8220;否&#8221;检出无法在运行时判断，而猜测为干净正是此戳记要避免的臆造。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Dirty"
@@ -6665,9 +6741,7 @@ msgid ""
 "The Alembic revision the database is stamped at, read per request rather "
 "than cached: the schema gate can bring a database forward while the process"
 " starts. An em dash: the database carries no revision stamp."
-msgstr ""
-"数据库所盖的架构修订号，按请求读取而非缓存：架构门禁可能在进程启动期间推进数据库。"
-"破折号：数据库没有修订戳记。"
+msgstr "数据库所盖的架构修订号，按请求读取而非缓存：架构门禁可能在进程启动期间推进数据库。破折号：数据库没有修订戳记。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Database revision"

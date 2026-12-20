@@ -70,6 +70,7 @@ from ..models import (
     ModelAccessMode,
     ModelStatus,
     NodeType,
+    NotifyChannel,
     PendingSignup,
     ProfileUser,
     RequestLog,
@@ -95,6 +96,7 @@ from ..names import (
 )
 from ..net import client_ip
 from ..notify import ProbeNotification, UserRegistrationPending, emit, get_manager
+from ..notify.channels import channel_out, prepare_channel, rows_for, test_channel
 from ..notify.providers import gotify_url_problems
 from ..proxy.advertised import advertised_entries, servers_at_door
 from ..proxy.discovery import (
@@ -2446,6 +2448,187 @@ async def profile_blacklist_remove(
     await db.commit()
     return await _redirect(request, "/profile#blacklist", category="success",
                            message="Blacklist entry removed: those servers are routable again.")
+
+
+# --------------------------------------------------------------------------- notification channels (#683)
+async def _profile_render(
+    request: Request,
+    user: User,
+    db: AsyncSession,
+    *,
+    errors: list[str],
+    status_code: int = 200,
+):
+    """The profile page with this account's channels on it, for the three channel handlers.
+
+    Extracted rather than copied three times: the page's render shape already carries arguments from
+    three other tickets, and a seventh that every new handler has to repeat correctly is how a section
+    ends up missing from one of them. The older handlers keep their own calls — this ticket does not
+    touch them.
+    """
+    return render(
+        request, "profile.html", user=user, errors=errors, status_code=status_code,
+        revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
+        can_erase=await _has_other_admin(db, user),
+        erase_consequence=SELF_DELETE_CONSEQUENCE,
+        erase_refusal=LAST_ADMIN_SELF_REFUSAL,
+        locale_options=i18n.locale_options(),
+        default_locale=get_settings().ui_locale,
+        **await _blacklist_view(db, user),
+        **await _channels_view(db, user),
+    )
+
+
+async def _channels_view(db: AsyncSession, user: User) -> dict[str, Any]:
+    """#683: this account's own channels, for the profile page's one render shape.
+
+    Through `channel_out`, which is the only outward shape a channel has: the target arrives masked and
+    the token never arrives at all. A page reading the row directly would print a webhook URL whose path
+    **is** the credential, and this page is rendered while the account is signed in — a screen a
+    colleague can see over their shoulder, and one that ends up in the screenshot they post somewhere.
+    """
+    return {"channels": [channel_out(row) for row in await rows_for(db, user.id)]}
+
+
+@router.post("/profile/channels")
+async def profile_channel_add(
+    request: Request,
+    provider: str = Form(default=""),
+    label: str = Form(default=""),
+    target: str = Form(default=""),
+    # Text, like every field on this page: an empty box posts empty, and the rules below decide whether
+    # that is a refusal. A Gotify app token lives here; a Discord form leaves it blank on purpose.
+    token: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Add one notification channel to this account (#683).
+
+    The rules are `notify/channels.prepare_channel`'s, the same ones the REST route runs, so the page
+    cannot accept a target the API would refuse — an account that believes it has a webhook while it has
+    configured a URL nothing can dial is worse than an account told to try again.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    try:
+        row = await prepare_channel(
+            db,
+            user_id=user.id,
+            provider=provider.strip().lower(),
+            label=label,
+            target=target,
+            token=token,
+        )
+    except ValueError as exc:  # ChannelRefusal; the wording names what to fix
+        return await _profile_render(request, user, db, errors=[str(exc)], status_code=422)
+
+    db.add(row)
+    await db.commit()
+    return await _redirect(
+        request, "/profile#channels", category="success",
+        message=(
+            f"Channel \"{row.label}\" added. Your own alerts now go there — *Send a test* beside it "
+            "confirms the provider answered."
+        ),
+    )
+
+
+@router.post("/profile/channels/test")
+async def profile_channel_test(
+    request: Request,
+    # Text rather than `int` (#778's rule for numeric form fields): the framework's parse would answer a
+    # malformed value with JSON on a page that came from a form.
+    channel_id: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Send one test notification to this account's own channel (#683, under #390's rule).
+
+    The send is the answer: the outcome is what the provider returned, read through the same
+    `deliver` a real event travels. Nothing here consults the router-wide Gotify channel — that is
+    somebody else's webhook, and this account's button has no business reporting anything about it.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    row = await _own_channel(db, channel_id, user.id)
+    if row is None:
+        return await _profile_render(
+            request, user, db,
+            errors=["That notification channel is not yours, or it no longer exists."],
+            status_code=422,
+        )
+    outcome, detail = await test_channel(row)
+    if outcome == "sent":
+        return await _redirect(
+            request, "/profile#channels", category="success",
+            message=f"Test sent to \"{row.label}\": the provider answered.",
+        )
+    category = "warn" if outcome == "skipped" else "error"
+    return await _redirect(
+        request, "/profile#channels", category=category,
+        message=f"Test to \"{row.label}\" did not go: {detail}.",
+    )
+
+
+@router.post("/profile/channels/remove")
+async def profile_channel_remove(
+    request: Request,
+    channel_id: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Remove one of this account's channels (#683).
+
+    The row is deleted, not disabled: the ruling named adding and removing a provider, and nothing keys
+    off a channel row, so there is no history a tombstone would protect (the reason a client key is
+    revoked rather than deleted, #168, does not carry here).
+
+    Another account's id answers the same "not yours" sentence an unknown id does — and an
+    administrator's id answers it too, which is #683's override of #141. Nothing on this path reads
+    `user.is_admin`.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+
+    row = await _own_channel(db, channel_id, user.id)
+    if row is None:
+        return await _profile_render(
+            request, user, db,
+            errors=["That notification channel is not yours, or it no longer exists."],
+            status_code=422,
+        )
+    label = row.label
+    await db.delete(row)
+    await db.commit()
+    return await _redirect(
+        request, "/profile#channels", category="success",
+        message=f"Channel \"{label}\" removed. Nothing is delivered there any more.",
+    )
+
+
+async def _own_channel(db: AsyncSession, raw_id: str, user_id: int) -> NotifyChannel | None:
+    """The channel this account owns that `raw_id` names, or None for every way it can fail.
+
+    One answer for all three shapes — not a number, outside what the storage can hold, or not this
+    account's — because the page's remedy is the same sentence for all of them, and because separating
+    them would tell a caller which ids exist. `user.is_admin` is never read.
+    """
+    try:
+        wanted = int(raw_id.strip())
+    except ValueError:
+        return None
+    if not SQLITE_INT_MIN <= wanted <= SQLITE_INT_MAX:
+        return None
+    row = await db.get(NotifyChannel, wanted)
+    return row if row is not None and row.user_id == user_id else None
 
 
 # --------------------------------------------------------------------------- request log (§11)
@@ -6587,11 +6770,18 @@ async def settings_notify_test(
     actor_name = user.username if user is not None else "an operator"
     outcomes = await get_manager().test_providers(ProbeNotification(actor_name=actor_name))
     summary = "; ".join(f"{name}: {outcome}" for name, outcome in outcomes)
+    # A provider that answered `n/a` has no deployment-wide channel to be wrong about (#683), so it
+    # is not counted here: flash-error over a deployment whose Gotify and log channels both answered
+    # would send an operator hunting for a broken webhook that does not exist, which is #390's failure
+    # pointed the other way. What was dialled still has to have answered. The success sentence keeps
+    # its exact wording — it is a translated catalog id, and the per-provider line above already shows
+    # which entry the sentence is not speaking about.
+    dialled = [outcome for _, outcome in outcomes if not outcome.startswith("n/a:")]
     problems = gotify_url_problems(str(get_settings().notify_gotify_url or ""))
     if problems:
         summary = f"{summary}. {' '.join(problems)}"
-        category = "warn" if all(outcome == "sent" for _, outcome in outcomes) else "error"
-    elif any(outcome != "sent" for _, outcome in outcomes):
+        category = "warn" if dialled and all(outcome == "sent" for outcome in dialled) else "error"
+    elif not dialled or any(outcome != "sent" for outcome in dialled):
         summary = f"{summary}. Nothing was delivered — the answer above names why."
         category = "error"
     else:

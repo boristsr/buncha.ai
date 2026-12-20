@@ -93,6 +93,14 @@ SWEEP: list[dict] = [
     # a stranger sees 404 for an entry that is not theirs, exactly as for a missing one.
     {"method": "DELETE", "path": "/admin/api/v1/blacklist/{entry_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
+    # #683's per-account notification channels. The list and create routes name no object, so they are
+    # not on this table; the two that do are driven here. The test-send dials the fixture's target —
+    # loopback, port 9 — so the owner's answer is `200` with `ok: false` and no delivery, which is the
+    # route's own honest outcome and proves the route reached the send rather than bouncing the owner.
+    {"method": "POST", "path": "/admin/api/v1/channels/{channel_id}/test", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "DELETE", "path": "/admin/api/v1/channels/{channel_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/tokens/{token_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",

@@ -52,6 +52,11 @@ class NotificationProvider(Protocol):
     per event would be worse than one that skipped — cannot be asked *afterwards* whether it sent.
     Reporting "sent" for a channel that never dialled is the exact lie #390 is about, so a provider
     with skip conditions declares them here and the button reports the skip instead of a success.
+
+    It may answer a plain string (the reason), ``None`` (it would try), or a
+    :class:`~.manager.ProbeNotApplicable` (#683) when the button's question does not apply to it at
+    all — a provider with no deployment-wide channel, whose presence on the bus should not make a
+    working deployment flash as broken.
     """
 
     @property
@@ -166,6 +171,53 @@ def gotify_url_problems(url: str) -> tuple[str, ...]:
     return tuple(problems)
 
 
+async def send_gotify_message(
+    url: str,
+    token: str,
+    event: NotifyEvent,
+    *,
+    priority: int,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout_s: float = 5.0,
+) -> None:
+    """POST one event to ``{url}/message``, authenticated with the app token in the header (#274).
+
+    Extracted from :class:`GotifyProvider` for #683, because an account's own Gotify channel now sends
+    the same request and two copies of a request shape is how one of them ends up reporting success for
+    a body the other would have had refused. `GotifyProvider.send` calls this with the settings it read
+    per event; `notify/channels.py` calls it with the target and token decrypted from one row.
+
+    The failure message is built from the code and the redacted URL rather than from
+    `raise_for_status()`, whose text ends with the full request URL — the bus logs that text verbatim,
+    and a URL that reaches a log pipeline is a URL somebody else can read (#274).
+    """
+    body = {
+        "title": event.headline(),
+        "message": _render_body(event),
+        "priority": priority,
+        # The first key names the event so a recipient can filter Gotify-side. It carried the old
+        # product name until #580, and #586 ruled it a straight rename with no compatibility window:
+        # the maintainer is currently the only subscriber, and filters on nothing, so a second key
+        # spelling both names would have been a permanent wart for no benefit. A deployment that
+        # writes its own filter should know the key is now `buncha_ai_event`.
+        "extras": {"buncha_ai_event": event.event_name, **event.payload()},
+    }
+    async with httpx.AsyncClient(
+        timeout=timeout_s,
+        transport=transport,
+        headers={"X-Gotify-Key": token},
+    ) as client:
+        response = await client.post(f"{url}/message", json=body)
+    if response.status_code >= 400:
+        raise httpx.HTTPStatusError(
+            f"Gotify answered {response.status_code}"
+            f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
+            f" for {redact_url(str(response.request.url))}",
+            request=response.request,
+            response=response,
+        )
+
+
 class GotifyProvider:
     """Gotify delivery (#111): one POST ``{url}/message`` per event, authenticated with the
     app token in the ``X-Gotify-Key`` header (#274).
@@ -215,37 +267,14 @@ class GotifyProvider:
         if setup.skip is not None:
             _not_configured(setup.skip)
             return
-        token = setup.token or ""
-        body = {
-            "title": event.headline(),
-            "message": _render_body(event),
-            "priority": settings.notify_gotify_priority,
-            # The first key names the event so a recipient can filter Gotify-side. It carried the old
-            # product name until #580, and #586 ruled it a straight rename with no compatibility window:
-            # the maintainer is currently the only subscriber, and filters on nothing, so a second key
-            # spelling both names would have been a permanent wart for no benefit. A deployment that
-            # writes its own filter should know the key is now `buncha_ai_event`.
-            "extras": {"buncha_ai_event": event.event_name, **event.payload()},
-        }
-        async with httpx.AsyncClient(
-            timeout=self._timeout_s,
+        await send_gotify_message(
+            setup.url,
+            setup.token or "",
+            event,
+            priority=settings.notify_gotify_priority,
             transport=self._transport,
-            headers={"X-Gotify-Key": token},
-        ) as client:
-            response = await client.post(f"{setup.url}/message", json=body)
-        if response.status_code >= 400:
-            # `raise_for_status()`'s message ends with the full request URL. That is harmless here
-            # now that the token is a header, but the bus logs this text verbatim, so the message
-            # is built from the parts that are safe to read: the code and the URL without its query
-            # string or userinfo (#274). The exception class is the one `raise_for_status()` raised,
-            # so anything catching it (including tests written against the old form) still matches.
-            raise httpx.HTTPStatusError(
-                f"Gotify answered {response.status_code}"
-                f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
-                f" for {redact_url(str(response.request.url))}",
-                request=response.request,
-                response=response,
-            )
+            timeout_s=self._timeout_s,
+        )
 
 
 # How often the same "nothing to send" reason may speak up (#325). The bus is rate-limited, but a

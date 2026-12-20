@@ -1586,6 +1586,33 @@ class AdminApiToken(SQLModel, table=True):
     expires_at: datetime | None = None
 
 
+# #683: a notification channel one account added for itself.
+#
+# Two columns hold a secret and both are `repr=False`, because which one is a credential depends on the
+# provider. A Discord webhook URL **is** the credential — anybody who can read the URL can post to it —
+# so `target_enc` carries it and `token_enc` stays NULL. A Gotify target is the base URL of the server
+# (not secret) and the app token is the credential, so `token_enc` carries that instead. Both travel as
+# #247's envelope (`encrypt_credential`), the same home #325 approved for `notify_gotify_token`, and
+# neither is ever returned by a read: the API and the page show a masked target only.
+#
+# No `enabled` column: the ruling (#683, 27451) named adding and removing a provider, and a row that
+# exists is a row that fires. No tombstone either — nothing else keys off a channel, so a hard delete
+# cannot orphan history the way revoking a key instead of deleting it would (#168's reasoning).
+class NotifyChannel(SQLModel, table=True):
+    __tablename__ = "notify_channel"
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    # "gotify" or "discord". Plain string, like `edit_source`: a new provider must be addable later
+    # without re-typing history, and the send path already refuses a row whose provider it does not know.
+    provider: str = Field(max_length=16)
+    # The account's own name for the channel ("My phone"), shown beside the masked target so a person
+    # with two channels can tell which one to delete. Never used for routing.
+    label: str = Field(max_length=80)
+    target_enc: str = Field(repr=False)
+    token_enc: str | None = Field(default=None, repr=False)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
 # What an `AccountEdit` row records (#292 widened the table from revocations to account acts).
 # Plain strings, like `edit_source`: a new act must be addable later without re-typing history, and
 # a value that reads as a sentence would force every page to re-word it.

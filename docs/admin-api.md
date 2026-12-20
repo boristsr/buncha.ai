@@ -1650,6 +1650,12 @@ with the same words).
 (exactly one of `server_id` / `owner_id`; an owner row covers that account's present and future
 servers), `DELETE /admin/api/v1/blacklist/{entry_id}` — all three the caller's own rows only.
 
+**Notification channels** (#683) — `GET /admin/api/v1/channels`, `POST /admin/api/v1/channels`
+(`provider` `gotify` **or** `discord`, a label, a target URL, and Gotify's app token),
+`DELETE /admin/api/v1/channels/{channel_id}`, `POST /admin/api/v1/channels/{channel_id}/test` — all four
+the caller's own rows only, and **including against an administrator**, who reads the same `404` a
+stranger does. #683's ruling puts notification preferences outside #141's owner-or-admin rule.
+
 <!-- copy keep d9e00 #431 -->
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
 `DELETE /admin/api/v1/tokens/{token_id}` — all three are also MCP tools (#431: `list_admin_tokens`,
@@ -1812,6 +1818,71 @@ answers `restore_skipped` — see §6a)
   binds the account's own requests only, so an anonymous caller (which has no account and no list)
   is unaffected. Page equivalent: the **Routing blacklist** card on the Profile page, which adds and
   removes by name (resolved case-insensitively among live rows, #677's fold).
+
+### Notification channels (`/channels`) — one's own alert destinations (#683)
+
+An account's own webhook or Gotify server, so its alerts reach its own phone rather than only
+somebody else's alert feed. The ruling of 2026-12-20 (comment 27451) settled the three questions this
+raised, and all three are behaviour a caller can observe, not implementation notes: only events about
+that account arrive here; the router-wide channel is unchanged and users cannot remove it; and an
+administrator may neither widen nor narrow another account's channels.
+
+- `GET /channels` — the caller's own channels, oldest first:
+  `[{id, provider, label, target_masked, has_token, readable, created_at}]`. Nothing else: there is no
+  route that reads another account's channels. `target_masked` is scheme, host and port with the path
+  replaced — a Discord webhook's secret **is** its path, so the path is masked for every provider
+  rather than only for the one that needs it. `has_token` is a boolean rather than a masked token, so a
+  read cannot become a length oracle by repetition. `readable: false` is #247's condition — the stored
+  secret sits on a key this router no longer accepts, so the row exists and reaches nobody until it is
+  removed and re-added.
+- `POST /channels` `{provider, label, target, token?}` — adds one and answers `201` with the masked
+  shape. `provider` is `gotify` or `discord`, and the two differ in which field carries the secret: a
+  **Discord** webhook URL *is* the credential (anyone who can read the URL can post to it), so `target`
+  holds it and a `token` is refused (`422`); a **Gotify** `target` is the server's base URL and the app
+  token goes in `token`, which is required, because a Gotify without one answers 401 and a stored row
+  that silently delivers nothing is worse than a refusal.
+  `target` is validated on the way in: `http`/`https`, a host, no query string, no userinfo, at most
+  2048 characters (the rules `notify_gotify_url` already had, #274's leak shape), **and** it must
+  resolve, and must not resolve into the always-blocked tier — link-local, the cloud metadata
+  endpoints, reserved bands. Private and loopback addresses are accepted on purpose: the common Gotify
+  is a LAN container, and a multi-tenant deployment already lets an account dial private addresses
+  through its own direct-mode servers under the shipped `allow_private_engine_urls=True`. A duplicate
+  of the same provider and target answers `409`, as does adding past
+  `MAX_CHANNELS_PER_USER` (10) — the bus's per-minute guard counts *events*, not rows, so an
+  unbounded number of channels per account would be one account spending everybody's budget.
+- `DELETE /channels/{channel_id}` — removes one of the caller's own channels (`204`). Deleted rather
+  than tombstoned: nothing keys off a channel row, so no history loses its attribution.
+- `POST /channels/{channel_id}/test` — one test notification to that channel, answering
+  `{ok, outcome(sent|skipped|failed), detail}`. The outcome is what the provider returned, read through
+  the same delivery a real event travels: the router-wide *Send a test* button on Settings probes the
+  deployment's own channel (#390), which is somebody else's webhook, so this route says nothing about
+  it. That button does still speak about this provider, and answers it `n/a` — *"no account is addressed
+  by a router-wide test"* — rather than with a skip reason, because a skip reason on a provider that is
+  on the bus on every deployment would flash a wired install as broken.
+
+**Ownership, stated as the exception it is.** An id naming another account's channel answers `404`, and
+so does an administrator's attempt — no handler on this surface reads `user.is_admin`. #141's
+owner-or-admin rule (an administrator may narrow, never widen, another account's object) is
+**explicitly overridden here**, because the maintainer ruled that a notification preference is a
+personal preference rather than a shared resource: *"I see no reason an admin should change a users
+notification preferences."* `404` rather than `403` is not decoration: `403` would confirm that a
+channel with that id belongs to somebody.
+
+**Which events may arrive** is a written table, not an inference from a payload carrying a `server_id`:
+`server_status_changed`, `server_edited_by_admin`, `engine_guard_stopped`, `engine_guard_released`,
+`engine_address_blocked` (resolved to that server's owner alone — sharing is not followed, so a viewer
+who can see a machine on a page has not thereby asked to be paged about it), plus
+`credentials_invalidated_by_admin`, `account_disabled` and `account_enabled` (resolved by username).
+Everything else — `traffic_spike`, the signup and login storms, `user_registration_pending`,
+`config_posture_changed`, and `account_deleted` (which carries no username by design and is addressed to
+the people who lost a grant, #294) — reaches **only** the router-wide channel.
+
+**Delivery** is one provider on the bus (`notify/channels.py::AccountChannelsProvider`), registered
+unconditionally at startup like Gotify's, deciding per event whether anybody is addressed. One provider
+rather than one per row, so the rate guard counts events. Each channel's failure is caught on its own,
+one level below the bus's own provider isolation: a dead webhook must not silence the same event's
+other recipients. Page equivalent: the **Notification channels** card on the Profile page — add, test
+and remove, over the same code paths.
 
 ### Virtual profiles (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
@@ -2430,8 +2501,10 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   the action the card's button posts). That route sends one probe event to each provider **directly**,
   not through the bus, so neither the bounded queue nor the per-minute storm guard can swallow the one
   answer an operator needs, and it reports each provider separately: `sent`, `skipped` with the
-  provider's own reason (no URL, no app token, an undecryptable one), `disabled` (master switch off,
-  or turned off by name), or `failed` with the answer it got. The skip half is the reason the route
+  provider's own reason (no URL, no app token, an undecryptable one), `n/a` for a provider with no
+  deployment-wide channel to be wrong about (#683's account-facing provider — the sentence is shown and
+  is not counted against the verdict), `disabled` (master switch off, or turned off by name), or
+  `failed` with the answer it got. The skip half is the reason the route
   exists at all: `send` reports those reasons by logging one line and returning, which is right for a
   bus that must not raise per event and indistinguishable from success to anything watching from
   outside, so the probe asks each provider whether it *would* send before asking it to. It is a check

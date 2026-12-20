@@ -70,11 +70,13 @@ def test_the_id_routes_are_the_ones_the_ticket_counted():
     """Guard against the enumeration going quietly empty, which would make every test below vacuous."""
     routes = _id_routes()
     assert routes, "no route with an integer id found in the OpenAPI document"
-    # 36 since #691 added `DELETE /blacklist/{entry_id}`, which takes `RowId` like the other 35: a new
-    # route belongs in this net by using the bound, and only then does the count go up here.
-    assert len(routes) == 36, (
-        f"#776 counted 35 routes with an id in the path and #691 added one; the document now says "
-        f"{len(routes)}. A new one needs the bound, not a changed expectation here — see admin/row_id.py."
+    # 38 since #683 added `DELETE /channels/{channel_id}` and `POST /channels/{channel_id}/test`, which
+    # take `RowId` like the other 36. A new route belongs in this net by using the bound, and only then
+    # does the count go up here.
+    assert len(routes) == 38, (
+        f"#776 counted 35 routes with an id in the path, #691 added one and #683 two more; the document "
+        f"now says {len(routes)}. A new one needs the bound, not a changed expectation here — see "
+        f"admin/row_id.py."
     )
 
 
