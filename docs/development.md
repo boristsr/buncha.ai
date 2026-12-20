@@ -164,6 +164,11 @@ files, is the dependency set inside the image. Three rules that came out of meas
   carries no workflow here. A ceiling with no watcher survives every later refresh by inertia, which is how
   four advisories sat in the shipped lock until someone asked (#453). Read #453 before touching that line:
   the trace of why is there, and the ordering that avoids the hang on 2.1.4 is luck rather than design.
+  That same aborted teardown has a second half #454 fixes in the router instead of upstream: it used to
+  strand the pool connection for the life of the process, and `db.py`'s teardown now hands any slot it is
+  still holding back under its own deadline. `tests/test_session_teardown_pool_return.py` is the
+  machine-speed check of that path (1.6 s, quick set), so it is the first one to run against a candidate
+  SQLAlchemy, and `tests/test_session_cancel_teardown.py` (slow) is the same shape against a real lock.
 - **A dependency commit does not share an image with a measurement.** The router's routing behaviour is read
   from the live ledger, and a refresh that moves 36 packages makes a before/after ledger comparison
   meaningless. Land the refresh on its own, and keep anything that has to be attributable on a pinned

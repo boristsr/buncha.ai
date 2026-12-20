@@ -9,13 +9,18 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session as _SyncSession
 from sqlalchemy.pool import AsyncAdaptedQueuePool, StaticPool
+from sqlalchemy.util import greenlet_spawn
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .config import get_settings
+from .logging_config import get_logger
 
 _engine = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+
+log = get_logger("db")
 
 
 # #542(a): the read buffers SQLite was left choosing for itself. The default page cache is 2 MiB
@@ -122,6 +127,124 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 _TEARDOWN_GUARD_S = 10.0
 
 
+# ---------------------------------------------------------------------------
+# #454: a teardown the guard cuts off used to lose the pool slot it was holding.
+#
+# Measured on this code (the shape of `tests/test_session_cancel_teardown.py`, the
+# regression test added with this ticket): a request task cancelled while its write is
+# wedged behind a real SQLite lock leaves #395's pool **one connection short forever**.
+# The cancellation of a driver await makes SQLAlchemy mark the connection unusable, so by
+# the time `session.close()` runs the pooled record has already been invalidated; the
+# guard's deadline then cuts that close off, the ORM forgets the connection on its side,
+# and nothing ever hands the record back. `pool.checkedout()` goes 0 → 1 and stays there:
+# `gc.collect()` does not recover it, nor does time — only `engine.dispose()` does. One
+# wedged cancel, one lost slot, and #395 sized 20 + 20 against a measured plateau of 35,
+# so five of these turn `db_pool_exhausted` from a saturation signal into a leak nobody
+# sized for. The ordinary client disconnect (cancelled at a non-DB await) does *not* take
+# this path: its close finishes inside the guard and the slot comes back on its own.
+#
+# The fix is the same rule #175 rules, extended to the last step: hand the slot back
+# explicitly, and bound the doing of it. A close that cannot complete costs its deadline
+# and that one slot — today's outcome — and never wedges the teardown.
+#
+# The handle has to be taken *before* teardown: once the connection is invalidated the
+# engine's `Connection` drops it and the session has nothing left to release, which is
+# precisely why the plain close could not finish the job. So `Session.after_begin` — a
+# documented ORM event, fired with the session, its transaction and the connection it
+# began on — remembers this session's pool record *and the fairy it was handed*, and the
+# teardown below hands back any of them the pool still counts as held by that same fairy.
+# That identity test is what makes the check safe rather than merely plausible: a record the
+# close *did* return goes back on the free queue, and between the close and this recovery the
+# loop can run another request, which would otherwise be wearing the record as `in_use` right
+# here. Recovering somebody else's live connection would make this fix the bug.
+#
+# `_checkin_failed` is the return path, chosen because it is SQLAlchemy's own for exactly
+# this state (its comment: *"the record must be returned in any case; nothing else will
+# ever return it"*): it invalidates the connection — the transactional state is unknown, so
+# the slot is recycled on next checkout rather than reused dirty — and returns the record to
+# the pool for certain.
+# ---------------------------------------------------------------------------
+
+# The recovery is 0.1 ms in every measured shape, because by then the driver is already
+# terminated and the call is bookkeeping. It is bounded anyway, and deliberately *below*
+# SQLite's 5 s busy_timeout: waiting out a wedged driver here is the thing being fixed.
+_STRANDED_GUARD_S = 2.0
+
+# Attribute #454's listener writes on the sync session: `(pool record, fairy)` pairs this
+# session has been handed. Namespaced because it lives on an object this package does not
+# own; nothing outside this file reads it.
+_STRANDED_ATTR = "_buncha_pool_holds"
+
+# #454's production-frequency count: how many pool slots this process has had to hand back
+# because a teardown was cut off before it could. Every one is also logged as
+# `db_stranded_connection_returned`, with the pool's own status beside it. A measurement,
+# not a gate: nothing reads it to decide anything.
+stranded_connection_returns = 0
+
+
+def _remember_pool_hold(session: _SyncSession, _transaction, connection) -> None:
+    """`Session.after_begin`: remember the pool slot behind this session's connection."""
+    fairy = getattr(connection, "_dbapi_connection", None)
+    record = getattr(fairy, "_connection_record", None)
+    if record is None or fairy is None:
+        return
+    holds = getattr(session, _STRANDED_ATTR, None)
+    if holds is None:
+        holds = []
+        setattr(session, _STRANDED_ATTR, holds)
+    if not any(one[0] is record for one in holds):
+        holds.append((record, fairy))
+
+
+# Module scope, so it is registered once however many engines `get_engine()` makes.
+event.listen(_SyncSession, "after_begin", _remember_pool_hold)
+
+
+def _check_in_orphans(holds: list) -> int:
+    """Return every slot in `holds` this session still owns and the pool still counts out."""
+    returned = 0
+    for record, fairy in holds:
+        # `fairy_ref` is the pool's own note of who holds the slot: a checkin clears it, and
+        # the next checkout sets it to the new holder's fairy. So "still the fairy we were
+        # handed" is the whole test, and it answers both of the states a hold can be in by
+        # now — the close got there first, or another request was handed the slot after the
+        # close. Pulling a live connection out of another request would make #454's fix the
+        # bug. A record cannot be handed to anyone while a fairy is attached to it: it is not
+        # on the free queue until its holder checks it in.
+        holder = record.fairy_ref() if record.fairy_ref is not None else None
+        if holder is not fairy:
+            continue
+        record._checkin_failed(TimeoutError("session teardown cut off (#454)"))
+        returned += 1
+    return returned
+
+
+async def _return_stranded_slots(holds: list) -> None:
+    """#454: give back any pool slot the teardown above failed to return.
+
+    Runs in its own `finally`, so a close that raised and a close that timed out both get
+    this. It never raises: the caller is already unwinding a failed teardown, and a second
+    failure there would only bury the first.
+    """
+    global stranded_connection_returns
+    if not holds:
+        return
+    try:
+        with anyio.CancelScope(shield=True), anyio.fail_after(_STRANDED_GUARD_S):
+            # In a greenlet: `invalidate` inside it may reach the driver's terminate, and
+            # that is SQLAlchemy's awaited-from-a-greenlet path. It is also atomic with the
+            # ownership test in `_check_in_orphans` — no await means nothing else can be
+            # handed the record between deciding it is ours and handing it back.
+            returned = await greenlet_spawn(_check_in_orphans, holds)
+    except Exception as exc:  # recovery is best-effort by design; a second failure buries the first
+        log.warning("db_stranded_connection_return_failed", error=f"{type(exc).__name__}: {exc}")
+        return
+    if not returned:
+        return
+    stranded_connection_returns += returned
+    log.warning("db_stranded_connection_returned", count=returned, pool=get_engine().pool.status())
+
+
 async def session_scope() -> AsyncIterator[AsyncSession]:
     """FastAPI dependency / context manager yielding a committed session.
 
@@ -135,6 +258,10 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
     interaction, see the ticket). Entering a shielded scope moves the task out of the
     delivery loop's reach (anyio skips shielded child scopes), and the deadline bounds
     a stuck teardown, so the task always leaves the cancel scope promptly.
+
+    #454 adds the step the guard's deadline can leave undone: the pool slot. Whatever the
+    close achieved, any slot this session was handed and the pool still counts as out on
+    this session's fairy is handed back, under its own deadline.
     """
     factory = get_session_factory()
     session = factory()
@@ -147,8 +274,13 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
             await session.rollback()
         raise
     finally:
-        with anyio.CancelScope(shield=True), anyio.fail_after(_TEARDOWN_GUARD_S):
-            await session.close()
+        holds = list(getattr(session.sync_session, _STRANDED_ATTR, None) or ())
+        setattr(session.sync_session, _STRANDED_ATTR, [])
+        try:
+            with anyio.CancelScope(shield=True), anyio.fail_after(_TEARDOWN_GUARD_S):
+                await session.close()
+        finally:
+            await _return_stranded_slots(holds)
 
 
 async def dispose_engine() -> None:
