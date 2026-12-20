@@ -532,6 +532,15 @@ a.active { color: var(--accent); font-weight: 700; }
 .chart {
   display: flex; align-items: flex-end; gap: 3px; height: 170px;
   padding: 0.5rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  /* #915: the bars are flex items with a 4 px floor each, so enough of them add up to more than
+     the card holds and used to paint past its border to the viewport's edge. The card is the
+     chart's container and keeps that: `overflow-x: auto` makes it scroll instead of bleed. Of the
+     three ways to contain — clip, scale, scroll — clip hides bars the reader never sees were
+     there, scale shrinks them under a pixel (the hairlines the report complained of), and scroll
+     keeps every bar reachable at its readable width. With #915's adaptive bucketing the scroll
+     arm is the belt to the braces: at most 48 hourly bars (two days) or one per day fit the card
+     on a desktop, and the narrow viewports are what it is actually for. */
+  overflow-x: auto;
 }
 .bar-col {
   flex: 1 1 0; min-width: 4px; height: 100%; display: flex; flex-direction: column;

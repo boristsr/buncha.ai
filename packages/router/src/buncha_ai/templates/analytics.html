@@ -120,24 +120,30 @@
     </div>
     <p class="muted chart-legend">
       {# #391: three sentences, each stating its own bucket inside the message rather than reading a
-         `bucket_word` fragment assembled above. Each pair keeps HEAD's copy *exactly*, including one
-         rough edge: with a multi-hour bucket the text reads "Each bar covers one 24 hours", because
-         `bucket_word` is interpolated after the word "one". That is awkward, and it is not this
-         sweep's to fix — a wrap that "improved" it would make the visible-copy gate meaningless. The
-         singular half therefore carries no number at all, exactly as `bucket_word` did when it was
-         `hour`.
-         The `{%+` markers are load-bearing: between two `{% trans %}` blocks on consecutive lines,
-         `trim_blocks` eats the newline and `lstrip_blocks` the indent, so the two messages would butt
-         together as `…(#234)).Peak: 12 req per hour` — one missing space, which the gate catches. #}
-      {%+ trans trimmed count=bucket_hours %}Each bar covers one hour (blue = served, red = faults, amber = attempts an engine
-      answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
-      of that server).{% pluralize %}Each bar covers one {{ count }} hours (blue = served, red = faults, amber = attempts an engine
-      answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
-      of that server).{% endtrans %}
-      {%+ trans trimmed count=bucket_hours, peak=max_count | nsep %}Peak: {{ peak }} req per hour.{% pluralize %}Peak: {{ peak }} req per {{ count }} hours.{% endtrans %}
-      {%+ trans trimmed count=bucket_hours %}Click a bar to
-      read this page for that hour alone.{% pluralize %}Click a bar to
-      read this page for that {{ count }} hours alone.{% endtrans %}
+         `bucket_word` fragment assembled above. The `{%+` markers are load-bearing: between two
+         `{% trans %}` blocks on consecutive lines, `trim_blocks` eats the newline and `lstrip_blocks`
+         the indent, so the two messages would butt together as `…(#234)).Peak: 12 req per hour` — one
+         missing space, which the gate catches.
+         #915 settled the rough edge #391 left standing: with a day bucket the copy read "Each bar
+         covers one 24 hours", because the number was interpolated after the word "one". The page
+         charts one unit or the other — #351's two days is the threshold — so each branch carries
+         its own complete sentences and the number stays out of them: the unit sentence, the peak's
+         unit and the drill target all track the bucket the bars are drawn at. #}
+      {% if bucket_hours == 1 %}
+        {%+ trans trimmed %}Each bar covers one hour (blue = served, red = faults, amber = attempts an engine
+        answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
+        of that server).{% endtrans %}
+        {%+ trans trimmed peak=max_count | nsep %}Peak: {{ peak }} req per hour.{% endtrans %}
+        {%+ trans trimmed %}Click a bar to
+        read this page for that hour alone.{% endtrans %}
+      {% else %}
+        {%+ trans trimmed %}Each bar covers one day (blue = served, red = faults, amber = attempts an engine
+        answered &#8220;no such route&#8221; to — a capability gap the router failed over, not a failure
+        of that server).{% endtrans %}
+        {%+ trans trimmed peak=max_count | nsep %}Peak: {{ peak }} req per day.{% endtrans %}
+        {%+ trans trimmed %}Click a bar to
+        read this page for that day alone.{% endtrans %}
+      {% endif %}
     </p>
     <form method="get" class="card period-form">
       <label>{% trans %}From (UTC){% endtrans %}
@@ -152,8 +158,8 @@
         {% trans trimmed %}Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the ledger's clock, not your
         browser's. Leave <code>to</code> empty to run to now. Widening <code>from</code> to
         <code>00:00</code> is how you read the whole day a bar belongs to; a range the router cannot
-        honour falls back to the window above and says so. A period longer than two days charts one
-        bar per day instead of per hour, so a week stays legible.{% endtrans %}
+        honour falls back to the window above and says so. A window or period longer than two days
+        charts one bar per day instead of per hour, so a week stays legible.{% endtrans %}
       </small>
     </form>
   {% else %}

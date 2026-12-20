@@ -729,30 +729,41 @@ msgid "%(reqs)s req, %(errs)s err, %(gaps)s no-route"
 msgstr "%(reqs)s 个请求，%(errs)s 个错误，%(gaps)s 个无路由"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
-#, python-format
 msgid ""
 "Each bar covers one hour (blue = served, red = faults, amber = attempts an "
 "engine answered &#8220;no such route&#8221; to — a capability gap the "
 "router failed over, not a failure of that server)."
-msgid_plural ""
-"Each bar covers one %(count)s hours (blue = served, red = faults, amber = "
-"attempts an engine answered &#8220;no such route&#8221; to — a capability "
-"gap the router failed over, not a failure of that server)."
-msgstr[0] ""
+msgstr ""
 "每个柱条覆盖一小时（蓝色 = 已服务，红色 = 故障，琥珀色 = 引擎回答了 &#8220;无此路由&#8221; 的尝试 —— "
 "这是接入点故障切换时的能力差异，而非该服务器的故障）。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
-#, python-format
 msgid "Peak: %(peak)s req per hour."
-msgid_plural "Peak: %(peak)s req per %(count)s hours."
-msgstr[0] "峰值：每小时 %(peak)s 个请求。"
+msgstr "峰值：每小时 %(peak)s 个请求。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Click a bar to read this page for that hour alone."
+msgstr "点击柱条以仅查看该小时的本页数据。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #, python-format
-msgid "Click a bar to read this page for that hour alone."
-msgid_plural "Click a bar to read this page for that %(count)s hours alone."
-msgstr[0] "点击柱条以仅查看该小时的本页数据。"
+msgid ""
+"Each bar covers one day (blue = served, red = faults, amber = attempts an "
+"engine answered &#8220;no such route&#8221; to — a capability gap the "
+"router failed over, not a failure of that server)."
+msgstr ""
+"每个柱条覆盖一天（蓝色 = 已服务，红色 = 故障，琥珀色 = 引擎回答了 &#8220;无此路由&#8221; 的尝试 —— "
+"这是接入点故障切换时的能力差异，而非该服务器的故障）。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
+msgid "Peak: %(peak)s req per day."
+msgstr "峰值：每天 %(peak)s 个请求。"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
+msgid "Click a bar to read this page for that day alone."
+msgstr "点击柱条以仅查看当天的本页数据。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "From (UTC)"
@@ -776,12 +787,12 @@ msgid ""
 "ledger's clock, not your browser's. Leave <code>to</code> empty to run to "
 "now. Widening <code>from</code> to <code>00:00</code> is how you read the "
 "whole day a bar belongs to; a range the router cannot honour falls back to "
-"the window above and says so. A period longer than two days charts one bar "
-"per day instead of per hour, so a week stays legible."
+"the window above and says so. A window or period longer than two days "
+"charts one bar per day instead of per hour, so a week stays legible."
 msgstr ""
 "两个边界均为类似 <code>2026-11-05T13:00</code> 的 UTC 时间点 —— 这是台账的时钟，而非你浏览器的时钟。将 "
 "<code>to</code> 留空可运行至现在。将 <code>from</code> 扩大至 <code>00:00</code> "
-"可查看该柱状图所属的完整天数；若设定的范围超出路由器支持的范围，则会回退至上方窗口并进行提示。若时间范围超过两天，则每天显示一个柱状图而非每小时一个，以确保一周的数据依然清晰易读。"
+"可查看该柱状图所属的完整天数；若设定的范围超出路由器支持的范围，则会回退至上方窗口并进行提示。若窗口或时间范围超过两天，则每天显示一个柱状图而非每小时一个，以确保一周的数据依然清晰易读。"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/requests.html

@@ -849,32 +849,41 @@ msgid ""
 "Each bar covers one hour (blue = served, red = faults, amber = attempts an "
 "engine answered &#8220;no such route&#8221; to — a capability gap the "
 "router failed over, not a failure of that server)."
-msgid_plural ""
-"Each bar covers one %(count)s hours (blue = served, red = faults, amber = "
-"attempts an engine answered &#8220;no such route&#8221; to — a capability "
-"gap the router failed over, not a failure of that server)."
-msgstr[0] ""
+msgstr ""
 "Each bar covers one hour (blue = served, red = faults, amber = attempts an "
 "engine answered &#8220;no such route&#8221; to — a capability gap the "
 "router failed over, not a failure of that server)."
-msgstr[1] ""
-"Each bar covers one %(count)s hours (blue = served, red = faults, amber = "
-"attempts an engine answered &#8220;no such route&#8221; to — a capability "
-"gap the router failed over, not a failure of that server)."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #, python-format
 msgid "Peak: %(peak)s req per hour."
-msgid_plural "Peak: %(peak)s req per %(count)s hours."
-msgstr[0] "Peak: %(peak)s req per hour."
-msgstr[1] "Peak: %(peak)s req per %(count)s hours."
+msgstr "Peak: %(peak)s req per hour."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #, python-format
 msgid "Click a bar to read this page for that hour alone."
-msgid_plural "Click a bar to read this page for that %(count)s hours alone."
-msgstr[0] "Click a bar to read this page for that hour alone."
-msgstr[1] "Click a bar to read this page for that %(count)s hours alone."
+msgstr "Click a bar to read this page for that hour alone."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
+msgid ""
+"Each bar covers one day (blue = served, red = faults, amber = attempts an "
+"engine answered &#8220;no such route&#8221; to — a capability gap the "
+"router failed over, not a failure of that server)."
+msgstr ""
+"Each bar covers one day (blue = served, red = faults, amber = attempts an "
+"engine answered &#8220;no such route&#8221; to — a capability gap the "
+"router failed over, not a failure of that server)."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
+msgid "Peak: %(peak)s req per day."
+msgstr "Peak: %(peak)s req per day."
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, python-format
+msgid "Click a bar to read this page for that day alone."
+msgstr "Click a bar to read this page for that day alone."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "From (UTC)"
@@ -898,15 +907,15 @@ msgid ""
 "ledger's clock, not your browser's. Leave <code>to</code> empty to run to "
 "now. Widening <code>from</code> to <code>00:00</code> is how you read the "
 "whole day a bar belongs to; a range the router cannot honour falls back to "
-"the window above and says so. A period longer than two days charts one bar "
-"per day instead of per hour, so a week stays legible."
+"the window above and says so. A window or period longer than two days "
+"charts one bar per day instead of per hour, so a week stays legible."
 msgstr ""
 "Both bounds are UTC instants like <code>2026-11-05T13:00</code> — the "
 "ledger's clock, not your browser's. Leave <code>to</code> empty to run to "
 "now. Widening <code>from</code> to <code>00:00</code> is how you read the "
 "whole day a bar belongs to; a range the router cannot honour falls back to "
-"the window above and says so. A period longer than two days charts one bar "
-"per day instead of per hour, so a week stays legible."
+"the window above and says so. A window or period longer than two days "
+"charts one bar per day instead of per hour, so a week stays legible."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 #: packages/router/src/buncha_ai/templates/requests.html

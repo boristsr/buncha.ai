@@ -1817,14 +1817,18 @@ def _period_in(since: datetime, until: datetime | None, window: int) -> str:
     return f"between {start} and {end} UTC"
 
 
-def _bucket_hours(since: datetime, until: datetime | None) -> int:
-    """Bar size for the chart (#351): hourly while a bar can name its period, daily beyond two days.
+def _bucket_hours(since: datetime, until: datetime | None, window: int) -> int:
+    """Bar size for the chart (#351, #915): hourly while a bar can name its period, daily beyond two days.
 
     A week read hourly would be 168 bars in a 170-pixel chart, so past two days one bar becomes a
     day — and then clicking a bar asks for a day, which is the "see that day's stats" the operator
-    asked for in the first place.
+    asked for in the first place. #915: the span decides the unit however it arrives. A fixed period
+    carries it in `until`; a rolling window carries it in `window`, because `until` is None there —
+    and until #915 read that as "hourly whatever the window", so the 30-day window charted 720
+    hourly bars and drew them past the chart card's edge to the viewport's.
     """
-    if until is None or (until - since) <= timedelta(days=2):
+    span = (until - since) if until is not None else timedelta(hours=window)
+    if span <= timedelta(days=2):
         return 1
     return _BUCKET_HOURS
 
@@ -2103,10 +2107,13 @@ async def analytics_page(
     note = _join_notes(window_note, note)
     window = max(1, min(window, 24 * 30))  # clamp the window to 1 hour .. 30 days
     since = start or utcnow() - timedelta(hours=window)
+    # #915: one bucket decision for the whole page — the series, the bar links and the caption
+    # below all read the same unit, so they cannot disagree about what a bar covers.
+    bucket_hours = _bucket_hours(since, until, window)
     scope = None if user.is_admin else user.id
     stats = await analytics.summary(db, since=since, until=until, user_id=scope)
     series = await analytics.usage_over_time(
-        db, since=since, until=until, user_id=scope, bucket_hours=_bucket_hours(since, until)
+        db, since=since, until=until, user_id=scope, bucket_hours=bucket_hours
     )
     by_model = await analytics.usage_by_model(db, since=since, until=until, user_id=scope)
     by_user = await analytics.usage_by_user(db, since=since, until=until, user_id=scope)
@@ -2135,7 +2142,6 @@ async def analytics_page(
     # #133: out-of-queue refusals per model/profile — the refusal rate the error timeline
     # motivates but cannot attribute by itself.
     refusals = await analytics.refusals_by_model(db, since=since, until=until, user_id=scope)
-    bucket_hours = _bucket_hours(since, until)
     # #351: a bar becomes the question it answers. Each link carries its own bucket's bounds in the
     # same UTC shape the period label prints, so clicking the 13:00 bar re-reads the whole page over
     # 13:00 to 14:00 and every figure on it agrees with what the bar was showing.
