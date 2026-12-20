@@ -78,6 +78,33 @@ def _css(client: TestClient) -> str:
     return css
 
 
+def _media_blocks(css: str, header: str) -> list[str]:
+    """Every declaration block written under `header`, braces balanced by hand.
+
+    Two things make a split on `}` the wrong tool: some headers are written more than once
+    (`@media (max-width: 640px)` appears twice), and a block's own rules close with `}` mid-line, so
+    the first split stops inside the block. The guards below ask which rules the *band* carries, so
+    the band has to be read as far as its own closing brace.
+    """
+    blocks: list[str] = []
+    for match in re.finditer(re.escape(header), css):
+        depth = 0
+        i = css.index("{", match.start())
+        start = i
+        while i < len(css):
+            if css[i] == "{":
+                depth += 1
+            elif css[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        assert depth == 0, f"unbalanced braces after `{header}`"
+        blocks.append(" ".join(css[start + 1:i].split()))
+    assert blocks, f"no `{header}` block in the served stylesheet"
+    return blocks
+
+
 def test_wide_pages_opt_into_the_wider_content_column():
     with TestClient(app) as c:
         _login(c)
@@ -135,11 +162,14 @@ def test_the_scroll_wrapper_now_has_a_rule_that_does_something():
 def test_the_tablet_band_exists_between_the_phone_and_desktop_rules():
     """`max-width: 640px` was the only width breakpoint, so 641–1100 px had no rules of its own."""
     css = _css(TestClient(app))
-    assert "@media (min-width: 641px) and (max-width: 1100px)" in css
-    band = css.split("@media (min-width: 641px) and (max-width: 1100px)", 1)[1].split("}", 2)[0]
-    # Two tiles per row rather than five crammed ones: half the row minus half the 0.75rem gap.
-    assert ".stat" in band
-    assert "calc(50% - 0.375rem)" in band
+    band = " ".join(_media_blocks(css, "@media (min-width: 641px) and (max-width: 1100px)"))
+    # Two tiles per row rather than five crammed ones. #917 rebuilt the tile row on a grid, so the
+    # band now says so on `.stats` — `repeat(2, 1fr)` — where #219 set `calc(50% - 0.375rem)` on each
+    # `.stat` inside a flex row. Same contract at the same measure, different rule because the
+    # container is no longer flex and no longer half-row-sized.
+    assert ".stats { grid-template-columns: repeat(2, 1fr); }" in band, (
+        "the tablet band no longer forces two tiles per row"
+    )
 
 
 def test_the_last_hour_graph_still_spans_its_figure_at_the_wide_measure():
@@ -166,9 +196,20 @@ def test_the_last_hour_graph_still_spans_its_figure_at_the_wide_measure():
 
 
 def test_the_phone_breakpoint_is_untouched():
-    """The ticket is about the band above the phone layout, not about changing the phone layout."""
+    """The ticket is about the band above the phone layout, not about changing the phone layout.
+
+    What #68 ruled for the phone measure — stat tiles two-up — still holds, and #917 said so on the
+    band rather than leaving it to chance: `.stat`'s `min-width: 45%` assumed a flex row, and the tile
+    row is a grid now, so the phone band carries `repeat(2, 1fr)` on `.stats`. Pinned as the band's
+    rule, because two-up is the contract and the flex floor was only ever one way to write it — and
+    pinned as *gone*, because a floor a grid ignores is the kind of dead rule that gets re-added.
+    """
     css = _css(TestClient(app))
-    assert ".stat { min-width: 45%; }" in css
+    phone = " ".join(_media_blocks(css, "@media (max-width: 640px)"))
+    assert ".stats { grid-template-columns: repeat(2, 1fr); }" in phone, (
+        "the phone measure lost its two-up tile row"
+    )
+    assert ".stat { min-width: 45%; }" not in css
 
 
 def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
@@ -189,11 +230,23 @@ def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
     rule = [line for line in css.splitlines() if line.startswith("label.checkbox {")]
     assert rule, "no label.checkbox rule to check"
     assert "flex-wrap: wrap" in rule[0], "the checkbox row can only shrink again"
-    # The fix is the wrap, not a looser word-break rule. The three mid-token breaking sites are for
-    # machine-named ids — a model id in the picker, a pool id, a long value cell — where breaking a long
-    # id is the point, and none of them is the checkbox row.
-    assert css.count("overflow-wrap: anywhere") == 3, "a word-break rule was loosened instead"
-    assert all("label.checkbox" not in line for line in css.splitlines() if "overflow-wrap" in line)
+    # The fix is the wrap, not a looser word-break rule. These are the machine-named id break sites —
+    # a long value cell, a model id in the picker, a pool's model id (#916) — where breaking a long id
+    # mid-token is the point, and none of them is the checkbox row.
+    #
+    # Counted as the rules that declare it rather than as occurrences of the text: #916 documented its
+    # `.pool-model` rule in a stylesheet comment that quotes the property, and a count that read the
+    # prose as a declaration would have been red for a comment and green for a real loosening of the
+    # checkbox row. Naming the three selectors rather than a bare number says which site moved.
+    breakers = sorted(
+        selector.strip().splitlines()[-1].strip()
+        for selector, body in re.findall(r"([^{}]+)\{([^}]*)\}", css)
+        if "overflow-wrap: anywhere" in body
+    )
+    assert breakers == [".model-select label", ".pool-model", "table.data.kv td"], (
+        f"the machine-id word-break sites moved: {breakers}"
+    )
+    assert not any("label.checkbox" in selector for selector in breakers)
 
 
 # --------------------------------------------------------------------------- #219 commit 3: the keep-list

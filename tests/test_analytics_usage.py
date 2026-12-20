@@ -968,8 +968,12 @@ def test_a_period_over_two_days_charts_one_bar_per_day():
         assert "req per hour" in hourly
 
         daily = c.get(f"/analytics?{_bounds(info['day_a'] - timedelta(hours=25), info['hour_b'] + timedelta(hours=1))}").text
-        assert "Each bar covers one 24 hours" in daily
-        assert "req per 24 hours" in daily
+        # The day bucket's own sentences. #915 retired the wording this guard first pinned — "Each bar
+        # covers one 24 hours" — because the number was interpolated after the word "one", and the page
+        # charts one unit or the other, so each branch now carries complete sentences: the unit sentence,
+        # the peak's unit and the drill target all track the bucket the bars are drawn at.
+        assert "Each bar covers one day" in daily
+        assert "req per day" in daily
         assert "Each bar covers one hour" not in daily
         assert len(re.findall(r'href="/analytics\?from=', daily)) == 2, "one bar per day"
         # A day bar's link is a day long, which is how "see that day's stats" is asked.

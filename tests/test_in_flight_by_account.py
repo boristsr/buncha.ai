@@ -70,8 +70,15 @@ def _login_as(client: TestClient, username: str, password: str = PASSWORD) -> No
     assert r.status_code == 303
 
 
-def _tile_value(body: str, label: str) -> str:
-    """The number inside the stat tile whose label is exactly `label`."""
+def _tile_value(body: str, stem: str, count: int) -> str:
+    """The number inside the stat tile whose label is `stem`, pluralised as `count` implies.
+
+    #917 gave the dashboard's count labels their plurals, so the same tile reads *Request in flight
+    from your keys* at one and *Requests in flight…* at two. Building the label from the figure is the
+    point: a page that pluralises wrongly is then a tile this guard cannot find, so the check covers
+    the sentence as well as the number it stands under.
+    """
+    label = f"Request{'s' if count != 1 else ''} {stem}"
     m = re.search(
         r'<span class="stat-value"[^>]*>([^<]+)</span>\s*<span class="stat-label">'
         + re.escape(label) + "</span>",
@@ -191,14 +198,14 @@ def test_the_dashboard_counts_your_requests_on_someone_elses_server():
             assert payload["servers"][0]["active"] is None
             assert payload["totals"]["active"] == 0
             assert payload["totals"]["yours"] == 1, "their own request in flight, on a foreign engine"
-            assert _tile_value(c.get("/").text, "Requests in flight from your keys") == "1"
+            assert _tile_value(c.get("/").text, "in flight from your keys", 1) == "1"
 
         with TestClient(app) as c:
             _login_as(c, ADMIN_USER, ADMIN_PASS)
             admin = c.get("/admin/api/v1/analytics/dashboard").json()
             assert admin["totals"]["active"] == 1, "the owner sees the load on their own machine"
             assert admin["totals"]["yours"] == 0, "...and not one request of their own"
-            assert _tile_value(c.get("/").text, "Requests in flight from your keys") == "0"
+            assert _tile_value(c.get("/").text, "in flight from your keys", 0) == "0"
     finally:
         slot.release()
         scheduler_registry.drop(sid)
@@ -210,7 +217,7 @@ def test_an_idle_account_reads_a_zero_not_a_missing_figure():
     with TestClient(app) as c:
         _login_as(c, username)
         assert c.get("/admin/api/v1/analytics/dashboard").json()["totals"]["yours"] == 0
-        assert _tile_value(c.get("/").text, "Requests in flight from your keys") == "0"
+        assert _tile_value(c.get("/").text, "in flight from your keys", 0) == "0"
 
 
 def test_the_poll_script_refreshes_the_new_tile():

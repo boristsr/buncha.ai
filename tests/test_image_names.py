@@ -206,6 +206,12 @@ BRAND_HISTORY: dict[str, dict[str, int]] = {
         ".opencode/skills/buncha-ai-configure/SKILL.md": 1,
         # #586 ruling 5 again: the measurement record, verbatim.
         "throughput test.md": 1,
+        # #908's build block shows the Actions run that produced the image, and this is its fixture's
+        # URL: a path on this repository's forge page, which is still spelled the pre-rename way until
+        # #583 lands. The real stamp the release job writes carries the same path, so a fixture that
+        # invented a different one would stop resembling what the page renders. Joins the ledger for the
+        # same reason as the two above, and leaves with them when #583 renames the repository.
+        "tests/test_settings_build_block.py": 1,
     },
     "retired database file": {
         # §5 and §8 of the deployment guide, and `config.py`'s DB_NAME comment, all name the old file to say

@@ -195,7 +195,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 288 * KB,  # #381 raised this 283 → 288 KB. One new runtime knob on the warm-handoff
+    "/settings": 290 * KB,  # #923 raised this 288 → 290 KB. Measured 295,633 bytes on this fixture
+    # against the 292,789 #381 recorded (+2,844), and no one ticket owns the growth: it is what shipped
+    # between those two lines, #908's build-identity block among them (the commit, the image tag, the
+    # build time, the dirty flag and the schema revision, each with the tooltip that says what a dash
+    # there means). Re-measuring it was #923's own half of that ticket — the guard was red, the copy was
+    # intended, and nothing on the page was cut to fit. 290 KB = 296,960 leaves ~1.3 KB, so this stays
+    # the tightest budget on the page.
+    #
+    # #381 raised this 283 → 288 KB. One new runtime knob on the warm-handoff
     # card, and its help string is long because the switch moves a request onto the queue of a machine the
     # rotation cooldown used to pass over — an operator has to be able to read what that means here.
     # Measured 292,789 bytes on this fixture against the 289,216 #864 recorded (+3,573: one longer help
