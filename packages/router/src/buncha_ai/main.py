@@ -41,6 +41,7 @@ from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
 from .models import utcnow
+from .monitor import otel as otel_export
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
 from .monitor.slow_log import SlowResponseLog
@@ -253,6 +254,11 @@ async def lifespan(app: FastAPI):
     await close_upstream_clients()
     await dispose_engine()
     log.info("shutdown_complete")
+    # #685: flush and stop the OTel exporters last, so `shutdown_complete` is itself exportable and the
+    # batch processor's pending window reaches the backend instead of dying with the interpreter. A
+    # blocking call on purpose — the alternative is losing the few seconds that most often hold the
+    # failure an operator was chasing. Inert when no OTLP endpoint was configured.
+    otel_export.shutdown()
 
 
 # --------------------------------------------------------------------------- disclosure file (#281)
@@ -480,6 +486,13 @@ def create_app() -> FastAPI:
         # `AssetFiles` rather than `StaticFiles`, for one header: the vendored font faces get a year, the
         # CSS and JS keep revalidating (#482). `static_assets.py` is why those two are different answers.
         app.mount("/static", AssetFiles(directory=str(STATIC_DIR)), name="static")
+
+    # OpenTelemetry export (#685, ruled option C 2026-12-20). Installed here rather than in the lifespan
+    # for one hard reason: the FastAPI instrumentor resolves the global tracer and meter providers the
+    # moment it is attached, so a provider installed later would never reach it. Inert unless an
+    # `OTEL_EXPORTER_OTLP_*` endpoint is set — see `monitor/otel.py` for why that gate is load-bearing.
+    if otel_export.setup_opentelemetry():
+        otel_export.instrument(app)
 
     return app
 

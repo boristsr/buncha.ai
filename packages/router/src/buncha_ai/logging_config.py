@@ -57,6 +57,35 @@ def _drop_color_and_timestamper(_, __, event_dict):
     return event_dict
 
 
+# Set by `monitor/otel.setup_opentelemetry()` to the OpenTelemetry log-export processor (#685), and
+# cleared by `monitor.otel.shutdown()`. It lives here rather than inside `monitor/otel.py` because this
+# function owns the processor chain: a processor installed once from there would be erased by the next
+# `apply_log_level()` — which the Settings page calls at runtime — and the export would silently stop.
+# Declared as `Any` so an unconfigured router imports nothing OpenTelemetry.
+_otel_log_processor: Any = None
+
+
+def _otel_export_processor(_, __, event_dict):
+    """Hand the event to the OTel log pipeline when it clears the configured floor (#685).
+
+    Placed last but one — after `format_exc_info`, so a traceback is already in the event, and before
+    `JSONRenderer`, so the fields are still separate. It never renders and never mutates, and any failure
+    inside it is swallowed after one loud warning: telemetry that cannot leave the process must not take a
+    routing decision, or the request behind it, down with it.
+    """
+    processor = _otel_log_processor
+    if processor is not None:
+        try:
+            processor(event_dict)
+        except Exception:  # the export is the least important thing in this call
+            if not getattr(_otel_export_processor, "_warned", False):
+                _otel_export_processor._warned = True  # once per process, not once per line
+                logging.getLogger("buncha_ai.otel").warning(
+                    "otel_log_export_processor_failed", exc_info=True
+                )
+    return event_dict
+
+
 LEVEL_NAMES = ("CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG")
 # The level a `log_level` value that this module cannot name falls back to. Kept from the original
 # `getattr(logging, name.upper(), logging.INFO)` on purpose: `apply_log_level` also runs against an
@@ -137,16 +166,23 @@ def configure_logging(level: str = "INFO") -> None:
 
 
 def _configure_structlog(level: str) -> None:
+    processors = [
+        structlog.contextvars.merge_contextvars,
+        structlog.processors.add_log_level,
+        structlog.processors.TimeStamper(fmt="iso", utc=True),
+        structlog.processors.StackInfoRenderer(),
+        structlog.processors.format_exc_info,
+        _drop_color_and_timestamper,
+    ]
+    # #685: the OTel export sits inside the chain rather than on a stdlib handler, because this build's
+    # structlog writes through `PrintLoggerFactory` — it never reaches `logging`'s handler tree at all, so
+    # a `logging.Handler` on the root logger would see the router's events never. Being in the chain is
+    # also what survives `apply_log_level()` re-running `structlog.configure`.
+    if _otel_log_processor is not None:
+        processors.append(_otel_export_processor)
+    processors.append(structlog.processors.JSONRenderer())
     structlog.configure(
-        processors=[
-            structlog.contextvars.merge_contextvars,
-            structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso", utc=True),
-            structlog.processors.StackInfoRenderer(),
-            structlog.processors.format_exc_info,
-            _drop_color_and_timestamper,
-            structlog.processors.JSONRenderer(),
-        ],
+        processors=processors,
         wrapper_class=structlog.make_filtering_bound_logger(
             getattr(logging, _valid_level(level) or "INFO")
         ),

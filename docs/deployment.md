@@ -375,8 +375,9 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Three `BUNCHA_AI_*` variables are read by things *other than* `Settings`, and a bare `buncha-ai`
-launch ignores them:
+Four `BUNCHA_AI_*` variables are read by things *other than* `Settings`. The first three are read by the
+container entrypoint or by the build, so a bare `buncha-ai` launch ignores them entirely; the fourth is read
+by the app but has no page control and no runtime door (#685):
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
@@ -389,6 +390,13 @@ launch ignores them:
   `Dockerfile.agent` bakes it at the same default path and `buncha_ai_agent/buildinfo.py` reads it; nothing
   on the router consults this name, and the router's name above does not point at the agent's file. It is
   likewise a path, and it changes nothing about routing.
+- `BUNCHA_AI_OTEL_LOG_LEVEL` — the floor the OpenTelemetry **log** export applies to the router's own
+  events, default `WARNING`, and `none` drops the log signal while traces and metrics keep running (§10).
+  Not a `Settings` field on purpose: how much of a fleet's routing chatter leaves the building is decided
+  once, by whoever writes the Compose file, and the export pipeline is built at app construction — before
+  the settings surface exists — so a page control would promise a change nothing applies. This name is the
+  router's own; every other variable in §10 is the standard `OTEL_*` one. It changes nothing about what the
+  router *prints* — that remains `log_level` (#781).
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
@@ -1642,6 +1650,118 @@ the right step before a restart (#257).
 
 Then confirm the first health cycle (it probes one `health_check_interval_s` after boot) logs clean —
 `health_recovered` / `discovery_ok` per online server, no schema errors.
+
+## 10. Telemetry export (OpenTelemetry) (#685)
+
+The router can ship **logs, metrics and traces** to an OpenTelemetry collector over OTLP. It does nothing
+until you point it at one, and that is load-bearing rather than polite: the pipeline is built from inside
+the app factory, so a batch processor with nowhere to send spawns a worker thread and starts reporting
+export failures in every process that builds an app — this repo's test suite among them. **An endpoint is
+the switch**: `OTEL_EXPORTER_OTLP_ENDPOINT`, or one of its signal-specific forms below.
+`OTEL_TRACES_EXPORTER=console` on its own is not the switch; with no endpoint the default exporters have
+nowhere to go, and a console-only run is a debugging session, not a deployment.
+
+Nothing about the export is a `Settings` field, and there is no `BUNCHA_AI_OTEL_*` endpoint. That is the
+ruling (#685, 2026-12-20) and it is deliberate: a collector's address is the same configuration for every
+service in a fleet, and a router dialect of it would be one more thing per service to learn and to get
+wrong. One name of this repo's own exists — `BUNCHA_AI_OTEL_LOG_LEVEL` — and it is the privacy floor, below.
+
+### The variables this build reads
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | The collector base — `http://otel:4318` is the usual value — and the switch. Unset means off here, whatever the exporters would default to on their own. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | unset | One signal's collector. A signal-specific endpoint wins over the shared one, as the spec says, and naming only one is configuration rather than a half-set-up. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` | `otlp` sends to the endpoint, `console` prints to the router's stdout, `none` switches that signal off. |
+| `BUNCHA_AI_OTEL_LOG_LEVEL` | `WARNING` | The floor for exported log events: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, or `none` to drop the log signal and keep traces and metrics. |
+| `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | The spec's sampler set: `always_on`, `always_off`, `traceidratio`, and the `parentbased_` forms. A name this build does not know falls back to the default with one warning. |
+| `OTEL_TRACES_SAMPLER_ARG` | unset | The ratio for the two `traceidratio` names. A value that is not a number falls back to `1.0` with one warning — traces at the full rate beat no traces. |
+| `OTEL_SERVICE_NAME` | `buncha-ai` | What all three signals arrive labelled as. |
+| `OTEL_RESOURCE_ATTRIBUTES` | unset | Extra resource attributes, `deployment.environment.name=lab` and friends. |
+| `OTEL_PYTHON_FASTAPI_EXCLUDED_URLS` | `/healthz` and `/readyz` | Which paths produce no span, as a regex. The standard variable **replaces** the default instead of adding to it, so an operator who wants the probes traced can remove them. |
+| `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST`, `…_SERVER_RESPONSE` | unset | Opt in and the instrumentation puts named request or response headers on the span. Off by default; when on, the credential headers are always redacted (below). |
+
+Everything else under `OTEL_EXPORTER_OTLP_*` — headers for an authenticated collector, timeout,
+compression, TLS certificate — is read by the exporters themselves and needs no mention here.
+
+Two properties that do *not* follow from the standard surface, said here rather than left to be
+discovered from a silent dashboard:
+
+* **The transport is OTLP over HTTP with protobuf bodies.** `OTEL_EXPORTER_OTLP_PROTOCOL=grpc` changes
+  nothing, because only the `otlp-proto-http` exporters are installed. The router logs
+  `otel_otlp_protocol_unsupported` at boot naming the variable, so the hour spent with the collector is not
+  spent with this router.
+* **`OTEL_SERVICE_NAME` beats `service.name` written inside `OTEL_RESOURCE_ATTRIBUTES`.** The specification
+  says that in that order; this build's `Resource.create` honours the reverse when handed both, so the
+  precedence is applied by the router rather than assumed of the SDK. Neither set still gives a name —
+  without this the alternative was `unknown_service:python` on every signal from every fleet.
+
+### What each signal carries
+
+**Traces** are one server span per request, from the standard FastAPI/ASGI instrumentation: method, route,
+status, URL, peer. The router emits no spans of its own, so a routing decision does not appear as a span —
+it is a log event (below) and a row in the request log. Each request also carries the ASGI send/receive
+child spans the instrumentation makes by default. `/healthz` and `/readyz` produce nothing at all, because
+probes arrive at a rate that would dominate a span index for no operational value (§7).
+
+**Metrics** are the four HTTP instruments of the same instrumentation: `http.server.duration`,
+`http.server.active_requests`, `http.server.request.size`, `http.server.response.size`. What the router
+knows about *routing* — queue depth, refusals by code, per-model latency, pin hits — is **not** exported as
+metrics: it is in the request log and on the Analytics page, and #685 deferred a Prometheus scrape endpoint
+and CSV export of that ledger rather than rejecting either.
+
+**Logs** are the events the router writes through its own logger, at or above
+`BUNCHA_AI_OTEL_LOG_LEVEL`. Each one's fields travel as **attributes**, not as one flattened string, which
+is what lets a backend filter on `server`, `model` or `key_id` instead of grepping a line — and the reason
+the log half is this router's own bridge rather than a handler on the root logger: the router writes through
+structlog's print logger, which never enters `logging`'s handler tree, so a handler would export none of
+them. The floor defaults to WARNING because the router logs at INFO continuously — routing decisions,
+warmth changes, health transitions — and shipping a fleet's worth of that to a third-party collector at
+request rate is a decision to make on purpose. A log-level change from the Settings page (#781) rebuilds the
+pipeline in place; the export does not silently stop.
+
+### What never leaves the process
+
+* **Request and response bodies, and any of the text inside them.** #704's rule — the router never writes
+  the text it proxies into any durable surface, table or log (`docs/security.md` §5) — has to hold for
+  telemetry as well, and a span attribute holding a prompt would break it in a place no
+  `max_request_body_bytes` check reaches. The instrumentation is configured not to read bodies, and
+  `tests/test_otel_export.py` sends a distinctive prompt through the real `/v1` path and fails if the word
+  turns up anywhere in the captured spans.
+* **Header values**, including client keys and the admin session cookie. Capturing them is a standard
+  opt-in the operator sets — `OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST` and its response
+  twin — and the instrumentation's own sanitize default is *nothing*, so `.*` would put a caller's
+  `sk-lr-…` into a span attribute. The router therefore always passes its own redaction set (#274's, the
+  one `redact_headers` uses) **merged with** whatever the operator named, and
+  `tests/test_otel_export.py` turns capture on with `.*` and fails if a credential key shows up in a span.
+* **uvicorn's access log.** It never enters the structlog chain, so it is not exported — which is also the
+  privacy answer: that line carries the full request target with its query string, which
+  `logging_config.redact_url` strips everywhere else (#274).
+* **Probe traffic**, by the default exclusion above.
+
+### Shutdown flushes
+
+A batch span processor holds finished spans for up to its schedule delay and a metric reader holds a
+window, so the graceful shutdown (§7) flushes and stops the exporters before the process exits. A deploy
+that skipped this would lose precisely the last few seconds — the part most likely to hold the failure the
+operator was chasing.
+
+### Compose fragment
+
+```yaml
+services:
+  buncha-ai:
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel:4318
+      OTEL_SERVICE_NAME: buncha-ai-edge
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: "0.1"
+      BUNCHA_AI_OTEL_LOG_LEVEL: INFO   # the router's INFO routing lines, deliberately
+```
+
+The router needs nothing from the collector and the collector needs nothing from the router beyond port
+4318; there is no restart-ordering dependency, because an exporter that cannot reach its endpoint logs and
+retries rather than failing the boot.
 
 Anything that answers an HTTP response slower than `slow_response_log_ms` (default **300 ms**) logs one
 `slow_response` line with method, path, status and time-to-first-byte (#221). That is where an admin page

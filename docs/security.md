@@ -1129,6 +1129,18 @@ a stored conversation would need a retention rule, an access rule, and an erasur
 has never needed, and account erasure (#292) is affordable precisely because it has to remove
 identity and address, not traffic.
 
+**Telemetry is a durable surface too (#685).** The OpenTelemetry export writes the router's logs, metrics
+and spans to a collector that may not be this machine, so the rule above binds it as well. Three things make
+that true rather than intended: the log half exports the same structlog events, which carry ids, counts and
+verdicts and never the text of a conversation; the span half comes from request metadata (method, route,
+status, peer) and the instrumentation is not given a body to read, which `tests/test_otel_export.py` proves
+by sending a canary prompt through the real `/v1` path and failing if the word appears in any span; and the
+header half cannot carry a credential even if an operator turns header capture on with
+`OTEL_INSTRUMENTATION_HTTP_CAPTURE_HEADERS_SERVER_REQUEST=.*`, because the instrumentation's own sanitize
+default is nothing and the router therefore always passes `REDACTED_HEADERS` merged with whatever the
+operator named — the same list `redact_headers` masks with. Uvicorn's access log is not exported at all,
+which keeps the one stream that prints a raw request target out of a third party's index as well (#274).
+
 ---
 
 ## 6. SSRF guard for direct-mode engine URLs

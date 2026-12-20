@@ -17,6 +17,11 @@ One subset is collected elsewhere on purpose: the settings whose value changes w
 from a client, agrees to dial, records, or reveals are gathered in [`security.md` §14](security.md) with
 the section that carries each rule. This table stays the exhaustive list and does not compete with it.
 
+Nothing in this file configures observability. The OpenTelemetry export (#685) has no `Settings` field: it
+is switched on and tuned entirely with the standard `OTEL_*` environment variables, plus one boot-only name
+of this repo's own, `BUNCHA_AI_OTEL_LOG_LEVEL`. [Deployment §10](deployment.md) carries that surface, and
+this reference does not list it — a field with no `Settings` field behind it has no row to be honest about.
+
 Counts, as a signpost rather than a rule: of the 147 settings fields, **122 are runtime-editable** —
 settable on the Settings page or through `PUT /admin/api/v1/settings` with no restart —
 and **25 are boot-only**, of which two are startup state that nothing configures and one is a
