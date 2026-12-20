@@ -536,6 +536,42 @@ def test_dashboard_ssr_renders_the_token_group():
     assert "12,000 / 3,400" in body and "8,000 / 600" in body
 
 
+def test_the_dashboard_tiles_pluralise_round_and_compact_at_their_edges():
+    """#917: the tile is the glance, not the measurement — a count label follows its count,
+    the ms figures read whole at the tile, and a token figure at or above a million abbreviates.
+
+    One seeded row under a fresh account so every windowed figure is exactly this test's: a
+    count of one must read singular, an average of 100.6 must read 101, a prompt total of
+    700 million must read 700M, and the empty TTFT window must render the em dash rather
+    than crash the rounding filter. The exact token figure stays in the recent-activity
+    table and the request log — this test only pins what the tile itself shows.
+    """
+    uname = f"tiles-{uuid.uuid4().hex[:8]}"
+    uid = _ensure_user(uname, "pw-tiles-123")
+    sid = _seed_server(uid, "ssr-tiles")
+    floor = _anchor().replace(second=0, microsecond=0)
+    _seed_logs([
+        {"user_id": uid, "server_id": sid, "model_requested": "m",
+         "ts": floor + timedelta(seconds=2), "status": 200, "latency_ms": 100.6,
+         "prompt_tokens": 700_000_000, "completion_tokens": 0},
+    ])
+    with TestClient(app) as c:
+        _login_as(c, uname, "pw-tiles-123")
+        body = c.get("/").text
+    # One request in the window: the count tile reads singular; the plural form is nowhere.
+    assert "Request (24h)" in body and "Requests (24h)" not in body
+    # The live tiles sit at zero, which is plural — the #917 report's "1 Requests queued".
+    assert "Requests in flight" in body and "Requests queued" in body
+    # Whole ms at the tile: the one sample is 100.6, so the average rounds to 101.
+    assert _tile_value(body, "Avg latency (ms)") == "101"
+    # No TTFT sample in the window: the tile says so, it does not round a None.
+    assert _tile_value(body, "Avg TTFT (ms)") == "—"
+    # At or above a million the tile abbreviates to one decimal.
+    assert _tile_value(body, "Input (24h)") == "700M"
+    # Below the ceiling the comma-separated figure stays — 0 reads 0, not 0.0M.
+    assert _tile_value(body, "Cached input (24h)") == "0"
+
+
 def _recent_table(body: str) -> str:
     """The Recent activity table on its own. An assertion about whose name a row prints has to be
     about that row: the page header also prints the viewer's own username (#120)."""

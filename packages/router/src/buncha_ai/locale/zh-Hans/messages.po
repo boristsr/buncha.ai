@@ -2088,8 +2088,9 @@ msgid "Live counts and the graph refresh every 5 s without a reload."
 msgstr "实时计数和图表每 5 s 自动刷新，无需重新加载。"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests in flight"
-msgstr "进行中的请求"
+msgid "Request in flight"
+msgid_plural "Requests in flight"
+msgstr[0] "进行中的请求"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "on your servers"
@@ -2100,28 +2101,33 @@ msgid "from your keys"
 msgstr "来自你的密钥"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests queued"
-msgstr "排队中的请求"
+msgid "Request queued"
+msgid_plural "Requests queued"
+msgstr[0] "排队中的请求"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Realtime sessions"
-msgstr "实时会话"
+msgid "Realtime session"
+msgid_plural "Realtime sessions"
+msgstr[0] "实时会话"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Realtime sessions by key:"
 msgstr "按密钥划分的实时会话："
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests (24h)"
-msgstr "请求 (24h)"
+msgid "Request (24h)"
+msgid_plural "Requests (24h)"
+msgstr[0] "请求 (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Errors (24h)"
-msgstr "错误 (24h)"
+msgid "Error (24h)"
+msgid_plural "Errors (24h)"
+msgstr[0] "错误 (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Unsupported routes (24h)"
-msgstr "不支持的路由 (24h)"
+msgid "Unsupported route (24h)"
+msgid_plural "Unsupported routes (24h)"
+msgstr[0] "不支持的路由 (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Input (24h)"

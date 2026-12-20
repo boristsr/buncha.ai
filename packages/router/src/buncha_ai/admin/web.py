@@ -484,6 +484,29 @@ def _nsep(v) -> str:
 templates.env.filters["nsep"] = _nsep
 
 
+def _ncompact(v):
+    """#917: the glance figure. At or above a million the comma-separated integer is nine
+    digits of noise beside neighbours that read four; the tile reads 682.5M instead. Below the
+    ceiling the comma-separated figure stays — abbreviating 12,711 to 12.7K would hide a count
+    the operator is meant to read exactly. The exact figure stays in the request log and the
+    analytics page; this filter is for tiles only."""
+    if v is None:
+        return "—"
+    try:
+        value = float(v)
+    except (TypeError, ValueError):
+        return _nsep(v)
+    if abs(value) >= 1e6:
+        s = f"{value / 1e6:,.1f}"
+        if s.endswith(".0"):
+            s = s[:-2]
+        return s + "M"
+    return _nsep(v)
+
+
+templates.env.filters["ncompact"] = _ncompact
+
+
 templates.env.filters["dur_ms"] = human_ms
 # ^ #413: the same duration reader the plain-text digest uses, now available to the templates. The
 # server card's measured column and `/digest` must not be two implementations of "what does 8123 ms

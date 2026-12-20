@@ -32,7 +32,7 @@
        tiles are the load on the servers they own — stated rather than implied. #}
     <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload.">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
-      <span class="stat-label">{% trans %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_active %}Request in flight{% pluralize %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     {# #763: the other half of the question the tile above asks. That one is scoped to the servers
        this viewer can see, and a server shared with them carries no live figures (#206), so it says
@@ -40,15 +40,15 @@
        to the account instead, on every machine. The label reuses the two ids already in the catalog. #}
     <div class="stat" title="Requests your own keys are making right now, on any server they can reach — not only the servers you own. Not a windowed count.">
       <span class="stat-value" id="live-mine-total">{{ live_mine }}</span>
-      <span class="stat-label">{% trans %}Requests in flight{% endtrans %} {% trans %}from your keys{% endtrans %}</span>
+      <span class="stat-label">{% trans trimmed count=live_mine %}Request in flight{% pluralize %}Requests in flight{% endtrans %} {% trans %}from your keys{% endtrans %}</span>
     </div>
     <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate. This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
-      <span class="stat-label">{% trans %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_queued %}Request queued{% pluralize %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     <div class="stat" title="Realtime sockets open right now. Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
       <span class="stat-value" id="live-realtime-total">{{ live_realtime }}</span>
-      <span class="stat-label">{% trans %}Realtime sessions{% endtrans %}{% if not user.is_admin %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_realtime %}Realtime session{% pluralize %}Realtime sessions{% endtrans %}{% if not user.is_admin %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
     </div>
   </section>
 
@@ -64,16 +64,16 @@
   <section class="stats">
     <div class="stat" title="Every attempt logged in the last 24 hours, failures included, and out-of-queue refusals included. A request that failed over logs one row per engine attempt, so this counts attempts rather than client calls.">
       <span class="stat-value">{{ stats.total | nsep }}</span>
-      <span class="stat-label">{% trans %}Requests (24h){% endtrans %}</span>
+      <span class="stat-label">{% trans trimmed count=stats.total %}Request (24h){% pluralize %}Requests (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Failed attempts inside the same 24 hours that are somebody's fault — a slice of the Requests tile beside it, never an addition to it. Includes a transport failure where the engine never answered and refusals the router made before choosing a server. An engine's &quot;no such route&quot; answer is not here; it is the tile beside it.">
       <span class="stat-value">{{ stats.errors | nsep }}</span>
-      <span class="stat-label">{% trans %}Errors (24h){% endtrans %}</span>
+      <span class="stat-label">{% trans trimmed count=stats.errors %}Error (24h){% pluralize %}Errors (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Attempts an engine answered &quot;no such route&quot; to — 404, 405, 406 or 501 on a route it does not mount, or a 200 whose body is an error object. The router failed over to a server that could answer and did not mark that host unhealthy for it. Also a slice of the Requests tile, and excluded from the error rate beside it. Click to see the rows.">
       <a href="/requests?error_class=unsupported" class="stat-link">
         <span class="stat-value">{{ stats.unsupported | nsep }}</span>
-        <span class="stat-label">{% trans %}Unsupported routes (24h){% endtrans %}</span>
+        <span class="stat-label">{% trans trimmed count=stats.unsupported %}Unsupported route (24h){% pluralize %}Unsupported routes (24h){% endtrans %}</span>
       </a>
     </div>
     <div class="stat" title="Errors over the requests beside it, over the same 24 hours: failed attempts divided by every logged attempt, not by served ones. A window of refusals moves this too, even though no engine failed. Route gaps are out of the numerator, so a fleet asked for a route it lacks does not read as a failing fleet.">
@@ -81,34 +81,34 @@
       <span class="stat-label">{% trans %}Error rate{% endtrans %}</span>
     </div>
     <div class="stat" title="Mean of the engine-side total time over every logged row in the window that recorded one, failures included — a failed attempt keeps the latency it did reach. The per-server table beside it averages served requests only, so the two numbers are not the same measurement. Queue wait is not inside this.">
-      <span class="stat-value">{{ stats.avg_latency_ms | nsep }}</span>
+      <span class="stat-value">{% if stats.avg_latency_ms is not none %}{{ stats.avg_latency_ms | round | nsep }}{% else %}—{% endif %}</span>
       <span class="stat-label">{% trans %}Avg latency (ms){% endtrans %}</span>
     </div>
     <div class="stat" title="Mean time to the first token over the rows that recorded one. Only a streamed reply has a separate first token; a non-streaming reply records its whole request as its TTFT, so this number sits closer to the latency tile the more traffic is non-streaming. A failed attempt records none, so failures do not enter it.">
-      <span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span>
+      <span class="stat-value">{% if stats.avg_ttft_ms is not none %}{{ stats.avg_ttft_ms | round | nsep }}{% else %}—{% endif %}</span>
       <span class="stat-label">{% trans %}Avg TTFT (ms){% endtrans %}</span>
     </div>
     {# #201: the token group. Cached/uncached input alone cannot price a window — output was
        already summed by analytics.summary() but never rendered here, so all four numbers plus
        their sum are shown, following the #112 separator convention. #}
     <div class="stat" title="Prompt tokens the engines reported for the window. An engine that reported no usage contributes nothing, so a busy window of engines without usage reporting reads low rather than wrong.">
-      <span class="stat-value">{{ stats.prompt_tokens | nsep }}</span>
+      <span class="stat-value">{{ stats.prompt_tokens | ncompact }}</span>
       <span class="stat-label">{% trans %}Input (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="Of those prompt tokens, the ones an engine said it served from its own prompt cache. It is a slice of the Input tile beside it, never extra volume. A window of engines that publish no cache counter reads 0 here, which is unknown rather than nothing cached.">
-      <span class="stat-value">{{ stats.cached_tokens | nsep }}</span>
+      <span class="stat-value">{{ stats.cached_tokens | ncompact }}</span>
       <span class="stat-label">{% trans %}Cached input (24h){% endtrans %}</span>
     </div>
     <div class="stat" title="The Input tile minus the cached tile — the prompt the engine had to compute. It is only as good as the cache counter above it: where no engine reports one, the whole prompt lands here, so a 0 cached tile and an Input-sized Uncached tile mean no reporting, not a cache miss.">
-      <span class="stat-value">{{ stats.uncached_tokens | nsep }}</span>
+      <span class="stat-value">{{ stats.uncached_tokens | ncompact }}</span>
       <span class="stat-label">{% trans %}Uncached input (24h){% endtrans %}</span>
     </div>
     <div class="stat">
-      <span class="stat-value">{{ stats.completion_tokens | nsep }}</span>
+      <span class="stat-value">{{ stats.completion_tokens | ncompact }}</span>
       <span class="stat-label">{% trans %}Output (24h){% endtrans %}</span>
     </div>
     <div class="stat">
-      <span class="stat-value">{{ stats.total_tokens | nsep }}</span>
+      <span class="stat-value">{{ stats.total_tokens | ncompact }}</span>
       <span class="stat-label">{% trans %}Total tokens (24h){% endtrans %}</span>
     </div>
   </section>

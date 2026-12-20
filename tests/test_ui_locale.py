@@ -82,7 +82,10 @@ KEYS_INTRO = (
 # wrong. `_branding_card` records exactly that: "the guard was steering by copy, which is the one thing
 # a locale is guaranteed to move".
 WRAPPED_ON = {
-    "/": ["Dashboard", "Recent activity", "Requests in flight", "No servers yet.",
+    # #917: the dashboard's count tiles are now plural ids, and this guard reads the *singular*
+    # translation — the seeded world renders every live count at 0, so the page carries the plural
+    # form and a singular marker could never appear here. A plain tile label proves the same thing.
+    "/": ["Dashboard", "Recent activity", "Avg latency (ms)", "No servers yet.",
           "Metrics below cover the last 24 hours."],
     "/keys": ["Client Keys", "Create a key", "Your keys", "Private — own servers only",
               KEYS_INTRO],

@@ -399,11 +399,18 @@ table.servers th { color: var(--muted); font-weight: 600; }
 code { background: var(--well); padding: 0.1rem 0.35rem; border-radius: 4px; font-size: 0.85rem; }
 
 /* Dashboard + analytics (§11) */
-.stats { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1rem 0 1.5rem; }
+/* #917: equal-width tiles on a grid, not content-sized flex boxes — a flex row gives every row
+   its own rhythm (four tiles of four widths, then eleven, then four) and nothing aligns across
+   rows. auto-fill keeps the column count even on a partial last row instead of stretching the
+   orphans. min-width: 0 so a long figure cannot push its track; the 160 px floor is the track. */
+.stats {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr));
+  gap: 0.75rem; margin: 1rem 0 1.5rem;
+}
 .stat {
   display: flex; flex-direction: column; gap: 0.2rem;
   padding: 0.75rem 1rem; background: var(--card);
-  border: 1px solid var(--border); border-radius: 10px; min-width: 120px;
+  border: 1px solid var(--border); border-radius: 10px; min-width: 0;
 }
 .stat-value { font-size: 1.4rem; font-weight: 700; }
 .stat-label { color: var(--muted); font-size: 0.8rem; }
@@ -453,7 +460,9 @@ a.stat-link:hover .stat-value, a.stat-link:focus-visible .stat-value { text-deco
 .stats-more dt { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
 .stats-more dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; }
 @media (min-width: 641px) and (max-width: 1100px) {
-  .stat { flex: 1 1 calc(50% - 0.375rem); min-width: calc(50% - 0.375rem); }
+  /* #917 keeps #219's shape — tiles two-up in this band — as a grid override; the flex
+     half-row rule it replaces assumed a flex container. */
+  .stats { grid-template-columns: repeat(2, 1fr); }
   .tablet-hide { display: none; }
   .tablet-more { display: table-row; }
 }
@@ -1228,6 +1237,7 @@ main.wide .graph svg { max-height: 300px; }
   table.data { font-size: 0.82rem; }
   table.data th, table.data td { padding: 0.4rem 0.5rem; }
   .landing-title { font-size: 1.6rem; }
-  .stat { min-width: 45%; }
+  /* #917: phone stays two-up, as a grid override (#68's 45% min-width assumed a flex row). */
+  .stats { grid-template-columns: repeat(2, 1fr); }
 }
 

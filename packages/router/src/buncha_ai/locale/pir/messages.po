@@ -2478,8 +2478,10 @@ msgid "Live counts and the graph refresh every 5 s without a reload."
 msgstr "Live counts and the chart refresh every 5 s without a reload, arrr."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests in flight"
-msgstr "Requests currently sailin'"
+msgid "Request in flight"
+msgid_plural "Requests in flight"
+msgstr[0] "A request sailin'"
+msgstr[1] "Requests currently sailin'"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "on your servers"
@@ -2490,28 +2492,38 @@ msgid "from your keys"
 msgstr "from yer keys"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests queued"
-msgstr "Requests in the hold"
+msgid "Request queued"
+msgid_plural "Requests queued"
+msgstr[0] "A request in the hold"
+msgstr[1] "Requests in the hold"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Realtime sessions"
-msgstr "Live voyages"
+msgid "Realtime session"
+msgid_plural "Realtime sessions"
+msgstr[0] "A live voyage"
+msgstr[1] "Live voyages"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Realtime sessions by key:"
 msgstr "Live voyages by yer key:"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Requests (24h)"
-msgstr "Messages (24h)"
+msgid "Request (24h)"
+msgid_plural "Requests (24h)"
+msgstr[0] "Message (24h)"
+msgstr[1] "Messages (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Errors (24h)"
-msgstr "Blunderous errors (24h)"
+msgid "Error (24h)"
+msgid_plural "Errors (24h)"
+msgstr[0] "A blunderous error (24h)"
+msgstr[1] "Blunderous errors (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
-msgid "Unsupported routes (24h)"
-msgstr "Routes we can't sail (24h)"
+msgid "Unsupported route (24h)"
+msgid_plural "Unsupported routes (24h)"
+msgstr[0] "A route we can't sail (24h)"
+msgstr[1] "Routes we can't sail (24h)"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Input (24h)"

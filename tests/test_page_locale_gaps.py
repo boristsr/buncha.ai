@@ -476,8 +476,10 @@ def test_the_fixture_answers_in_han_wherever_the_catalog_has_an_answer(han_pages
     assert page_gaps.uses_non_latin_answers(list(answers.values()))
     dashboard = han_pages["dashboard.html"]
     assert f"<html lang=\"{FIXTURE}\"" in dashboard, "the page did not render under the fixture locale"
-    # Three ids the dashboard prints as its own words, not inside a tooltip or an attribute.
-    for message_id in ("Servers", "Requests in flight", "Errors (24h)"):
+    # Three ids the dashboard prints as its own words, not inside a tooltip or an attribute. Plain
+    # ids only: #917 made the count tiles plural entries, and a plural entry's id is a tuple here,
+    # which the answers dict above deliberately skips.
+    for message_id in ("Servers", "Avg latency (ms)", "Total tokens (24h)"):
         han = answers.get(message_id)
         assert han, f"{message_id!r} is not an id in the English catalog any more"
         assert han != message_id, f"{message_id!r} answered itself"
