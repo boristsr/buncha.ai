@@ -121,8 +121,8 @@ def test_the_catalogue_covers_every_settings_field():
         "a settings field has no meaning line: add it to the catalogue, or the reference omits a "
         "field it claims to name"
     )
-    assert len(fields) == 146 and len(RUNTIME_SETTINGS) == 121, (
-        "the 146-field / 121-runtime-editable signposts in the guides need restating (#106; #293 "
+    assert len(fields) == 147 and len(RUNTIME_SETTINGS) == 122, (
+        "the 147-field / 122-runtime-editable signposts in the guides need restating (#106; #293 "
         "added the vault's window and its own boot secret, #322 the dispatched cancel switch, #325 "
         "Gotify's URL and app token, #333 the model-swap cooldown's two windows and its cap, #352 "
         "the pin-displacement shadow's switch and its window, #353 the interface language, #344 "
@@ -144,7 +144,10 @@ def test_the_catalogue_covers_every_settings_field():
         "identify door — one runtime field on the guards card, charged per account because the "
         "door is authenticated, and #668 the retired name of the residency reply minimum, which "
         "stays a field so a stored value still folds at boot and no write may name, and #616 the "
-        "ceiling over a request's whole life that its queue wait never bounded)"
+        "ceiling over a request's whole life that its queue wait never bounded, and #381 again — the "
+        "swap-defer price test, the one field this ticket adds that ships **off**, because a "
+        "measurement earning a deciding role is a ruling a deployment takes rather than a default "
+        "it inherits)"
     )
     for key in fields - set(RUNTIME_SETTINGS):
         assert settings_catalog.SETTING_MEANINGS[key], key

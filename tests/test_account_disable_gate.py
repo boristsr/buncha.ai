@@ -1111,8 +1111,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #668's rename then takes it to (144, 119) — the new name `conv_residency_min_replies` joins the
     # runtime set as the retired one leaves it, and the field count moves because the deprecated
     # `conv_residency_slice_floor_replies` reader stays on the row so a stored value from before the
-    # rename is still read at boot. #714's owner-grace gap takes it to (145, 120) and #616's
-    # `request_timeout_s` to (146, 121).
+    # rename is still read at boot. #714's owner-grace gap takes it to (145, 120), #616's
+    # `request_timeout_s` to (146, 121), and #381's swap-defer price test — one runtime field on the
+    # warm-handoff card, the switch that lets #475's measurement decide a candidate — to (147, 122).
     # None of those three updated this pair. Keep the reason, because it is structural: this file is
     # `pytestmark = pytest.mark.slow`, so `make test-quick` — the inner loop all three ran — never
     # reaches this line. The quick set does guard the same fact, twice: `test_docs_currency.py`
@@ -1121,7 +1122,7 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # did not — the guard is not weak, it is duplicated, and the duplicate lives in the set nobody
     # runs per change (#878, which also floats a cheap quick-set check that this pair equals the
     # live counts). The numbers are current again here so the long set's copy stays worth reading.
-    assert (fields, runtime) == (146, 121)
+    assert (fields, runtime) == (147, 122)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

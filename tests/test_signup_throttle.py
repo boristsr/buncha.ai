@@ -566,8 +566,12 @@ def test_the_documented_rules_match_the_code():
     # #616 moves both again, to (146, 121): one runtime field on the queueing card, the ceiling over a
     # request's whole life that its wait ceiling never bounded — runtime because the ruling's whole point
     # is that the router's backstop is calibrated against what clients actually wait for, which is an
-    # operator's question, not a boot-time one.
-    assert "Of the 146 settings fields, 121 are runtime-editable" in deployment
+    # operator's question, not a boot-time one. #381 moves both again, to (147, 122): one runtime
+    # field on the warm-handoff card, the switch that lets the start-vs-wait measurement decide a
+    # candidate the rotation cooldown would have passed over — runtime because the ruling is that a
+    # deployment decides that, per deployment, and a knob only worth that name is one you can put
+    # back from the page.
+    assert "Of the 147 settings fields, 122 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

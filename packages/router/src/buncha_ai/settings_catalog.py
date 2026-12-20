@@ -102,6 +102,9 @@ SETTING_LABELS: dict[str, str] = {
     # this one asks whether that hold is worth pushing out for the queue that is waiting.
     "model_evict_shadow_enabled": "Resident-model eviction shadow",
     "lease_shadow_enabled": "Rotation-lease shadow",
+    # #381: the same trade the shadow above records, promoted to decide one candidate's admission —
+    # labelled beside it so an operator sees the measurement and the lever that may use it together.
+    "warm_wait_enforce_enabled": "Swap defer price test",
     "keepalive_interval_s": "Tunnel keepalive interval",
     "rate_limit_per_key_per_min": "Rate limit per key",
     "rate_limit_per_ip_unauth_per_min": "Rate limit per address, unauthenticated",
@@ -334,6 +337,10 @@ ROUTING_HELP: dict[str, str] = {
     # ceiling explicit — a reader who sees "rotation lease" on a Settings page will otherwise assume the
     # router is holding machines, and it is not.
     "lease_shadow_enabled": "Rotation-lease shadow: at the same instant the swap cooldown above decides whether a single-model machine may change hands, the router also records what the lease rule would have said — which model this machine holds now and would be kept on or released from, how long the request wanting another would wait for that answer, how much waiting on this machine that answer spends, and how long the machine has been rotating, including whether it is now being asked straight back to the model its last swap let go. Nothing is held, delayed, reordered or dispatched differently: routing is identical either way, and the six request-log columns and the routing digest carry the verdicts so the intervals can be read from live traffic. This switch ships no ceiling and no grace of its own — the Model lease idle release on the warm-handoff card is the grace it measures — because a hand-over costs swap time plus the prefill cache it discards, and the acting default has to come from the measured benchmark figures rather than from arithmetic. On by default: the deployment producing these intervals is a container nobody can shell into, and a measurement that waits for someone to switch it on is a measurement that does not happen. Off asks nothing and leaves those six columns empty.",
+    # #381 (ruling comment 27428): the acting half of the Start-vs-wait measurement, and the reason this
+    # entry is long is that the switch changes which machine a request is admitted to.
+    # copy keep b22ff #381
+    "warm_wait_enforce_enabled": "Swap defer price test: the machine-swap cooldown passes a single-model machine over to another candidate whenever it is inside its rotation window, and until now that was decided by clocks alone — the caller was made to wait, or sent elsewhere, without anyone asking what the two options cost. On, the router asks that question first, for this machine and this request: wait out the rest of this cooldown on the machine that already holds the model, or rebuild this client's prompt on the machine the request would otherwise go to. The wait it compares is the same number a refusal would have handed back as `Retry-After`, so the two answers cannot quote different clocks; the rebuild is priced from the conversation this request actually carries, so a caller with no measured conversation is never kept waiting on an imaginary saving. If waiting comes out cheaper the machine is **kept and the request joins its queue**, the same way a request joins the queue during the quiet period — the caller pays queue time and is never answered model_swap_cooldown for this reason. If starting comes out cheaper, or if either side cannot be priced, the machine is passed over exactly as before, and the refusal with a retry hint is still the answer once every candidate has been tried. The grace window and both rotation axes are unaffected, and the switch can only defer a swap less often than the cooldown already did — it never holds a machine longer or shortens a window. Off, which is the shipped default, nothing on this path changes: the ruling that a measurement may become a decision is a ruling, and it has to be taken per deployment rather than inherited from a number that looks obvious.",
     # copy note: The knob bounds how often one (key, model) pair is moved between servers. Two halves read the window: the displacement shadow's verdict, and the pin write that refuses to follow a response during the window. The tooltip must say both, and that the pin can be stale inside the window.
     # copy keep b220d #864
     "pin_flip_cooldown_s": "How long one client's requests for one model are left where they are, once the router has just weighed moving them. Rebuilding a prompt costs the client real time, so this is the limit on flip-flopping: the same client is not displaced again inside this window. It counts per key and per model, not per conversation, and it is armed only by a verdict that would move the client — a verdict that decides to stay leaves the window to run out on its own, so a client stuck behind higher-priority traffic is never held there forever. The window holds the pin itself too: while it runs, a response served by another machine does not move the pin, so this number bounds how often the client is actually moved rather than how often a move is reported. The pin can therefore name a machine the client is not being served on until `pin_ttl_s` ages it out, because holding the pin does not extend it, and `GET /admin/api/v1/pins` counts the writes it refused as `writes_held`. The default sits between the model-swap cooldown and the pin TTL and is meant to be re-chosen from the verdicts this shadow collects, which `GET /admin/api/v1/analytics/cooldowns` prints two ways: the split of `no_alt` — `no_alt_starved_nowhere_to_move` (waiters were ahead of this client and there was nowhere to move it) against `no_alt_late` (nothing outranked it), which every fleet produces — and `suppressed_rate`, the share of attempts that wanted to move that the window held back, which is the figure to choose against once a fleet produces `displaced` verdicts at all. On a fleet where each model lives on exactly one server that rate is `None` for as long as the fleet lasts, and `None` means the window was never *asked*, not that it never limited anything; `suppressed_rate_quotable` says the same when the population exists but is too thin for one verdict to be worth quoting. 0 turns the limit off on both halves, so Analytics shows the churn rate with nothing holding it back and every pin follows its response.",
@@ -667,6 +674,9 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             # measurement of that hold on the same screen. #344 asks whether one swap pays; #381 asks
             # how long a machine should be allowed to hold at all, and ships no answer to that.
             "lease_shadow_enabled",
+            # #381's acting half: the same measurement's verdict deciding this card's own defer, so the
+            # knob that can let a held machine keep the request sits beside the knobs that hold it.
+            "warm_wait_enforce_enabled",
         ),
     ),
     (
@@ -799,6 +809,11 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # the warm-handoff one, so the measurement and the quiet period it measures stay on one screen for
     # anyone who opens advanced settings, and everyone else gets the measurement without being asked.
     "lease_shadow_enabled",
+    # #381's acting edge is demoted beside them, for the opposite reason from the two shadows above: it
+    # ships **off**, so what an operator finds here is a decision rather than a kill switch — one that
+    # moves a request into the queue of a machine the rotation cooldown would have passed over, on the
+    # strength of two estimates. It belongs where somebody has to go looking for it.
+    "warm_wait_enforce_enabled",
     # Conversation identity internals: the canonical-block size and the idle expiry of an
     # instrumented chain. `pin_ttl_s` and `conv_telemetry_enabled` stay visible.
     "conv_block_chars", "conv_ttl_s",

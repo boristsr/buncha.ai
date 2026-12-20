@@ -686,6 +686,18 @@ class Settings(BaseSettings):
     # the admission gate already trusts. Off asks nothing and leaves the four `warm_wait_*` columns NULL,
     # which reads "not evaluated" (#66), and costs nothing.
     warm_wait_shadow_enabled: bool = True
+    # #381 ruling (comment 27428): the same comparison, given the acting edge **behind this switch**.
+    # The shadow above records the trade a swap-guard defer makes one door later — wait for the machine
+    # that already holds this model, or pay a start elsewhere — and the maintainer ruled that its verdict
+    # may decide that defer, but only where a deployment says so: promoted from instrument to gate by
+    # ruling, not by being convenient (#66). Off — the shipped default — the defer is exactly what it was
+    # before this field existed, so no fleet changes behaviour when the code lands. On, a candidate the
+    # rotation cooldown would have passed over is kept and admitted to its queue when this request's own
+    # figures say waiting on that machine is cheaper than rebuilding its prompt where it would go; when
+    # they say starting is cheaper, or when either side cannot be priced, the defer stands as it always
+    # did. The grace window is untouched either way — this is one more input to the hold, never a
+    # shorter hold.
+    warm_wait_enforce_enabled: bool = False
     keepalive_interval_s: float = 15.0
     # Optional per-client-key request-rate cap (§11). Token-bucket capacity per minute;
     # 0 disables. Enforced in the /v1 auth dependency; excess → 429 + Retry-After.

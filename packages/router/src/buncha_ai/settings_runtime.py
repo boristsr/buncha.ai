@@ -165,6 +165,10 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # expected to pay rebuilding the prompt. Off means the four `warm_wait_*` columns stay NULL, which an
     # operator reads as "not measured", never as "the order was right" (#66).
     "warm_wait_shadow_enabled": (bool, None, None),  # #475 shadow kill switch, read per dispatch
+    # #381's promotion of that measurement into one candidate's admission decision, per deployment:
+    # read at the same instant the rotation-cooldown defer is made, so a fleet can try the price test
+    # and put it back without a restart. Off answers exactly as the defer did before this key existed.
+    "warm_wait_enforce_enabled": (bool, None, None),  # #381 acting edge, read per candidate
     "keepalive_interval_s": (float, 0.5, 300.0),
     "rate_limit_per_key_per_min": (int, 0, 1_000_000),
     # #212: two address buckets — keyless/bad-credential traffic (on by default) and

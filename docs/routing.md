@@ -416,6 +416,10 @@ machine passed over, how long it was projected to free up, and what rebuilding t
 the machine chosen was expected to cost (§10) — and dispatches nothing, because the two figures are
 estimates whose errors run in opposite directions until #438 makes the rebuild rate a measurement and
 #397's projection publishes. Until they do, the columns are evidence of a direction, not a price.
+This shadow still dispatches nothing of its own: #381's ruling gave the same comparison a deciding role
+at **one** other decision — the rotation-cooldown pass-over in §7 item 3 — behind its own switch
+(`warm_wait_enforce_enabled`, **off by default**), where it can keep a request on the warm machine's
+queue instead of deferring it, and never here.
 
 **What the ranking costs per request.** `proxy/route_matrix.py::load_matrices` is one batched read of
 the verdict rows per request (#332's move from one JSON document per server to a row per route),
@@ -999,6 +1003,30 @@ time, no probe, no engine round trip and no attempt row:
    the cached native read for every model this swap pushed out, including the ones the engine had claimed
    but this process had never proved warm: the rival set has to be the engine's current one in both
    directions, or the guard refuses a load over a model that is already gone.
+
+   **What a hold costs the caller can now be priced, where a deployment asks it to be** (#381, ruling
+   comment 27428). Until here, a hold decided on clocks alone: the machine is passed over and the
+   caller either pays a start elsewhere or is refused. `warm_wait_enforce_enabled` (off by default)
+   puts #475's start-vs-wait comparison in front of the pass-over — read for **this** machine and this
+   request, through the same `routing/warm_wait.py::observe` the shadow writes its columns with, so no
+   second arithmetic of the same comparison exists. The two figures are this decision's own. The wait is
+   the **rest of the hold** — the same number the refusal branch publishes as `Retry-After`, so the two
+   branches quote one clock — and the cost is #165's rate over the chain the conversation instrument
+   measured. It is *not* that machine's drain projection, which is what the shadow's wait side is: the
+   shadow's spared machine is resident and running, while this pair is refused for a deadline, and pricing
+   an idle held box by its drain would read every hold in the fleet as "waiting is cheap". Where that says
+   waiting here is cheaper, the machine is **kept** and the request
+   is admitted to its queue, exactly as #400's quiet period admits a request below: the caller pays
+   `queue_wait_ms`, `acquire_slot` parks it while the hold runs, and the dispatcher hands it the slot
+   when the hold lapses. Nothing in the dispatcher changes, so the ping-pong `held` claim still declines
+   the award for the rest of the hold — the wait the price test calls cheap *is* the wait the hold
+   imposes — and no caller overtakes anyone who was already waiting (#122). Where it says starting
+   elsewhere is cheaper, or where the rebuild cannot be priced (no instrumented chain to measure), the
+   pass-over below is exactly what it has always been: every remaining candidate is still tried, so the
+   defer is a fall-through to another machine, not a bin (#876). This adds an
+   input to the hold and can only defer a swap *less* often than the cooldown did; it never shortens a
+   window, never lengthens the grace, and leaves the terminal `503 model_swap_cooldown` with #362's
+   honest `Retry-After` as the answer once no other candidate could take the request this instant.
 4. **A proven-absent route** (#327/#330) — excluded at eligibility (§4), so it never reaches the walk.
 
 **These windows report their own value (#718).** `GET /admin/api/v1/analytics/cooldowns` reads a period
@@ -2466,6 +2494,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `model_lease_idle_release_s` | `60` | §7 — the idle grace before a resident model is yielded; `0` off (#400, renamed by #478) |
 | `model_lease_s` | `180` | §7 — how long a loaded model is loaded *for*: the bound the grace never had (#478); `0` leaves the grace as the only bound |
 | `lease_shadow_enabled` | `true` | §7 — #381 Phase 1's rotation-lease verdict, record-only, and the only shadow that defaults on: the intervals a future ceiling is chosen from have to be produced by the fleet that is running, not by an operator who remembered to click (§12) |
+| `warm_wait_enforce_enabled` | `false` | §7 — #381: #475's start-vs-wait figure, promoted by ruling to decide whether a rotation-cooldown hold passes this machine over or keeps it and queues the request on it. Off, and the defer is clocks-only exactly as it has always been |
 | `prewarm_enabled` | `false` | §7 — off until an operator asks (#334) |
 | `prewarm_interval_s` | `30` | §7 — the cadence |
 | `prewarm_window_s` | `3600` | §7 — the demand window |

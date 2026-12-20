@@ -2341,6 +2341,46 @@ def _shadow_warm_wait(ctx: _Ctx, choices: list[Choice], engine_path: str | None)
              drain_measured=obs.drain_measured)
 
 
+def _warm_wait_for_hold(ctx: _Ctx, server: Server,
+                        hold_s: int) -> warm_wait.WarmWaitObservation | None:
+    """#381's ruling (comment 27428): price the trade a rotation-cooldown defer is about to make.
+
+    The same comparison #475's shadow records — *wait for the machine that is warm on this model, or pay
+    a start elsewhere* — read here for **this** candidate, because the defer is decided per machine while
+    the shadow prices one machine per request (the one #314's order passed over, which need not be the one
+    the guard is holding). The classification is the shadow's own `observe`, tie rule and all, so no second
+    arithmetic of the same comparison enters routing (#476's point), and the ruling's ¶1 refusal to mint an
+    invented `saved_ms` is honoured by using no new quantity at all.
+
+    **The wait side is the guard's own deadline, not #362's drain estimate.** On the shadow's path the
+    spared machine is resident *and running*, so its projected drain is the wait. Here the machine holds a
+    different model and this pair is refused for the rest of the hold, so what the caller would pay if the
+    candidate were kept is exactly `hold_s` — the same number the other branch puts in `Retry-After`, which
+    is what makes the two branches quote one clock rather than two opinions. Substituting the drain figure
+    would have been the arithmetic error of this design: an idle held machine projects a one-second drain,
+    so every hold in the fleet would have read as "waiting is cheap" and the switch would have quietly
+    disabled #333. `drain_measured` is True on this path because the figure is a deadline this process set
+    and can read back, which is stronger evidence than either state the ledger column describes; nothing
+    here writes to the ledger at all, so #475's population is untouched (¶5).
+
+    The cost side is #165's fleet prefill rate over this request's own instrumented chain, whose known
+    cheapness (#438 measured 4.7× on one box) makes the comparison a direction-finder rather than a price —
+    which is why the acting half ships behind its own switch, and off by default.
+
+    Returns ``None`` when there is nothing to price: an unsaved candidate row (nothing to name, #422), or
+    no instrumented chain to rebuild (#66: absent is not a verdict, and a missing price must never read as
+    "waiting is cheap"). Returning the observation rather than a boolean keeps ``unpriced`` visibly a third
+    answer in the log instead of collapsing into the defer.
+    """
+    if server.id is None:
+        return None  # an unsaved candidate row: nothing to name and nothing to price (#422)
+    cost_ms = _prefix_cost_ms(ctx.conv_chain_chars)
+    if cost_ms is None:
+        return None
+    return warm_wait.observe(spared_server_id=server.id, wait_ms=int(hold_s) * 1000,
+                             cost_ms=cost_ms, drain_measured=True)
+
+
 async def _chain_alternates(db: AsyncSession, principal: KeyPrincipal, model: str,
                             protocol: str, *, exclude_server_id: int,
                             requirements: Requirements | None = None) -> tuple[str | None, int]:
@@ -3997,14 +4037,32 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 if held is not None and lease_note is None:
                     lease_note = held
             if swap_reason and swap_reason != warmth.QUIET_REASON:
-                warmth.note_swap_refusal(ch.server.id)
-                swap_cooldown_servers.append(ch.server.name)
-                trace.exclude(ch.server.id, SWAP_COOLDOWN)  # #341: a hold, not a fault (#333)
-                swap_cooldown_reasons.add(swap_reason)
-                swap_cooldown_retry = max(swap_cooldown_retry, swap_hold)
-                log.info("model_swap_cooldown_skip", server_id=ch.server.id, server=ch.server.name,
-                         model=resolved, reason=swap_reason, retry_after_s=swap_hold)
-                continue
+                # #381's ruling (comment 27428): the rotation cooldown has always deferred this machine
+                # on clocks alone. Where the switch is on, #475's trade is priced first, and when
+                # waiting on this machine comes out cheaper than rebuilding the prompt elsewhere the
+                # candidate is **kept** and the request is admitted to its queue below — the same shape
+                # #400 ruled for the quiet period immediately after, so the caller pays `queue_wait_ms`,
+                # is parked by `acquire_slot` while the hold runs, and is handed the slot by the
+                # dispatcher when it lapses. Nothing is counted in the refusal accumulators and the
+                # machine is not excluded from #341's trace, because it was not declined: this can only
+                # make a hold admit where it used to refuse, never hold a machine longer, and the grace
+                # window the guard already weighed is untouched. Off — the shipped default — or when the
+                # trade cannot be priced, the defer below is exactly what it has always been.
+                priced = (_warm_wait_for_hold(ctx, ch.server, swap_hold)
+                          if get_settings().warm_wait_enforce_enabled else None)
+                if priced is not None and priced.verdict == warm_wait.VERDICT_WAIT_CHEAPER:
+                    log.info("model_swap_warm_wait_queue", server_id=ch.server.id,
+                             server=ch.server.name, model=resolved, reason=swap_reason,
+                             wait_ms=priced.wait_ms, cost_ms=priced.cost_ms)
+                else:
+                    warmth.note_swap_refusal(ch.server.id)
+                    swap_cooldown_servers.append(ch.server.name)
+                    trace.exclude(ch.server.id, SWAP_COOLDOWN)  # #341: a hold, not a fault (#333)
+                    swap_cooldown_reasons.add(swap_reason)
+                    swap_cooldown_retry = max(swap_cooldown_retry, swap_hold)
+                    log.info("model_swap_cooldown_skip", server_id=ch.server.id, server=ch.server.name,
+                             model=resolved, reason=swap_reason, retry_after_s=swap_hold)
+                    continue
             if swap_reason:
                 # #400: the quiet period. Deliberately **not** a pass-over — the candidate is kept and
                 # the request is admitted to this machine's queue below, where `acquire_slot` finds the

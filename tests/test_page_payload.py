@@ -195,7 +195,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 283 * KB,  # #864 raised this 282 → 283 KB. One help string grew: `pin_flip_cooldown_s`
+    "/settings": 288 * KB,  # #381 raised this 283 → 288 KB. One new runtime knob on the warm-handoff
+    # card, and its help string is long because the switch moves a request onto the queue of a machine the
+    # rotation cooldown used to pass over — an operator has to be able to read what that means here.
+    # Measured 292,789 bytes on this fixture against the 289,216 #864 recorded (+3,573: one longer help
+    # string, rendered twice per #543). 288 KB = 294,912 leaves ~2.1 KB, so this stays the tightest
+    # budget on the page. Nothing was shortened to fit.
+    #
+    # #864 raised this 282 → 283 KB. One help string grew: `pin_flip_cooldown_s`
     # stopped routing an operator's choice to `suppressed_rate`, which is `None` forever on a fleet where
     # each model lives on one server, and now names the `no_alt` split the same report prints and what a
     # `None` means (the window never asked, not never used). Measured 289,216 bytes on this fixture

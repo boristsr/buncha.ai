@@ -744,7 +744,8 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # #668's rename takes it to (144, 119): the new name `conv_residency_min_replies` joins the runtime set
     # as the retired one leaves it, and the field count moves because the deprecated
     # `conv_residency_slice_floor_replies` reader stays on the row. #714's owner-grace gap takes it to
-    # (145, 120) and #616's `request_timeout_s` to (146, 121).
+    # (145, 120), #616's `request_timeout_s` to (146, 121), and #381's swap-defer price test — one
+    # runtime field on the warm-handoff card — to (147, 122).
     # None of those three updated this pair, and the reason is structural, not carelessness: this file is
     # `pytestmark = pytest.mark.slow`, so `make test-quick` — the loop all three ran — never reaches this
     # line. It is the second copy of that sentence in the long set: #878 found and fixed the same stale
@@ -754,7 +755,7 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # (`test_docs_currency.py` recomputes both counts; `test_signup_throttle.py` hardcodes the current
     # pair), which is why the docs moved and both slow copies did not — #879 is the `decision` ticket about
     # whether the quick set should police these.
-    assert (fields, runtime) == (146, 121)
+    assert (fields, runtime) == (147, 122)
     assert "account_deleted" not in _EVENT_FLAGS
 
 
