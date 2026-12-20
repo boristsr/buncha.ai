@@ -104,19 +104,20 @@ are green across all three packages; keep them green before committing.
   suppressed, then 0). So the `ty` pin and these names move in one commit: either spelling is wrong for
   exactly one of the two versions (#453).
 
-**The same three gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty on every push to,
-and every pull request against, a branch that ships, each step calling the Makefile target rather than a
+**The same gates run in CI** (`.github/workflows/checks.yml`, #599): ruff, mypy and ty, plus the quick test
+set (#599's ruling 27371), on every push to and every pull request against a branch that ships, each step
+calling the Makefile target rather than a
 re-typed command, so a flag added to `make lint` locally is the flag CI runs next time. The pull-request half
 is #599's ruling read literally — "on a push or a PR" — and it is why the job takes `contents: read` and no
 credential: a trigger a stranger can fire is only harmless if the job behind it can reach nothing.
 `pull_request_target`, which runs the base branch's workflow with base-level access, is asserted absent in
 `tests/test_ci_gates.py` for the same reason. They run **on the mirror**: Gitea has no
-Actions runner, so a push to `origin devnext` reaches Gitea only and `make mirror` is what moves the ref
+Actions runner and none will be provisioned (ruling 27366: the question is moot at go-live, when this repo
+goes public on GitHub and the pull requests that occur are GitHub PRs), so a push to `origin devnext`
+reaches Gitea only and `make mirror` is what moves the ref
 that GitHub gates — the same property `images.yml` needs to publish an image at all (the `make mirror`
-paragraph above, and `docs/deployment.md` §5). That is also the limit worth knowing rather than discovering:
-review happens on the Gitea primary, and the mirror has never hosted a pull request for this repository, so
-the PR trigger gates a GitHub pull request and a Gitea one still waits on the half of #599 that needs a
-runner on the primary.
+paragraph above, and `docs/deployment.md` §5). Pre-go-live that means the gate fires after the merge, which
+is the short window the ruling accepted rather than a gap to close with work.
 
 **The lockfile is the pin, and two commands make that true.** The file holds no version number for any of
 the three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a new
@@ -128,15 +129,20 @@ re-resolves a stale lock and rewrites `uv.lock` in the checkout. So the check ru
 install second, and both before the first gate; a commit that widens a floor without relocking gets a red
 run naming the lockfile as the reason. It is the same freeze the images build with
 (`uv sync --frozen --no-dev --no-editable`), so the lock is authoritative in both places.
-`tests/test_ci_gates.py` holds the arrangement — the three targets read off the Makefile so a rename on
-either side goes red, both pin commands required in that order before the first gate, no tool version in
-the file, no credential in it, and the suite absent (below).
+`tests/test_ci_gates.py` holds the arrangement — the targets read off the Makefile so a rename on either
+side goes red, both pin commands required in that order before the first gate, no tool version in the file,
+no credential in it, and the split between the two test sets (below).
 
-**The test suite is deliberately not in CI.** #599's ruling splits the ticket: the cheap gates now, the
-suite as a run-budget question of its own. `make test-quick` measured 2,429 tests in 423 s at the ticket's
-triage against seconds for the three gates, and part of that number is housekeeping (#354's unmarked slow
-tests are still in the quick set). Nothing is stopped from running the suite here either — `make check` is
-still the local gate, and the long set is still `make test-long`.
+**The quick set runs in CI on every push and pull request; the long set runs nightly.** #599's ruling 27371
+settled the run budget the first version of this ticket left open: `make test-quick` (`-m "not slow"`) is a
+step of the per-merge job — measured here at 4,061 tests in 9 m 17 s on 2026-12-20, against seconds for the
+three cheap gates — and `make test-long` (`-m slow`) is a separate `slow-suite` job fired by a `schedule`
+trigger, with a `workflow_dispatch` escape so an older ref can be re-checked by hand. The slow class is real
+sockets and real clocks (residency holds, queue timeouts, backoff windows) and contains the suite's two
+intermittent members, so per merge it would gate every commit on its flakiest test; per day it still gets
+run. The two sets are disjoint, so together they are the whole suite. The gate workflow's concurrency key
+carries `github.event_name` for one reason: without it, a push to `devnext` during the nightly shares the
+run's cancellation key and kills the slow set halfway through.
 
 ### Dependency refreshes
 
@@ -327,7 +333,9 @@ So there are two sets, selected by the `slow` marker registered in `pyproject.to
 The quick set is a convenience, not a gate: `-m "not slow"` says nothing about the routing timing,
 credential, and streaming behaviour the long half pins, so the full suite still runs before a commit
 and before a release. Targeted work ignores the split anyway — `uv run pytest tests/test_warm_guard.py -q`
-runs that file whether or not it is marked.
+runs that file whether or not it is marked. CI covers both halves since #599's ruling 27371 — the quick set
+on every push and pull request, the long set nightly — so a change that skipped `make check` locally is still
+read, though the long half of it may land a day after the merge rather than before it.
 
 Tagging is by measurement rather than by feel. A file joins the long set when the **whole file**
 measured >= 5 s (`pytestmark = pytest.mark.slow` at module level); a single test joins when it

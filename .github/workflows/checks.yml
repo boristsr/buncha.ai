@@ -1,5 +1,5 @@
-# Run the three cheap gates on every push to, and every pull request against, a branch that ships, on the
-# toolchain `uv.lock` names (#599).
+# Run the cheap gates and the quick test set on every push to, and every pull request against, a branch that
+# ships, and the slow set once a night, on the toolchain `uv.lock` names (#599, ruling 27371).
 #
 # Why a workflow at all: `make lint`, `make typecheck` and `make tycheck` existed only on a developer
 # machine, so a change ruff would have caught reached `devnext` silently. #422 is the cost measured — four
@@ -47,25 +47,44 @@ on:
       # pull request still runs nothing there.
       - "devnext"
       - "dev-prevstable"
+  schedule:
+    # The slow set, once a night, and not on a merge (#599's ruling 27371 ¶2): ~20 min of real sockets and
+    # real clocks — residency holds, queue timeouts, backoff windows — plus the two intermittent tests the
+    # ruling names (#884's lease tolerance, the MCP auth load flake). Per merge, that class would gate every
+    # commit on its flakiest member; per night, it still gets run every day.
+    #
+    # `devnext` only, not every shipping family. GitHub fires a scheduled workflow from the file as it sits on
+    # the branch it schedules, so a nightly over `dev-prevstable` would spend twenty minutes re-testing a
+    # branch nothing merged into today.
+    #
+    # Off the hour: every cron on `:00` starts at once, and the free-tier runner pool is busiest then.
+    - cron: "23 15 * * *"
+      branches: ["devnext"]
   workflow_dispatch:
 
 # Where a pull request actually happens, measured on 2026-12-16 rather than assumed, because it limits what
 # the trigger above buys: this file lives on the GitHub **mirror**, and the mirror has never hosted a pull
 # request for this repository (`git ls-remote github 'refs/pull/*/head'` answers nothing). Review happens on
 # the Gitea primary, which runs no Actions runner for this repository today — 0 workflows and 0 runs through
-# its API — so a Gitea pull request still gets no gate from anywhere. The trigger honours the ruling on the
-# host where this file executes; giving the pull-request host a runner is the half that stays open on #599.
+# its API — so a Gitea pull request still gets no gate from anywhere. #599 closed that half (comment 27366):
+# no runner will be provisioned, because at go-live the repo goes public on GitHub, GitHub becomes the main
+# repo, and the pull requests that occur are GitHub PRs gated by this file. Before go-live the gate fires at
+# `make mirror`, which is the short window the ruling accepted.
 
 # `contents: read` and nothing else: no `packages: write`, no secrets, no artifact uploads. A gate that
 # holds a credential is a gate someone has to audit; this one cannot reach one. It is also what makes the
-# `pull_request` trigger above an ordinary lint run rather than a privilege: with this grant, a stranger's
-# pull request can read the tree and run three linters on it, and nothing else, whatever the repository's
-# default workflow permissions are set to.
+# `pull_request` trigger above an ordinary check run rather than a privilege: with this grant, a stranger's
+# pull request can read the tree and run the linters and the quick set on it, and nothing else, whatever the
+# repository's default workflow permissions are set to.
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  # `github.event_name` is in the key because the nightly and a push can land on the same branch, and this
+  # group is per **run**, not per job: with `checks-<ref>` alone, a push during the nightly cancels the slow
+  # set halfway through, which is exactly the run least likely to be re-run on purpose. Pushes still
+  # supersede each other on the same branch, which is what `cancel-in-progress` was for.
+  group: checks-${{ github.event_name }}-${{ github.ref }}
   # A later push to the same branch supersedes an in-flight gate. For a publish run this would be wrong
   # (`images.yml` sets `cancel-in-progress: false`), for a check it is the cheap and correct choice. On a
   # pull request `github.ref` is the PR's own merge ref, so the same rule means "the newest push to this
@@ -127,8 +146,48 @@ jobs:
         if: always() && !cancelled()
         run: make tycheck
 
-      # The suite is not here, and #599's ruling (comment 23348) is what keeps it out: the three gates
-      # above are seconds each, and the suite is a run-budget question of its own — `make test-quick`
-      # measured 2,429 tests in 423 s at #599's triage, and part of that is housekeeping (#354's unmarked
-      # slow tests are still in the quick set). Folding it in because a workflow already exists would be
-      # the decision made by default rather than the one made on purpose, so it waits for a budget.
+      # The quick set (#354's `-m "not slow"`), added by #599's ruling 27371 ¶1: the cheap gates are seconds
+      # each and catch style, the suite catches behaviour, and a regression that reaches `devnext` because
+      # nobody ran the suite locally is the hole this closes. Measured here rather than quoted from the
+      # ticket: the set is ~4,000 tests and roughly seven minutes, against ~20 for `-m slow` — which is the
+      # half the same ruling keeps out of this job (¶2, and the `slow-suite` job below).
+      #
+      # `always()` like its siblings, so one run reports both halves of a broken commit, and because the
+      # ruling's stated constraint is latency rather than cost (¶4: the repo goes public on GitHub, where the
+      # minutes are free). A run whose lint is red still learns whether the change broke behaviour.
+      - name: Quick set (# make test-quick)
+        if: always() && !cancelled()
+        run: make test-quick
+
+  # The long set, nightly: #599's ruling 27371 ¶2 chose the split by trigger — quick per push/PR, slow per
+  # day — and rejected both alternatives that would have put it on every merge (¶30's D: ~27 min a run) or
+  # left the class invisible (B).
+  #
+  # A second **job**, not a third trigger in the one above: the slow set's value is that it never gates a
+  # merge, and a job is where GitHub lets a run skip work without splitting the workflow file. It repeats the
+  # two install lines rather than sharing them, because a job that ran the suite on a toolchain somebody
+  # else's step had chosen would not be the pinned run this file's other guards describe.
+  #
+  # `if:` on the job, so a push or a pull request does not spend twenty minutes on the set the ruling put
+  # nightly: `schedule` starts it, and `workflow_dispatch` is the manual re-check of an older ref that the
+  # grant comment above names as the reason `workflow_dispatch` is here at all.
+  slow-suite:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-caching: true
+
+      - name: Install the locked toolchain
+        run: |
+          uv lock --check
+          uv sync --frozen
+
+      # The same target the developer runs (`make test-long`, `-m slow`), so the marker rules that decide
+      # which tests are too slow for the merge gate are one file, in one spelling, in both places.
+      - name: Slow set (# make test-long)
+        run: make test-long

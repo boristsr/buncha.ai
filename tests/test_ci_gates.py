@@ -30,6 +30,13 @@ by breaking — it is by quietly stopping:
   branch list is the same list as the push one, so a shipping branch cannot be gated on its push while its
   pull request is skipped. The publish workflow still takes neither trigger, which is what keeps its
   `packages: write` grant unreachable from outside.
+- **a suite split by trigger, and re-split by whoever edits the file next.** #599's ruling 27371 put the
+  quick set (`make test-quick`, ~7 min) on every push and pull request and the slow set (`make test-long`,
+  ~20 min of real sockets and real clocks) on a nightly schedule, and rejected folding the slow class into
+  the per-merge run. What that ruling actually protects is a *shape*, so the shape is asserted: the quick
+  target is a step of the per-merge job, the slow target is not, the job that runs it is reachable only from
+  `schedule` (and the manual run), and the run's concurrency key separates a nightly from a push so a commit
+  landing at 03:23 cannot cancel the twenty minutes the ruling chose to spend nightly.
 - **a tag entry that says nothing.** A `tags:` attribute the action does not know is parsed and ignored,
   so the entry keeps publishing what it published before the fix and the run is green — #423 published
   the unprefixed `0.1.1` twice that way. The last three tests read the entries against the action's own
@@ -69,9 +76,15 @@ WORKFLOWS = REPO / ".github" / "workflows"
 GATES = WORKFLOWS / "checks.yml"
 PUBLISH = WORKFLOWS / "images.yml"
 
-# The three cheap gates #599 names. Not `test`: that half is an open cost decision on the same ticket, and
-# a list here that quietly included it would be a decision made by a test.
+# The three cheap gates #599 names, plus the quick test set ruling 27371 ¶1 added to the same run. Kept as
+# two lists rather than one, because the two halves answer different questions here: the cheap gates are
+# "seconds each", and the quick set is the part whose absence from CI was the whole cost of #422's class of
+# bug reaching `devnext` un-noticed. The slow target is **not** in either list — `SLOW_TARGET` is a thing to
+# assert *absent* from the per-merge run.
 GATE_TARGETS = ("lint", "typecheck", "tycheck")
+QUICK_TARGET = "test-quick"
+SLOW_TARGET = "test-long"
+PER_MERGE_TARGETS = (*GATE_TARGETS, QUICK_TARGET)
 
 # The one `run:` line in the file that is not a Makefile target: the pair #599's ruling installs with, and
 # the pair whose order matters. `uv sync --frozen` is the pin; `uv lock --check` is what notices a manifest
@@ -102,6 +115,14 @@ def steps(doc: dict) -> list[dict]:
     jobs = doc.get("jobs") or {}
     assert jobs, "workflow declares no jobs"
     return [step for job in jobs.values() for step in (job.get("steps") or [])]
+
+
+def job(doc: dict, name: str) -> dict:
+    """One job by name. `steps` is deliberately flat — it is the right shape for "does this file ever run X"
+    and the wrong one for "does the run that gates a merge do X", which is what the suite split turns on."""
+    jobs = doc.get("jobs") or {}
+    assert name in jobs, f"{name} is not a job of this workflow: {sorted(jobs)}"
+    return jobs[name]
 
 
 def run_lines(doc: dict) -> list[str]:
@@ -218,15 +239,91 @@ def test_the_gate_names_no_tool_version_anywhere():
             )
 
 
-def test_the_suite_is_not_a_step_of_the_gate():
-    """The suite stays out of CI until a run budget is decided, so nothing may fold it in quietly.
+def test_the_quick_set_is_a_step_of_the_merge_gate_and_the_slow_set_is_not():
+    """#599's ruling 27371 splits the suite by trigger, and a workflow edit can undo that quietly.
 
-    The ruling splits the ticket: three cheap gates now, the suite as its own cost question. A workflow
-    edit that added `make test` would be that question answered by whoever typed it, so the absence is
-    asserted rather than trusted.
+    The shape before this ruling was the reverse: the suite was out of CI altogether, and this test asserted
+    its absence — *"a workflow edit that added `make test` would be that question answered by whoever typed
+    it"*. Ruling 27371 is that question answered, and ¶5 says which half joins the push/PR run (the quick
+    set) and which goes nightly (the slow set). The assertion inverts accordingly and keeps its original
+    purpose: nobody folds a decision into the file by typing a step, and nobody drags the ~20-minute,
+    real-clock half back onto every merge, where the ruling says its flakier members would gate it.
     """
-    lines = run_lines(workflow(GATES))
-    assert not [line for line in lines if re.fullmatch(r"make test(-quick|-long)?", line)], lines
+    merge_lines = [
+        line.strip()
+        for step in job(workflow(GATES), "gates")["steps"]
+        for line in str(step.get("run") or "").splitlines()
+    ]
+    assert f"make {QUICK_TARGET}" in merge_lines, (
+        f"the quick set is no longer a step of the run that gates a merge: ruling 27371 ¶1 is that "
+        f"`make {QUICK_TARGET}` runs on every push and pull request to a shipping branch: {merge_lines}"
+    )
+    assert not [line for line in merge_lines if re.fullmatch(rf"make {SLOW_TARGET}", line)], (
+        "the slow set is on the merge gate: ruling 27371 ¶2 keeps it nightly precisely because ~20 min of "
+        "real sockets and real clocks, with the class's two intermittent tests, would gate every merge"
+    )
+
+
+def test_the_slow_set_runs_on_a_schedule_and_on_nothing_that_merges():
+    """A job the ruling calls nightly is only nightly if its trigger and its `if` both say so.
+
+    Two halves, because either can drift alone. `schedule` can vanish and leave the job dead — a step that
+    never runs is the failure mode this whole file is written against. Or the job can keep the schedule and
+    gain a looser `if`, and then a pull request spends twenty minutes on the half the ruling kept off the
+    merge path.
+
+    The scheduled branch is a subset of the gated branches on purpose: GitHub fires a schedule from the file
+    as it sits on the branch it names, so a nightly over a branch nothing merged into today re-runs the same
+    twenty minutes for no commit. It must still be one of the shipping families, or the nightly is testing a
+    branch that cannot ship.
+    """
+    doc = workflow(GATES)
+    sched = triggers(doc).get("schedule")
+    assert sched, "no `schedule` trigger: the slow set is never run by anything"
+    scheduled = {one["branches"][0] for one in sched} if isinstance(sched, list) else set()
+    gated = set(triggers(doc).get("push", {}).get("branches", []))
+    assert scheduled and scheduled <= gated, (
+        f"nightly branches {sorted(scheduled)} are not a subset of the shipping branches {sorted(gated)}"
+    )
+    slow = job(doc, "slow-suite")
+    condition = str(slow.get("if") or "")
+    assert "schedule" in condition, (
+        f"the slow job's `if` is {condition!r}: without the event named, a push runs the set the ruling "
+        "put nightly"
+    )
+    assert "pull_request" not in condition and "push" not in condition, (
+        f"the slow job's `if` is {condition!r}: it runs on an event that merges code"
+    )
+    assert any(re.fullmatch(rf"make {SLOW_TARGET}", str(step.get("run") or "").strip())
+               for step in slow["steps"]), f"the slow job never runs `make {SLOW_TARGET}`"
+    assert {QUICK_TARGET, SLOW_TARGET} <= make_targets(), (
+        f"the Makefile defines neither {QUICK_TARGET} nor {SLOW_TARGET}: CI's two halves and the developer's "
+        "`make test-quick` / `make test-long` are no longer the same commands"
+    )
+
+
+def test_a_push_cannot_cancel_the_nightly_run():
+    """The run least likely to be re-run on purpose is the one a stray push must not interrupt.
+
+    `concurrency.group` is per **run**, not per job, and this workflow cancels an in-flight run on the same
+    key (`cancel-in-progress: true`) — which is right for two pushes to one branch and wrong for a nightly
+    and a push, which share a branch and share nothing else worth cancelling. `github.event_name` in the key
+    is what separates them; a later edit that "simplifies" the expression back to `checks-${ github.ref }`
+    would silently hand every 03:23 commit a veto over the slow set.
+    """
+    group = str((workflow(GATES).get("concurrency") or {}).get("group") or "")
+    assert "github.event_name" in group, (
+        f"concurrency group {group!r}: a push to the scheduled branch now shares a key with the nightly and "
+        "cancels it, because `cancel-in-progress` is true"
+    )
+    assert "github.ref" in group, (
+        f"concurrency group {group!r}: without the ref, two branches' runs cancel one another"
+    )
+    assert workflow(GATES)["concurrency"].get("cancel-in-progress") is True, (
+        "pushes no longer supersede each other; a gate that queues behind its own superseded run reports "
+        "on stale code"
+    )
+
 
 def test_every_reported_gate_runs_even_after_an_earlier_one_fails():
     """A commit with both a lint problem and a typing problem gets both named, not the first only.
@@ -234,9 +331,15 @@ def test_every_reported_gate_runs_even_after_an_earlier_one_fails():
     `if: always() && !cancelled()` is what does it: a step that inherits the default is skipped once a
     sibling fails, so the second half of a broken commit stays invisible until someone fixes the first half
     and pushes again. The job still fails — `always()` runs the step, it does not excuse it.
+
+    The quick set is counted with the cheap gates for the same reason (ruling 27371 ¶4 names latency, not
+    minutes, as the constraint): a run whose lint is red should still answer whether the change broke
+    behaviour. The nightly job is not in this list — its single step belongs to a run that has no earlier
+    step to be skipped by.
     """
-    gated = [step for step in steps(workflow(GATES)) if str(step.get("run", "")).startswith("make ")]
-    assert len(gated) == len(GATE_TARGETS), gated
+    gated = [step for step in steps(workflow(GATES))
+             if str(step.get("run", "")).strip() in {f"make {t}" for t in PER_MERGE_TARGETS}]
+    assert len(gated) == len(PER_MERGE_TARGETS), gated
     for step in gated:
         assert step.get("if") == "always() && !cancelled()", \
             f"{step.get('name')} is skipped when an earlier gate fails"
