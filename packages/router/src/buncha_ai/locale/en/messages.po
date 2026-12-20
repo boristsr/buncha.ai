@@ -9495,21 +9495,31 @@ msgstr "Remove %(model)s"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
-"Pool order decides the first choice only for the best and custom "
-"strategies. any and fastest re-rank the pool: both prefer a warm model, "
-"then free slots for any and live tokens per second for fastest. A machine "
-"the router is currently avoiding goes behind the others whichever strategy "
-"you pick, so your order chooses who is tried first among the machines that "
-"can answer. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ "
-"removes just that model."
+"Pool order decides the first choice for the `best` and `custom` strategies;"
+" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
+" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
+" dragging is awkward; ✕ removes just that model."
 msgstr ""
-"Pool order decides the first choice only for the best and custom "
-"strategies. any and fastest re-rank the pool: both prefer a warm model, "
-"then free slots for any and live tokens per second for fastest. A machine "
-"the router is currently avoiding goes behind the others whichever strategy "
-"you pick, so your order chooses who is tried first among the machines that "
-"can answer. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ "
-"removes just that model."
+"Pool order decides the first choice for the `best` and `custom` strategies;"
+" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
+" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
+" dragging is awkward; ✕ removes just that model."
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "How pool re-ranking works"
+msgstr "How pool re-ranking works"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid ""
+"Re-ranking orders the pool by what the router measures: `any` and `fastest`"
+" both prefer a warm model, then free slots for `any` and live tokens per "
+"second for `fastest`. Your order chooses who is tried first among the "
+"machines that can answer."
+msgstr ""
+"Re-ranking orders the pool by what the router measures: `any` and `fastest`"
+" both prefer a warm model, then free slots for `any` and live tokens per "
+"second for `fastest`. Your order chooses who is tried first among the "
+"machines that can answer."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format

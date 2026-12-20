@@ -104,7 +104,7 @@
                  aria-live="polite"></small>
         {% endif %}
         {% if unavailable_models %}
-          <label class="model-toggle">
+          <label class="checkbox model-toggle">
             <input type="checkbox" data-show-unavailable
                    {% if show_unavailable %}checked{% endif %}>
             {% trans %}Show unavailable models{% endtrans %}
@@ -165,6 +165,9 @@
 
   <h2>{% trans %}Profiles{% endtrans %}</h2>
   {% if profiles %}
+    {# #916: the profile cards are a list, so the list carries the gap between them. The page's
+       rhythm is the `<h2>`, and N cards under one h2 stacked flush without a rule of their own. #}
+    <div class="card-list">
     {% for p in profiles %}
       {% set editable = p.owner_id == user.id or user.is_admin %}
       {% set public = owner_names[p.owner_id] ~ '/' ~ p.name %}
@@ -208,7 +211,14 @@
                 {% endfor %}
               </ol>
               <textarea name="entries" class="pool-data" hidden>{{ entries[p.id] | join('\n') }}</textarea>
-              <small class="hint">{% trans trimmed %}Pool order decides the first choice only for the best and custom strategies. any and fastest re-rank the pool: both prefer a warm model, then free slots for any and live tokens per second for fastest. A machine the router is currently avoiding goes behind the others whichever strategy you pick, so your order chooses who is tried first among the machines that can answer. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
+              {# #916: the maintainer's ruling is that the cards carry too much prose. The actionable
+                 core stays on two lines; what re-ranking means moves behind the #144 disclosure
+                 shape the Settings page and the server stats rows already use. #}
+              <small class="hint">{% trans trimmed %}Pool order decides the first choice for the `best` and `custom` strategies; `any` and `fastest` re-rank the pool, and a machine the router is avoiding goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
+              <details class="stats-more">
+                <summary>{% trans %}How pool re-ranking works{% endtrans %}</summary>
+                <p class="stats-more-hint">{% trans trimmed %}Re-ranking orders the pool by what the router measures: `any` and `fastest` both prefer a warm model, then free slots for `any` and live tokens per second for `fastest`. Your order chooses who is tried first among the machines that can answer.{% endtrans %}</p>
+              </details>
               <div class="model-picker" data-model-picker>
                 <select class="model-add" aria-label="{% trans %}Add a known model to the pool{% endtrans %}">
                   <option value="">{% trans %}Add a known model…{% endtrans %}</option>
@@ -225,7 +235,7 @@
                        aria-label="{% trans %}Type a model id to add{% endtrans %}">
                 <button type="button" class="btn-add-model">{% trans %}Add to pool{% endtrans %}</button>
                 {% if unavailable_models %}
-                  <label class="model-toggle">
+                  <label class="checkbox model-toggle">
                     <input type="checkbox" data-show-unavailable
                            {% if show_unavailable %}checked{% endif %}>
                     {% trans %}Show unavailable models{% endtrans %}
@@ -312,6 +322,7 @@
         {% endif %}
       </div>
     {% endfor %}
+    </div>
   {% else %}
     <p class="muted">{% trans %}No virtual profiles yet. Create one above.{% endtrans %}</p>
   {% endif %}

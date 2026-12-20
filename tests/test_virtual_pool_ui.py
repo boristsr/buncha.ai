@@ -154,6 +154,19 @@ def _virtual_html(client: TestClient) -> str:
     return client.get("/virtual").text
 
 
+def _css() -> str:
+    with TestClient(app) as c:
+        css = c.get("/static/style.css").text
+    assert css, "the stylesheet is not served"
+    return css
+
+
+def _rule(css: str, selector: str) -> str:
+    m = re.search(re.escape(selector) + r" \{([^}]*)\}", css)
+    assert m, f"the {selector} rule is gone from the stylesheet"
+    return m.group(1)
+
+
 def _item_class(html: str, model: str) -> str | None:
     """The extra classes on a rendered pool item ("" for a plain live item), or None if absent."""
     m = re.search(r'<li class="pool-item([^"]*)"[^>]*data-model="' + re.escape(model) + '"', html)
@@ -420,5 +433,96 @@ def test_deleted_profiles_render_badged_in_collapsed_section():
             # Immutable: no form is ever rendered for a tombstone.
             assert f'action="/virtual/{pid}"' not in html
             assert f'action="/virtual/{pid}/delete"' not in html
+    finally:
+        _cleanup([], [pid], [])
+
+
+# --------------------------------------------------------------------------- #916: the card contains, spaces, and says less
+def test_the_profiles_page_contains_its_content_at_the_longest_model_id():
+    """#916 overflow regression: at the longest model id the seed offers, the row, both add
+    controls, the toggle and the hint stay inside the card.
+
+    Pinned as a contract, not a rendering (`test_tablet_layout.py` states the same rule): the
+    containment lives on the container, not per row. `.pool` is a flex item of the card's form, and
+    a flex item's default `min-width: auto` lets its min-content — one long id in a `.pool-item`
+    row — prop the whole form wider than the card, so every child laid out past the card's edge.
+    `min-width: 0` on the container lets the row shrink and `.pool-model`'s `overflow-wrap:
+    anywhere` wraps the id; measured in a browser at 1440 px with the ticket's id seeded, the
+    card's scrollWidth equals its clientWidth and no element escapes it.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    long_id = f"box-anon/qwen3.8-flash-next-unsloth-ud-iq4_xs-{tag}"
+    live = _seed_server(f"long-{tag}", admin)
+    _seed_model(live, long_id.split("/", 1)[1])
+    pid = _seed_profile(admin, f"long-{tag}", [f"box-anon/{long_id.split('/', 1)[1]}"])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+
+        public = f"box-anon/{long_id.split('/', 1)[1]}"
+        assert f'data-model="{public}"' in html                     # the long row rendered
+        assert "min-width: 0" in _rule(_css(), ".pool")             # the container may shrink…
+        assert "overflow-wrap: anywhere" in _rule(_css(), ".pool-model")  # …and the id wraps
+    finally:
+        _cleanup([live], [pid], [])
+
+
+def test_the_stacked_profile_cards_carry_a_row_gap():
+    """#916: stacked profile cards are a list, and the list carries the gap between them.
+
+    The page's rhythm is the `<h2>`; N cards under one h2 stacked flush without a rule of their
+    own. Structurally the cards sit inside one `.card-list` wrapper, and the stylesheet gives that
+    list a row gap.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    pids = [_seed_profile(admin, f"gap-{tag}-{i}", []) for i in range(2)]
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+
+        assert html.count('class="card-list"') == 1                 # one list, not a per-card margin
+        assert "gap:" in _rule(_css(), ".card-list")                # the list carries the gap
+    finally:
+        _cleanup([], pids, [])
+
+
+def test_the_pool_hint_is_two_sentences_and_the_re_ranking_moves_behind_a_disclosure():
+    """#916: the maintainer's ruling is that the cards carry too much prose — the actionable core
+    stays on two sentences and the rest moves behind the #144 disclosure shape.
+
+    The cut is re-pinned where it now lives (#815's rule, so a cut is not a deletion): the core
+    still says order decides the first choice for best/custom, that any/fastest re-rank and that an
+    avoided machine goes last whatever the strategy, and how to reorder and remove; the disclosure
+    body still says the warm-model / free-slots / live-Tok/s mechanism and the ruling that order
+    chooses who is tried first among the machines that can answer.
+    """
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    pid = _seed_profile(admin, f"prose-{tag}", [])
+    try:
+        with TestClient(app) as c:
+            _login(c)
+            html = _virtual_html(c)
+
+        m = re.search(r'<small class="hint">([^<]*Pool order decides[^<]*)</small>', html)
+        assert m, "the pool hint is gone"
+        hint = m.group(1)
+        sentences = [s for s in re.split(r"(?<=[.!?])\s+", hint.strip()) if s]
+        assert len(sentences) <= 2, f"the pool hint is {len(sentences)} sentences: {hint!r}"
+        for kept in ("first choice", "`best` and `custom`", "re-rank", "avoiding",
+                     "Drag to reorder", "removes just that model"):
+            assert kept in hint, f"the cut dropped the core point {kept!r}"
+
+        d = re.search(r'<details class="stats-more">\s*<summary>([^<]*)</summary>\s*<p[^>]*>([^<]*)</p>',
+                      html)
+        assert d, "the re-ranking explanation did not move behind a disclosure"
+        assert d.group(1) == "How pool re-ranking works"
+        for moved in ("warm model", "free slots", "tokens per second",
+                      "tried first among the machines that can answer"):
+            assert moved in d.group(2), f"the disclosure lost {moved!r}"
     finally:
         _cleanup([], [pid], [])

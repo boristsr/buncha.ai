@@ -8067,18 +8067,28 @@ msgstr "移除 %(model)s"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
-"Pool order decides the first choice only for the best and custom "
-"strategies. any and fastest re-rank the pool: both prefer a warm model, "
-"then free slots for any and live tokens per second for fastest. A machine "
-"the router is currently avoiding goes behind the others whichever strategy "
-"you pick, so your order chooses who is tried first among the machines that "
-"can answer. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ "
-"removes just that model."
+"Pool order decides the first choice for the `best` and `custom` strategies;"
+" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
+" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
+" dragging is awkward; ✕ removes just that model."
 msgstr ""
-"资源池顺序仅对「最佳」和「自定义」策略决定首选。「任意」和「最快」会重新对资源池进行排序：「任意」优先选择预热模型，然后是空闲并发位；「最快」优先选择预热模型，然后是实时"
-" "
-"Tok/s。无论选择哪种策略，路由器当前正在避开的机器都会排在其他机器之后，所以你的顺序决定的是：在能够响应的机器中，谁先被尝试。通过拖动进行排序，或在不便拖动时使用"
-" ↑ / ↓；✕ 仅移除该模型。Tok/s。通过拖动进行排序，或在不便拖动时使用 ↑ / ↓；✕ 仅移除该模型。"
+"资源池顺序仅对 `best` 和 `custom` 策略决定首选；`any` 和 `fastest` "
+"会重新对资源池进行排序，而无论选择哪种策略，路由器当前正在避开的机器都会排在其他机器之后。通过拖动进行排序，或在不便拖动时使用 ↑ / ↓；✕ "
+"仅移除该模型。"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "How pool re-ranking works"
+msgstr "资源池重排如何工作"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid ""
+"Re-ranking orders the pool by what the router measures: `any` and `fastest`"
+" both prefer a warm model, then free slots for `any` and live tokens per "
+"second for `fastest`. Your order chooses who is tried first among the "
+"machines that can answer."
+msgstr ""
+"重新排序依据路由器测量的指标：`any` 和 `fastest` 都优先选择预热模型，然后是 `any` 的空闲并发位、`fastest` 的实时 "
+"Tok/s。你的顺序决定的是：在能够响应的机器中，谁先被尝试。"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format
