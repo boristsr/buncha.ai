@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, overload
 
 from pydantic import (
     AfterValidator,
@@ -701,6 +701,16 @@ class ServerConnectOut(BaseModel):
     note: str
 
 
+# The two doors have different contracts and one rule, so the rule is typed per door rather than widened
+# to suit the looser one: `KeyCreate.priority` is required and never sees `None`, while
+# `KeyUpdate.priority` carries the patch's "not mentioned" marker and must pass it through untouched.
+# A single optional signature for both was what reddened `make typecheck` and `make tycheck` when #823
+# factored the rule out (#907); the overload keeps each door honest without adding a branch to the create
+# path or a `cast` that hides the fact the gate exists to report.
+@overload
+def _reject_keyless_tier(value: None) -> None: ...
+@overload
+def _reject_keyless_tier(value: KeyPriority) -> KeyPriority: ...
 def _reject_keyless_tier(value: KeyPriority | None) -> KeyPriority | None:
     """#208's keyless tier is not a value a key row may hold, at either door that writes one.
 
