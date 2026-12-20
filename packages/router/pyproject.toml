@@ -43,6 +43,17 @@ dependencies = [
     # UI localisation (#353): the render reads `locale/<lang>/messages.po` through `buncha_ai.i18n`,
     # so Babel is a runtime dependency, not only the extraction tooling in `scripts/locale/`.
     "babel>=2.16",
+    # OpenTelemetry export (#685, ruled option C 2026-12-20): the router's logs, metrics and traces to
+    # an OTLP endpoint, configured entirely by the standard `OTEL_*` environment variables and inert
+    # until one is set. `opentelemetry-api` was already in the image — FastAPI and the mounted MCP SDK
+    # both pull it — but is declared here anyway for the #536 reason: a package the code imports is
+    # listed, not inherited. Floors: 1.46.2 / 0.67b2 are what this resolved to, and the floor carries
+    # the `traceparent` parsing fix (CVE-2026-126360) that matters here because the FastAPI instrumentor
+    # reads that header off every inbound request (#685).
+    "opentelemetry-api>=1.46.2",
+    "opentelemetry-sdk>=1.46.2",
+    "opentelemetry-exporter-otlp-proto-http>=1.46.2",
+    "opentelemetry-instrumentation-fastapi>=0.67b2",
 ]
 
 [project.scripts]
