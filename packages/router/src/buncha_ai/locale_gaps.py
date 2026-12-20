@@ -139,8 +139,8 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_850,
-            "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
+        Gap("setting help prose", ("button.tip",), 24_372,
+            "the 118 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
             "`admission_note` and what the report reads per machine) and 26 more in commit 3 (the two windows "
@@ -214,7 +214,15 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "That rate is `None` for as long as a fleet where each model lives on one server exists — the "
             "shape the live fleet has — and both of its documented readings mean something other than "
             "absent, so the help now names the split of `no_alt` the same report prints and says what a "
-            "`None` is: the window never asked, not the window never used."),
+            "`None` is: the window never asked, not the window never used. Measured 24,372 after #381: the "
+             "warm-handoff card gained `warm_wait_enforce_enabled`, and its help has to say what "
+             "turning one switch on starts deciding — that a machine the rotation cooldown was about "
+             "to pass over may instead keep the request in its own queue — and what it does not "
+             "decide: the grace window and both cooldown windows are untouched, the wait compared is "
+             "the rest of that hold rather than a drain estimate, and a request with no instrumented "
+             "conversation is deferred exactly as it was. A knob that moves a request onto a queue on "
+             "the strength of two estimates is the kind an operator has to be able to read the "
+             "consequence of on the card, not from the routing source."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
