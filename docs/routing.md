@@ -2063,10 +2063,16 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
    freed slots and ends its conversation residency (§6's bullet, reversing #124's drain). A waiter with a
    live alternative keeps waiting for #497's award in both cases, so the mid-wait re-route of a waiter
    whose machine has *died*, and its ledger question, is still the open half.
-   **And the grant's re-home does not re-ask #333's swap guard**: §11's SPEC-M3 note is
-  unchanged by #497 — a fleet award can hand a machine a waiter for a model it does not hold, committing a
-  swap the candidate walk would have declined. #400's quiet period *is* enforced at the dispatch, and
-  #397's `startability` is the sanctioned door for the rest; the follow-up ticket says so.
+   **And the grant's re-home does re-ask #333's swap guard, since #499.** What this
+  bullet recorded when #497 landed — that a fleet award can hand a machine a waiter for a model it does not
+  hold, committing a swap its own guard would have declined — is closed: the dispatcher reads #333's live
+  ping-pong holds once per dispatch (`ServerScheduler.guard_holds`) into the same exclusion set as #400's
+  quiet period, so a held pair is declined at the award and the waiter **waits the hold** rather than being
+  refused (#165). Two halves stay walk-only, both for facts that do not exist to be read: the guard's
+  **rate** axis has no per-pair claim in #397's projection, and #397's `startability` is the sanctioned
+  door for the rest and still nothing a dispatcher decides with — that caller is #393's increment 2, ruled
+  a hold on 2026-12-20. Where the guard is read is itself ruled (#499 comment 27414): the take/dispatch
+  side, not `_may_award`, so held waiters keep their #352 place in the line and stay non-displaceable.
   `queue_global_depth` remains a fleet-wide refusal cap and §6's queue timeout stays terminal: in one queue
   the waiter has contested every machine it was allowed on, so the verdict means "nothing in the fleet
   could start this within the wait" — which machines *may* answer it was SPEC-R1's open question, and the
