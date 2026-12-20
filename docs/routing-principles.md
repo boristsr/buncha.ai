@@ -1,6 +1,6 @@
 # Routing principles — the guiding lights
 
-Thirty rules, one to three sentences each. This is the short form: what was ruled, in words that
+Thirty-one rules, one to three sentences each. This is the short form: what was ruled, in words that
 settle an argument. It carries no status, no measurements and no code paths — those live in
 [`routing-spec.md`](routing-spec.md), which uses the same ids. What the router does *today* is
 [`routing.md`](routing.md); why a rule changed, and every reversal, is
@@ -220,6 +220,14 @@ one hold ceiling.
 `residency_reask_wait_ms`), so a wait spent on a box the request never served is countable on its own.
 **Decides:** a virtual pool and a direct `server/model` spelling are held the same way — which machine serves
 decides the ask, not how the model was named. — #531, #532
+
+### SPEC-H5 — A residency claim may steer the order, and holds nothing back
+Where a conversation is warm on a machine that could begin this turn now, that machine ranks first among the
+candidates that can — ahead of the score, beside a live pin rather than in front of it. It is neither
+priority nor exclusivity: only candidates the startability read already allows may move, so no waiter is
+overtaken, and a claimed machine that cannot start is walked past as though no claim existed.
+**Decides:** a conversation whose prefix survives on disk gets its own bytes back without a second pin
+mechanism, while a busy warm box never costs a caller a queue turn. — #535 ruling 27380
 
 ## Fairness over one warm machine
 

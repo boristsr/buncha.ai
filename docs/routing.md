@@ -407,6 +407,26 @@ it would have been served from. A machine whose model the router has not proven 
 startable: the alternative to queueing behind a warm server is paying a load, and a load dwarfs
 generation speed (#312's premise).
 
+**Inside that startable group, a conversation's residency claim ranks its own machine first**
+(`proxy/router.py::_aim_resident_claim`, #535, ruled 2026-12-20, comment 27380). Where this conversation is
+the one the pair on a candidate is warm for, and that candidate can begin the request this instant, it moves
+to the front: ahead of the score, and beside a live pin rather than in front of one (§6.4). Nothing else
+about the walk moves and nothing is dropped. The ruling's own words bound it twice — *"it's not a sign of
+priority, nor is it a sign that it can't go anywhere else, it's just one steering signal"* — and both bounds
+are how the code is written rather than rules it remembers: the only candidates it may promote are the ones
+the read above just called startable, so a machine at its slot limit, one with a waiter parked on it (#122's
+no-overtake rule), a cold one, and one #233's route-gap memory proved absent stay where the score put them,
+and a warm box that cannot take the turn is never waited for. **The pin keeps precedence** because the pin
+is the fresher fact about where this conversation's bytes are — it is written when a turn completes there —
+and #864's flip window exists to stop one client being displaced twice. The aim asks
+`conv_residency_enabled`, the switch that says residency decides admission, and never #446's shadow pair
+table, which two measurement-only switches also fill: an order built off a measurement would make #66 untrue.
+Nor does `conv_residency_floor_chars` gate it — the floor prices what a hold costs an engine in re-prefill,
+and this promotion costs an engine nothing, so a conversation too small to hold is still aimed.
+What it is for is prefix locality on engines that keep their KV cache outside the GPU or persist it to disk,
+where a turn on a stranger machine costs a reload and the score has no way of knowing it — *"Some systems
+persist Prefixes to disk, so still benefits from going to the same machine."*
+
 **What that order gives up is now measured, and still not weighed** (`warm_wait_shadow_enabled`,
 **`true` by default**, #475). The re-grouping answers *can this machine begin the request now* and never
 asks *what does beginning here cost*, so a machine holding the model resident while it finishes someone
@@ -1873,6 +1893,13 @@ between.
   had just served — while the acting gate's own arithmetic stays in milliseconds. Until that lands,
   `not-worth-enforcing` means *"does not pay in caller patience"*, which is a different statement from
   the one a reader takes from it.
+* **SPEC-H5 — a residency claim steers the candidate order, and asks for nothing (#535, ruled 2026-12-20,
+  comment 27380).** The machine this conversation's prefix is resident on ranks first among the candidates
+  that can begin this turn now, behind a live pin (§5). *"Not priority"* and *"not exclusivity"* are the
+  ruling's words, and they are enforced by construction: only candidates #314's read calls startable may be
+  promoted, so no waiter is overtaken and no caller is held out of an idle machine waiting for a warm box
+  that cannot take the turn. It has no knob of its own — `conv_residency_enabled` is the switch, and with
+  enforcement off the claim is recorded and the order does not read it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
   process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of
@@ -2188,7 +2215,10 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
   *different* conversation waits — outside an engine slot, so a held request never occupies an engine.
   Since #473 item 1 it waits **while standing in that machine's queue** rather than before joining it, which
   is what keeps its rank worth something during the wait (§6, SPEC-F2). Nothing about the default changes:
-  with either switch off, dispatch is byte-identical to the shadow build.
+  with either switch off, dispatch is byte-identical to the shadow build. Since #535 the same switch lets
+  residency act in one more place, and the cheaper one: the claim also **aims** §5's order, so a
+  conversation warm on a machine that can start now is put there — no wait, no floor, no engine
+  commitment.
 
   **#441 rewrote the wait itself, against a live measurement.** The first rule granted the horizon
   of #165 §3 — window plus one turn cost per missing turn — and priced the resident's turn from
@@ -2462,7 +2492,7 @@ reference — environment variable, bounds, and meaning — and the Settings pag
 | `conv_block_chars` | `4096` | §10 — the prefix block size the instrument counts |
 | `conv_ttl_s` | `1800` | §10 — how long a conversation identity lives, and §11 — since #629 not while a residency claim is defending it |
 | `conv_shadow_enabled` | `false` | §10/#12 — Phase 2b's residency counterfactual |
-| `conv_residency_enabled` | `false` | §12 — #439: lets a residency hold act, and only on a server whose own `residency_enabled` is on too |
+| `conv_residency_enabled` | `false` | §12 — #439: lets residency act — the hold, and since #535 also the aim in §5 — and only on a server whose own `residency_enabled` is on too |
 | `conv_residency_floor_chars` | `32768` | §12 — the residency floor: the shadow applies it, enforcement acts on it |
 | `conv_residency_window_s` | `60` | §12 — how long one conversation may own a machine for, and since #664 the only upper bound on that run; enforced against an owner whose turn is still running (#446). The shadow still reads it as #165 §3's base |
 | `conv_residency_min_replies` | `3` | §12 — #480: the fewest replies a run is given before its clock may end it, and since #664 the only reply figure in the rule — the run ends at the window **and** this floor, both spent. Where the clock has fired under it the arrival waits the owner's turn or grace, never the cap. `0` yields on the clock alone |

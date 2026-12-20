@@ -1027,6 +1027,47 @@ existed only in this entry and in another file's assertion that it had *not* hap
 population that line describes was **zero** — 1,992 rows on the fleet's only residency-enabled machine, none of
 them never-asked (#541, comment 16309) — so the rig, not the read, is what would notice if it ever starts.
 
+### SPEC-H5 — a residency claim steers the candidate order, and asks for nothing
+
+**Rule.** [SPEC-H5](routing-principles.md).
+**Status:** implemented, witness-guarded (#535, ruled 2026-12-20, comment 27380, which also characterised it:
+*"it's not a sign of priority, nor is it a sign that it can't go anywhere else, it's just one steering
+signal"*).
+**Today.** `proxy/router.py::_aim_resident_claim` runs on the order `SPEC-Q2`'s grouping just built. It
+re-reads that same `_startable_flags`, finds the first startable candidate whose (machine, model) pair this
+very conversation holds — `routing/residency.py::resident_conv`, the read #876's hold-back and #446's
+`pair_waiters` exclusion both make, so "whose pair is this warm for" keeps one answer — and moves it up: to
+the front of the list, or to the seat beside a live pin that can also start now, because ruling ¶5 names this
+input *"a second, softer conversation-scoped steering input alongside the per-conversation pin"* and the pin
+is the fresher fact about where the bytes are while #864's window exists to stop one client being displaced
+twice. Nothing is dropped, and nothing is waited for: the claim's machine being at its slot limit, having a
+waiter parked on it, being cold, or being remembered absent on this route (#233) leaves it exactly where the
+score put it, which is why *"not priority"* (#122's no-overtake) and *"not exclusivity"* are consequences of
+the one promotion rather than rules the aim has to remember. It asks `conv_residency_enabled` and never #446's
+pair table, because that table is filled by two shadows that decide nothing (#446, #344) and #66's rule is
+that a measurement may not choose which machine a caller lands on. No knob of its own: enforcement already
+owns the switch, which is what makes the control leg of the proof below a single setting.
+**Proves it.** Witness: `tests/test_claim_aim.py`, which is the ordering's own file rather than a rig — the
+three rules are predicates over a candidate list and each has its own mutation.
+`tests/test_claim_aim.py::test_a_live_claim_moves_its_machine_to_the_front_of_the_candidates_that_can_start`
+is the promotion;
+`tests/test_claim_aim.py::test_a_machine_that_cannot_begin_this_request_is_never_aimed_at` runs four
+unstartable warm machines, one per case (slot limit, a waiter on it, cold, remembered absent), because four
+assertions in one function report only the first; `test_the_pin_keeps_first_and_the_claim_ranks_beside_it`
+is ¶5; and the gate itself is read
+from `conv_residency_enabled` rather than the pair table. Three slow legs on the same three-box simulated
+fleet then show it dispatching, with `conv_residency_enabled` the only difference between the fleets:
+`test_a_conversation_is_aimed_at_the_machine_holding_its_prefix` answers from the better-scoring idle box with
+enforcement off and from the warm box — four times slower — with it on;
+`test_a_claim_does_not_wait_for_a_busy_warm_machine` puts the warm box at its slot limit behind its own
+conversation and measures `queue_wait_ms == 0` at the idle one; and
+`test_a_live_pin_outranks_a_claim_on_another_machine` keeps the claim on the warm box, moves the pin elsewhere,
+and shows the pinned box answering. These are witnesses, not a design rig: what they establish is that the
+behaviour holds and that the three mutations (aim inert, startability ignored, pin precedence dropped) each
+turn a named assertion red. What they cannot say is the cost the ruling is willing to pay for — a prefix
+persisted to disk, which no engine in `scripts/loadtest` or `tests/sim_fleet.py` has ever had to reload — so
+the price side stays with #438's cache-read measurement rather than acquiring a rig that would invent it.
+
 ## Fairness over one warm machine
 
 Four entries from the rulings of 2026-11-25, recorded on
@@ -1773,15 +1814,17 @@ labelled as an assumed default. Read-only: ledger reads and four admin GETs (#47
 `/analytics/live`, whose `startability` map is what lets SPEC-Q1 tell an avoidable idle-fill miss from
 one the engine never taught the router about).
 
-**Coverage of the 31 rules.** Twenty-eight ids have a design-corpus test (`SPEC-Q1`–`Q5`, `SPEC-P1`–`P3`,
+**Coverage of the 32 rules.** Twenty-eight ids have a design-corpus test (`SPEC-Q1`–`Q5`, `SPEC-P1`–`P3`,
 `SPEC-M1`, `SPEC-M2`, `SPEC-M4`, `SPEC-C1`, `SPEC-F1`–`F4`, `SPEC-R1`–`R4`, `SPEC-S1`,
 `SPEC-H1`, `SPEC-H4`, `SPEC-E1`, `SPEC-E2`, `SPEC-E3`, `SPEC-E4`, `SPEC-E5`); fifteen are read by a live guard check — the ids `scripts/queue_guard.py` declares with `spec=`, which is `SPEC-Q1`, `SPEC-Q2`, `SPEC-P1`,
 `SPEC-M1`, `SPEC-C1`, `SPEC-H1`–`H4`, `SPEC-F1`–`F4`, `SPEC-R1` and `SPEC-S1` — and thirteen have both.
-The three with no simulated proof of that kind split two ways. One is guarded as **behaviour** only, by the
-witness tests named in its entry — `SPEC-M3`, which keeps the behaviour from breaking but cannot say the design
-is met; #403's ruling of 2026-12-14 settled its boundary, so a rig built today would be measuring a bound that
-now exists, and #375's owed rotation proofs are what a rig would have to say about it. The other two are read
-live and not by a rig: `SPEC-H2` and `SPEC-H3`, because what they rule
+The four with no simulated proof of that kind split two ways. Two are guarded as **behaviour** only, by the
+witness tests named in their entries: `SPEC-M3`, which keeps the behaviour from breaking but cannot say the
+design is met — #403's ruling of 2026-12-14 settled its boundary, so a rig built today would be measuring a
+bound that now exists, and #375's owed rotation proofs are what a rig would have to say about it — and
+`SPEC-H5`, whose aim the simulated fleet does dispatch end to end, but whose reason is a prefix persisted to
+disk, a cost none of these engines ever pays, so its witness says the rule holds and cannot say it was worth
+buying. The other two are read live and not by a rig: `SPEC-H2` and `SPEC-H3`, because what they rule
 on is what a hold costs under real traffic, which a simulated fleet cannot say. `SPEC-H1` left that list when
 #723 wrote `tests/test_design_thrash_interleaving.py`: one delay per run of service, and a run that ends at the
 window and the reply floor together, are countable on a box that bills itself for changing its prefix — which is

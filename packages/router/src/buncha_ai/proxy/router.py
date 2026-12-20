@@ -2783,6 +2783,63 @@ def _held_for_this_pair(conv: ConvIdentity | None, ch: Choice) -> bool:
     return residency_planner.resident_conv(ch.server.id, ch.model) == conv.conversation_id
 
 
+def _aim_resident_claim(choices: list[Choice], engine_path: str | None,
+                        conv: ConvIdentity | None, pinned_id: int | None) -> list[Choice]:
+    """#535's ruling (comment 27380): aim a conversation at the machine its prefix is warm on.
+
+    **Aim, do not overtake** — the maintainer's own words for what this is, and for why it is worth
+    anything: *"it's not a sign of priority, nor is it a sign that it can't go anywhere else, it's just
+    one steering signal"*, and *"Some systems persist Prefixes to disk, so still benefits from going to
+    the same machine."* The claim's machine therefore goes to the front of the candidates that **can
+    begin this request now**, and nothing else about the walk moves: it is one more input to the order,
+    not a mechanism, not a second per-conversation pin (Q3-C asked for exactly that), and not an
+    exclusion — when the claimed machine cannot take the request, the request goes where #314 sends it.
+
+    Two reads it reuses rather than re-derives:
+
+    * **`_startable_flags`** is the read `_prefer_startable` built this very list from, and #314's
+      `queued > 0` clause inside it is what makes the ruling's *never overtaking a waiter* true by
+      construction: a machine with someone waiting on it is not startable, so there is no position this
+      aim could put the request into that is in front of them.
+    * **`_held_for_this_pair`** is the read #876's hold-back and #446's `pair_waiters` exclusion both
+      make, so "whose pair is this warm for" keeps one answer in the codebase (#476). It goes through
+      the planner's `resident_conv`, which answers `None` once a resident has idle-expired — an aged-out
+      claim stops steering on its own, with no second expiry written here.
+
+    **The pin keeps precedence.** Ruling ¶5 calls this *"a second, softer conversation-scoped steering
+    input alongside the per-conversation pin"*, and the pin is the fresher fact about where this
+    conversation's bytes are — it is written when a turn completes on that machine — while #864's window
+    exists to stop one client being displaced twice. So where the pin has already jumped a machine that
+    can start now, the aim ranks its machine next rather than in front of it; where the pin is silent, or
+    its machine cannot begin this instant, the aim's machine is first.
+
+    **It reads `conv_residency_enabled`, not the pair table.** That table is filled by three switches —
+    #446's residency shadow, #344's eviction shadow, and enforcement — and two of them measure and decide
+    nothing. An order built off those would let a measurement choose which machine a caller lands on,
+    which is #66's rule and the reason #381's acting half carries its own switch: enforcement is the
+    switch that says residency decides admission, so it is the one this asks.
+    """
+    if conv is None or not get_settings().conv_residency_enabled:
+        return choices
+    startable = _startable_flags(choices, engine_path)
+    ranked = list(zip(choices, startable, strict=True))
+    target = next((i for i, (ch, ok) in enumerate(ranked)
+                   if ok and _held_for_this_pair(conv, ch)), None)
+    if target is None:
+        return choices
+    home = 0
+    if pinned_id is not None:
+        pinned_at = next((i for i, (ch, ok) in enumerate(ranked)
+                          if ok and ch.server.id == pinned_id), None)
+        if pinned_at is not None:
+            home = pinned_at + 1
+    if target <= home:
+        # Already first, or already ranked just behind the pin: the order is what the aim wanted.
+        return choices
+    choices.insert(home, choices.pop(target))
+    return choices
+
+
 def _park_is_owed_elsewhere(conv: ConvIdentity | None, choices: list[Choice], from_i: int,
                             engine_path: str | None, asked: Choice) -> bool:
     """#876: at the instant this walk would join `asked`'s line, does a candidate still ahead beat it?
@@ -3768,6 +3825,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # profile strategy and the score ranking all still decide *between* comparable machines.
     choices = _prefer_startable(choices, engine_path)
 
+    # #535's ruling (comment 27380): a conversation whose prefix is resident on a machine that can begin
+    # this turn now is aimed at that machine, so the walk does not spend the turn rebuilding bytes the
+    # machine already holds. It reorders inside the group above and nothing else — no candidate is added,
+    # dropped or held back, and a machine with waiters on it is not startable, so this cannot place a
+    # request in front of anyone (#122). `_aim_resident_claim` holds the two rules that keep it a
+    # steering signal rather than a second pin.
+    choices = _aim_resident_claim(choices, engine_path, conv, pinned_id)
+
     # #340: did this caller ask for the machine, or for whatever can answer? That distinction is the
     # only route by which a lied-200 can reach the router on a non-count route — #327/#330 exclude a
     # host whose route is proven absent for everyone except the caller who named it — and it is what
@@ -3777,17 +3842,19 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     # #352: the pin-displacement shadow, once per request here rather than per candidate inside the
     # walk — a failover that tries a second machine must not arm the flip window and then read its
-    # own `cooldown` on the next attempt of the same request. Reads the order #314 just built, asks
+    # own `cooldown` on the next attempt of the same request. Reads the order §5 just built — #314's
+    # two groups, with #535's claim-aim applied inside the startable one — and asks
     # the pinned machine the same startability question that order was built from, and writes only
     # the verdict onto the context the recorders already read.
     _shadow_displacement(ctx, choices, engine_path, rank)
 
-    # #475: the start-now / wait-for-warm shadow, asked of the same order #314 just built. #314's rule
+    # #475: the start-now / wait-for-warm shadow, asked of the same order §5 just built. #314's rule
     # answers "can this machine begin the request now" and never asks "what does beginning here cost", so
     # this is the missing half of that same decision written down rather than changed: which machine with
     # the model already resident was passed over, how long it was projected to free up, and what the
-    # machine chosen instead is expected to pay rebuilding this client's prompt. Records only — the order
-    # is #314's and remains exactly what #314 built.
+    # machine chosen instead is expected to pay rebuilding this client's prompt. Records only, and it
+    # reads the order as the walk will use it — #535's aim included, so a machine the aim kept is not
+    # recorded as a pass-over the router did not make.
     _shadow_warm_wait(ctx, choices, engine_path)
 
     # #315: the machines this request may be served on, read once from the candidate list §4 built and
