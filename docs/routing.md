@@ -846,8 +846,15 @@ different question and stay the scheduler's own arithmetic).
 The shadow records the state (`backlog_alt_startable`, §10) and **never filters on it**: the pick a
 verdict describes is the pick #315 defined, so rows written before #397 and rows written after it read in
 the same histogram, and a shadow that dropped the un-startable cases would be a routing change wearing a
-measurement's clothes. #345's volunteer act and #393's award order are the callers that will *decide*
-with it, and both are sequenced behind #397 for exactly that reason.
+measurement's clothes. #345's volunteer act and #393's award order are the callers that would *decide*
+with it, and both are sequenced behind #397 for exactly that reason. **Neither decides with it today, and
+#393's half is now a hold rather than a backlog item** (#393 comment 27443, maintainer, 2026-12-20): an
+award that consulted startability changes who wins a freed slot, so it waits for evidence, and the ruling
+names what would fire it — #345's multi-model machine arriving with real swap pressure, or a live window
+showing `cross_server` disagreement where the alternate is *not* already resident — with the act
+itself one focused commit judged against the evidence that fired it. On the measured fleet there is nothing
+to decide yet: a day of rows reads 967 `resident` and 1 `unknown` against zero loading, loadable, held,
+quiet and refused.
 
 Three of these verdicts are gated on the fleet's **shape**, not on its load, so a zero against them is a
 statement about the deployment before it is one about the queue. Measured on the #370 `sim_engine` rig
