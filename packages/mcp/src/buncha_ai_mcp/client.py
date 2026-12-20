@@ -7,6 +7,7 @@ MCP server for a real (possibly remote) router.
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -28,15 +29,57 @@ KEYS_PATH = "/admin/api/v1/keys"
 # Virtual-model pools (§6.5), through MCP by #430. Routes address the integer `id`; `public_id`
 # (`<owner>/<name>`) is what clients send to /v1, and the listing shows both.
 VIRTUAL_PATH = "/admin/api/v1/virtual"
+# Admin API tokens — the bearer credential an agent or script calls this API with. Reached through
+# MCP by #431, whose ruling allows the mint on one condition: the condition lives in the tool, not in
+# the route, because the REST behaviour is somebody's script's contract and does not tighten just
+# because an agent found the surface.
+TOKENS_PATH = "/admin/api/v1/tokens"
+# #431's floor: no admin API token minted **through MCP** may outlive this many days. `None` was
+# legal over REST and still is — a human's long-lived service credential is theirs to carry,
+# knowingly — but the repo's own operator rule is that an agent-facing token is "scoped and
+# time-boxed", and an agent cannot be trusted to notice it has minted something permanent.
+MCP_TOKEN_MAX_EXPIRY_DAYS = 30
 
 
 class RouterAPIError(RuntimeError):
-    """A router REST call returned a non-2xx response (FastAPI ``{"detail": ...}`` shape)."""
+    """A router REST call returned a non-2xx response (FastAPI ``{"detail": ...}`` shape).
+
+    #431's Q2 ruling decides what the caller reads here: the refusal must arrive **verbatim, rule
+    sentence included**, because the action it makes possible is "I need X permission to do this on
+    this server" — an agent that can name the permission can go and ask for it, while one handed a bare
+    code either stops or retries blindly. So the message is not a Python repr of the JSON envelope
+    (which buries the one part that is actionable under a `{'detail': '...'}` prefix) but that sentence,
+    after a code that says who refused. Nothing in here re-implements a permission check: the router
+    decided, and this class only says what it said.
+    """
 
     def __init__(self, status_code: int, detail: Any) -> None:
         self.status_code = status_code
         self.detail = detail
-        super().__init__(f"router API error {status_code}: {detail}")
+        super().__init__(f"router refused {status_code}: {_rule_text(detail)}")
+
+
+def _rule_text(detail: Any) -> str:
+    """The router's own sentence, lifted out of the envelope it travels in, never a summary of it.
+
+    Three shapes arrive: the ordinary ``{"detail": "sentence"}``, a validation error whose ``detail``
+    is a list of ``{"loc", "msg"}`` entries, and anything that was not JSON at all (a proxy's HTML page,
+    say). All three are rendered as text rather than swallowed, because an unreadable refusal is the
+    failure this class exists to avoid.
+    """
+    inner = detail.get("detail", detail) if isinstance(detail, dict) else detail
+    if isinstance(inner, str):
+        return inner
+    if isinstance(inner, list):
+        # FastAPI's 422: one line per rejected field, each naming the field and what was wrong, so an
+        # agent can fix the argument rather than re-send the same call.
+        parts = [
+            f"{'.'.join(str(x) for x in item.get('loc', []))}: {item.get('msg')}"
+            if isinstance(item, dict) else str(item)
+            for item in inner
+        ]
+        return "; ".join(parts) or "no detail"
+    return json.dumps(detail, ensure_ascii=False)
 
 
 class ModelRowNotFound(RuntimeError):
@@ -473,6 +516,89 @@ class RouterClient:
         data: dict[str, Any] = await self._call("GET", f"{KEYS_PATH}/{key_id}/snippets",
                                                 params=params or None)
         return data
+
+    # ---- admin API tokens (§11, through MCP by #431) ---------------------------------------
+    async def list_admin_tokens(self) -> list[dict[str, Any]]:
+        """Every admin API token this caller can see — metadata only, and never a usable secret.
+
+        Each row carries `id`, `name`, `owner_id` / `owner_username`, `created_at`, `last_used_at`,
+        `created_by` / `created_by_username`, `expires_at` and `expired`. Nothing in the set can be
+        replayed: the route stores only a SHA-256 hash, so the plaintext is never readable again after
+        the mint. `last_used_at: null` means the token has never authenticated a call — the orphaned
+        credential's tell, and the reason this read is worth making before revoking anything.
+
+        Scope is #822's containment shape: an ordinary account is answered **its own** rows, and an
+        administrator **every account's**, each row naming who owns it, so a leaked or abandoned
+        credential under somebody else's account is visible and stoppable. Rows past their expiry are
+        listed with `expired: true` rather than hidden — a stale credential somebody is still trying to
+        use is worth seeing. A deactivated account may still read its own list (#356: revoking is the
+        half of the posture that stays open); only a missing or expired credential is refused, with `401`.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", TOKENS_PATH)
+        return data
+
+    async def create_admin_token(self, name: str,
+                                 expires_in_days: int | None = None) -> dict[str, Any]:
+        """Mint an admin API token for **this credential's own account** — `token` is shown once, ever.
+
+        Stored as SHA-256, so the plaintext in this response is the only time it exists anywhere
+        readable: `list_admin_tokens` returns metadata afterwards, and a lost token is revoked and
+        replaced, never recovered. Capture it and put it where it is needed before anything else in the
+        turn happens.
+
+        Two rules are enforced **here** rather than trusted to the caller, and #431's ruling is explicit
+        that they are the tool's rules and not the route's:
+
+        * `expires_in_days` is required and may not exceed :data:`MCP_TOKEN_MAX_EXPIRY_DAYS` (30). Omit
+          it or ask for longer and nothing is minted — an agent's credential is scoped and time-boxed by
+          the project's own operator rule, and REST keeping its optional-expiry behaviour for human
+          scripts does not make an agent's permanent token acceptable. A refusal mints nothing, so a
+          retry with a shorter figure is free.
+        * There is no `user_id` in this signature and none is sent. REST still accepts the field (with
+          the value refused unless it names the caller, #822) so an existing client gets the rule
+          sentence; over MCP the question simply cannot be asked, which is the same boundary stated the
+          way an agent can't misread it.
+
+        What the route still decides, surfaced verbatim if it decides against you: a deactivated account
+        is refused `403` (#292 — a suspended account may not issue a new way to run work), and `422` if
+        `name` is empty or over 80 characters.
+        """
+        if expires_in_days is None:
+            raise ValueError(
+                "create_admin_token needs expires_in_days: this surface mints no credential that "
+                f"outlives {MCP_TOKEN_MAX_EXPIRY_DAYS} days, and omitting the figure used to mean "
+                "'never expires'. Pass a whole number of days from 1 to "
+                f"{MCP_TOKEN_MAX_EXPIRY_DAYS}; nothing was minted."
+            )
+        if expires_in_days > MCP_TOKEN_MAX_EXPIRY_DAYS:
+            raise ValueError(
+                f"create_admin_token refuses {expires_in_days} days: an MCP-minted admin token may "
+                f"live at most {MCP_TOKEN_MAX_EXPIRY_DAYS} days (#431's floor). Mint one now and re-mint "
+                "it when it expires rather than carrying a permanent credential, or have a human mint "
+                "the long-lived one over REST, where the optional expiry is somebody's script's "
+                "contract. Nothing was minted."
+            )
+        data: dict[str, Any] = await self._call(
+            "POST", TOKENS_PATH,
+            json={"name": name, "expires_in_days": expires_in_days},
+        )
+        return data
+
+    async def revoke_admin_token(self, token_id: int) -> None:
+        """Delete an admin API token (204, no body) — the cut is immediate, not bounded by a cache.
+
+        The hash is looked up on every request, so the token stops authenticating on its very next
+        call. **This includes the token you are calling with**: revoking your own credential locks you
+        out mid-task, so revoke what you minted for a job, and read `list_admin_tokens` first if you
+        are not sure which id that was.
+
+        Owner-or-admin, answered the way this API hides things: an id that does not exist and a token
+        belonging to another account both answer `404` to a non-admin, without saying which. Re-running
+        the revoke is a harmless `204` again. A revocation is not an undo — request history keeps its
+        attribution to the retired token.
+        """
+        # No body to hand back: the route answers 204.
+        await self._call("DELETE", f"{TOKENS_PATH}/{token_id}")
 
     # ---- virtual profiles (§6.5, through MCP by #430) --------------------------------------
     async def list_virtual_profiles(self) -> list[dict[str, Any]]:

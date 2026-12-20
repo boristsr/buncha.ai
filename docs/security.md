@@ -1052,11 +1052,14 @@ this says *the form is being harvested from somewhere*, and the run that trips i
 spread over addresses. Neither event carries a submitted field: no username, no email, no invite code.
 Like `signup_storm` it has no per-event switch; `signup_global_limit_per_min=0` is the only off.
 
+<!-- copy keep 0226c #431 -->
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
 *it*, while its tools are admin-API calls and `create_server` / `regenerate_token` return shown-once
-tunnel tokens — so any local process (and anyone reaching a `0.0.0.0` bind) could register a tunnel
-server, take its token, or re-mint another owner's agent token and disconnect that agent. The HTTP
+tunnel tokens — and since #431 `create_admin_token` returns a shown-once **operator** credential, so this
+port offers not just a machine to talk to but a bearer token for the API itself. So any local process
+(and anyone reaching a `0.0.0.0` bind) could register a tunnel server, take its token, or re-mint
+another owner's agent token and disconnect that agent. The HTTP
 transports now refuse to start without `BUNCHA_AI_MCP_AUTH_TOKEN`, answer `401` with
 `WWW-Authenticate: Bearer` to a caller whose header is not exactly that token, and pass
 `transport_security` to the SDK explicitly: the SDK enables its Host/Origin checks only when the bind

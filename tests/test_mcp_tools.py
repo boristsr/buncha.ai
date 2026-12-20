@@ -14,19 +14,26 @@ to reach the agent as the `posture_skipped` counter rather than as a silent 200.
 where a restore re-applies a foreign server and the answer's `restore_rows` says so. #336 adds the
 credential-dependent half: the same two tool signatures, and the client posting them to the
 account-scoped pair when its token belongs to a normal account.
+
+#431 adds the admin API's own bearer credential — `list_admin_tokens`, `create_admin_token` with the
+30-day floor, `revoke_admin_token` — and the two things its ruling decided: the tool surface is the same
+whatever credential holds it, and a refusal reaches the agent as the router's own sentence, not a code.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 
 import httpx
 import pytest
 from sqlmodel import select
 
+from buncha_ai.admin.api import TOKEN_MINT_REFUSAL
 from buncha_ai.admin.server_authority import PRICE_RULE
 from buncha_ai.auth.tokens import hash_token, key_prefix
 from buncha_ai.db import get_session_factory
@@ -51,7 +58,7 @@ from buncha_ai.models import (
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.security import hash_password
 from buncha_ai_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
-from buncha_ai_mcp.server import build_server
+from buncha_ai_mcp.server import INSTRUCTIONS, build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -115,6 +122,8 @@ async def test_mcp_server_exposes_expected_tools():
         # #430's last group: the pools a client addresses as <owner>/<name>.
         "list_virtual_profiles", "get_virtual_profile", "create_virtual_profile",
         "update_virtual_profile", "delete_virtual_profile",
+        # #431's ruling: the admin API's own bearer credential is mintable from here, with a floor.
+        "list_admin_tokens", "create_admin_token", "revoke_admin_token",
         # #297: the config document is what makes a capability overlay or a price reachable at all.
         "export_config", "import_config",
         # #464: which build is answering — one tool, one admin-only route, nothing to parameterise.
@@ -1982,3 +1991,358 @@ async def test_the_config_tool_descriptions_tell_the_agent_which_scope_it_got():
     assert "settings_skipped" in tools["import_config"].description
     assert "foreign_rows_skipped" in tools["import_config"].description
     assert "scoped" in tools["export_config"].description
+
+
+# --------------------------------------------------------------------- admin API tokens (#431)
+async def _token_count() -> int:
+    async with get_session_factory()() as s:
+        return len((await s.exec(select(AdminApiToken))).all())
+
+
+async def _plant_expired_token(user_id: int, name: str) -> int:
+    """A token already past its expiry, built in the DB — the tool cannot mint one (#431's floor)."""
+    raw = f"lr-expired-test-{uuid.uuid4().hex}"
+    async with get_session_factory()() as s:
+        record = AdminApiToken(
+            user_id=user_id, created_by=user_id, name=name, token_hash=hash_token(raw),
+            expires_at=utcnow() - timedelta(days=1),
+        )
+        s.add(record)
+        await s.commit()
+        await s.refresh(record)
+        assert record.id is not None
+        return record.id
+
+
+async def test_an_mcp_mint_authenticates_and_carries_the_expiry_it_was_told_to():
+    """#431's mint end to end: a live credential, on the account that asked, expiring when promised.
+
+    This is the only tool in the surface that hands out the admin API's own bearer secret, so the bar is
+    not "a shape came back" — it is that the string in the response authenticates, that `owner_id` is the
+    caller rather than somebody further up the tree, and that `expires_at` says the days named. A mint
+    that silently omitted the expiry would look identical in the response and read as permanent.
+    """
+    async with admin_client() as rc:
+        minted = await rc.create_admin_token(name="mcp-admin-tok", expires_in_days=7)
+        assert minted["token"], "the plaintext is shown once, here, and nowhere else"
+        assert minted["owner_id"] == await _admin_id(), "the mint lands on the caller's own account"
+        assert minted["expired"] is False
+
+        expires_at = datetime.fromisoformat(minted["expires_at"].replace("Z", "+00:00"))
+        days = (expires_at - utcnow()).total_seconds() / 86_400
+        assert 6.0 < days <= 7.0, f"a 7-day mint expired after {days} days"
+
+        # The real proof: a client built on the minted secret drives the API.
+        live = RouterClient(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            headers={"Authorization": f"Bearer {minted['token']}"},
+        ))
+        try:
+            assert isinstance(await live.list_servers(), list)
+        finally:
+            await live.aclose()
+
+
+async def test_the_mint_refuses_a_permanent_or_too_long_expiry_and_mints_nothing():
+    """#431's floor, which is the whole reason this mint needed a ruling: nothing minted lasts forever.
+
+    REST keeps letting a human mint a token with no expiry — that behaviour is somebody's script's
+    contract and does not tighten because an agent found the surface. The **tool** is where the floor
+    lives, so the two refusals checked here are the local ones: an omitted expiry (which over REST means
+    "never") and a figure above 30 days, including 31, because a cap that is only enforced on the absurd
+    number is a suggestion. Both mints must be refused **before** the route is dialled, so a refusal
+    cannot leave a live credential behind.
+    """
+    async with admin_client() as rc:
+        before = await _token_count()
+        for bad in (None, 31, 3650):
+            with pytest.raises(ValueError) as caught:
+                await rc.create_admin_token(name="mcp-floor", expires_in_days=bad)
+            text = str(caught.value)
+            assert "30" in text, f"the refusal must name the ceiling it refused, said: {text}"
+            assert "nothing was minted" in text.lower(), "an agent may not have to guess whether to list"
+        assert await _token_count() == before, "a refused mint mints nothing"
+
+
+async def test_the_token_tools_make_the_calls_the_rest_routes_document():
+    """One documented route per tool, and the mint's body carries nothing that could name another account.
+
+    The body is the interesting trace. REST still accepts `user_id` — so a client that grew one by
+    accident, or an agent that guessed the field exists, would reach the route with it and collect
+    #822's refusal. The tool never sends it, which is the same boundary stated where an agent cannot
+    misread it, and an exact-body assertion is what keeps it that way.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "DELETE":
+            return httpx.Response(204)
+        if request.method == "POST":
+            return httpx.Response(201, json={
+                "id": 7, "name": "n", "owner_id": 2, "owner_username": "n",
+                "created_at": "2026-12-20T00:00:00+00:00", "last_used_at": None,
+                "created_by": 2, "created_by_username": "n",
+                "expires_at": "2027-01-19T00:00:00+00:00", "expired": False, "token": "lr-xyz"})
+        return httpx.Response(200, json=[])
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_admin_tokens()
+        assert [f"{r.method} {r.url.path}" for r in calls] == ["GET /admin/api/v1/tokens"]
+        assert not calls[-1].url.params, "the list takes no filter over MCP; REST lists every row anyway"
+
+        await rc.create_admin_token(name="n", expires_in_days=30)
+        assert calls[-1].method == "POST" and calls[-1].url.path == "/admin/api/v1/tokens"
+        assert json.loads(calls[-1].content) == {"name": "n", "expires_in_days": 30}, (
+            "no `user_id` leaves this client, so the field cannot be answered with a refusal")
+
+        calls.clear()
+        await rc.revoke_admin_token(7)
+        assert [f"{r.method} {r.url.path}" for r in calls] == ["DELETE /admin/api/v1/tokens/7"]
+    finally:
+        await rc.aclose()
+
+
+async def test_listing_admin_tokens_shows_metadata_and_nothing_replayable():
+    """The audit read: which credentials exist, whose they are, and whether anything still uses them.
+
+    A row is metadata — `id`, owner, creator, dates, expiry — and never the secret, which is the property
+    that makes this list safe to pull on a hunch. `last_used_at: null` is the row an operator needs most
+    (a credential that has never authenticated is a credential nobody misses), and an expired row is
+    **listed** with `expired: true` rather than hidden, because a stale secret somebody is still trying is
+    the finding, not the noise.
+    """
+    async with admin_client() as rc:
+        minted = await rc.create_admin_token(name="mcp-listed", expires_in_days=5)
+        rows = await rc.list_admin_tokens()
+        row = next(r for r in rows if r["id"] == minted["id"])
+        assert "token" not in row, "nothing in a listing can be replayed"
+        assert row["owner_username"], "every row says whose it is"
+        assert row["expired"] is False and row["expires_at"] is not None
+
+        gone = await _plant_expired_token(await _admin_id(), "mcp-already-expired")
+        listed = next(r for r in await rc.list_admin_tokens() if r["id"] == gone)
+        assert listed["expired"] is True, "a past expiry is shown, not hidden"
+
+
+async def test_a_normal_account_lists_only_its_own_tokens_and_is_answered_404_for_another_ones():
+    """#822's containment, seen from the side that must not see: own rows only, and `404` when reaching.
+
+    The read is the interesting half. An administrator may list every account's tokens, which is what
+    makes a leaked credential stoppable, and the same ruling refuses an administrator a credential that
+    speaks as another account — so visibility without a proxy is the shape under test, not a scope
+    accident. Revoking somebody else's id answers `404`, the way this API hides objects rather than
+    confirming them.
+    """
+    username = f"mcp-tokens-user-{uuid.uuid4().hex[:8]}"
+    async with account_client(username) as (account_id, account):
+        mine = await account.create_admin_token(name="mcp-own-token", expires_in_days=3)
+        admin_id = await _admin_id()
+        async with admin_client() as admin:
+            theirs = await admin.create_admin_token(name="mcp-admin-token", expires_in_days=3)
+
+        listed = await account.list_admin_tokens()
+        ids = {r["id"] for r in listed}
+        assert mine["id"] in ids, "its own mint is there"
+        assert theirs["id"] not in ids, "an administrator's token is not, whatever an admin can see"
+        assert all(r["owner_id"] == account_id for r in listed), (
+            "own rows only, including the credential this client is calling with — which is why the "
+            "row count is never one less than the list")
+
+        with pytest.raises(RouterAPIError) as caught:
+            await account.revoke_admin_token(theirs["id"])
+        assert caught.value.status_code == 404, "hiding, not confirming"
+        assert await account.revoke_admin_token(mine["id"]) is None
+
+        async with admin_client() as admin:
+            seen = {r["id"]: r for r in await admin.list_admin_tokens()}
+            assert admin_id in {seen[r]["owner_id"] for r in seen}, "an admin sees every account"
+
+
+async def test_an_administrator_may_cut_a_foreign_token_and_the_cut_is_immediate():
+    """Visibility with a lever: the administrator who can see a credential can also stop it.
+
+    Immediacy is the claim worth pinning — the route looks the hash up per request, so there is no TTL
+    during which a revoked token still works. That is also the hazard of revoking the token you are
+    calling with, which is why the test revokes a second token rather than its own, and the description
+    says so in those terms.
+    """
+    username = f"mcp-tokens-victim-{uuid.uuid4().hex[:8]}"
+    async with account_client(username) as (_, account):
+        doomed = await account.create_admin_token(name="mcp-runaway", expires_in_days=2)
+        # Proof it authenticates before the cut.
+        victim = RouterClient(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver",
+            headers={"Authorization": f"Bearer {doomed['token']}"},
+        ))
+        try:
+            assert isinstance(await victim.list_servers(), list)
+            async with admin_client() as admin:
+                assert await admin.revoke_admin_token(doomed["id"]) is None
+            with pytest.raises(RouterAPIError) as after:
+                await victim.list_servers()
+            assert after.value.status_code == 401, "the cut lands on the next call"
+        finally:
+            await victim.aclose()
+
+
+async def test_a_deactivated_account_cannot_mint_an_admin_token_and_reads_the_rule():
+    """#292's gate on this mint, and #431's verbatim rule reaching the agent rather than a bare code.
+
+    A suspended account authenticates — identity is what it keeps — but every route that *makes*
+    something refuses it. The value here is in the sentence: `403` alone sends an agent to retry with a
+    different argument, while the route's own wording tells it which of its assumptions is wrong.
+    """
+    username = f"mcp-tokens-off-{uuid.uuid4().hex[:8]}"
+    async with account_client(username, is_active=False) as (_, rc):
+        before = await _token_count()
+        with pytest.raises(RouterAPIError) as caught:
+            await rc.create_admin_token(name="mcp-should-not-exist", expires_in_days=7)
+        assert caught.value.status_code == 403
+        assert "deactivated" in str(caught.value), "the rule sentence, in the text the agent reads"
+        assert await _token_count() == before
+
+
+def test_a_rest_refusal_arrives_with_the_rule_sentence_and_not_the_envelope():
+    """#431's Q2 ruling on one class: the refusal an agent can act on is a sentence, not a repr.
+
+    A router refusal used to surface as `router API error 403: {'detail': '…'}`, which buries the one
+    part worth quoting under a dict prefix. The agent's useful move is to tell its operator **which
+    permission** is missing, and that move is only possible if the rule text is in the message. Both
+    shapes a refusal arrives in are rendered: the ordinary `{"detail": "sentence"}`, and a validation
+    error's list of `{loc, msg}` entries, where naming the field is the whole point.
+    """
+    plain = RouterAPIError(403, {"detail": TOKEN_MINT_REFUSAL})
+    assert str(plain).startswith("router refused 403")
+    assert TOKEN_MINT_REFUSAL in str(plain), "the rule verbatim, not paraphrased or truncated"
+
+    invalid = RouterAPIError(422, {"detail": [{"loc": ["body", "name"], "msg": "missing"}]})
+    assert "body.name: missing" in str(invalid), "the field named, so the argument can be fixed"
+
+    weird = RouterAPIError(502, "<html>gateway bad</html>")
+    assert "gateway bad" in str(weird), "a refusal that was never JSON is still readable"
+
+
+async def test_the_token_tools_carry_the_rules_the_routes_enforce():
+    """The schema text is where an agent learns, before calling, what this mint may and may not do.
+
+    `create_admin_token` is the widest credential this surface can produce — it authenticates the admin
+    API itself, not one account's slice of inference — so its description carries the three things no
+    response reports: that the secret is shown once, that the expiry floor exists and why, and that the
+    question "mint it for user 7" cannot be asked at all. The list's description has to say an
+    administrator sees every account's rows, because the alternative reading of a foreign `id` is that it
+    is somebody's bug rather than #822's containment view.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    tools = {t.name: t for t in await mcp.list_tools()}
+
+    # Re-wrapped to one line: these assertions are about wording an agent reads, and a docstring's own
+    # line breaks are not part of it.
+    def text(name: str) -> str:
+        return " ".join(tools[name].description.split())
+
+    assert set(tools["list_admin_tokens"].input_schema["properties"]) == set()
+    assert set(tools["create_admin_token"].input_schema["properties"]) == {"name", "expires_in_days"}
+    assert sorted(tools["create_admin_token"].input_schema["required"]) == [
+        "expires_in_days", "name"], "the expiry is not an option an agent may forget to set"
+    assert set(tools["revoke_admin_token"].input_schema["properties"]) == {"token_id"}
+
+    minted = text("create_admin_token")
+    assert "shown once" in minted, "the secret's lifecycle, before the call"
+    assert "30" in minted and "expires_in_days" in minted, "the floor, as a number not a vibe"
+    assert "own account" in minted and "another account" in minted, (
+        "#822's boundary, in the form an agent asking the wrong question would recognise")
+    assert "403" in minted and "deactivated" in minted, "#292 as a cause, not a mystery"
+    assert "revoke" in minted.lower(), "a mint that does not mention its own retirement"
+
+    listed = text("list_admin_tokens")
+    assert "metadata" in listed, "and no secret, which is the property that makes it safe to pull"
+    assert "last_used_at" in listed, "the null that identifies an orphaned credential"
+    assert "#822" in listed, "why an admin sees somebody else's row"
+
+    revoked = text("revoke_admin_token")
+    assert "404" in revoked and "owner-or-admin" in revoked, "hiding, not confirming"
+    assert "you are calling with" in revoked, "the one revocation that ends the caller's own task"
+
+
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+
+
+async def test_the_instructions_count_the_shown_once_tools_correctly():
+    """The sentence an agent plans around has to add up.
+
+    #431 put a fourth shown-once secret into a sentence that named three, and the mistake it made on the
+    way — the number left standing while the list grew — is exactly what this guard is for. An agent told
+    "exactly three tools" and shown four either trusts the number and misses a credential, or distrusts
+    the surface and goes to REST. The count is checked against the names in the same sentence, and those
+    names are checked against the tools that actually exist.
+    """
+    sentence = re.search(r"exactly (\w+) tools — (.*?) —", INSTRUCTIONS)
+    assert sentence, "the shown-once sentence has to keep the shape this guard can read"
+    listing = re.sub(r"\s*\([^)]*\)", "", sentence.group(2))
+    names = [n.strip().rstrip(".").strip() for n in listing.replace(", and ", ", ").split(",")]
+
+    stated = _NUMBER_WORDS.get(sentence.group(1))
+    assert stated == len(names), (
+        f"the instructions say {sentence.group(1)} tools and then name {len(names)}: {names}")
+
+    registered = {t.name for t in await build_server(RouterClient(httpx.AsyncClient())).list_tools()}
+    assert set(names) <= registered, f"the instructions name tools that do not exist: {set(names) - registered}"
+
+
+async def test_the_tool_surface_is_the_same_whatever_the_credential():
+    """#431's Q2 item 1: every tool is advertised to everyone, and the refusal is what teaches.
+
+    A hidden tool is the worse failure. An agent that cannot see `revoke_admin_token` does not conclude
+    it lacks the rights — it concludes the router cannot revoke a token, and goes looking for a `curl`, a
+    database, or a human. Advertising everything and answering with the route's own sentence leaves the
+    agent one step: report which permission is missing. The role is resolved before either server is
+    built, because a conditional registration keyed off that answer is exactly the shape this rule
+    forbids.
+    """
+    async with account_client(f"mcp-surface-{uuid.uuid4().hex[:8]}") as (_, account):
+        await account.config_scope()
+        for_account = {t.name for t in await build_server(account).list_tools()}
+    async with admin_client() as admin:
+        await admin.config_scope()
+        for_admin = {t.name for t in await build_server(admin).list_tools()}
+
+    assert for_account == for_admin, (
+        f"the surface differs by role: {for_account ^ for_admin}")
+
+
+# The tools whose route has no rights refusal to describe: the credential decides **how much** comes
+# back, not whether anything does. Every entry is the reason, so a tool added to this list has to
+# arrive with one, and a tool that gains a rights refusal has to leave it.
+_NO_RIGHTS_REFUSAL: dict[str, str] = {
+    "export_config": "the credential picks the route and the document narrows rather than refusing (#336)",
+    "get_model_params": "resolution is local — the sentence naming the three reasons IS the refusal",
+    "list_client_keys": "a listing answers what this account may see (#206)",
+    "list_model_params": "a listing answers what this account may edit (#141)",
+    "list_models": "the catalog answers this credential's view of the fleet",
+    "list_param_fields": "the field contract is the same for every active account; its 400s are about "
+                         "values an agent sent, never about who sent them",
+    "list_servers": "the listing answers what this token can manage",
+}
+
+
+async def test_every_tool_says_what_a_caller_without_rights_gets():
+    """#431's Q2 item 2: the rule is visible **before** the call, not only in the failure.
+
+    The description is the only place an agent reads before it commits to a call, and this is the guard
+    that keeps the convention from decaying: a tool whose route answers `403` or `404` for a caller who
+    does not hold the right has to say which, and in whose words, so the agent's next move is to report
+    the missing permission instead of retrying with a different argument. Anything on the exempt list is
+    a route that narrows rather than refuses, and it has to carry the reason.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    silent = [
+        t.name for t in await mcp.list_tools()
+        if t.name not in _NO_RIGHTS_REFUSAL
+        and not re.search(r"\b40[134]\b|\b41[0-9]\b|\b42[0-9]\b", t.description or "")
+    ]
+    assert not silent, (
+        f"these tools can be refused and their description does not say how: {silent}")
+    assert set(_NO_RIGHTS_REFUSAL) <= {t.name for t in await mcp.list_tools()}, (
+        "the exempt list names a tool that no longer exists")

@@ -1650,8 +1650,14 @@ with the same words).
 (exactly one of `server_id` / `owner_id`; an owner row covers that account's present and future
 servers), `DELETE /admin/api/v1/blacklist/{entry_id}` — all three the caller's own rows only.
 
+<!-- copy keep d9e00 #431 -->
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
-`DELETE /admin/api/v1/tokens/{token_id}`
+`DELETE /admin/api/v1/tokens/{token_id}` — all three are also MCP tools (#431: `list_admin_tokens`,
+`create_admin_token`, `revoke_admin_token`). The 30-day cap and the self-only mint are the **MCP tools'**
+rules, not these routes': REST keeps its optional expiry (1–3650 days, or none), because that behaviour is
+somebody's script's contract, while an agent-facing credential is scoped and time-boxed. #822's
+containment is unchanged on both surfaces — REST refuses a `user_id` naming another account, and over MCP
+the field does not exist.
 
 **Users** (admin only, except `POST /users/me/delete` below) — `GET /admin/api/v1/users`,
 `POST /admin/api/v1/users`,

@@ -34,12 +34,20 @@ INSTRUCTIONS = (
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
     "<server>/<model_id> ids inference clients send to /v1. Shown-once secrets come back from exactly "
-    "three tools — create_server, regenerate_token, and create_client_key — and none of them can be "
-    "re-read afterwards: list_client_keys gives a key_prefix, and client_key_snippets describes a key "
-    "without printing it. Per-(server, model) prices (#243), per-model generation defaults (#150) and "
+    "four tools — create_server, regenerate_token, create_client_key, and create_admin_token (#431) — "
+    "and none of them can be re-read afterwards: list_client_keys gives a key_prefix, "
+    "client_key_snippets describes a key without printing it, and list_admin_tokens gives metadata. "
+    "Per-(server, model) prices (#243), per-model generation defaults (#150) and "
     "virtual pools (#363) each have their own tools (#430): a price, a default or a pool is one narrow "
     "call, not a whole-document apply, and each one is live on the next request. Mint what you need and "
     "revoke_client_key it when the job is done — #338 measured what a live throwaway key costs an hour. "
+    "Admin API tokens (#431) follow the same discipline in three tools of their own: list_admin_tokens "
+    "(metadata, no secret), create_admin_token, and revoke_admin_token. The mint is for this "
+    "credential's own account — no parameter exists to mint as somebody else — and it must name "
+    "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
+    "operator rule, and a refusal there mints nothing. Any tool whose rights do not cover the call "
+    "answers with the router's refusal verbatim, rule sentence included, so read the sentence and act on "
+    "it rather than retrying. "
     "export_config and import_config "
     "round-trip the whole declarative config — settings, servers, profiles, per-server model prices "
     "and capability "
@@ -83,6 +91,11 @@ def build_server(client: RouterClient) -> MCPServer:
         engine's own reply, `known-by-version` is what this router ships about the engine's family and
         version without asking it — same keys as `route_matrix`, and only the first is something a
         routing decision may rest on today.
+
+        **Rights: owner-or-admin.** An id you cannot see and an id that does not exist both answer `404`,
+        without saying which. A tombstoned server answers `200` here, badged `deleted: true`, because the
+        row is what its owner reads afterwards — the mutation routes are the ones that refuse it, with
+        `410`.
         """
         return await client.get_server(server_id)
 
@@ -154,6 +167,13 @@ def build_server(client: RouterClient) -> MCPServer:
         There is no wire-protocol parameter (#239): what an engine speaks is what its probe
         answers, nobody pins it, and a new server reports its protocols as unknown until the
         first fingerprint cycle runs. get_server reports the probed set.
+
+        **Rights and refusals:** any **active** account may register a server, and it owns what it
+        creates — an administrator's mint lands on the administrator, not on somebody else. A name no
+        active server and no live username claims is required, and a collision is `409` (#677: matching
+        folds case, so `GPU1` and `gpu1` are one name). A malformed field, or a direct `engine_url` the
+        SSRF guard forbids, is `422` (§11). A detected nested router is **not** a refusal: the create
+        answers 201 and `nested_router: refused` (#139), which is why the response is read, not assumed.
         """
         fields: dict[str, Any] = {
             "name": name, "display_name": display_name, "connect_mode": connect_mode,
@@ -314,28 +334,65 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Allowed on a server you do not own (#194): stopping a foreign server protects the
         cluster. The owner is the only one who can put it back.
+
+        Reaching the row is owner-or-admin: another account's server answers `404` to a normal account,
+        as an unknown id does, and a tombstone `410`. A disable that lands on a foreign machine is
+        recorded as a server edit so its owner can read who did it and when (#243 D).
         """
         return await client.disable_server(server_id)
 
     @mcp.tool()
     async def revoke_server(server_id: int) -> dict[str, Any]:
-        """Invalidate a tunnel server's current token and drop its agent connection."""
+        """Invalidate a tunnel server's current token and drop its agent connection.
+
+        **Owner-or-admin, and deliberately an administrator's lever** (#243 A): this creates nothing — it
+        clears the stored hash and closes the live socket now rather than at the next handshake — so
+        cutting off a misbehaving machine needs no negotiation with its owner, and the act is recorded and
+        announced to them. The mirror tool, `regenerate_token`, is owner-only for the opposite reason.
+        A row you cannot see is `404`, a tombstone `410`, and a direct server has no token to revoke.
+        """
         return await client.revoke_server(server_id)
 
     @mcp.tool()
     async def regenerate_token(server_id: int) -> dict[str, Any]:
-        """Mint a fresh tunnel token + docker_command (shown once); invalidates the old one."""
+        """Mint a fresh tunnel token + docker_command (shown once); invalidates the old one.
+
+        The old token stops authenticating and the live agent socket is closed immediately, so the
+        inference host must be re-run with the returned command: this is the repair path when a secret is
+        lost, not a read.
+
+        **Owner only — not an administrator's lever** (#243 A). Minting invalidates the credential the
+        owner's agent holds, drops their running connection, and hands a command for *their* machine to
+        whoever called, which is why `revoke_server` stays open to an admin and this does not. Refusals:
+        `403` for a non-owner, `400` for a direct server (it has no token), `404` for a row the caller
+        cannot see, `410` for a tombstone, and `403` for the owner while their own account is deactivated
+        (#292: a suspended account may not issue a new way to run work).
+        """
         return await client.regenerate_token(server_id)
 
     @mcp.tool()
     async def delete_server(server_id: int) -> dict[str, Any]:
-        """Soft-delete (tombstone) a server; metrics and request attribution are preserved."""
+        """Soft-delete (tombstone) a server; metrics and request attribution are preserved.
+
+        Owner-or-admin, and a foreign id answers `404` as an unknown one does. Re-deleting an
+        already-deleted server is `204` again, so a retry is harmless, while `update_server` and the
+        action routes answer `410` against the same id. Deleting somebody else's machine is the one
+        foreign action its owner cannot see coming and cannot undo — the tunnel token and engine key are
+        wiped, its models, share grants and pins dropped, and its agent socket closed at once — so it is
+        recorded and announced (#243 D).
+        """
         await client.delete_server(server_id)
         return {"deleted": True, "server_id": server_id}
 
     @mcp.tool()
     async def connect_instructions(server_id: int) -> dict[str, Any]:
-        """How to connect this server's agent, without rotating its token (non-destructive)."""
+        """How to connect this server's agent, without rotating its token (non-destructive).
+
+        The read an agent reaches for when the original secret is gone: the command comes back with
+        `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` in place of the token rather than silently minting a new one.
+        **Owner-or-admin** (`404` for a row you cannot see, `410` for a tombstone); a direct server
+        reports `needs_agent: false` and a null command, because the router dials it.
+        """
         return await client.connect_instructions(server_id)
 
     @mcp.tool()
@@ -375,6 +432,11 @@ def build_server(client: RouterClient) -> MCPServer:
         excluded, so the number reflects what is actually serveable right now. `capacity` is `null`
         when any contributing server runs with no limit (`max_concurrent: 0`, #697) — the sum has no
         answer then, and `servers` names the machine whose 0 caused it.
+
+        **Scoping matches the model catalog:** an administrator is answered every server, a normal
+        account only its own — so a capacity figure that looks too small may simply be a machine somebody
+        else runs, and `servers` is what tells you whether you are being scoped or genuinely full. A model
+        no live server offers answers `404`.
         """
         return await client.model_capacity(model)
 
@@ -581,6 +643,10 @@ def build_server(client: RouterClient) -> MCPServer:
         and you are acting on it as an administrator, which overwrites every model's defaults on it at
         once, records one line naming the models that actually moved, and is announced to its owner (#243
         D). Say that to your operator before making the call.
+
+        **Rights: owner-or-admin.** A row on a machine you do not own answers `404` to a normal account —
+        the same "not yours, not here" the servers surface gives — so a `404` here means either the row is
+        gone or it is not yours, and this read is not the place to find out which.
         """
         return await client.apply_model_params_to_server(server_id, model)
 
@@ -709,6 +775,82 @@ def build_server(client: RouterClient) -> MCPServer:
         stops working.
         """
         return await client.revoke_client_key(key_id)
+
+    @mcp.tool()
+    async def list_admin_tokens() -> list[dict[str, Any]]:
+        """The admin API tokens (`Authorization: Bearer …`) this credential can see — **metadata, never a secret**.
+
+        Rows carry `id`, `name`, `owner_id` / `owner_username`, `created_at`, `last_used_at`,
+        `created_by` / `created_by_username`, `expires_at` and `expired`. Nothing in the set can be
+        replayed, because the router stores only a SHA-256 hash and the plaintext exists for one response
+        after the mint. `last_used_at: null` means the token has never authenticated a call — the tell of
+        an orphaned credential, and the reason to read this list before revoking anything from it.
+
+        **Scope (#822, so you know what a missing row means):** an ordinary account is answered its
+        **own** tokens; an administrator is answered **every account's**, each row naming its owner, which
+        is what makes somebody else's leaked credential visible and stoppable. Expired rows stay listed
+        with `expired: true` rather than vanishing, because a stale credential somebody is still trying to
+        use is the interesting one. A token that is not yours is not hidden from an administrator here —
+        `404` is the answer on the *revoke* route, where ownership is what is being asserted.
+
+        A deactivated account may still read its own list (#356: the levers that *reduce* exposure stay
+        open). Only a missing or expired credential is refused, with `401`.
+        """
+        return await client.list_admin_tokens()
+
+    @mcp.tool()
+    async def create_admin_token(name: str, expires_in_days: int) -> dict[str, Any]:
+        """Mint an admin API token for **this credential's own account** — `token` is shown once, ever.
+
+        Capture the `token` field the moment it arrives: it is stored as SHA-256, so it can never be read
+        back, `list_admin_tokens` gives metadata from here on, and a lost token is revoked and replaced
+        rather than recovered. This is the credential an agent or script calls the admin API with, so it
+        is the one mint with the widest reach — a client key (`create_client_key`) is the narrower tool and
+        usually the one you actually want.
+
+        **Two rules are enforced here, not left to you (#431's ruling):**
+
+        * **`expires_in_days` is required, and 30 is the maximum.** The floor lives in this tool rather
+          than in the route on purpose: REST lets a human mint a token with no expiry, because that
+          behaviour is somebody's script's contract, but an agent-facing credential is scoped and
+          time-boxed by this project's own operator rule, and nothing minted through MCP may outlive its
+          job indefinitely. Asking for more than 30 days, or omitting the figure, **refuses and mints
+          nothing** — re-mint later rather than carrying a permanent credential, or have a human mint the
+          long-lived one over REST.
+        * **There is no way to mint for another account.** No `user_id` parameter exists, and none is
+          sent. REST still accepts the field and answers `403` with the rule's sentence
+          ("Tokens are minted for the caller only … an admin never holds a credential that speaks as
+          another account", #822); here the question cannot be phrased. The operator pattern is the
+          replacement shape: the operator account mints its own time-boxed token and hands it over out of
+          band.
+
+        What the route still decides reaches you **verbatim, rule sentence included**: a deactivated
+        account is refused `403` (#292 — a suspended account may not issue a new way to run work), and an
+        empty or 80-character-exceeding `name` is `422`.
+
+        **Revoke what you mint.** `revoke_admin_token` takes the id from the response or from
+        `list_admin_tokens`, and the cut is immediate. A minted-and-forgotten admin token is a live
+        operator credential on somebody's router.
+        """
+        return await client.create_admin_token(name, expires_in_days=expires_in_days)
+
+    @mcp.tool()
+    async def revoke_admin_token(token_id: int) -> None:
+        """Delete an admin API token so it stops authenticating immediately (204, no body).
+
+        The router looks the hash up per request — there is no credential cache on this path — so the cut
+        lands on the token's very next call, not after a TTL. **This includes the token you are calling
+        with**: revoking your own credential locks you out mid-task, so revoke what you minted for a job
+        and read `list_admin_tokens` first if you are not certain which id that was.
+
+        **Rights: owner-or-admin.** Someone else's token answers `404` to a normal account, exactly as an
+        unknown id does — this API hides objects that are not yours rather than confirming they exist —
+        while an administrator sees every account's ids in the list and may cut any of them, which is the
+        containment half of #822: visibility without a credential that speaks as another account.
+        Re-running the revoke is a harmless `204`. A revocation is not an undo: request history keeps its
+        attribution to the retired token.
+        """
+        return await client.revoke_admin_token(token_id)
 
     @mcp.tool()
     async def list_virtual_profiles() -> list[dict[str, Any]]:
@@ -922,6 +1064,12 @@ def build_server(client: RouterClient) -> MCPServer:
         `foreign_rows` instead of written. `restore` then has nothing to lift and reports
         `restore_skipped` — a non-admin cannot reach foreign rows by asking. An admin's export
         imported with a normal token therefore applies its own-account half only: say which half.
+
+        **So a refusal here is the credential speaking, not the document.** A normal account never reaches
+        the fleet route at all: its document goes to the account-scoped route, which answers `scoped: true`
+        and refuses settings outright. The one whole-document refusal is `422` — a document whose
+        `settings` name `notify_gotify_token` (#325), a credential, which is not something an import may
+        place by skipping a line.
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
 
