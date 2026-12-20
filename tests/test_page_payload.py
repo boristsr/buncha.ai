@@ -195,7 +195,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 282 * KB,  # #535 raised this 281 → 282 KB. One sentence of operator copy
+    "/settings": 283 * KB,  # #864 raised this 282 → 283 KB. One help string grew: `pin_flip_cooldown_s`
+    # stopped routing an operator's choice to `suppressed_rate`, which is `None` forever on a fleet where
+    # each model lives on one server, and now names the `no_alt` split the same report prints and what a
+    # `None` means (the window never asked, not never used). Measured 289,216 bytes on this fixture
+    # against the 287,852 #535 recorded (+1,364: one longer help string, rendered twice per #543).
+    # 283 KB = 289,792 leaves ~576 bytes, so this stays the tightest budget on the page. Nothing was
+    # shortened to fit.
+    #
+    # #535 raised this 281 → 282 KB. One sentence of operator copy
     # moved into two existing help strings — the queue wait window now says the wait is one fleet clock that
     # any machine the request may run on ends, and the per-key depth compares its refusal with the fleet depth
     # instead of with a full server, which no longer caps its own queue (#393's SPEC-R1). Measured 287,852

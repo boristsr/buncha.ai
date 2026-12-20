@@ -545,8 +545,16 @@ async def get_flips(
     displaced" (#66). `displaced` is the case the maintainer's rule endorses: better-ranked traffic
     queued on the pinned machine while another server the key may use could have started the request
     this instant. `cooldown` is that same situation inside the flip window, so `suppressed_rate` —
-    cooldown over displaced-plus-cooldown — is the window's own utilisation and the number to
-    re-choose `pin_flip_cooldown_s` from. `load` says the cache was spent for capacity rather than
+    cooldown over displaced-plus-cooldown — is the window's own utilisation and, where its population
+    exists, the number to re-choose `pin_flip_cooldown_s` from. `suppressed_rate_population` is that
+    denominator and `suppressed_rate_quotable` says whether it is big enough for the two readings to
+    mean anything; a `None` rate means the window was never **asked**, not that it never limited
+    anything. On a fleet where each model lives on one authorized machine that population is
+    unreachable by construction, so the headline figure here is the split of `no_alt`: `no_alt_late`
+    (nobody outranked this caller) against `no_alt_starved_nowhere_to_move` (waiters ahead of it on the
+    pinned machine with no peer to move to), with `no_alt_starved_share` between them and
+    `no_alt_uncounted` keeping the rows #673 predates out of both answers (#864).
+    `load` says the cache was spent for capacity rather than
     priority, `no_alt` that there was nowhere to move to, and `chain` that a `previous_response_id`
     turn forbade the question (#355).
 
@@ -621,9 +629,15 @@ async def get_cooldowns(
     `notify_spike_cooldown_s` (#110) — and until now the honest answer to "what should this be" was
     the default. This reports what each one actually did over the period.
 
-    `pin_flip` is the displacement shadow's own arithmetic: `displaced` plus `held_back` rows, and
-    `suppressed_rate` between them — that rate is the window's utilisation, near 0 meaning it never
-    limited anything and near 1 meaning this fleet's clients are displaced repeatedly.
+    `pin_flip` reports the split first and the rate second (#864). `no_alt_late` and
+    `no_alt_starved_nowhere_to_move` are the two ways a pinned caller ends up with no peer to move to,
+    split by #673's outranking count, and on a fleet where each model lives on one machine they are the
+    only figures this section can produce. `suppressed_rate` — `held_back` over `displaced` plus
+    `held_back` — stays for the fleets that have that population: near 0 meaning the window never
+    limited anything, near 1 meaning these clients are displaced repeatedly. It is `None` where the
+    population is zero, which means the window was never **asked** and is not the near-0 reading, and
+    `suppressed_rate_quotable` says so when the population exists but is too thin for one verdict to be
+    worth less than five points.
     `swap` counts the `model_swap_cooldown` refusals and, for each machine held back, the gap until
     **that machine served that model again** (`ask_back_p50_s`, `ask_back_p90_s`, `ask_back_max_s`):
     a gap ending just past the window means the window was the whole wait, while a gap far past it

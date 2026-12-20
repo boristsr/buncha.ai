@@ -29,6 +29,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import case
 from sqlmodel import func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -36,9 +37,15 @@ from ..config import get_settings
 from ..models import RequestLog, Server, utcnow
 from ..notify.detector import spike_cooldown_stats
 from ..proxy.admission import LOAD_FAILED, SWAP_COOLDOWN, WARMING, parse_note
+from ..routing.displacement import VERDICT_NO_ALT
 from ..routing.metrics import metrics_registry
 from ..routing.warmth import busy_swap_stats, swap_counters
-from .analytics import OTHER_SERVER, _owned_server_ids, _window
+from .analytics import (
+    OTHER_SERVER,
+    SUPPRESSED_RATE_MIN_POPULATION,
+    _owned_server_ids,
+    _window,
+)
 
 # The ledger classes each window leaves behind. Named here, not inline, because a class list is the
 # only place a reader can check that a window's evidence is what this report claims it is.
@@ -107,13 +114,20 @@ KNOBS: tuple[dict[str, str], ...] = (
         "evidence": "the displacement shadow's own `cooldown` verdicts",
         "note": (
             "A pinned caller that was outranked inside the window is recorded as `cooldown` rather "
-            "than moved, so the window's utilisation is `suppressed_rate` — cooldown over "
-            "displaced-plus-cooldown. It is the only knob of the six whose evidence names the "
-            "decision and nothing else: the flip never happens, so there is no later cost to read. "
-            "Since #643 the window also holds the pin itself, and that half is not in this row — a "
-            "held write is a served request with no ledger event of its own, so it is counted on "
-            "`GET /admin/api/v1/pins` as `writes_held`. Read the two together to tell a window that "
-            "reports from one that acts."
+            "than moved, so where that population exists the window's utilisation is "
+            "`suppressed_rate` — cooldown over displaced-plus-cooldown — and `suppressed_rate_quotable` "
+            "says whether there are enough rows for that rate to carry its two readings. On a fleet where "
+            "each model lives on one authorized machine it is `None` forever, which means the window was "
+            "never **asked**, not that it limited nothing (#864). Read the split instead there: of the "
+            "`no_alt` rows, `no_alt_starved_nowhere_to_move` are callers with waiters ahead of them on "
+            "the pinned machine and nowhere else the model could run, and `no_alt_late` are callers "
+            "nobody outranked. A fleet that produces only the second figure has no churn for this "
+            "window to bound; a fleet producing the first is where its length matters. It is the only "
+            "knob of the six whose evidence names the decision and nothing else: the flip never happens, "
+            "so there is no later cost to read. Since #643 the window also holds the pin itself, and "
+            "that half is not in this row — a held write is a served request with no ledger event of "
+            "its own, so it is counted on `GET /admin/api/v1/pins` as `writes_held`. Read the two "
+            "together to tell a window that reports from one that acts."
         ),
     },
     {
@@ -284,13 +298,40 @@ async def cooldown_report(
     displaced = int(flip_counts.get("displaced", 0))
     held_back = int(flip_counts.get(FLIP_COOLDOWN, 0))
     evaluated = sum(int(v or 0) for v in flip_counts.values())
+    # #864: the split that makes this section readable at all on a one-machine-per-model fleet. Such a
+    # fleet writes `no_alt` for every pinned request it cannot start now and never writes `displaced` or
+    # `cooldown`, so `suppressed_rate` below is `None` there by construction — and #673's outranking
+    # count splits `no_alt` into the two cases that do differ: nobody outranked it (merely late), or
+    # waiters were ahead of it on the pinned machine with nowhere else the model could run. A `NULL`
+    # count means the count was never taken and is kept apart from both answers (#66).
+    starved, late, uncounted = (await db.exec(
+        select(
+            func.sum(case((RequestLog.flip_outranking > 0, 1), else_=0)),
+            func.sum(case((RequestLog.flip_outranking == 0, 1), else_=0)),
+            func.sum(case((RequestLog.flip_outranking.is_(None), 1), else_=0)),
+        ).where(*conds, RequestLog.flip_verdict == VERDICT_NO_ALT)
+    )).one()
+    starved, late, uncounted = int(starved or 0), int(late or 0), int(uncounted or 0)
+    no_alt_rows = int(flip_counts.get(VERDICT_NO_ALT, 0))
+    population = displaced + held_back
     out["pin_flip"] = {
         "value_s": settings.pin_flip_cooldown_s,
         "shadow_evaluated": evaluated,
+        # The headline figure (#864): the two-way split of `no_alt`, which exists on every fleet shape.
+        "no_alt": no_alt_rows,
+        "no_alt_late": late,
+        "no_alt_starved_nowhere_to_move": starved,
+        "no_alt_starved_share": (round(starved / (late + starved), 3)
+                                 if late + starved else None),
+        "no_alt_uncounted": uncounted,
         "displaced": displaced,
         "held_back": held_back,
-        "suppressed_rate": round(held_back / (displaced + held_back), 3)
-        if displaced + held_back else None,
+        "suppressed_rate": round(held_back / population, 3) if population else None,
+        # A `None` rate means the window was never asked, not that it never limited anything, and a thin
+        # population means the rate is one verdict's opinion. Both said outright (#864).
+        "suppressed_rate_population": population,
+        "suppressed_rate_quotable": (bool(population)
+                                     and population >= SUPPRESSED_RATE_MIN_POPULATION),
     }
 
     # --- the swap and load-failure windows: rows first, then who each row blames

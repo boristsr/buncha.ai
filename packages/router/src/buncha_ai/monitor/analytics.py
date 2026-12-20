@@ -50,6 +50,7 @@ from ..proxy.route_gaps import GAP_ERROR_CLASSES
 from ..routing.displacement import (
     VERDICT_COOLDOWN,
     VERDICT_DISPLACED,
+    VERDICT_NO_ALT,
     VERDICTS,
 )
 from ..routing.lease import (
@@ -1908,6 +1909,28 @@ def _verdict_flag(verdict: str) -> ColumnElement[Any]:
     return case((RequestLog.flip_verdict == verdict, 1), else_=0)
 
 
+def _no_alt_flag(*conditions: ColumnElement[bool]) -> ColumnElement[Any]:
+    """One slice of the `no_alt` population as a 1/0 `case`, split by #673's outranking count (#864).
+
+    The three slices together are every `no_alt` row: outranked with nowhere to move, nobody outranked
+    it (merely late), and the count never taken. `NULL` is named rather than folded into either answer,
+    because a `no_alt` row with no count is a build older than #673 and counting it as "late" would
+    understate the callers the rule exists for (#66).
+    """
+    return case((and_(RequestLog.flip_verdict == VERDICT_NO_ALT, *conditions), 1), else_=0)
+
+
+# #864: how big `displaced + cooldown` has to be before `suppressed_rate` is worth quoting. The bound is
+# arithmetic, not taste: with n rows in the denominator one verdict moves the rate by 1/n, and the
+# reading an operator is asked to make — "near 0, the window is never used" against "near 1, it is doing
+# its job" — collapses once a single verdict is worth five points or more. Below it the report still
+# prints the rate, and says it is too thin to quote, so `None` stops being the only signal that a fleet
+# cannot produce this population at all. Measured on the live fleet 2026-12-20: a 24 h window carries 3
+# such rows (flagged), 7 d carries 43, 30 d carries 834 — the bound fires on the window an operator
+# reaches for first and clears on the one that actually has evidence.
+SUPPRESSED_RATE_MIN_POPULATION = 20
+
+
 def _wait_expr() -> ColumnElement[Any]:
     """The queue wait a flip would have removed, or NULL when this row paid no wait.
 
@@ -1936,10 +1959,26 @@ async def flip_report(
       abandoned — what a flip *spends* — read against the queue waits on the same rows, which is
       what a flip *saves*. `avg_displaced_wait_ms` is the saving side.
 
-    `suppressed_rate` is the number that chooses `pin_flip_cooldown_s`: the share of
-    displacement-shaped verdicts the window held back. Near 0 means the limit is never used and the
-    window could be shorter; near 1 means this fleet's clients get displaced repeatedly and the
-    window is doing its job.
+    **The headline is the split of `no_alt`, not the rate** (#864). A fleet where each model lives on
+    one authorized machine produces `no_alt` for every pinned request it cannot start now, and produces
+    `displaced` and `cooldown` never at all — so the rate below is permanently `None` on the common fleet
+    shape, while `no_alt` has a population on exactly those fleets. #673's `flip_outranking` splits it:
+    `no_alt_late` is a caller nobody outranked, simply waiting; `no_alt_starved_nowhere_to_move` is
+    the case the flip rule exists for — waiters ahead of it on the pinned machine and nowhere else the
+    model could run — and `no_alt_starved_share` is the fleet figure, taken over the rows the count can
+    answer for (late plus starved) so uncounted rows cannot push it toward zero. `no_alt_uncounted` keeps
+    the `NULL`s apart from both: a count of `NULL` means the count was never taken, and folding it into
+    "merely late" hides the rule (#66).
+
+    `suppressed_rate` stays, and is still the number that chooses `pin_flip_cooldown_s` where its
+    population exists: the share of displacement-shaped verdicts the window held back. Near 0 means the
+    limit is never used and the window could be shorter; near 1 means this fleet's clients get displaced
+    repeatedly and the window is doing its job. A `None` is **not** the near-0 reading: it means the limit
+    was never *asked*. `suppressed_rate_population` is the denominator it was divided by and
+    `suppressed_rate_quotable` says whether that denominator is big enough for the two readings to mean
+    anything — below `SUPPRESSED_RATE_MIN_POPULATION` one verdict moves the rate by five points or
+    more, so a thin window now says "too few rows to quote" instead of printing a number that reads as
+    evidence.
 
     Scope and masking are the same as every other analytics read: admins see everything, a
     non-admin sees their own traffic plus traffic on servers they own (#133's scope, #206's
@@ -1966,12 +2005,17 @@ async def flip_report(
                 func.count(RequestLog.queue_wait_ms),
                 func.avg(case((RequestLog.flip_verdict == VERDICT_DISPLACED,
                                RequestLog.queue_wait_ms))),
+                # #864's three slices of `no_alt`, read positionally after the existing columns so the
+                # `base` arithmetic above stays put when a column is added here.
+                func.sum(_no_alt_flag(RequestLog.flip_outranking > 0)),
+                func.sum(_no_alt_flag(RequestLog.flip_outranking == 0)),
+                func.sum(_no_alt_flag(RequestLog.flip_outranking.is_(None))),
             ).where(*conds)
         )
     ).one()
     # One select, read positionally: the count, one column per verdict, then the cost pair, the
-    # wait pair, and the displaced-only mean. `1 + len(VERDICTS)` is where the non-count columns
-    # start, so the report cannot drift when a verdict is added to the vocabulary.
+    # wait pair, the displaced-only mean, and the `no_alt` split. `1 + len(VERDICTS)` is where the
+    # non-count columns start, so the report cannot drift when a verdict is added to the vocabulary.
     evaluated = int(totals[0] or 0)
     verdicts = {v: int(totals[1 + i] or 0) for i, v in enumerate(VERDICTS)}
     base = 1 + len(VERDICTS)
@@ -1980,18 +2024,44 @@ async def flip_report(
     avg_wait = totals[base + 2]
     wait_rows = int(totals[base + 3] or 0)
     avg_displaced_wait = totals[base + 4]
+    no_alt_starved = int(totals[base + 5] or 0)
+    no_alt_late = int(totals[base + 6] or 0)
+    no_alt_uncounted = int(totals[base + 7] or 0)
     # Both sides of the trade are reported as means over the rows that carry them, because the two
     # populations differ: a verdict can be recorded on a request that never waited, and a queue
     # wait exists on rows the shadow may not have evaluated at all.
     moved = verdicts[VERDICT_DISPLACED] + verdicts[VERDICT_COOLDOWN]
+    # The three slices partition `no_alt` by construction — `> 0`, `== 0`, `IS NULL` — so a window that
+    # does not add up is a query bug, not a state to report, and is left to fail visibly.
+    no_alt_rows = verdicts[VERDICT_NO_ALT]
+    # The share is taken over the rows #673's count can answer for, not over `no_alt` entire: an
+    # uncounted row cannot be called late or starved, so putting it in the denominator would push the
+    # share toward 0 and read as "this fleet has no starved callers" on a fleet whose rows predate the
+    # count. `no_alt_uncounted` is reported beside it so the reader sees how much the share does not
+    # cover (#66).
+    no_alt_counted = no_alt_late + no_alt_starved
     out: dict[str, Any] = {
         "evaluated": evaluated,
         "verdicts": verdicts,
+        # #864's headline figure, on every fleet: `no_alt` split by #673's outranking count. On a fleet
+        # where each model lives on one authorized machine this is the only figure the shadow can
+        # produce, and the starved slice is the case the flip rule exists for.
+        "no_alt": no_alt_rows,
+        "no_alt_late": no_alt_late,
+        "no_alt_starved_nowhere_to_move": no_alt_starved,
+        "no_alt_starved_share": (
+            round(no_alt_starved / no_alt_counted, 3) if no_alt_counted else None),
+        "no_alt_uncounted": no_alt_uncounted,
         # The two verdicts the flip window is the bound on. Their sum is the churn the maintainer's
         # rule limits, so the ratio below is the limit's own utilisation.
         "displaced": verdicts[VERDICT_DISPLACED],
         "cooldown": verdicts[VERDICT_COOLDOWN],
         "suppressed_rate": round(verdicts[VERDICT_COOLDOWN] / moved, 3) if moved else None,
+        # A `None` rate means "never asked", not "never used", and a small `moved` means the rate is a
+        # one-row accident. Both are said outright so a reader cannot take either as evidence the
+        # window does nothing (#864).
+        "suppressed_rate_population": moved,
+        "suppressed_rate_quotable": bool(moved) and moved >= SUPPRESSED_RATE_MIN_POPULATION,
         "cost_ms": cost_total,
         "avg_cost_ms": round(cost_total / cost_count) if cost_count else None,
         # What a flip would remove, over the evaluated rows that actually waited.

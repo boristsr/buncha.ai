@@ -2344,7 +2344,11 @@ def check_pin_flip(rows: list[Row], knobs: dict[str, Any]) -> Check:
         "verdicts": dict(sorted(verdicts.items())),
         "no_alt_late": len(no_alt_late),
         "no_alt_starved_nowhere_to_move": len(no_alt_starved),
-        "no_alt_starved_share": _share(len(no_alt_starved), len(no_alt)),
+        # Over the rows #673's count can answer for, not over `no_alt` entire: an uncounted row is
+        # neither late nor starved, and counting it in the denominator would pull the share toward 0 and
+        # read as "no starved callers" on a window whose rows predate the count (#66). Same denominator
+        # as `/analytics/flips` and `/analytics/cooldowns` print (#864).
+        "no_alt_starved_share": _share(len(no_alt_starved), len(no_alt_late) + len(no_alt_starved)),
         "outranking_waiters": _pct(counted, lambda r: r.flip_outranking or 0),
         "chain_verdict_rows": chain_rows,
         "verdict_rows_without_a_count": len(uncounted),

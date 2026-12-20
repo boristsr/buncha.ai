@@ -1006,7 +1006,10 @@ most one machine was held back within a single `model_swap_cooldown_window_s` an
 which is the figure comparable with `model_swap_cooldown_max_swaps`, and a peak nowhere near the cap says
 that axis was inert however busy the fleet looked. The load-failure window reports the outcome of the
 first attempt after each refusal it caused, and the pin-flip window re-prints the displacement shadow's
-`suppressed_rate`.
+`no_alt` split — callers starved with nowhere to move against callers merely late — and, where its
+population exists, `suppressed_rate` (#864: on a fleet where each model lives on one server that rate is
+`None` for as long as the fleet lasts, which means the window was never *asked*, not that it never
+limited anything).
 
 Which machine a refusal belongs to is read out of `admission_note` (#341), not out of the row's
 `server_id`: a cooldown refusal is an out-of-queue refusal (#133), so its row has no machine at all —

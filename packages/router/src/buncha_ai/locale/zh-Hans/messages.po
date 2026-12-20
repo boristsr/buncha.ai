@@ -1502,6 +1502,35 @@ msgstr "已判定"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
+"Judged attempts where the pinned server could not start the request now, no"
+" other server this key may use could either, and waiters ahead of this "
+"client on that server outranked it — the case the flip rule exists for. On "
+"a fleet where each model lives on exactly one server this is the figure "
+"with signal in it: the flip-window card further along cannot be computed "
+"there at all, because such a fleet never produces the verdicts its "
+"denominator is made of."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Starved, nowhere to move"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
+"Judged attempts where the pinned server could not start the request now and"
+" there was nowhere else for it to go, but nothing outranked this client "
+"either: it is waiting, not being passed over. Counted apart from the card "
+"beside it on purpose — only the starved half is what a flip could answer, "
+"and a window's length is chosen against that half."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+#, fuzzy
+msgid "Merely late"
+msgstr "模型状态"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid ""
 "Would move the client: higher-priority requests are queued on the pinned "
 "server while another server this key may use could start the request now. "
 "Moving it rebuilds its prompt — the cost below — to remove a wait like the "
@@ -1531,8 +1560,12 @@ msgid ""
 "Of the attempts that wanted to move, how many the flip window held back. "
 "Near 0 means the window is never used and could be shorter; near 100%% "
 "means these clients get displaced repeatedly and the window is doing its "
-"job."
-msgstr "在想要移动的尝试中，有多少被翻转窗口拦截。接近 0 表示从不使用该窗口，窗口可以更短；接近 100%% 表示这些客户端被反复抢占，窗口正在发挥作用。"
+"job. A dash is not the near-0 reading: it means the window was never asked,"
+" which on a fleet where each model lives on one server is permanent — read "
+"the two cards at the head of this row instead. A share in brackets is the "
+"count beside it: too few attempts wanted to move for this rate to say "
+"anything yet."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Flip window used"
@@ -8644,4 +8677,16 @@ msgstr "· 所有者已删除的用户"
 #~ "or a fresh start records nothing "
 #~ "until a repeat request arrives."
 #~ msgstr ""
+
+#~ msgid ""
+#~ "Of the attempts that wanted to move,"
+#~ " how many the flip window held "
+#~ "back. Near 0 means the window is "
+#~ "never used and could be shorter; "
+#~ "near 100%% means these clients get "
+#~ "displaced repeatedly and the window is "
+#~ "doing its job."
+#~ msgstr ""
+#~ "在想要移动的尝试中，有多少被翻转窗口拦截。接近 0 表示从不使用该窗口，窗口可以更短；接近 100%%"
+#~ " 表示这些客户端被反复抢占，窗口正在发挥作用。"
 

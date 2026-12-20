@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 23_582,
+        Gap("setting help prose", ("button.tip",), 23_850,
             "the 117 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -209,7 +209,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "may run on ends, and `Per-key queue depth`'s compares its refusal with the fleet depth rather "
             "than with a full server, since SPEC-R1 retired the per-machine cap. The old wording was not "
             "merely dated: it argued against the knob it describes, because an operator who believes only one "
-            "machine can end a wait will not raise the window that bounds every machine's."),
+            "machine can end a wait will not raise the window that bounds every machine's. Measured 23,790 "
+            "after #864: the pin-flip window's help stops sending the operator to `suppressed_rate` alone. "
+            "That rate is `None` for as long as a fleet where each model lives on one server exists — the "
+            "shape the live fleet has — and both of its documented readings mean something other than "
+            "absent, so the help now names the split of `no_alt` the same report prints and says what a "
+            "`None` is: the window never asked, not the window never used."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

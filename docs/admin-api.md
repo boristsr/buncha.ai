@@ -3120,9 +3120,17 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   displaced* (#66). `displaced` is the case the maintainer's rule endorses: strictly higher-priority
   requests are queued on the pinned server (§6.1) while another server that key may use could start
   this request this instant (#314's question). `cooldown` is the same situation inside that
-  (key, model)'s flip window, so the client stays put; `suppressed_rate` — cooldown over
-  displaced-plus-cooldown — is that window's own utilisation and the number to re-choose
-  `pin_flip_cooldown_s` from. `load` says the cache was spent for **capacity** rather than priority
+  (key, model)'s flip window, so the client stays put. **The headline is the split of `no_alt`** (#864):
+  `no_alt_late` are judged attempts where nothing outranked the caller and there was nowhere to move it
+  either; `no_alt_starved_nowhere_to_move` are those with waiters ahead of them on the pinned machine and
+  no peer to move to — the case the flip rule exists for. `no_alt_starved_share` is between them, taken
+  over the rows #673's `flip_outranking` can answer for, and `no_alt_uncounted` keeps pre-#673 rows out of
+  both answers. `suppressed_rate` — cooldown over displaced-plus-cooldown — stays as that window's own
+  utilisation, and is the number to re-choose `pin_flip_cooldown_s` from **where its population exists**:
+  it is `None` on a fleet where each model lives on one machine, which means the window was never
+  *asked*, not that it never limited anything, and `suppressed_rate_population` with
+  `suppressed_rate_quotable` say the same when the denominator exists but is too thin to carry the
+  reading (below 20 rows, one verdict is worth five points or more). `load` says the cache was spent for **capacity** rather than priority
   (nobody outranks this request), which the rule does not endorse; `no_alt` says there was nowhere to
   move to; `chain` says a `previous_response_id` turn forbade the question (#355). The trade is
   priced on both sides — `cost_ms` / `avg_cost_ms` are what rebuilding those prompts would spend,
@@ -3180,7 +3188,8 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   `evaluated` and says how much the ratio figures are worth. `enforce_ratio` (2.0) is that floor — the
   same ratio the thrash report enforces a residency hold by — and `worth_it_rate` is its utilisation,
   the share of *weighed* swaps that cleared it: the number #344's acting commit re-chooses its threshold
-  from, exactly as `suppressed_rate` is the number `pin_flip_cooldown_s` is chosen from. The bands
+  from, exactly as the `no_alt` split is the figure `pin_flip_cooldown_s` is chosen from on the fleets
+  that cannot produce `displaced` at all (#864). The bands
   `below_1x`, `from_1x`, `from_enforce_ratio` and `from_2x_enforce_ratio` are anchored on that ratio
   rather than on round milliseconds and cover every priced row exactly once; `from_1x` — pays for
   itself, but not twice over — is the difference between a fleet where eviction is never wanted and one
@@ -3206,7 +3215,8 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   who has to choose it.
 - `GET /analytics/cooldowns?window=24h` — what the router's six cooldown windows are worth in the period
   (#718), so their values are chosen from evidence rather than from defaults. `pin_flip` re-prints the
-  displacement shadow's arithmetic (`displaced`, `held_back`, `suppressed_rate` — that rate is
+  displacement shadow's own figures — the `no_alt` split (`no_alt_late`, `no_alt_starved_nowhere_to_move`,
+  `no_alt_starved_share`, `no_alt_uncounted`), then `displaced`, `held_back` and `suppressed_rate` (that rate is
   `pin_flip_cooldown_s`'s own utilisation). The window's other half is not here and cannot be: pin
   writes the window refused were served requests, so they left no row to count — `GET /pins` reports
   them as `writes_held` (#643). `swap` counts the `model_swap_cooldown` refusals and, for
