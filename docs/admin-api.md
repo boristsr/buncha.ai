@@ -2588,6 +2588,12 @@ become one. The same reasoning keeps a build string out of refusal bodies: #312'
 caller needs in order to retry, never whose machine state refused them, and a version number is the same
 category of fact — true of the service rather than of the request.
 
+The same five values — commit, image tag, build time, dirty and schema revision — also render on the
+**Settings** page for a signed-in admin (#908), in a read-only block outside the settings form: the
+page is already admin-gated, which is the audience this ruling named, and the block is deliberately
+not in `base.html`'s footer, which renders on `/login` too. The API remains the answer a script reads;
+the page is the answer a tablet with the panel open gets.
+
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/build"
 ```

@@ -6561,6 +6561,108 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/settings.html
+msgid "This router's build"
+msgstr "本路由器的构建"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Which build of the router is answering, as <code>GET "
+"/admin/api/v1/build</code> reports it to a signed-in admin: the commit this"
+" process was built from, the image tag and build time the publish job "
+"stamped, whether the tree was dirty, and the schema revision the database "
+"carries. An em dash means the builder did not know that field — a source "
+"run has no image tag, and a checkout cannot say at runtime whether it was "
+"dirty."
+msgstr "已登录的管理员从 <code>GET /admin/api/v1/build</code> 获得的答案：此进程基于哪个提交、"
+"发布作业写入的镜像标签与构建时间、工作树是否为脏，以及数据库所盖的架构修订。"
+"破折号表示构建者不知道该字段——源码运行没有镜像标签，检出也无法在运行时判断是否脏。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"This build is dirty: the checkout it was built from carried uncommitted "
+"changes, so what is running may not be what any commit says."
+msgstr ""
+"此构建为脏构建：构建时所在的检出带有未提交的改动，因此正在运行的内容"
+"可能与任何提交所记录的不一致。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The commit this process was built from, in short form. It reads "
+"&#8220;unknown git&#8221; when nothing knew: no baked stamp and no checkout"
+" to read a HEAD from — an honest gap, never a guess."
+msgstr ""
+"此进程所基于的提交，短格式。当没有任何已知信息时——既没有烘焙的戳记，也没有可读取当前"
+"位置所在的检出——提交一格显示 &#8220;无法识别的版本&#8221; 这样的固定占位字符串："
+"这是诚实的缺口，而非猜测。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Commit"
+msgstr "提交"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The tag the publish job published this image under, e.g. "
+"&#8220;dev-&lt;sha&gt;&#8221;. An em dash: this router is not running from "
+"a published image — a source checkout, or an image built outside the "
+"publish job."
+msgstr "发布作业为此镜像发布的标签，例如 &#8220;dev-&lt;sha&gt;&#8221;。破折号：
+"此路由器并非从已发布镜像运行——而是源码检出，或在发布作业之外构建的镜像。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Image version"
+msgstr "镜像版本"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"When the builder wrote the stamp, in the shape the builder wrote it. An em "
+"dash: a checkout has no build time, and a stamp in a hand-written format "
+"displays as-is rather than failing the page."
+msgstr "构建者写入戳记的时间，格式即构建者所写。破折号：检出没有构建时间；
+"手写格式的戳记将按原样显示，而不会使页面失败。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Built at"
+msgstr "构建于"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Whether the checkout carried uncommitted changes when it was built. "
+"&#8220;Not checked&#8221; is not &#8220;no&#8221;: a checkout cannot tell "
+"at runtime, and guessing clean would be the invention this stamp exists to "
+"avoid."
+msgstr "构建时检出是否带有未提交的改动。&#8220;未检查&#8221; 不等于 &#8220;否&#8221;：
+"检出无法在运行时判断，而猜测为干净正是此戳记要避免的臆造。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Dirty"
+msgstr "脏构建"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "not checked"
+msgstr "未检查"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "yes — the checkout carried uncommitted changes"
+msgstr "是——检出带有未提交的改动"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "no — the tree was clean at build time"
+msgstr "否——构建时工作树是干净的"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The Alembic revision the database is stamped at, read per request rather "
+"than cached: the schema gate can bring a database forward while the process"
+" starts. An em dash: the database carries no revision stamp."
+msgstr ""
+"数据库所盖的架构修订号，按请求读取而非缓存：架构门禁可能在进程启动期间推进数据库。"
+"破折号：数据库没有修订戳记。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Database revision"
+msgstr "数据库修订"
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Client IP allow list"
 msgstr "客户端 IP 允许列表"
 

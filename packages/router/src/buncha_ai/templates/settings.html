@@ -99,6 +99,60 @@
     host and port, bootstrap credentials) are not editable here.
   {% endtrans %}</p>
 
+  {# #908: which build this process is, where an operator looks for it. Outside the settings form on
+     purpose: nothing here edits or posts, and the page is admin-gated — the audience #464 ruled for
+     a build string, the same reason this block is not in base.html's footer, which renders on
+     /login. Read-only rows with the `title` tooltips the settings table uses; an em dash is the
+     builder's honest gap, never a zero. #}
+  <section class="settings-section" id="build-identity">
+    <h2>{% trans %}This router's build{% endtrans %}</h2>
+    <p class="muted">{% trans trimmed %}
+      Which build of the router is answering, as <code>GET /admin/api/v1/build</code> reports it to a
+      signed-in admin: the commit this process was built from, the image tag and build time the
+      publish job stamped, whether the tree was dirty, and the schema revision the database carries.
+      An em dash means the builder did not know that field — a source run has no image tag, and a
+      checkout cannot say at runtime whether it was dirty.{% endtrans %}</p>
+    {% if build.dirty %}
+      <div class="flash flash-warn" role="status">{% trans trimmed %}
+        This build is dirty: the checkout it was built from carried uncommitted changes, so what is
+        running may not be what any commit says.{% endtrans %}</div>
+    {% endif %}
+    <div class="table-scroll">
+      <table class="data">
+        <tbody>
+          <tr>
+            <th title="{% trans trimmed %}The commit this process was built from, in short form. It reads &#8220;unknown git&#8221; when nothing knew: no baked stamp and no checkout to read a HEAD from — an honest gap, never a guess.{% endtrans %}">{% trans %}Commit{% endtrans %}</th>
+            <td><code>{{ build.commit_display }}</code></td>
+          </tr>
+          <tr>
+            <th title="{% trans trimmed %}The tag the publish job published this image under, e.g. &#8220;dev-&lt;sha&gt;&#8221;. An em dash: this router is not running from a published image — a source checkout, or an image built outside the publish job.{% endtrans %}">{% trans %}Image version{% endtrans %}</th>
+            <td>{{ build.image_version if build.image_version else '—' }}</td>
+          </tr>
+          <tr>
+            <th title="{% trans trimmed %}When the builder wrote the stamp, in the shape the builder wrote it. An em dash: a checkout has no build time, and a stamp in a hand-written format displays as-is rather than failing the page.{% endtrans %}">{% trans %}Built at{% endtrans %}</th>
+            <td>{{ build.built_at if build.built_at else '—' }}</td>
+          </tr>
+          <tr>
+            <th title="{% trans trimmed %}Whether the checkout carried uncommitted changes when it was built. &#8220;Not checked&#8221; is not &#8220;no&#8221;: a checkout cannot tell at runtime, and guessing clean would be the invention this stamp exists to avoid.{% endtrans %}">{% trans %}Dirty{% endtrans %}</th>
+            <td>
+              {% if build.dirty is none %}
+                {% trans %}not checked{% endtrans %}
+              {% elif build.dirty %}
+                {% trans %}yes — the checkout carried uncommitted changes{% endtrans %}
+              {% else %}
+                {% trans %}no — the tree was clean at build time{% endtrans %}
+              {% endif %}
+            </td>
+          </tr>
+          <tr>
+            <th title="{% trans trimmed %}The Alembic revision the database is stamped at, read per request rather than cached: the schema gate can bring a database forward while the process starts. An em dash: the database carries no revision stamp.{% endtrans %}">{% trans %}Database revision{% endtrans %}</th>
+            <td>{{ build.db_revision if build.db_revision else '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
   <form method="post" action="/settings" class="settings-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 

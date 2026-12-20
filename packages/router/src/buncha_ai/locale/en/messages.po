@@ -7716,6 +7716,122 @@ msgstr ""
 "and port, bootstrap credentials) are not editable here."
 
 #: packages/router/src/buncha_ai/templates/settings.html
+msgid "This router's build"
+msgstr "This router's build"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Which build of the router is answering, as <code>GET "
+"/admin/api/v1/build</code> reports it to a signed-in admin: the commit this"
+" process was built from, the image tag and build time the publish job "
+"stamped, whether the tree was dirty, and the schema revision the database "
+"carries. An em dash means the builder did not know that field — a source "
+"run has no image tag, and a checkout cannot say at runtime whether it was "
+"dirty."
+msgstr ""
+"Which build of the router is answering, as <code>GET "
+"/admin/api/v1/build</code> reports it to a signed-in admin: the commit this"
+" process was built from, the image tag and build time the publish job "
+"stamped, whether the tree was dirty, and the schema revision the database "
+"carries. An em dash means the builder did not know that field — a source "
+"run has no image tag, and a checkout cannot say at runtime whether it was "
+"dirty."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"This build is dirty: the checkout it was built from carried uncommitted "
+"changes, so what is running may not be what any commit says."
+msgstr ""
+"This build is dirty: the checkout it was built from carried uncommitted "
+"changes, so what is running may not be what any commit says."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The commit this process was built from, in short form. It reads "
+"&#8220;unknown git&#8221; when nothing knew: no baked stamp and no checkout"
+" to read a HEAD from — an honest gap, never a guess."
+msgstr ""
+"The commit this process was built from, in short form. It reads "
+"&#8220;unknown git&#8221; when nothing knew: no baked stamp and no checkout"
+" to read a HEAD from — an honest gap, never a guess."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Commit"
+msgstr "Commit"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The tag the publish job published this image under, e.g. "
+"&#8220;dev-&lt;sha&gt;&#8221;. An em dash: this router is not running from "
+"a published image — a source checkout, or an image built outside the "
+"publish job."
+msgstr ""
+"The tag the publish job published this image under, e.g. "
+"&#8220;dev-&lt;sha&gt;&#8221;. An em dash: this router is not running from "
+"a published image — a source checkout, or an image built outside the "
+"publish job."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Image version"
+msgstr "Image version"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"When the builder wrote the stamp, in the shape the builder wrote it. An em "
+"dash: a checkout has no build time, and a stamp in a hand-written format "
+"displays as-is rather than failing the page."
+msgstr ""
+"When the builder wrote the stamp, in the shape the builder wrote it. An em "
+"dash: a checkout has no build time, and a stamp in a hand-written format "
+"displays as-is rather than failing the page."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Built at"
+msgstr "Built at"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Whether the checkout carried uncommitted changes when it was built. "
+"&#8220;Not checked&#8221; is not &#8220;no&#8221;: a checkout cannot tell "
+"at runtime, and guessing clean would be the invention this stamp exists to "
+"avoid."
+msgstr ""
+"Whether the checkout carried uncommitted changes when it was built. "
+"&#8220;Not checked&#8221; is not &#8220;no&#8221;: a checkout cannot tell "
+"at runtime, and guessing clean would be the invention this stamp exists to "
+"avoid."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Dirty"
+msgstr "Dirty"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "not checked"
+msgstr "not checked"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "yes — the checkout carried uncommitted changes"
+msgstr "yes — the checkout carried uncommitted changes"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "no — the tree was clean at build time"
+msgstr "no — the tree was clean at build time"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"The Alembic revision the database is stamped at, read per request rather "
+"than cached: the schema gate can bring a database forward while the process"
+" starts. An em dash: the database carries no revision stamp."
+msgstr ""
+"The Alembic revision the database is stamped at, read per request rather "
+"than cached: the schema gate can bring a database forward while the process"
+" starts. An em dash: the database carries no revision stamp."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Database revision"
+msgstr "Database revision"
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Client IP allow list"
 msgstr "Client IP allow list"
 

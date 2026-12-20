@@ -19,7 +19,7 @@ from sqlalchemy import case, delete, func, or_
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from .. import email_validation, i18n, locale_gaps, settings_catalog, share_windows
+from .. import buildinfo, email_validation, i18n, locale_gaps, settings_catalog, share_windows
 from ..account_rules import validate_username_password
 from ..auth.account_state import (
     DISABLED_ADMIN_REFUSAL,
@@ -6425,6 +6425,10 @@ async def settings_page(
     # #247: the browser-session epoch, shown so the sign-out action's effect is visible. It is an
     # integer, not a credential, and rendering it leaks nothing.
     session_epoch = await current_epoch(db)
+    # #908: the build identity the admin API already answers, on the page an operator looks at when
+    # asking "what is this box running". Same reader as `GET /admin/api/v1/build` — one process, one
+    # answer — and the page is already admin-gated, which is the audience #464 ruled for a build string.
+    build = await buildinfo.as_dict(db)
     return render(
         request, "settings.html", user=user,
         branding=branding, disclosure=disclosure, deployment=deployment, account=account,
@@ -6440,6 +6444,7 @@ async def settings_page(
         allowlist=list(getattr(settings, "ip_allowlist", [])),
         engine_keys=engine_keys,
         session_epoch=session_epoch,
+        build=build,
     )
 
 
