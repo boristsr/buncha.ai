@@ -570,7 +570,9 @@ Queue bounds and drain order:
   starve a waiter that has already waited the hold out (#165). It stays out of the *predicate* for a
   reason: `_may_award` also answers `outranking_waiters` (#352) and picks #513's displacement victim, and
   a hold is a **when**, not a **who** — the waiter ahead of you on a held pair is still ahead of you.
-  The rate-cap axis of #333 has no per-pair claim in the projection, so it remains a walk rule.
+  The rate-cap axis of #333 has no per-pair claim in the projection, so it remains a walk rule. That
+  placement is the maintainer's ruling of 2026-12-20 (#499 comment 27414), which settles it against moving
+  the read into `_may_award`: the held waiters #352 counts and #513 may cut stay exactly as they are.
 * **Single-model gate** (#98): while a `single_model_mode` server is busy, a freed slot goes only to
   waiters for an **in-flight model**. Other-model waiters stay queued until that model has fully
   drained.

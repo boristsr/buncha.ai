@@ -405,7 +405,16 @@ unused (#344). Since #499 it binds the **award** too, which is what #403's rulin
 reads the live `held` claim off #397's projection (`ServerScheduler.guard_holds`) and adds it to the same
 exclusion set as #400's quiet period, so a slot freed on a machine declines a waiter for a model that
 machine's own guard holds off — including a waiter that parked elsewhere and won the slot by #497's
-fleet award, which is the case #403 was opened for. A declined waiter is **queued, not refused** (#165):
+fleet award, which is the case #403 was opened for. **Where that read sits is ruled, not incidental**
+(#499 comment 27414, maintainer, 2026-12-20): the held state is read on the take/dispatch side —
+`_dispatch_next` builds the exclusion set once per dispatch, and `_may_take` and `try_acquire` consult it
+per pair — and **not** in `_may_award`. Ruling 24613's first clause named `_may_award`; its mechanism
+clause said to read the hold "the same way the quiet period is read once per dispatch", and the quiet
+period is a take/dispatch rule, so that clause governs and 27414 corrects the record on the name. The
+placement is load-bearing: `_may_award`'s predicate is also what `outranking_waiters` (#352) reports a
+caller's place from and what `_displace_for` (#513) picks its victim from, and a hold is a *when* — ruled,
+a held waiter keeps its #352 place in the line and is **not** displaceable, so nothing in a placement
+change may quietly make it either. A declined waiter is **queued, not refused** (#165):
 the pair's deadline wakes the dispatcher, so the wait ends when the hold does rather than when the
 caller's patience does. #333's starvation floor is part of the award read, computed against the same
 quantity the walk uses — the **remaining** hold, whose sizing #478 still asks. Two limits are ruled in
@@ -1643,7 +1652,7 @@ These are `decision`-labelled tickets. Nothing here may proceed on them without 
 |---|---|---|
 | #475 | Is waiting one turn on a warm machine ever cheaper than starting now on a machine that must re-prefill? | SPEC-Q2's blind spot, and the price #480's slice boundary pays. #438 and #466 are the measurements it needs: the shadow charges a hold three turns and credits one re-prefill, and `conv_residency_enforce_ratio` is 0.0 live |
 | #476 | Are `previous_response_id`, the connection pin and a residency hold one affinity mechanism, or a ladder of claim strengths? | SPEC-C1, and the residency half of SPEC-H1–H3 — **answered (comment 15147, 2026-11-28)**: keep the three records, share only the bounded-claim primitive, and a supplied parent is corroborating evidence for identity rather than proof or a claim. Both halves are now built: the identity half as #514, the primitive as `routing/claims.py` (2026-12-15). The ticket stays open only as the record of the decision |
-| #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — **answered (on #499, comment 24613, 2026-12-14, option A)**: the guard binds the award as well as the walk, and a waiter it declines **waits the hold** rather than being refused (#165), with #333's starvation floor carried across. Built in the same commit as that ruling; the ticket stays open only as the record of the decision |
+| #403 | Does the swap guard bind a waiter already parked on that machine, or only the candidate walk | SPEC-M3 — **answered (on #499, comment 24613, 2026-12-14, option A)**: the guard binds the award as well as the walk, and a waiter it declines **waits the hold** rather than being refused (#165), with #333's starvation floor carried across. **Placement answered too** (27414, 2026-12-20): the held state is read on the take/dispatch side, not in `_may_award`, and held waiters keep their #352 place and stay non-displaceable |
 | #414 | May a measured hand-over price set the rotation ceiling by default, or stay advisory | SPEC-M4 |
 | #342 | Bound how many requests one key may have waiting at once | SPEC-R1's replacement for the per-machine cap, and SPEC-F4's fix at admission rather than eviction |
 | #355 | May a chain yield when its pinned server starves? | SPEC-C1 — **answered (comment 13434)**: option 2, yield only when the conversation can be reconstructed, judged from the request in hand and never from anything the router kept. The reading half and the **forced** move — holder unable to serve the turn at all — are built; what the ticket carries now is the priced swap off a holder that is up but busy, which needs #414 |
