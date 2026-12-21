@@ -516,7 +516,7 @@ NOTIFY_KEYS = (
 # table is the operator-facing half (the variables you are expected to set), and these lines are the
 # exhaustive half, so a boot-only key is never simply absent from the record.
 BOOT_ONLY_HELP: dict[str, str] = {
-    "app_name": "Boot-only product name of this build. The instance's own display name is the separate runtime setting `server_name`, which is what the header and the landing page show ahead of it.",
+    "app_name": "Boot-only product name of this build, which is what `/openapi.json` and the Swagger and ReDoc pages title themselves with. The instance's own display name is the separate runtime setting `server_name`, which is what the header and the landing page show ahead of it.",
     "data_dir": "Directory the SQLite database, the optional `config.yaml` seed and the migration state live in. Fixed at boot because the database engine and the seed file are opened once, at startup.",
     "host": "Address the process binds at boot, and the address decides which families answer. The default is **empty**, which binds both families on two sockets — IPv4 and IPv6 out of the box. The two named wildcards are single-family: `0.0.0.0` answers IPv4 only, and `::` answers IPv6 only because asyncio marks the IPv6 sockets it creates `IPV6_V6ONLY`, so an empty value is the dual-stack answer and `::` is not. Uvicorn prints `http://:8000` for the default: that is the wildcard, not a typo (see `docs/deployment.md` §2). The app always serves plain HTTP — TLS is terminated in front of it — and the listener is not rebuilt at runtime.",
     "port": "Port the process binds at boot, fixed for the same reason as `host`.",

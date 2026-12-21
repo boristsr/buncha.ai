@@ -29,6 +29,8 @@ from scripts.locale import extract as extract_mod
 from scripts.locale.terminology import TERMINOLOGY, _alts, _bare, glossary_block, parse
 
 from buncha_ai import i18n
+from buncha_ai.config import get_settings
+from buncha_ai.main import app
 
 REPO = Path(__file__).resolve().parents[1]
 TEMPLATES = REPO / "packages" / "router" / "src" / "buncha_ai" / "templates"
@@ -282,6 +284,30 @@ def test_a_kept_shape_is_enforced_somewhere() -> None:
             "— a shape is a decision to leave copy untranslated, so it has to be written down where it can be "
             "argued with"
         )
+
+
+def test_the_brand_the_openapi_schema_carries_is_the_spelling_the_guide_rules() -> None:
+    """`info.title` names the product on a surface no template renders, so #926's ruling needs its own check.
+
+    Every other place the name appears is text the guide already governs: a template, a doc, a catalog id a
+    translator reads. The schema title is the brand a *client* reads with nobody in the loop — the sentence an
+    agent prints when it describes what it connected to — and it is built from the boot setting `app_name`,
+    not from a template or a catalog. #926 moved that default rather than hard-coding the brand in `main.py`,
+    so both halves are pinned here: the shipped default is a word the guide keeps Latin (read from the guide,
+    so a re-spelling that forgets the guide fails rather than passing), and the title follows the setting, so a
+    deployment with its own `BUNCHA_AI_APP_NAME` gets its own name and the brand is not stated twice.
+    """
+    name = get_settings().app_name
+    assert name == name.lower(), (
+        f"{name!r} is not the all-lower-case spelling #926 rules — the guide can be reworded to agree with a "
+        "default that drifted, so the direction the ruling chose is checked here"
+    )
+    for code, guide in _guides().items():
+        assert name in guide.latin, (
+            f"{code}: the shipped `app_name` default {name!r} is not in the guide's *Kept Latin* table, so "
+            "the brand a client reads is not the brand the guide rules"
+        )
+    assert app.title == name, "`/openapi.json`'s title no longer comes from `settings.app_name`"
 
 
 def test_the_guides_own_copy_passes_the_judge_it_is_fed_to() -> None:
