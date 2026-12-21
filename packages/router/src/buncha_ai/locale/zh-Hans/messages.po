@@ -3881,9 +3881,8 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Notification channels"
-msgstr "通知"
+msgstr "通知渠道"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
@@ -3896,23 +3895,20 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Provider"
-msgstr "档案"
+msgstr "提供商"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Target"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Added"
-msgstr "已卸载"
+msgstr "添加时间"
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Test"
-msgstr "重置"
+msgstr "测试"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
@@ -3921,9 +3917,8 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Send a test"
-msgstr "发送测试通知"
+msgstr "发送测试"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
@@ -3942,9 +3937,8 @@ msgid "Target URL"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "App token"
-msgstr "所有令牌"
+msgstr "应用令牌"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
@@ -3955,9 +3949,8 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
-#, fuzzy
 msgid "Add channel"
-msgstr "添加已知模型…"
+msgstr "添加渠道"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Change password"
