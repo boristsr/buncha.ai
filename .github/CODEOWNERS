@@ -1,0 +1,60 @@
+# Who has to say "yes" before a change to the paths that decide what the built artifact does (#914).
+#
+# The most damaging inbound change this project can receive is not a clever one. It is a pull request that
+# edits `.github/workflows/images.yml` — the workflow that publishes the image the live instance is
+# deployed from — to push a second copy somewhere, or to echo a registry credential into a log. Nothing
+# else in this repository stops that except a human noticing, and humans notice workflow-file edits at the
+# rate humans notice workflow-file edits. This file is the cheapest thing that does stop it: it makes the
+# dangerous class of change impossible to land quietly, whatever any scanner says about it.
+#
+# Only the paths that decide what gets built, what gets published, what the process reads at startup, and
+# what a caller is allowed to do are owned here. Ordinary source is not: a review gate on every file is a
+# gate nobody keeps, and the value of a short list is that it is read.
+#
+# Every pattern below is checked against the tracked tree by `tests/test_codeowners.py`, and that is not
+# ceremony. The list as drafted in #914 named `/templates/` and `/packages/router/src/buncha_ai/security/`,
+# and neither path exists: templates live inside the package and `security` is two modules, not a
+# directory. A pattern that matches nothing does not look broken — the file still parses, the rules above
+# it still apply, and the paths it was written to protect stay unowned until someone finds out the hard
+# way. That is the same failure #625 and #653 were opened about, one layer further left.
+#
+# The login is the maintainer's on GitHub, where the mirror that builds the images lives. Gitea — where
+# development lands — reads this same default path and resolves nothing from it: the two hosts do not
+# share an account namespace, and development goes to Gitea by direct push. That makes this file inert on
+# Gitea rather than wrong on it. It takes effect on the mirror, and only once the mirror has branch
+# protection requiring a required review (#914 items 2 and 5, which are GitHub settings, not files).
+
+# The workflow that builds and publishes the image the live instance runs from, plus the gate workflow
+# that decides what a green commit means, and this file and `dependabot.yml` themselves. Owned by the
+# directory so a new workflow in it is covered the moment it is added, rather than when someone remembers
+# to add it here — that is the whole class of change this file exists for.
+/.github/                       @boristsr
+
+# Both images: the router, and the agent that runs on someone else's inference host with a tunnel token.
+/Dockerfile*                    @boristsr
+
+# The compose files that define how the service is started, including the one the deployment uses.
+/docker-compose*                @boristsr
+/deploy/                        @boristsr
+
+# The Makefile is not just a developer convenience: `checks.yml`'s steps are `make lint`, `make typecheck`,
+# `make tycheck`, `make test-quick`, so a pull request that rewrites a target to `true` silences every
+# gate in the repository in one line. `tests/test_ci_gates.py` reads the targets off the Makefile, which
+# catches a rename, and this line makes the rename need approval.
+/Makefile                       @boristsr
+
+# The toolchain pin (#599's ruling): the lock decides which ruff, which mypy and which Python the gates
+# and the image get. `pyproject.toml` decides what is installed at all, so both are owned together.
+/uv.lock                        @boristsr
+/pyproject.toml                 @boristsr
+
+# Ignoring a path hides it from review, which is how a changed-but-unreviewed file reaches a deploy. The
+# inverse also matters: un-ignoring `secure_content/` or `data/` would put a deployment's notes or SQLite
+# file into a pull request.
+/.gitignore                     @boristsr
+
+# The security modules and the console templates. The first is what a caller may do; the second is what a
+# token holder sees, including the pages that mint one.
+/packages/router/src/buncha_ai/security.py          @boristsr
+/packages/router/src/buncha_ai/security_headers.py  @boristsr
+/packages/router/src/buncha_ai/templates/           @boristsr

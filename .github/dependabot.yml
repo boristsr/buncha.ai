@@ -1,0 +1,53 @@
+# Dependency update pull requests (#914 item 4).
+#
+# What this is for: an unreviewed dependency bump is the other half of the threat #914's CODEOWNERS
+# guards, and unlike a workflow edit it looks routine. A Dependabot pull request is a normal pull request,
+# so it lands or does not for the same reason code does, and the review queue sees it. What it is not for:
+# speed. `exclude-newer = "3 days"` in `pyproject.toml` means uv will not resolve a package published less
+# than three days ago, so a Dependabot PR opened the day upstream releases cannot move this lock on its
+# own — it has to survive the window, which is the point. Dependabot opens the pull request; a human
+# merges it after the window and the gates have both said so.
+#
+# Two caveats that are facts about GitHub, not about this file:
+#
+# * Dependabot's dependency graph and security updates need a public repository (or GitHub Advanced
+#   Security). The mirror is private today, so this file is inert on it until the project goes live — which
+#   is also when GitHub becomes the sole repository (#653's topology ruling), so it is written now rather
+#   than added in a hurry then.
+# * `uv` workspaces resolve through the one lockfile at the root, so there is one entry for the workspace
+#   and none for `packages/router`, `packages/agent` and `packages/mcp`. `tests/test_codeowners.py` checks
+#   each entry's directory really holds the manifest that ecosystem reads, so if uv support changes shape
+#   here the entry goes red rather than quietly doing nothing.
+
+version: 2
+
+updates:
+  # The Python dependencies, read from the workspace root's `uv.lock`. Weekly rather than daily: the
+  # free plan's runner quota is shared with `checks.yml`, and a bump merged on the day it lands buys
+  # nothing this project does not already buy with `exclude-newer`.
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "09:00"
+      timezone: "Australia/Sydney"
+    # Grouped so one release wave is one pull request, not twenty that each need the full suite. The
+    # group is still a review, and CODEOWNERS does not own the lock's contents differently for it.
+    groups:
+      python:
+        patterns:
+          - "*"
+    open-pull-requests-limit: 5
+
+  # The pinned actions in `.github/workflows/` — `actions/checkout`, `astral-sh/setup-uv` and the publish
+  # action — are code that runs before any `run:` step, on someone else's pull request for the gate job,
+  # so they get updates too. Directory "/" is where this ecosystem looks (`.github/workflows/`).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "tuesday"
+      time: "09:00"
+      timezone: "Australia/Sydney"
+    open-pull-requests-limit: 5
