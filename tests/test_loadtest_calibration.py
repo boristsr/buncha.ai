@@ -1185,3 +1185,91 @@ def test_the_engine_reports_the_gate_of_the_machine_its_figures_came_from() -> N
     assert stats["calibration_gate"] == "warm gate on by operator"
     assert stats["calibration_engine_type"] == "llama.cpp"
 
+
+
+# ------------------------------------------------------------------- what a figure cannot mean (#931)
+def test_a_prefill_clock_with_no_denominator_is_named() -> None:
+    """The case #910 measured on `box-anon`: a real time-to-first-token, and no token column to divide it
+    by, on every row. The rate cannot be sampled there at any length of window, and nothing in the reader
+    said so (#931)."""
+    rows = [_row(server_name="blind", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=None),
+            _row(server_name="blind", model_resolved="model-x", prefill_ms=1_400, uncached_tokens=None)]
+    assert cal.prefill_blind_machines(rows) == ["blind"]
+    # And the figure really is unmeasurable, so the line is not describing a pair that reported a rate:
+    assert _one(rows, machine="blind").prefill_ms_per_1k_p50 is None
+
+
+def test_a_machine_that_reports_prompt_tokens_is_not_named() -> None:
+    """One row with a denominator is enough to say the column is writable, which is the whole claim the
+    line makes. Naming a machine whose rate exists would turn a diagnosis into noise."""
+    rows = [_row(server_name="honest", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=600),
+            _row(server_name="honest", model_resolved="model-x", prefill_ms=1_400, uncached_tokens=None)]
+    assert cal.prefill_blind_machines(rows) == []
+
+
+def test_a_machine_with_no_prefill_rows_at_all_is_not_named() -> None:
+    """The sampling case, kept separate on purpose (#931).
+
+    A window with no usable prefill clock is fixed by reading longer; a machine that never writes the
+    denominator is not. Merging them would send a reader to a longer window for a fact no window holds,
+    which is the confusion #930's split reason line was written to remove and this line continues.
+    """
+    rows = [_row(server_name="quiet", model_resolved="model-x", prefill_ms=None, uncached_tokens=None)]
+    assert cal.prefill_blind_machines(rows) == []
+
+
+def test_a_zero_denominator_is_a_full_cache_rather_than_a_missing_column() -> None:
+    """`0` is an answer and NULL is the absence of one (#66).
+
+    A fully cached prompt genuinely leaves the engine nothing to process, so dividing by it is undefined
+    for a reason; calling that machine blind would tell the operator their engine is not reporting when it
+    is reporting a cache hit.
+    """
+    rows = [_row(server_name="cached", model_resolved="model-x", prefill_ms=12, uncached_tokens=0)]
+    assert cal.prefill_blind_machines(rows) == []
+
+
+def test_rows_that_priced_nothing_cannot_make_a_machine_look_blind() -> None:
+    """Refusals and router-side estimate rows are dropped from every quantity, so they get no vote here
+    either. A storm of 503s against a machine with no token columns must not read as a column problem."""
+    rows = [_row(server_name="liar", model_resolved="model-x", status=503, prefill_ms=900),
+            _row(server_name="liar", model_resolved="model-x", router_work=True, prefill_ms=900),
+            _row(server_name="liar", model_resolved="model-x", prefill_ms=900, uncached_tokens=400)]
+    assert cal.prefill_blind_machines(rows) == []
+    # And the machine is still not named when the only rows carrying a prefill clock are the ones that
+    # priced nothing: a machine that spent the window refusing has an empty prefill column for a reason,
+    # and "your engine reports no token counts" is the wrong thing to tell its operator.
+    assert cal.prefill_blind_machines(rows[:2]) == []
+
+
+def test_the_reader_names_the_machine_that_could_never_divide(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A census nobody prints is a decoy (#411), so this is checked through `main` rather than only on the
+    predicate, and against a healthy machine in the same read."""
+    token = tmp_path / "token"
+    token.write_text("an-admin-token", encoding="utf-8")
+    rows = [_row(server_name="blind", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=None),
+            _row(server_name="honest", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=600)]
+
+    async def _rows(base: str, tok: str, since: datetime, until: datetime) -> list[dict]:
+        return list(rows)
+
+    async def _facts(base: str, tok: str) -> dict[str, cal.ServerFact]:
+        return {}
+
+    monkeypatch.setattr(cal, "read_rows", _rows)
+    monkeypatch.setattr(cal, "read_server_facts", _facts)
+    monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
+                                      "--token-file", str(token), "--window", "7d",
+                                      "--out", str(tmp_path / "calibration.json")])
+    cal.main()
+    printed = capsys.readouterr().out
+    assert "1 machine(s) never write uncached_tokens" in printed
+    assert "blind" in printed.split("never write uncached_tokens")[1].splitlines()[0]
+    assert "honest" not in printed.split("never write uncached_tokens")[1].splitlines()[0]
+    assert "#216's denominator" in printed
+    # The swap reason line (#930) is a separate sentence about a separate column, and both machines above
+    # have no load window either. Asserted together because the first version of this ticket's line
+    # risked replacing that one rather than sitting beside it.
+    assert "report swap=UNMEASURED" in printed

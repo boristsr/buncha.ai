@@ -75,6 +75,21 @@ So the sidecar records `single_model_mode` with `single_model_inferred` (#255's 
 on-by-inference flag is an earlier verdict standing, and inference never lowers it), and both readers say
 it. Naming again, not verdicts — #928 rules on what makes a row a prefill sample, #900 on refusal.
 
+Which machines can have a prefill rate at all (#931)
+-----------------------------------------------------
+The gate decides whether a load figure can exist. Independently, the prefill *rate* needs a denominator the
+gate has nothing to do with: `prefill_ms / uncached_tokens`, where `prefill_ms` is `ttft_ms` and is stamped
+whether or not the engine reported any token counts. So a machine can measure time-to-first-token and never
+write the tokens it is a time-to-first-token for, and every `prefill=UNMEASURED` on it is a column that will
+stay empty however long the window is. Measured: `box-anon` on 2026-12-19 .. 12-21, 5 142 served rows,
+`prefill_ms` valued on a fifth of them, `cached_tokens`/`uncached_tokens` NULL on all of them, warm gate on
+and 63 load figures to prove the window was long enough. The reader names those machines after the figures
+(`prefill_blind_machines`), keeping them apart from machines whose window simply held no prefill clock, and
+apart from a `0` denominator, which is a full cache rather than a missing column.
+
+This census is about rows rather than about a server record, so it is computed at read time and is not in
+the sidecar: no schema field, and `sim_engine` never sees it.
+
 Run it against a live router and point `sim_engine` at what it writes::
 
     python -m scripts.loadtest.calibration --base-url https://router.example \\
@@ -262,7 +277,7 @@ def summarise(rows: list[dict[str, Any]]) -> dict[str, dict[str, MeasuredModel]]
     grouped: dict[tuple[str, str], dict[str, list[float]]] = defaultdict(
         lambda: {"swap": [], "decode": [], "prefill": [], "all": []})
     for row in rows:
-        if int(row.get("status") or 0) >= 400 or row.get("router_work"):
+        if not _is_served(row):
             continue
         machine, model = row.get("server_name"), row.get("model_resolved")
         if not machine or not model:
@@ -512,6 +527,59 @@ def gate_inferred_machines(machines: dict[str, dict[str, MeasuredModel]]) -> lis
                                     for entry in models.values()))
 
 
+def _is_served(row: dict[str, Any]) -> bool:
+    """A turn an engine actually worked on: not a refusal, and not the router's own arithmetic.
+
+    One definition on purpose. `summarise` drops these rows from every quantity, and
+    `prefill_blind_machines` below asks a question about the same population; if the two drifted, a machine
+    could be called blind because of rows that never priced anything.
+    """
+    return int(row.get("status") or 0) < 400 and not row.get("router_work")
+
+
+def prefill_blind_machines(rows: list[dict[str, Any]]) -> list[str]:
+    """Machines that have a prefill clock and no denominator, so their prefill **rate** cannot exist (#931).
+
+    The rate is `prefill_ms / uncached_tokens`, and `monitor/analytics._derived` sets `prefill_ms =
+    ttft_ms if prefill_clock else None` — a duration that needs no token columns at all. So a machine can
+    write a perfectly honest time-to-first-token and never write what it is a time-to-first-token *for*,
+    and every pair on it prints `prefill=UNMEASURED` for a reason that has nothing to do with how long the
+    window was.
+
+    That is a live shape, not a hypothetical one: #910's third-window read found `box-anon` with 889 served
+    rows, `prefill_ms` valued on 18 % of them, and `cached_tokens`/`uncached_tokens` NULL on all of them —
+    on the same machine whose warm gate is one of the few in that read that produces load figures at all,
+    which is exactly where a reader would least expect a permanently empty column.
+
+    Three exclusions keep the line honest, each with a test:
+
+    * a machine with **no** `prefill_ms` rows is not listed. That is the sampling case, and the remedy there
+      really is a longer window; naming it here would be the confusion this line exists to remove;
+    * a machine whose `uncached_tokens` arrives as `0` is not listed. Zero is a real answer — the prompt was
+      fully cached, so the engine processed nothing — and dividing by it is undefined for a reason, not
+      because the column is missing;
+    * rows that priced nothing (`_is_served`) are not counted, so a storm of refusals cannot make a machine
+      look blind.
+
+    Takes rows, not the sidecar: this is a property of the read, not of a server record, which is why it
+    needs no schema field and `sim_engine` never sees it.
+    """
+    timed: set[str] = set()
+    divided: set[str] = set()
+    for row in rows:
+        if not _is_served(row):
+            continue
+        machine = row.get("server_name")
+        if not machine:
+            continue
+        prefill = row.get("prefill_ms")
+        if prefill is not None and int(prefill) > 0:
+            timed.add(machine)
+        if row.get("uncached_tokens") is not None:
+            divided.add(machine)
+    return sorted(timed - divided)
+
+
 def measured_load_spreads(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
     """One line per machine that measured more than one load window, low and high named (#899).
 
@@ -707,6 +775,18 @@ def main() -> None:
                   else f"{blind} of them are on machines with no warm gate at all, so none can (#930)")
         print(f"  {len(unpriced)} pair(s) report swap=UNMEASURED: {reason}; sim_engine will name its "
               f"authored constant instead.", flush=True)
+
+    token_blind = prefill_blind_machines(rows)
+    if token_blind:
+        # The same class of sentence as the gate lines above, aimed at the second quantity (#931): a
+        # machine can measure time-to-first-token and never write the tokens it is a time-to-first-token
+        # for, so its `prefill=UNMEASURED` outlives any length of window. Naming the machine is the whole
+        # difference between "read longer" and "read somewhere else".
+        print(f"  {len(token_blind)} machine(s) never write uncached_tokens, so no prefill rate can be "
+              f"sampled on them even where the prefill clock is right: {', '.join(token_blind)}",
+              flush=True)
+        print("    Their `prefill_ms` is a real duration with nothing to divide it by (#216's denominator). "
+              "Read a machine that reports prompt tokens, or benchmark it (#413).", flush=True)
 
 
 if __name__ == "__main__":

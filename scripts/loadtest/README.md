@@ -1358,6 +1358,48 @@ That last line is the point of the whole field: before #930 it read "the window 
 on a machine whose ledger cannot show a load at any window length. `sim_engine` says the same thing in its
 start-up line and in `GET /engine/stats`. Naming, as always — refusing on any of it is #900's to decide.
 
+### The other empty column: a prefill clock with nothing to divide it by (#931)
+
+The gate is not the only instrument a figure can rest on and the reader now says so. The prefill **rate** is
+`prefill_ms / uncached_tokens`, and `monitor/analytics._derived` computes `prefill_ms = ttft_ms if
+prefill_clock else None` — a duration that needs no token columns at all. So a machine can write an honest
+time-to-first-token and never write what it is a time-to-first-token *for*, and every pair on it prints
+`prefill=UNMEASURED` for a reason no length of window fixes.
+
+Here is the tail of a read made the same way as the one above, on the same day, over
+`--from 2026-12-19 --to 2026-12-21T12:00` (35 103 rows):
+
+```text
+  box-anon/google/gemma-4-e4b n=5142 swap=9.0ms (n=63) decode=69ms (n=5040) prefill=UNMEASURED
+  ...
+  17 pair(s) report swap=UNMEASURED: 17 of them are on machines with no warm gate at all, so none can
+  (#930); sim_engine will name its authored constant instead.
+  1 machine(s) never write uncached_tokens, so no prefill rate can be sampled on them even where the
+  prefill clock is right: box-anon
+    Their `prefill_ms` is a real duration with nothing to divide it by (#216's denominator). Read a
+    machine that reports prompt tokens, or benchmark it (#413).
+```
+
+`box-anon` is the case that makes the line worth having, and it is the machine #910's three-window read
+already flagged: 5 142 rows this window, its warm gate **on** by its operator, load measured on 63 of them
+(one of only two machines in this read with any load figure, the other being `box-anon`), decode
+measured on 5 040 rows, and `cached_tokens` / `uncached_tokens` NULL on every served row it has ever
+written. It is the place a reader would least expect a permanently unwritable column, and its prefill figure
+is unreachable for a reason unrelated to the gate.
+
+Three exclusions keep the sentence honest, each with a test:
+
+* a machine with **no** `prefill_ms` row is not listed — that is the sampling case, and the remedy there
+  really is a longer window;
+* `uncached_tokens = 0` is not a missing column. It is a full cache: the engine processed nothing, and
+  dividing by zero is undefined *for a reason* (#66: `0` is an answer, `NULL` is the absence of one);
+* refusals and router-side estimate rows are dropped before the census, exactly as they are from every
+  quantity, so an hour of `503`s cannot make a healthy machine look like it is not reporting.
+
+Unlike the gate this is **not** a sidecar field and there is no schema bump: it is a property of the rows in
+this read rather than of a server record, so `sim_engine` never sees it and nothing about a simulation
+changes. Naming again, not verdicts.
+
 **There is no plausibility threshold in any of this, deliberately.** The same read is the argument
 against one: legitimate prefill on real weight-loading engines spans **42 ms/1k** to **17 642 ms/1k** — a
 420-fold spread on one MLX box — and generation spans 7.3 to 334 ms/token, so any band wide enough to
