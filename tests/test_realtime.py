@@ -67,7 +67,13 @@ from buncha_ai.proxy.realtime_sessions import (
     live_sessions_per_key,
     reset_live_sessions,
 )
-from buncha_ai.proxy.route_gaps import GAP_NEVER_TRIED, route_gaps
+from buncha_ai.proxy.route_gaps import (
+    GAP_ENDPOINT,
+    GAP_NEVER_TRIED,
+    GAP_ROUTE_ANSWERED,
+    note_gap,
+    route_gaps,
+)
 from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS
@@ -84,6 +90,14 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # non-colliding models and the engine picks its behaviour from the kind prefix.
 _KINDS = ("rt", "rt-slow", "rt-boom", "rt-json", "rt-500", "rt-reject", "rt-echo",
           "rt-hugejson", "rt-rejecthuge", "rt-late", "rt-busy", "rt-cold")
+
+# The route-gap memory a test wants written **while a turn is being answered** — `(server_id, path)`,
+# consumed by the next chat answer and then reset. It exists because of the memory's own rule: a pair
+# remembered before the candidate walk is skipped before dispatch (#233), so the only version of "an
+# answer arrived for a pair the router believed broken" is one that arrives after that walk. The stub
+# engines run in this same process as the router, which is what lets one write the router's memory as
+# part of answering: that is the race, not a stand-in for it.
+_racing_gap: tuple[int, str] | None = None
 
 engine_app = FastAPI()
 
@@ -125,6 +139,12 @@ async def _chat(request: Request):
     body = await request.json()
     model = body.get("model") or ""
     kind = model.rsplit("-", 1)[0]
+
+    global _racing_gap
+    if _racing_gap is not None:  # another request learned this pair's gap while this answer was in flight
+        server_id, gap_path = _racing_gap
+        _racing_gap = None
+        note_gap(server_id, gap_path, error_class=GAP_ENDPOINT, caller_named=False)
 
     if kind == "rt-500":  # engine fault before any byte of answer
         return JSONResponse(
@@ -757,6 +777,116 @@ async def test_a_remembered_gap_does_not_outweigh_a_real_engine_fault():
     finally:
         route_gaps.clear()
         await _shutdown(nochat, boom, router)
+
+
+async def test_a_served_realtime_turn_clears_a_gap_the_memory_learned_mid_flight():
+    """An answer that proves the route must end the skip, on this door too (#927).
+
+    The gap memory is shared with the HTTP walk because both surfaces send `/v1/chat/completions` (#163), and the
+    HTTP walk clears a pair on every answer that is not a gap — served, streaming, rejection, cold (#234 Part 2).
+    The served turn here clears through the same code the HTTP door uses (`_make_completion` does it when the
+    2xx headers land), which is *why* this is a test and not a fix: the door's own statement of the rule existed
+    nowhere, and the shared helper is invisible to anyone reading `realtime.py` — including to this ticket's
+    author, who came looking for a bug and found one only on the cold path.
+
+    The gap has to be armed **during** the turn, not before it. A pair remembered before the candidate walk is
+    skipped before dispatch (#233), so there would be no answer to test — which is the whole reason the memory
+    could keep a lie traffic had disproved.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    global _racing_gap
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-gap-clear")
+        _racing_gap = (server_id, _CHAT_PATH)  # written by the engine as this answer is produced
+
+        with capture_logs() as logs:
+            async with await _connect(router_port, f"rt-{engine_port}", key) as ws:
+                await _recv(ws)
+                events = await _turn(ws, input="hi")
+                assert events[-1]["type"] == "response.completed"
+                assert _text(events) == "Hello there"
+
+        assert not route_gaps.has(server_id, _CHAT_PATH), (
+            "the turn that served this route left the gap believed, so the next turn skips a healthy machine")
+        assert route_gaps.forgotten_paths(server_id) == {_CHAT_PATH: GAP_ROUTE_ANSWERED}
+        ends = [one for one in logs if one["event"] == "route_gap_answered"]
+        assert [(one["server_id"], one["path"]) for one in ends] == [(server_id, _CHAT_PATH)], (
+            "#924: the end of a skip is the one line in this pair that tells an operator the machine is back")
+    finally:
+        _racing_gap = None
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_cold_realtime_turn_clears_a_gap_the_memory_learned_mid_flight():
+    """"The model is not resident" is an answer about the route (#234 Part 2), and this door says it too.
+
+    The engine mounted `/v1/chat/completions` and returned a refusal naming the model, with the drain hint —
+    the same fact the HTTP walk treats as clearing. A cold turn that left the gap standing would mean the
+    router stops asking a machine whose only crime was warming up.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    global _racing_gap
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-gap-cold")
+        _racing_gap = (server_id, _CHAT_PATH)
+
+        async with await _connect(router_port, f"rt-cold-{engine_port}", key) as ws:
+            await _recv(ws)
+            events = await _turn(ws, input="hi")
+            assert events[0]["type"] == "error"
+            assert events[0]["error"]["code"] == "model_unavailable", events[0]
+
+        assert not route_gaps.has(server_id, _CHAT_PATH), "a cold answer was read as a missing route"
+        assert route_gaps.forgotten_paths(server_id) == {_CHAT_PATH: GAP_ROUTE_ANSWERED}
+    finally:
+        _racing_gap = None
+        route_gaps.clear()
+        await _shutdown(engine, router)
+
+
+async def test_a_realtime_engine_fault_leaves_a_route_gap_believed():
+    """The other half of #927: what clears nothing must still clear nothing.
+
+    A 5xx and a transport failure say nothing about whether a route is mounted, so neither drops a remembered
+    gap, and the pair still waits for a re-derived verdict (#233). A fix that cleared on every upstream answer
+    would put the probe back on the per-turn path this memory exists to remove.
+    """
+    engine_port, router_port = _free_port(), _free_port()
+    engine = await _start(engine_app, engine_port)
+    router = await _start(router_app, router_port)
+    route_gaps.clear()
+    global _racing_gap
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_id = await _create_direct_server(admin_id, engine_port, "rt-gap-stands")
+        _racing_gap = (server_id, _CHAT_PATH)
+
+        with capture_logs() as logs:
+            async with await _connect(router_port, f"rt-500-{engine_port}", key) as ws:
+                await _recv(ws)
+                events = await _turn(ws, input="hi")
+                assert events[-1]["type"] == "error"
+                assert events[-1]["error"]["code"] == "upstream_error", events[-1]
+
+        assert route_gaps.has(server_id, _CHAT_PATH), (
+            "an engine fault was read as evidence about the route")
+        assert [one for one in logs if one["event"] == "route_gap_answered"] == []
+    finally:
+        _racing_gap = None
+        route_gaps.clear()
+        await _shutdown(engine, router)
 
 
 async def test_realtime_upstream_5xx_ends_turn_with_upstream_error():

@@ -1305,7 +1305,12 @@ such engines could spend the whole budget before a working one was reached. Mark
 end. The memory reads back per server at `GET /admin/api/v1/servers/{id}/route-gaps` (#924). All three
 exist because the *skip* is silent by design — no row, no queue time, no line — so without the mark this
 memory is invisible exactly when an operator needs it: a healthy machine that receives nothing looks like
-an idle one. A 5xx or a connection
+an idle one. What ends a gap is an answer that is not a gap: a served `2xx` (including the moment its
+headers arrive), an upstream `4xx` rejection, or a cold-model `503` — and on both doors, the HTTP walk and
+the realtime turn, since both send the same chat route (#163). The realtime door clears served and rejected by
+sharing the HTTP door's helpers, which is exactly why the rule was invisible there: its cold `503` returns
+before any of them, and cleared nothing until #927. A `5xx` or a transport failure clears nothing: neither
+says whether the route exists. A 5xx or a connection
 failure pauses `failover_backoff_s` (`0.25`) before the next server, so failover never hammers an
 engine that is mid-swap.
 

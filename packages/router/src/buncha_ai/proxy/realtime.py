@@ -109,6 +109,7 @@ from .router import (
     _record_failure,
     _record_refusal,
     _record_rejection,
+    _route_answered,
     _transport_failure_error,
 )
 from .upstream_clients import client_for
@@ -738,6 +739,10 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 await resp.aclose()
                 await handle.release()
                 _record_failure(ctx, ch, resolved, 503, "cold_model", start, count_error=False)
+                # A cold answer is still an answer about this route (#234 Part 2): the engine mounted it and
+                # said what is missing is the model, not the endpoint. The HTTP walk clears on the same fact;
+                # without this the realtime turn would remember a gap its own traffic disproves.
+                _route_answered(ctx, ch)
                 slot.release()
                 await _send(session, "error", error={
                     "message": "The model is cold on its server; retry shortly",
