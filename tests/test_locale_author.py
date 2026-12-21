@@ -562,7 +562,7 @@ def test_an_abbreviation_of_what_the_english_spelled_out_is_not_a_lie():
                author.check_pair("Tokens", "Tok/s, arrr", PIRATE).reasons)
     # A product name has no gloss, so it is never a fair abbreviation of the word "router".
     assert any("never used" in one for one in author.check_pair(
-        "the router answered this itself", "the Buncha.AI answered this itself", PIRATE).reasons)
+        "the router answered this itself", "the buncha.ai answered this itself", PIRATE).reasons)
 
 
 # --- the same checks on a finished pair, which is how the committed catalog is judged ---------------
@@ -618,7 +618,7 @@ def test_an_answer_that_begins_with_the_english_and_goes_on_is_refused():
     on `engine's`) and an English repeated instead of translated (`Pin` → `Pin The Pin` — the last token is
     an English word, so there is no tail to strip) are both the line it was given, with something added.
     Matching the word *sequence* at the front of the line is what sees them, and it is what a locale that
-    must keep Latin names would need too: `Buncha.AI` answered as `Buncha.AI the router of the name` is
+    must keep Latin names would need too: `buncha.ai` answered as `buncha.ai the router of the name` is
     not a translation of anything.
     """
     for source, written in (
@@ -906,8 +906,8 @@ def test_a_declared_name_covers_the_string_the_reader_pastes_not_the_halves_of_i
     # A tag the picker itself offers needs nothing in a brief to be allowed, and the product's own two-word
     # name is one entry in the keep list rather than two words a half-translated answer may split.
     assert author.latin_not_declared("Switch language", "切换语言：pir", guide, frozenset()) == ()
-    assert not author.check_pair("Buncha.AI is a reverse proxy", "Buncha.AI 是反向代理", ZH,
-                                 msgid="Buncha.AI is a reverse proxy").reasons
+    assert not author.check_pair("buncha.ai is a reverse proxy", "buncha.ai 是反向代理", ZH,
+                                 msgid="buncha.ai is a reverse proxy").reasons
 
 
 def test_a_committed_pair_is_checked_by_the_same_code_as_a_model_answer():

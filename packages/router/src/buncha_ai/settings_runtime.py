@@ -332,7 +332,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # Signup auto-approval (#39): create the account active immediately, skipping admin approval.
     "signup_auto_approve": (bool, None, None),
     # Branding (#45): the instance name shown before the project name. A plain string; blank
-    # server_name = just "Buncha.AI". Read at render time, so edits show up on the next page
+    # server_name = just "buncha.ai". Read at render time, so edits show up on the next page
     # load. (The project repo link is the fixed REPO_URL constant, not a runtime setting.)
     "server_name": (str, None, None),
     # Default UI language (#353): the locale an account with no stored preference renders in, and the

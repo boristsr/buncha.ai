@@ -1,4 +1,4 @@
-"""Nested-router enforcement (#139): a server whose engine_url points at another Buncha.AI
+"""Nested-router enforcement (#139): a server whose engine_url points at another buncha.ai
 is detected from the router's own surface and refused — unless the server explicitly opts in.
 
 A router upstream answers OpenAI ``/v1/models`` like any hosted engine, so the fingerprint
@@ -66,7 +66,7 @@ def _router_upstream_app() -> FastAPI:
     in the served OpenAPI schema), the exact liveness pair, and namespaced model ids whose
     ``owned_by`` values collide with real engine-family names — the trap that makes the
     detect-before-fingerprint order load-bearing."""
-    app = FastAPI(title="Buncha.AI", version="0.1.0")
+    app = FastAPI(title="buncha.ai", version="0.1.0")
 
     @app.get("/v1/models")
     async def models():
@@ -120,7 +120,7 @@ def _key_gated_router_app() -> FastAPI:
     client key (``sk-lr-…``), so ``/v1/models`` answers 401 to the keyless probe. The model
     probe fails, yet the fingerprint must still land on ``llm_router`` — "offline" alone
     would not explain why a perfectly reachable server never routes."""
-    app = FastAPI(title="Buncha.AI", version="0.1.0")
+    app = FastAPI(title="buncha.ai", version="0.1.0")
 
     @app.get("/v1/models")
     async def models():
@@ -554,7 +554,7 @@ def test_rest_override_round_trip_refused_allowed_refused():
 
 
 def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
-    """The card says *why* a server routes nothing (`engine: Buncha.AI` + verdict tag +
+    """The card says *why* a server routes nothing (`engine: buncha.ai` + verdict tag +
     unreachable status), and the Connection settings checkbox decides the verdict: checked
     saves re-probe the direct server to online (and the box renders checked); a save without
     the box re-closes the gate — replace semantics like the #98 box."""
@@ -573,7 +573,7 @@ def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
             engine_url = created.json()["engine_url"]
 
             card = _card_window(client.get("/servers").text, name)
-            assert "engine: Buncha.AI" in card
+            assert "engine: buncha.ai" in card
             assert "nested router: refused" in card
             assert 'class="status status-degraded"' in card
             assert "0 model(s)" in card  # the refusal is self-explaining at a glance
@@ -631,7 +631,7 @@ def test_register_form_checkbox_creates_an_allowed_nested_server():
 
             html = client.get("/servers").text
             card = _card_window(html, name)
-            assert "engine: Buncha.AI" in card
+            assert "engine: buncha.ai" in card
             assert "nested router: allowed" in card
             assert 'class="status status-online"' in card
             assert "2 model(s)" in card  # the eager probe recorded both advertised ids
@@ -716,7 +716,7 @@ def test_the_verdict_is_derived_and_unknown_is_never_read_as_a_pass():
     assert nested_router_notice(NESTED_ALLOWED) == NESTED_ALLOWED_NOTICE
     refused_notice = nested_router_notice(NESTED_REFUSED)
     assert refused_notice == NESTED_REFUSED_NOTICE
-    assert "another Buncha.AI" in refused_notice and "“Allow nested router”" in refused_notice, \
+    assert "another buncha.ai" in refused_notice and "“Allow nested router”" in refused_notice, \
         "the sentence has to name what was found and the fix, or the operator has to go look"
 
 

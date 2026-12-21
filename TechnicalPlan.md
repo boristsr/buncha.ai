@@ -1,4 +1,4 @@
-# Technical Plan — Buncha.AI
+# Technical Plan — buncha.ai
 
 ## 1. Overview
 

@@ -620,7 +620,7 @@ def latin_not_declared(
                for match in page_gaps.SHAPE_PATTERNS[name].finditer(prose)]
     covered += [(match.start(), match.end()) for match in _ADDRESS_RE.finditer(prose)]
     # Phrases and plurals are measured where they sit, exactly as the shape rules above are: a keep list and
-    # the picker's own names both hold multi-word entries (`Buncha.AI`, `LM Studio`, `zh-Hans`), and a word
+    # the picker's own names both hold multi-word entries (`buncha.ai`, `LM Studio`, `zh-Hans`), and a word
     # extractor that splits on the space or the hyphen would ask a correct answer to translate half of a
     # product name, or half of a language tag a `?lang=` carries (#540). The units licensed for *this* line
     # join the same span list, case-insensitively: the guide spells `Tokens` and an answer is free to write
@@ -944,7 +944,7 @@ def check_pair(
     # A name is not prose: `OpenAI /v1` and `Anthropic Messages` are the two API shapes the router speaks,
     # and `%(seconds)ss` is a duration rendered without a word. Refusing the English for those asks the
     # author to invent a protocol name, which is worse than English and is what a locale that must keep
-    # Latin identifiers — model ids, `Buncha.AI` — would hit on every one of them.
+    # Latin identifiers — model ids, `buncha.ai` — would hit on every one of them.
     if translated == source and msgid not in brief.name_ids:
         soft.append("the answer is the English unchanged")
     # The near-echo the identical rule above cannot see, and the shape #498's author actually produced:

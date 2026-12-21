@@ -1,4 +1,4 @@
-# Buncha.AI — Coolify deployment pulling the published image (#418).
+# buncha.ai — Coolify deployment pulling the published image (#418).
 #
 # Point Coolify at this file two ways, and both need the same content:
 #   - *Docker Compose* from Git: Build configuration → Docker Compose file location = this path;

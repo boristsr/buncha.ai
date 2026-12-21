@@ -1,5 +1,5 @@
 ---
-name: Debug a routing or capability problem on a live Buncha.AI router
+name: Debug a routing or capability problem on a live buncha.ai router
 description: The investigation order for a routing, capability or refusal problem on a running router — fully qualified model first, then the virtual model, so the reader learns whether the fault is in the backing engine or in the virtual-profile layer
 ---
 

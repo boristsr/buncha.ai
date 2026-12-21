@@ -237,7 +237,7 @@ def test_snippets_render_named_tools_with_router_surface():
     provider = v2["providers"]["buncha-ai"]
     assert provider["package"] == "@ai-sdk/openai-compatible"
     assert provider["settings"] == options
-    assert provider["name"] == "Buncha.AI"
+    assert provider["name"] == "buncha.ai"
     assert provider["settings"]["baseURL"] == "http://router.test:8000/v1"
 
     codex = by_id["codex"]["snippet"]

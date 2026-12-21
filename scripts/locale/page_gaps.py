@@ -131,7 +131,7 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
         # A bare host name standing in for an address (#561's question 2): `localhost` in prose is an
         # address-shaped fact, so the servers.html ids that say an engine "on your LAN or on localhost
         # is never warned about" keep the name. The license is for host names as addresses, not a general
-        # permission for any Latin word: `Buncha.AI` is a product name the *Kept Latin* table rules, and a
+        # permission for any Latin word: `buncha.ai` is a product name the *Kept Latin* table rules, and a
         # dotted-token shape would match it, `e.g` and numerals too — copy the tables own.
         r"|\blocalhost\b"
         r"|\d+(?:[.,]\d+)*%?(?:/\d+)?(?:\s?[A-Za-z]{1,3}(?:/[A-Za-z]{1,3})?(?![A-Za-z]))?\b"
@@ -249,9 +249,9 @@ def _context(tag: str, attrs: dict[str, str | None], attr: str | None) -> str:
 
 
 def _keep_pattern(keeps: frozenset[str]) -> re.Pattern[str] | None:
-    """A pattern for the guide's kept words, longest first so `Buncha.AI` is one token.
+    """A pattern for the guide's kept words, longest first so `buncha.ai` is one token.
 
-    Case-insensitive because the same ruled word reaches a page in more than one spelling — `Buncha.AI`
+    Case-insensitive because the same ruled word reaches a page in more than one spelling — `buncha.ai`
     in a heading, `buncha-ai` in an identifier someone quoted — and
     the guide rules the *word*, not one spelling of it.
     """

@@ -2793,7 +2793,7 @@ msgstr "在你所有的推理引擎之前，提供一个接入点，两个入口
 
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"Buncha.AI is a fast, self-hosted reverse proxy that sits in front of every "
+"buncha.ai is a fast, self-hosted reverse proxy that sits in front of every "
 "OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
 "Strata, and anything else — and exposes two client doors on one address: "
 "the OpenAI-compatible /v1 API and the Anthropic Messages API. It is not an "
@@ -2805,7 +2805,7 @@ msgid ""
 "router prefers warm models, fails over before the first byte, and never "
 "assumes a static datacenter behind it."
 msgstr ""
-"Buncha.AI 是一个快速的自托管反向代理，位于你运行的所有 OpenAI 兼容引擎（包括 LM "
+"buncha.ai 是一个快速的自托管反向代理，位于你运行的所有 OpenAI 兼容引擎（包括 LM "
 "Studio、oMLX、vLLM、llama.cpp、Strata 等）之前，并在单个地址上暴露两个客户端入口：OpenAI 兼容的 /v1 API "
 "和 Anthropic Messages "
 "API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器很快但容量小，有的机器很慢但容量大。路由器优先选择预热模型，在首个字节传输前完成故障切换，并且永远不会假设其背后有一个静态的数据中心。"
@@ -5256,9 +5256,9 @@ msgstr "允许嵌套路由器"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Accept an engine URL that is another Buncha.AI — off by default, and that "
+"Accept an engine URL that is another buncha.ai — off by default, and that "
 "is the safe side."
-msgstr "接受引擎 URL 为另一个 Buncha.AI —— 默认关闭，这是更稳妥的选择。"
+msgstr "接受引擎 URL 为另一个 buncha.ai —— 默认关闭，这是更稳妥的选择。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register"
@@ -5445,18 +5445,18 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "nested router: allowed — you have told the router this server's engine may "
-"be another Buncha.AI, so the ids that router advertises are routed as they "
+"be another buncha.ai, so the ids that router advertises are routed as they "
 "come"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"nested router: refused — engine_url points at another Buncha.AI, so its "
+"nested router: refused — engine_url points at another buncha.ai, so its "
 "models are pulled from the catalogue and this server takes no traffic. "
 "Point the URL at a real engine, or tick 'Allow nested router' in the "
 "Connection settings to route it anyway"
 msgstr ""
-"嵌套路由：拒绝 —— engine_url 指向另一个 Buncha.AI，因此其模型会从模型列表中提取，且此服务器不接收流量。请将 URL "
+"嵌套路由：拒绝 —— engine_url 指向另一个 buncha.ai，因此其模型会从模型列表中提取，且此服务器不接收流量。请将 URL "
 "指向真实的引擎，或在连接设置中勾选「允许嵌套路由」以强制进行路由"
 
 #: packages/router/src/buncha_ai/templates/servers.html
@@ -5904,19 +5904,19 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Let this server route even when discovery detects its engine URL is another"
-" Buncha.AI. Unchecked — the default — that detection refuses the server: "
+" buncha.ai. Unchecked — the default — that detection refuses the server: "
 "models tombstoned, held unreachable, retries backing off until the URL "
 "points at a real engine."
 msgstr ""
 "即便发现机制检测到其引擎 URL 为另一个 "
-"Buncha.AI，也允许此服务器进行路由。若不勾选（默认值），则该检测会拒绝该服务器：模型将被标记为已停用，保持为无法访问，并不断退避重试，直到 "
+"buncha.ai，也允许此服务器进行路由。若不勾选（默认值），则该检测会拒绝该服务器：模型将被标记为已停用，保持为无法访问，并不断退避重试，直到 "
 "URL 指向真实的引擎。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Route this server even if its engine is another Buncha.AI; by default that "
+"Route this server even if its engine is another buncha.ai; by default that "
 "nesting is refused."
-msgstr "即使其引擎是另一个 Buncha.AI，也允许此服务器进行路由；默认情况下，这种嵌套是被拒绝的。"
+msgstr "即使其引擎是另一个 buncha.ai，也允许此服务器进行路由；默认情况下，这种嵌套是被拒绝的。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Nested-router gate: <strong>open</strong> — its owner's setting."

@@ -121,7 +121,7 @@ class EngineType(str, enum.Enum):
     kokoro = "kokoro"
     parakeet = "parakeet"
     openai = "openai"
-    # #139: the endpoint is not an engine at all but another Buncha.AI instance (a
+    # #139: the endpoint is not an engine at all but another buncha.ai instance (a
     # misconfigured engine_url, or an intentional nesting). Unsupported to route through;
     # discovery refuses such a server unless Server.allow_nested_router explicitly allows it.
     llm_router = "llm_router"
@@ -378,7 +378,7 @@ class Server(SQLModel, table=True):
     # `proxy/stream_upstream.py` is the one place the two are read together.
     stream_to_upstream: bool | None = None
     # Nested-router override (#139): discovery refuses a server whose engine endpoint
-    # fingerprints as another Buncha.AI (nested queues/timeouts, doubled health checks,
+    # fingerprints as another buncha.ai (nested queues/timeouts, doubled health checks,
     # `server/model` ids inside model ids). False = refused (models tombstoned, server held
     # degraded); True = an explicit operator opt-in to route through the nesting anyway.
     allow_nested_router: bool = False

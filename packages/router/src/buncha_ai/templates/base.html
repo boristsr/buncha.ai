@@ -7,7 +7,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Buncha.AI{% endblock %}</title>
+  <title>{% block title %}buncha.ai{% endblock %}</title>
   {# Theme bootstrap (#153): resolve the theme before the stylesheet is applied, so the page
      never flashes. Explicit stored choice (localStorage lr-theme) beats the browser's
      prefers-color-scheme (handled in CSS), which beats the dark default (:root). Marking the
@@ -27,7 +27,7 @@
       <span class="nav-burger-bar"></span>
       <span class="nav-burger-bar"></span>
     </label>
-    <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>Buncha.AI{% else %}Buncha.AI{% endif %}</a>
+    <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>buncha.ai{% else %}buncha.ai{% endif %}</a>
     {# The theme control's label is written by `static/base.js` (#153), which cycles Auto → Light →
        Dark. #353 translates catalogs that extraction can find, and a string only a script ever
        prints is not in any template — so this stays English until the scripts get their own catalog. #}

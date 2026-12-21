@@ -512,7 +512,7 @@ class _TestEvent:
         return {"note": "This is a test of a notification channel you added yourself."}
 
     def headline(self) -> str:
-        return "Test notification from Buncha.AI"
+        return "Test notification from buncha.ai"
 
 
 def maybe_register_account_channels(manager: NotificationManager) -> None:

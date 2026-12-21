@@ -394,7 +394,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `single_model_mode` | bool | `false` | this engine runs concurrent requests for only one model at a time (#98, see 4.4b). **Omitting it lets the router infer the flag once**, at the server's first fingerprint (#255) — naming either value is a human decision and no later fingerprint touches it |
 | `residency_enabled` | bool | `false` | conversation residency enforcement on this machine (#439, bounded by #441, see 4.4h): a conversation at or above `conv_residency_floor_chars` keeps this server's (server, model) pair while it is in flight, across `conv_residency_grace_s` of thinking time, and until it has owned the pair for `conv_residency_window_s` in one run; an arrival from a different conversation waits **before** taking a slot. Acts only while the fleet-wide `conv_residency_enabled` is on too. Nothing is inferred here — omitting it is "hold nothing here", not "let the router decide" |
 | `stream_to_upstream` | bool \| null | `null` | the stream-and-reassemble lever (#434, see 4.4i): `true` asks this engine to stream an answer the caller did not ask to stream and reassembles it into one body, `false` asks for the body directly, **and omitting it is neither** — `null` is the third state, where the engine family's statement decides. That statement is `off` for every family today, because no family has been measured for reassembled usage yet; `docs/routing.md` §11 says what the lever does once it is on |
-| `allow_nested_router` | bool | `false` | accept an engine URL that is another Buncha.AI instead of refusing it (#139, see 4.4c) |
+| `allow_nested_router` | bool | `false` | accept an engine URL that is another buncha.ai instead of refusing it (#139, see 4.4c) |
 | `upstream_api_key` | string \| null | `null` | engine API key, encrypted at rest. **Either connect mode** (#429): direct mode the router presents it to the engine; tunnel mode the router attaches it to each request and the agent relays it to the local engine, so the key is never given to the agent and never stored on the tunnel host. Rotating it is a router-side edit that needs no agent redeploy |
 
 There is no `protocols` field on create (#239): what an engine speaks is a probe finding, not
@@ -758,7 +758,7 @@ curl -s -X PATCH "$BASE/admin/api/v1/servers/7" \
 
 ### 4.4c Nested routers are refused by default (#139)
 
-Pointing a server's `engine_url` at **another Buncha.AI** — instead of an inference engine — is
+Pointing a server's `engine_url` at **another buncha.ai** — instead of an inference engine — is
 almost always a mistake: the request crosses two admission queues, model ids get namespaced
 (`outer/inner/server/model`), and the outer router's load view no longer reflects what any engine
 is actually doing. Discovery therefore fingerprints every reachable engine URL
@@ -776,7 +776,7 @@ when `/v1/models` fails — a router that is up but erroring is still a router.
 
 A refused server is kept, not discarded: it registers, its models are tombstoned, it is held
 **degraded** (unreachable, never routable), re-probes back off like any failing engine, and the
-card shows `engine: Buncha.AI` + `nested router: refused`. This applies to **both** connect
+card shows `engine: buncha.ai` + `nested router: refused`. This applies to **both** connect
 modes: a tunnel agent pointed at another router is refused just the same.
 
 `allow_nested_router` is the deliberate opt-out (create or `PATCH`) for operator-built chains
@@ -788,7 +788,7 @@ flag re-refuses on the next pass. The `GET /servers/{id}` response carries
 the verdict without scraping the UI.
 
 Every server response also states the outcome itself as **`nested_router`** (#296): `refused` when
-the fingerprint found another Buncha.AI and the gate is off, `allowed` when it found one and the
+the fingerprint found another buncha.ai and the gate is off, `allowed` when it found one and the
 gate is on, and `null` when the endpoint has never been fingerprinted. The last one is a finding, not
 a pass — an agent that reads "no refusal" as "this routes" scripts a fleet of inert rows, the same
 way an empty `protocols` list means "never probed" rather than "OpenAI only" (#239). Derived from the
@@ -3749,7 +3749,7 @@ apart from `servers_updated` so a caller cannot read an import that touched no s
 import that stopped no traffic.
 
 **Nested routers, per entry (#296).** The server section also reports #139's outcome for each entry it
-actually applied — `servers_nested_refused` for a row whose stored fingerprint says another Buncha.AI
+actually applied — `servers_nested_refused` for a row whose stored fingerprint says another buncha.ai
 while `allow_nested_router` is off (that row registers and routes nothing), `servers_nested_allowed`
 for the same fingerprint with the gate on, and `servers_nested_pending` for a row whose gate is on but
 whose endpoint has never been fingerprinted — which is **every server an import creates**, because the

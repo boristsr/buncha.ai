@@ -32,7 +32,7 @@ The three quantities above are the costs of **a machine that brings weights into
 rows for machines that are not one: `openai` is the OpenAI-compatible floor, which says the endpoint speaks
 OpenAI and nothing about what is behind it (one machine under that kind advertises `kokoro` and
 `parakeet-tdt-0.6b-v3`, so its rows are an audio door's, not a text engine's), and `llm_router` is another
-Buncha instance (#139). Their rows
+buncha.ai instance (#139). Their rows
 are honest — `prefill_ms` really was TTFT, `decode_ms` really was the generation window — and reading them
 as a box's costs is not a smaller number, it is a different measurement. A 7-day read of the live fleet
 (2026-12-16) is the signature: on one relay, `box-anon`, the weight `qwen3.5-4b` reports prefill

@@ -1,7 +1,7 @@
 # Connecting your own inference server
 
 Who this is for: you own a machine with an engine running on it, and you want its models to be
-routable through somebody's Buncha.AI — without exposing your machine to the internet and without
+routable through somebody's buncha.ai — without exposing your machine to the internet and without
 having any access to that router's own configuration.
 
 Everything here runs on **your** host, plus a few clicks on the router's web UI. Nothing needs a shell

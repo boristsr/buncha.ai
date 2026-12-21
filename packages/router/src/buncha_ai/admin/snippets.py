@@ -128,7 +128,7 @@ _TOOLS: list[dict[str, str]] = [
   "provider": {
     "{provider}": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "Buncha.AI",
+      "name": "buncha.ai",
       "options": {
         "baseURL": "{base}/v1",
         "apiKey": "{env:BUNCHA_AI_API_KEY}"
@@ -154,7 +154,7 @@ _TOOLS: list[dict[str, str]] = [
   "providers": {
     "{provider}": {
       "package": "@ai-sdk/openai-compatible",
-      "name": "Buncha.AI",
+      "name": "buncha.ai",
       "settings": {
         "baseURL": "{base}/v1",
         "apiKey": "{env:BUNCHA_AI_API_KEY}"
@@ -177,7 +177,7 @@ model_provider = "{provider}"
 model = "{model}"  # any id from: curl -s {base}/v1/models -H "Authorization: Bearer $BUNCHA_AI_API_KEY"{codex_params}{context_note}
 
 [model_providers.{provider}]
-name = "Buncha.AI"
+name = "buncha.ai"
 base_url = "{base}/v1"
 env_key = "BUNCHA_AI_API_KEY"
 wire_api = "responses"  # router-native /v1/responses; use "chat" for older Codex""",

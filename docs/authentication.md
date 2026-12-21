@@ -1,6 +1,6 @@
 # Authentication — the four mechanisms
 
-Buncha.AI authenticates four surfaces, and no two of them share a credential, a verification
+buncha.ai authenticates four surfaces, and no two of them share a credential, a verification
 path, or a lifetime. This page states the **model**: what each credential is, how it is checked on
 every request, how it expires, how it is revoked, and what you do when one is lost. What is
 *stored* for each is in [`security.md`](security.md) §2; how you *drive* the admin API is in

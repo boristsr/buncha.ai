@@ -1,4 +1,4 @@
-# Buncha.AI — Docker Compose deployment (§13, §16.9).
+# buncha.ai — Docker Compose deployment (§13, §16.9).
 #
 # Default and only mode: the router serves plain HTTP on :8000 and TLS is terminated
 # by whatever fronts it (Coolify's Traefik, or your own Caddy/nginx).

@@ -87,7 +87,7 @@ protocol *translation* is still absent, deliberately (`proxy/wire.py:33-34`).
    the cached value is `None`/`unknown`, on a forced refresh, and on any accepted edit to the server row
    the engine could answer differently (#328 — its URL, its key, its concurrency, its availability set,
    its nested gate, or switching it back on). Since Seam A its body is the #139 router
-   gate first — when the endpoint is another Buncha.AI the value is `llm_router` and `router_signals`
+   gate first — when the endpoint is another buncha.ai the value is `llm_router` and `router_signals`
    names the signals that decided it, and discovery acts on that verdict (the server is refused unless
    `Server.allow_nested_router` explicitly allows the nesting) — then a priority-ordered loop over
    registered adapters (`engine_fingerprint.py:133-136`), then the `/v1/models` `owned_by` hints in the
@@ -146,7 +146,7 @@ the fourth is still open. Each item says what replaced it, because the replaceme
 contributor needs to know.
 
 1. **Was: detection was a chain, not a registry.** `fingerprint_engine` was one ordered sequence of `if`
-   blocks (the #139 Buncha.AI gate → Ollama → LM Studio → combined `/health` (Strata/oMLX) → llama.cpp
+   blocks (the #139 buncha.ai gate → Ollama → LM Studio → combined `/health` (Strata/oMLX) → llama.cpp
    → vLLM `owned_by` fallback → `openai` floor), so a contributor had to insert into the middle of the
    chain and reason about ordering. The **order is still load-bearing** — the router gate must answer
    first, a router upstream's namespaced ids and `owned_by` server names would otherwise be misread as

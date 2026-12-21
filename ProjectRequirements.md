@@ -1,4 +1,4 @@
-# Buncha.AI
+# buncha.ai
 
 The goal of this project is to create a router that sits in front of multiple LLM inference endpoints, providing a single API endpoint for clients. This is largely a specialised reverse proxy, and not itself a cluster or inference engine.
 

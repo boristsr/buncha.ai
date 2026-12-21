@@ -61,7 +61,7 @@ def api_origin(base_url: str) -> str:
 
 
 SYSTEM_PROMPT = (
-    "You rewrite documentation and interface text for the Buncha.AI project.\n"
+    "You rewrite documentation and interface text for the buncha.ai project.\n"
     "Rules, in order of importance:\n"
     "1. Keep every fact. Do not add, drop, soften or strengthen a claim.\n"
     "2. Keep technical names exactly: model ids, setting keys, endpoint paths, column names, numbers, "
@@ -78,7 +78,7 @@ SYSTEM_PROMPT = (
 # the placeholders stand for (markdown blocks or template markup), because at this size the thing most
 # likely to go wrong is the layout rather than a single token.
 DOCUMENT_SYSTEM_PROMPT = (
-    "You rewrite documentation and interface text for the Buncha.AI project into plainer, friendlier "
+    "You rewrite documentation and interface text for the buncha.ai project into plainer, friendlier "
     "English.\n"
     "Rules, in order of importance:\n"
     "1. Keep every fact. Do not add, drop, soften or strengthen a claim.\n"

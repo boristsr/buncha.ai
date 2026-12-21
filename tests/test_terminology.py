@@ -558,7 +558,7 @@ def test_a_bare_host_name_is_an_address_and_no_dotted_token_is() -> None:
     check and the page scanner read it as undeclared copy.
 
     The license is for host names as addresses, not a general permission for any Latin word, so the
-    alternative is the name the corpus writes and not a shape for every dotted token: `Buncha.AI` is
+    alternative is the name the corpus writes and not a shape for every dotted token: `buncha.ai` is
     the product name the *Kept Latin* table rules, and `e.g` is an abbreviation — a pattern that
     matched them would be the general permission the ruling refuses, and would take the product name
     away from the table that rules it.
@@ -568,7 +568,7 @@ def test_a_bare_host_name_is_an_address_and_no_dotted_token_is() -> None:
         "`localhost` in prose is not covered by the address shape, so the judge refuses the two "
         "servers.html ids that keep it (#561 ruling, question 2)"
     )
-    assert not pattern.search("Buncha.AI sits in front of every engine you run"), (
+    assert not pattern.search("buncha.ai sits in front of every engine you run"), (
         "the address shape swallowed the product name — the license is for host names as addresses, "
         "not for any dotted token"
     )
