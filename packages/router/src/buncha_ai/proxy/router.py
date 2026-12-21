@@ -160,7 +160,7 @@ from .errors import ChainHolderUnavailable, OpenAIAPIError, QueueDepthRefusal, f
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .reassemble import NOT_REASSEMBLABLE, Reassembler, StreamNotReassemblable
 from .requirements import Requirements, requirements_for
-from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, note_gap, route_gaps
+from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, note_gap, note_route_answered, route_gaps
 from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
 from .stream_upstream import stream_upstream_for
 from .upstream_clients import ClientHandle, client_for
@@ -1511,9 +1511,12 @@ def _route_answered(ctx: _Ctx, ch: Choice) -> None:
     goes, and the positive answer is recorded in its place. Without this, a host that gained the route
     would keep saying `forgotten_*` for a gap it no longer has. A 5xx or a transport failure is
     deliberately not here: neither says anything about whether the route exists.
+
+    The helper logs when a remembered gap actually went (#924), which is what lets an operator see a
+    machine come back; on the ordinary request, where nothing was remembered, it says nothing.
     """
     if ctx.engine_path is not None:
-        route_gaps.route_answered(ch.server.id, ctx.engine_path)
+        note_route_answered(ch.server.id, ctx.engine_path)
 
 
 def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,

@@ -20,8 +20,9 @@ So this is a convenience memory, not a fact, and it is deliberately small:
 * **written through** :func:`note_gap`, which logs the mark (#924). The skip it causes is silent by
   design — no row, no queue time, no line — so the mark is the only moment this memory is visible in the
   log, and an operator staring at a machine that looks idle has to be able to see that the router stopped
-  sending it this route. The memory itself also reads back per server at
-  ``GET /admin/api/v1/servers/{id}/route-gaps``;
+  sending it this route. A gap that ends because the route answered goes the same way through
+  :func:`note_route_answered`, which says so once, on the request that ended the skip. The memory itself
+  also reads back per server at ``GET /admin/api/v1/servers/{id}/route-gaps``;
 * **kept until something says the engine's route table may have moved** — the maintainer's decision on
   #233 (2026-10-30), replacing the 15-minute timeout this module first shipped with. A gap is dropped
   when the engine verdict is re-derived and the engine family or version actually changed
@@ -150,7 +151,7 @@ class RouteGapTable:
         self._by_server.clear()
         self._forgotten.clear()
 
-    def route_answered(self, server_id: int, path: str, *, now: float | None = None) -> None:
+    def route_answered(self, server_id: int, path: str, *, now: float | None = None) -> bool:
         """The engine answered ``path`` with something *other* than "no such route".
 
         A 2xx, a 4xx rejection or a cold-model 503 all mean the route is mounted — the engine took the
@@ -158,10 +159,17 @@ class RouteGapTable:
         positive answer is itself recorded, so a later gap on the same pair reads `route_answered`
         ("the last time we asked, it answered") instead of the misleading `forgotten_*`: without this,
         a host whose route came and went would keep blaming its old memory for a gap it no longer had.
+
+        Returns whether there *was* a remembered gap to drop, which is the difference between an
+        ordinary request and the end of a skip (#924). Every answered request lands here, so the answer
+        is what lets the caller log one line for the case that changes what the router does and none for
+        the traffic that merely confirms what it already knew.
         """
+        had_gap = path in (self._by_server.get(server_id) or {})
         self._by_server.get(server_id, {}).pop(path, None)
         self._forgotten.setdefault(server_id, {})[path] = (
             GAP_ROUTE_ANSWERED, now if now is not None else time.monotonic())
+        return had_gap
 
     def why_unknown(self, server_id: int, path: str) -> str:
         """Why this pair was not being skipped at dispatch — the attempt row's `gap_reason` (#234).
@@ -245,4 +253,18 @@ def note_gap(server_id: int, path: str, *, error_class: str, caller_named: bool,
         caller_named=caller_named, gap_reason=reason,
     )
     return reason
+
+
+def note_route_answered(server_id: int, path: str, *, now: float | None = None) -> None:
+    """Stop believing a gap because the route answered, and say so when there was one to believe (#924).
+
+    The dispatch path calls this on every request the engine answers about its route, so the bare write
+    would have to be silent: a line per served request is the log buried under traffic, and for almost
+    all of them nothing changed. What *is* worth a line is the moment a skip ends — the other half of the
+    pair this ticket exists for. On 2026-12-20 the mark was invisible, and the clear came from a
+    fingerprint cycle that logged (`discovery_gap_memory_cleared`); a route that came back through live
+    traffic ended just as silently, and an operator watching for the machine to return had nothing.
+    """
+    if route_gaps.route_answered(server_id, path, now=now):
+        log.info("route_gap_answered", server_id=server_id, path=path)
 

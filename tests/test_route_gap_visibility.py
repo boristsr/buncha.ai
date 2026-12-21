@@ -7,10 +7,11 @@ healthy machine for one hour and forty-nine minutes while the outage read as an 
 log said why, because only the mark knew anything, and the mark said nothing either; the clear side had
 been logging since #234.
 
-So these tests hold two small promises: `note_gap` writes exactly one info line per mark, naming the answer
-that caused it and who asked (#340's server-named case is the one that cost the blackout), and
-`GET /admin/api/v1/servers/{id}/route-gaps` answers "what is this router refusing to send this machine, and
-what has it stopped believing?" without reading deployed code.
+So these tests hold three small promises: `note_gap` writes exactly one info line per mark, naming the
+answer that caused it and who asked (#340's server-named case is the one that cost the blackout);
+`note_route_answered` writes one line when a remembered gap ends and none when the request merely confirms
+what was already known; and `GET /admin/api/v1/servers/{id}/route-gaps` answers "what is this router
+refusing to send this machine, and what has it stopped believing?" without reading deployed code.
 
 The cross-account shape of the new route (owner 200, stranger 404) is driven by the #674 sweep in
 `tests/cross_account_sweep.py`, like every other id-addressed route; this file is about what the answer
@@ -40,6 +41,7 @@ from buncha_ai.proxy.route_gaps import (
     GAP_NEVER_TRIED,
     GAP_ROUTE_ANSWERED,
     note_gap,
+    note_route_answered,
     route_gaps,
 )
 
@@ -59,6 +61,10 @@ def _clean_memory() -> Iterator[None]:
 
 def _marks(logs: list[dict]) -> list[dict]:
     return [entry for entry in logs if entry["event"] == "route_gap_noted"]
+
+
+def _ends(logs: list[dict]) -> list[dict]:
+    return [entry for entry in logs if entry["event"] == "route_gap_answered"]
 
 
 async def _create_server_row() -> tuple[int, str]:
@@ -149,19 +155,45 @@ def test_a_mark_on_a_pair_that_answered_again_is_still_one_line():
     assert _marks(second)[0]["gap_reason"] == GAP_ROUTE_ANSWERED
 
 
-def test_the_dispatch_path_has_no_way_to_mark_a_gap_silently():
-    """A second writer would reintroduce the bug this ticket is about, so the bare write is fenced.
+def test_the_dispatch_path_has_no_way_to_mark_or_clear_a_gap_silently():
+    """A second writer would reintroduce the bug this ticket is about, so the bare writes are fenced.
 
-    `RouteGapTable.note` stays public — a test that only needs the memory filled calls it, and a table
-    should not know about the log. That is exactly why nothing else may reach for it: every writer a
-    request can trigger goes through `note_gap`, or the mark is invisible again.
+    `RouteGapTable.note` and `RouteGapTable.route_answered` stay public — a test that only needs the
+    memory filled or emptied calls them, and a table should not know about the log. That is exactly why
+    nothing else may reach for them: every change a request can trigger goes through `note_gap` or
+    `note_route_answered`, or the change is invisible again.
     """
     package = pathlib.Path(buncha_ai.__file__).parent
+    calls = ("route_gaps.note(", "route_gaps.route_answered(")
     silent = [
-        str(path.relative_to(package.parent)) for path in sorted(package.rglob("*.py"))
-        if "route_gaps.note(" in path.read_text() and path.name != "route_gaps.py"
+        f"{path.relative_to(package.parent)}: {call}" for path in sorted(package.rglob("*.py"))
+        if path.name != "route_gaps.py"
+        for call in calls if call in path.read_text()
     ]
-    assert silent == [], f"marks a gap without logging it: {silent}"
+    assert silent == [], f"changes the gap memory without logging it: {silent}"
+
+
+def test_a_route_answering_again_ends_the_skip_in_one_line_and_only_then():
+    """The other half of the pair: the log shows the machine coming back, not just going dark.
+
+    `route_answered` runs on every request an engine answers about its route, so a line per call would
+    bury the log in traffic and none of it would be news. One line belongs to the only version of the
+    event that changes what the router does — there *was* a gap being skipped, and now there is not.
+    """
+    with capture_logs() as logs:
+        note_gap(4242, SPEECH, error_class=GAP_ENDPOINT, caller_named=False)
+        assert _ends(logs) == []  # marking is not the same event as answering
+
+    with capture_logs() as logs:
+        note_route_answered(4242, SPEECH)
+    assert [(one["server_id"], one["path"]) for one in _ends(logs)] == [(4242, SPEECH)]
+    assert route_gaps.paths(4242) == []
+    assert route_gaps.forgotten_paths(4242) == {SPEECH: GAP_ROUTE_ANSWERED}
+
+    with capture_logs() as logs:  # the ordinary request: nothing was remembered, so nothing is said
+        note_route_answered(4242, SPEECH)
+        note_route_answered(4243, EMBEDDINGS)
+    assert _ends(logs) == []
 
 
 # ------------------------------------------------------------------ the memory, read back
