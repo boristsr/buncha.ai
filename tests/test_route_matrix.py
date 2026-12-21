@@ -322,10 +322,13 @@ def test_the_registry_is_the_routers_own_route_table():
 
     Comment 8074 settled option (a): a badge means *the router can serve this here*. So every entry's
     path is one the proxy actually routes, and an engine-side capability with no route of its own is not
-    in the registry at all — System One (#196, no route yet) and realtime (a WebSocket needing its own
-    probe shape) are absent by decision, and read as `unmeasured` rather than as a refusal. `chat` is
-    absent because discovery only runs on a cycle whose `/v1/models` answered: the floor is proven by
-    construction.
+    in the registry at all. Two absences are recorded as absences, each for its own reason: the two
+    decision doors (#913) *are* routed now but are not in the battery, because adding them means two more
+    `POST`s to every engine on every fingerprint cycle to settle a surface almost no engine mounts, and
+    the first caller pays one discovery either way — that trade is the open question on #913, not a
+    judgement made here; realtime is absent because a WebSocket needs its own probe shape. Both read as
+    `unmeasured` rather than as a refusal. `chat` is absent because discovery only runs on a cycle whose
+    `/v1/models` answered: the floor is proven by construction.
     """
     assert len(set(ROUTE_NAMES)) == len(ROUTE_NAMES), "a duplicated name would collide in the stored blob"
     assert set(ROUTE_LABELS) == set(ROUTE_NAMES), "a badge nobody can explain"

@@ -18,9 +18,12 @@ The vocabulary of routes is deliberately the router's own route table, not the e
 settled the question comment 6818 raised as option (a)): a badge means *the router can serve this
 surface here*, which is the only reading that is actionable. An engine-side capability the router cannot
 route would put a badge on a card that no request can ever reach — the misleading reading #230 and #238
-exist to prevent. Two exclusions follow from that rule: **System One** (#196, no `/v1/systemone` route
-yet — the probe ships with that route when it does), and **realtime** (a WebSocket upgrade, which needs
-its own probe shape rather than this JSON one; logged as its own ticket).
+exist to prevent. Two routes are excluded, each for its own reason: **the two decision doors** (#913 does
+route `/v1/systemone` and `/v1/decisions`, but the battery does not dial them — that is two more `POST`s to
+every engine on every fingerprint cycle to settle a surface almost no engine mounts, and an unprobed door is
+settled by one caller's request and remembered under #233 either way, so the trade was asked on #913 rather
+than taken here), and **realtime** (a WebSocket upgrade, which needs its own probe shape rather than this JSON
+one; logged as its own ticket).
 
 Three verdicts, and the third is the important one (#66's discipline, #239's rule):
 
@@ -29,7 +32,7 @@ Three verdicts, and the third is the important one (#66's discipline, #239's rul
   working host out of routing, which is the failure #64 says is never worth guessing at;
 * ``unmeasured`` — everything else, and the card says so rather than leaving a blank. An unprobed
   route must not read as "known not to support it": that is exactly the lie #239 removed for
-  protocols, and it is what makes an excluded route like System One legible as *not measured*.
+  protocols, and it is what makes an unprobed route like a decision door legible as *not measured*.
 
 The probe body is ``{"model": "<one id this engine has loaded>"}`` and nothing else (#310). LM
 Studio refuses an empty body by complaining about the *model* — ``Missing required parameter:

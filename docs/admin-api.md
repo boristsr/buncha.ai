@@ -905,8 +905,11 @@ Each answers one of **three** words, and the third is the load-bearing one:
 **An empty map means nobody has asked** (#239's rule carried onto the new dimension), and a `unmeasured`
 verdict is never read as "not supported": a wrong `unsupported` takes a working host out of routing,
 which is the failure #64 refuses to guess at either. Two surfaces are absent from the matrix by decision,
-and read as unmeasured rather than refused: **System One** (#196 — there is no `/v1/systemone` route
-until that route exists) and **realtime** (a WebSocket upgrade needs its own probe shape). `chat` is not
+and read as unmeasured rather than refused: **the two decision doors** (#913 routes `/v1/systemone` and
+`/v1/decisions`, but the battery does not dial them — two more `POST`s to every engine on every cycle to
+settle a surface almost no engine mounts, so the trade was asked on #913, and an unprobed door is settled by
+one caller's request and remembered under #233 meanwhile) and **realtime** (a WebSocket upgrade needs its own
+probe shape). `chat` is not
 probed because the battery only ever runs on a cycle whose `/v1/models` answered: the OpenAI floor is
 already proven by that request.
 
