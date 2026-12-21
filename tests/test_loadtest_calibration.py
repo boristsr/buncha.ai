@@ -342,13 +342,52 @@ def test_the_period_the_cli_is_given_is_the_period_the_reader_walks(
     monkeypatch.setattr(cal, "read_server_facts", _facts)
     out = tmp_path / "calibration.json"
     monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
-                                      "--token-file", str(token), "--from", "2026-12-07",
-                                      "--to", "2026-12-14", "--out", str(out)])
+                                      "--token-file", str(token), "--window", "45m",
+                                      "--from", "2026-12-07", "--to", "2026-12-14", "--out", str(out)])
     cal.main()
     assert seen == [(datetime(2026, 12, 7, tzinfo=UTC), datetime(2026, 12, 14, tzinfo=UTC))]
+    printed = capsys.readouterr().out
     # The header names the period that was read, not the duration that was asked for: the file the
-    # next reader opens carries these two ends, and a header saying `7d` proves nothing about either.
-    assert "2026-12-07T00:00Z .. 2026-12-14T00:00Z" in capsys.readouterr().out
+    # next reader opens carries these two ends, and a header saying `45m` proves nothing about either.
+    assert "2026-12-07T00:00Z .. 2026-12-14T00:00Z" in printed
+    # Asserted as a pair, because the stamps alone passed while the duration still came from the flag:
+    # `--window 45m` under a seven-day absolute period printed `over 45m` for all of #929.
+    assert "over 7d (" in printed, f"header does not name the seven days it read: {printed.splitlines()[0]!r}"
+    assert "45m" not in printed.splitlines()[0], "the header is quoting --window, not the period read"
+
+
+def test_the_span_named_is_the_period_read_at_either_end_of_the_vocabulary() -> None:
+    """The duration in the header is computed, so the cases where computation differs from the flag are
+    the ones worth naming: a whole number, a fraction, and a period shorter than a day (#929)."""
+    day = timedelta(days=1)
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    assert cal._span(start, start + 7 * day) == "7d"
+    assert cal._span(start, start + 21 * day) == "21d"
+    assert cal._span(start, start + 6 * day + timedelta(hours=12)) == "156h"
+    assert cal._span(start, start + timedelta(hours=51)) == "51h"
+    assert cal._span(start, start + timedelta(minutes=45)) == "45m"
+    # A period that is not a whole number of any larger unit keeps the unit that is exact. `6.5d` would
+    # round to `2.1d` for 51 hours, and this line is the guard against that returning.
+    assert cal._span(start, start + timedelta(days=2, hours=3, minutes=30)) == "3090m"
+
+
+def test_the_help_says_which_end_keeps_the_window_length() -> None:
+    """The one-end rules are the whole design of `--to`, and the help had them reversed (#929): `--to`
+    alone keeps `--window`'s length, and `--from` alone runs to now. The help said the opposite, so a
+    caller who read the help instead of the code asked for a period the reader then walked differently.
+
+    Checked on the two help strings rather than on `parse_period`, which has its own tests: a swap of the
+    two clauses is exactly the regression being guarded, and it cannot be caught by behaviour.
+    """
+    help_for = {action.dest: action.help for action in cal.build_parser()._actions
+                if action.dest in {"frm", "to", "window"}}
+    assert help_for["frm"] and help_for["to"]
+    assert "without --from" in help_for["to"] or "--to alone" in help_for["to"], (
+        "the length-keeping rule is not attributed to --to being given alone"
+    )
+    assert "keeps --window's length" in help_for["to"]
+    assert "--from alone" not in help_for["to"], "the --to help still credits --from with keeping the length"
+    assert "now" in help_for["frm"], "the --from help no longer says the period runs to now when --to is omitted"
 
 
 class _StubRoute:

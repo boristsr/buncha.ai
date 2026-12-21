@@ -581,6 +581,30 @@ def _stamp(moment: datetime) -> str:
     return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
 
 
+def _span(since: datetime, until: datetime) -> str:
+    """How long the period that was read is, in this module's own `d`/`h`/`m` vocabulary (#929).
+
+    The header has to name the period, not the flag. `--window` is what was *asked for*, and over an
+    absolute period that is a different number: `--window` left at its `7d` default under
+    `--from 2026-11-30 --to 2026-12-07` reads seven days, and the same default under
+    `--from 2026-11-16 --to 2026-12-07` reads twenty-one. Both printed `over 7d`.
+
+    The print site carried a comment since #929 saying the window is "named as it was read, not as it was
+    asked", and the f-string went on interpolating `args.window`; the test that was supposed to catch it
+    only looked for the two stamps, which were right. So the duration is computed here, where a test can
+    hold it to the period, rather than being a clause that reads correctly to anyone who does not run it.
+
+    The unit is the largest one that divides the period exactly, so nothing here rounds: a 51-hour read
+    says `51h`, not `2.1d`. A header whose job is to stop a reader trusting a duration has no business
+    being a duration to one decimal place.
+    """
+    seconds = (until - since).total_seconds()
+    for unit, size in (("d", 86_400.0), ("h", 3_600.0), ("m", 60.0)):
+        if seconds >= size and seconds % size == 0:
+            return f"{seconds / size:.0f}{unit}"
+    return f"{seconds:.0f}s"
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The CLI, factored out of `main` so a test can assert the flags exist and reach the reader."""
     ap = argparse.ArgumentParser(
@@ -591,10 +615,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--window", default="7d", help="how far back to read: 24h, 7d, 45m")
     ap.add_argument("--from", dest="frm", default=None,
                     help="absolute period start (#929): 2026-12-14, 2026-12-14T09:46, or a full ISO "
-                         "instant. No offset means UTC. Overrides --window's start; --to or now closes it")
+                         "instant. No offset means UTC. Overrides --window's start; given alone the "
+                         "period runs to now")
     ap.add_argument("--to", default=None,
-                    help="absolute period end (#929), same shape; omitted means now. With --from alone "
-                         "this keeps --window's length, so the period ends where you say")
+                    help="absolute period end (#929), same shape; omitted means now. Given without "
+                         "--from it ends the period there and keeps --window's length — which is how "
+                         "the week before a read you already made is asked for")
     ap.add_argument("--out", default="calibration.json")
     ap.add_argument("--server", action="append", default=[],
                     help="keep only these server names (repeatable). The route scopes by viewer, not "
@@ -625,9 +651,9 @@ def main() -> None:
     save(Path(args.out), doc)
 
     machines = load(Path(args.out))
-    # The window is named as it was read, not as it was asked: `--window 7d` over a period that was
-    # given absolutely would otherwise print a duration the file does not contain (#929).
-    print(f"#411 calibration: {len(rows)} rows over {args.window} ({_stamp(since)} .. {_stamp(until)}) "
+    # The period is named by what was read, never by the flag: `--window`'s value and the ends in the file
+    # are different numbers as soon as `--from`/`--to` are given (#929).
+    print(f"#411 calibration: {len(rows)} rows over {_span(since, until)} ({_stamp(since)} .. {_stamp(until)}) "
           f"from {args.base_url.rstrip('/')} -> {args.out}", flush=True)
     for machine in sorted(machines):
         for model in sorted(machines[machine]):

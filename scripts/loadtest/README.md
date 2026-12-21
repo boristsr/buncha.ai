@@ -1191,6 +1191,15 @@ python -m scripts.loadtest.calibration \
     --from 2026-12-07 --to 2026-12-14 --out calibration-prev.json
 ```
 
+Here is that header from a read of the live fleet on 2026-12-21 (`--from 2026-12-19 --to 2026-12-21T12:00`,
+`--window` left at its `7d` default). It says **60h**, because 60 hours is what was read, and the unit is
+the largest one that divides the period exactly — 51 hours says `51h`, never `2.1d`. The first version of
+this printed `--window`'s value and the guard that was supposed to catch it only checked the two stamps:
+
+```text
+#411 calibration: 35103 rows over 60h (2026-12-19T00:00Z .. 2026-12-21T12:00Z) from https://router.example -> /tmp/opencode/929-amend-header.json
+```
+
 That flag is what a second, non-overlapping window needs, and it is worth having: #910 read one 7-day
 window and found #899's relay signature (*box-anon*, 6 855 091 ms/1k prefill) absent from it, then read
 the fortnight before that window and found the signature back, to the row, on 13 rows. A fleet-level
