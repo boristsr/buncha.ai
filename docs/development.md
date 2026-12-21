@@ -393,8 +393,14 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
 - **Query-layer tests** seed rows directly through the session factory and call the `monitor.analytics`
   functions (see `tests/test_analytics_usage.py`, `tests/test_cached_tokens.py`).
 - **Proxy / streaming tests** run the router and a mock engine in one loop with uvicorn
-  (`tests/test_proxy.py`, `tests/test_streaming.py`); each binds its own free port and advertises
-  port-unique model ids so servers never collide.
+  (`tests/test_proxy.py`, `tests/test_streaming.py`), and advertise port-unique model ids so servers never
+  collide. Start those servers with `tests/live_uvicorn.py` — `live = await live_uvicorn.start(app)`, then
+  connect to `live.port`, then `await live_uvicorn.stop(live)`. **Do not pick a port yourself**: binding `0`,
+  reading the number, closing the socket and handing that number to uvicorn leaves a window in which another
+  process takes it, and the failure is not "address in use" — uvicorn raises `SystemExit` inside its task,
+  which cancels the loop's other awaits, so the test dies as `CancelledError` around a cause nobody sees
+  (#935, #226 comment 5773). `tests/test_live_server_ports.py` lists the modules still pre-picking, and
+  fails when a new one joins.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test
   does not need the HTTP surface.
 

@@ -28,17 +28,15 @@ at all.
 """
 from __future__ import annotations
 
-import asyncio
 import os
-import socket
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -136,34 +134,13 @@ def _tts_app() -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Both helpers come from `live_uvicorn` (#935). The code here used to pick a port by binding `0`, reading the
+# number and **closing the socket**, then hand that number to uvicorn. In the gap between the close and
+# uvicorn's bind another process can take it, and the failure is not "address in use": uvicorn exits with
+# `SystemExit(3)` inside its task, which cancels the awaits on the loop, so the test dies as `CancelledError`
+# while the cause sits on an abandoned task. That is #226's confusing traceback and one of #932's failures.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -223,9 +200,10 @@ async def test_a_named_machine_that_lies_about_a_route_is_marked_not_booked_as_s
     """The blind spot #323 measured: the row used to read `200` with no error class, so Analytics booked
     the lie as a served request. It now carries #231's gap class beside the engine's real 200, and the
     gap is remembered (#233) — while the client's response stays the engine's own body."""
-    liar_port, router_port = _free_port(), _free_port()
-    engines = [await _start(_liar_app(), liar_port)]
-    router = await _start(router_app, router_port)
+    liar = await _start(_liar_app())
+    router = await _start(router_app)
+    liar_port, router_port = liar.port, router.port
+    engines = [liar]
     model, name = _model("mark"), _name("liar")
     route_gaps.clear()
     HITS.clear()  # counters are module-wide, so each test measures its own asks
@@ -264,9 +242,11 @@ async def test_a_remembered_lie_is_not_asked_again_by_anyone():
     served by the host that can do it, the liar is skipped before its slot is grabbed (#233) so it pays
     no queue time, no round trip and no row — and the caller who named the liar is told nobody
     implements the route instead of being sent into the same lie again."""
-    liar_port, good_port, router_port = (_free_port() for _ in range(3))
-    engines = [await _start(_liar_app(), liar_port), await _start(_tts_app(), good_port)]
-    router = await _start(router_app, router_port)
+    liar = await _start(_liar_app())
+    good = await _start(_tts_app())
+    router = await _start(router_app)
+    liar_port, good_port, router_port = liar.port, good.port, router.port
+    engines = [liar, good]
     model, liar_name, good_name = _model("mem"), _name("liar"), _name("good")
     route_gaps.clear()
     HITS.clear()  # counters are module-wide, so each test measures its own asks
@@ -311,9 +291,10 @@ async def test_a_bare_model_id_hitting_the_same_lie_is_still_booked_as_served():
     """The bound option 3 chose not to cross: an unnamed caller is not marked, and nothing is remembered.
     That fleet is #327's job — a transient error body in a 200 must not take a working route away from
     every caller, and #323's answer was prevention first. #231's count-route rule keeps its own scope."""
-    liar_port, router_port = _free_port(), _free_port()
-    engines = [await _start(_liar_app(), liar_port)]
-    router = await _start(router_app, router_port)
+    liar = await _start(_liar_app())
+    router = await _start(router_app)
+    liar_port, router_port = liar.port, router.port
+    engines = [liar]
     model, name = _model("bare"), _name("liar")
     route_gaps.clear()
     HITS.clear()  # counters are module-wide, so each test measures its own asks
@@ -338,9 +319,10 @@ async def test_a_streamed_answer_is_never_read_for_this_shape():
     """§7's streaming promise and #266's memory rule both survive: a stream-shaped request whose engine
     answers with a non-SSE body is relayed as it arrives, so there is no buffered body to inspect and
     the row stays a served one. Marking reads a body the router already has, nothing more."""
-    liar_port, router_port = _free_port(), _free_port()
-    engines = [await _start(_liar_app(), liar_port)]
-    router = await _start(router_app, router_port)
+    liar = await _start(_liar_app())
+    router = await _start(router_app)
+    liar_port, router_port = liar.port, router.port
+    engines = [liar]
     model, name = _model("stream"), _name("liar")
     route_gaps.clear()
     HITS.clear()  # counters are module-wide, so each test measures its own asks

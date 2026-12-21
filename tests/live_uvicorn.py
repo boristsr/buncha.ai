@@ -1,0 +1,118 @@
+"""Live uvicorn servers on a port the kernel chose, so a lost port cannot cancel a test (#935).
+
+**Why this exists.** The pattern in 57 test modules was: bind port `0`, read the number back, **close the
+socket**, then hand that number to `uvicorn.Config`. Between the close and the bind any other process can take
+the number — the suite runs dozens of these at once, and other things run on the machine. When that happens
+the failure is not a clean "address in use": `uvicorn.Server.startup()` calls `sys.exit(STARTUP_FAILURE)`, a
+`SystemExit` raised *inside a task*, and asyncio's treatment of `SystemExit` cancels the sibling awaits on
+that loop. So the code waiting for `server.started` is the thing that dies, and it dies with
+`CancelledError`.
+
+Measured on this box by squatting on a port that `def _free_port` had just returned and calling that helper's
+own starter:
+
+```text
+squatted on port 35585 (the number `_free_port` just handed the test)
+_start raised after 0.0s: CancelledError:
+Task finished name='Task-2' coro=<Server.serve() ... exception=SystemExit(3)>
+```
+
+That is #226's traceback — "a `CancelledError` on an awaited getter, and a `SystemExit` in the chain… the two
+signatures may be two causes in one traceback" — from one cause seen from two places. It is also why #932's
+failure named a test rather than a mechanism: the mechanism was parked on an abandoned task.
+
+**What this module does about it.** Ask uvicorn for port `0`. The kernel picks the number at bind time,
+atomically, so there is no interval to lose a port in: the race is not made rare, it is removed. The number
+is read back from the socket uvicorn bound, which is why `start` returns the port instead of taking one, and
+why callers start their servers before they build the URLs that point at them.
+
+**Why it does not bind the socket itself and hand it over.** `Server.serve(sockets=[sock])` skips uvicorn's
+bind entirely, so the port is known before startup and the race is equally gone. It was the first version of
+this module, and it is slow: a server started on a handed-in socket answers the first request in 38 ms
+instead of 7 ms, and a probe chain that reuses one client takes **0.299 s where the same chain against a
+server that bound its own socket takes 0.007 s** (measured on `fingerprint_engine`, the request sequence
+`discover_server` runs per server). Converted files pay that on every registration, so the suite would have
+bought reliability with a 3× wall-clock cost on the discovery path. uvicorn's own bind is the fast one, so
+this module lets uvicorn bind and reads the number afterwards.
+
+**What this does not fix.** An app whose lifespan raises also reaches `sys.exit(3)`, and that `SystemExit`
+still escapes the loop — uvicorn raises it, not this helper, and intercepting it reliably is not possible
+because whether the polling loop or the loop-stopping `SystemExit` wins is a race. A dying app should stop
+the test. The failure being removed here is the machine refusing a port nobody else wanted.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import NamedTuple
+
+import uvicorn
+from fastapi import FastAPI
+
+#: How long to wait for uvicorn to report `started`. 20 s rather than the 10 s the first version of this
+#: helper allowed: #932 saw one failure in four full-suite runs on an 8 vCPU box, and a ceiling a saturated
+#: box can reach is not worth keeping whatever else is fixed.
+STARTUP_TIMEOUT_S = 20.0
+
+
+class Live(NamedTuple):
+    """A running server, the task serving it, and **the port it was actually given**."""
+
+    server: uvicorn.Server
+    task: asyncio.Task
+    port: int
+
+
+def bound_port(server: uvicorn.Server) -> int:
+    """The port a started server holds, read from its own listening socket."""
+    try:
+        sockets = server.servers[0].sockets
+    except (AttributeError, IndexError):
+        raise RuntimeError("uvicorn reported `started` with no listening socket to read a port from") from None
+    if not sockets:
+        raise RuntimeError("uvicorn reported `started` with no listening socket to read a port from")
+    return int(sockets[0].getsockname()[1])
+
+
+async def start(app: FastAPI, *, lifespan: str = "on") -> Live:
+    """Serve `app` on 127.0.0.1 on a kernel-chosen port, and return it with that port (#935).
+
+    Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it.
+    """
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan)
+    server = uvicorn.Server(config)
+    task = asyncio.create_task(server.serve())
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STARTUP_TIMEOUT_S
+    while True:
+        if server.started:
+            return Live(server, task, bound_port(server))
+        if task.done():
+            reason = task.exception() if not task.cancelled() else asyncio.CancelledError()
+            raise RuntimeError(
+                f"uvicorn finished without starting: {reason!r}. `SystemExit(3)` is uvicorn's "
+                f"STARTUP_FAILURE: it raises that when the listen socket cannot be opened or the app's "
+                f"lifespan startup fails. Raising inside a task cancels the loop's other awaits, which is "
+                f"why this pattern historically surfaced as CancelledError in an unrelated getter "
+                f"(#226, #932)."
+            )
+        if loop.time() > deadline:
+            server.should_exit = True
+            raise RuntimeError(
+                f"uvicorn had not started within {STARTUP_TIMEOUT_S:.0f}s while its task is still alive: "
+                f"a box too slow to bring a server up, not a refused bind"
+            )
+        await asyncio.sleep(0.05)
+
+
+async def stop(*lives: Live) -> None:
+    """Ask each server to exit, and never fail a test over a server that would not be stopped.
+
+    A teardown that raises hides the real failure that happened before it — which is how #226's probe leak
+    read as a probe bug. Best-effort is the right shape here.
+    """
+    for live in lives:
+        live.server.should_exit = True
+        try:
+            await asyncio.wait_for(live.task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError, Exception):
+            live.task.cancel()
