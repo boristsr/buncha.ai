@@ -21,6 +21,7 @@ The three quantities, and why each one is read the way it is
 | **Swap / load** | `warm_gate_ms` on served rows where it is **non-zero** | #211's column is the gate's own load window: NULL means no gate ran, 0 means the model was already resident. A median over zeros would report a free swap on a machine that has never loaded anything — so `monitor/analytics.median_warm_gate_ms` (#334) filters the same way, and calibration has to agree with it or the two numbers would price one fact differently. p50 **and** p90: a lease ceiling has to survive the slow load, not the average one. |
 | **Generation speed** | `decode_ms` against `completion_tokens` | `decode_ms` is the first-token→last-token window (`monitor/analytics._derived`), which is generation and nothing else. It only exists on a stream that reported usage, so a row without it leaves the rate unmeasured rather than charging the whole request to generation. The completion-token floor is #216's (`SPEED_MIN_TEXT_TOKENS`): a probe reply of one token measures scheduling, not a 26 B model's decode throughput. |
 | **Prefill cost** | `prefill_ms` against **uncached** tokens | The cost a hand-over actually pays is rebuilding what the discarded cache held, so the denominator is the tokens the engine did *not* hit. `prefill_ms` is TTFT; the router measures it separately from queue wait, so a warm row's small number is a real warm number and would understate a cold replay. |
+| **Which machines these figures can describe** | `engine_type` and `single_model_mode` on the Server record, not the ledger | Neither is a quantity, and both decide whether the three above are what their names say: the kind says whether weights come into memory where the router is looking (#899), the flag says whether a model load has a column of its own at all (#930). They are read from the Server record because the ledger never writes either. |
 
 A quantity with no rows is **None**, never a zero (#66). The sidecar carries the sample counts beside the
 figures so a reader can see the difference between "this box loads in 4.2 s" and "this box has never been
@@ -50,6 +51,29 @@ real weight-loading engines spans 42 ms/1k to 17 642 ms/1k on one machine, so an
 what is real excludes nothing. What the reader prints instead is each machine's measured load windows side
 by side, which is how a 9 ms "model load" on a box whose other loads are 5.9 to 34 s gets seen — by the
 person about to price a lease off it, with both figures in front of them.
+
+Which machines can have a load figure at all (#930)
+---------------------------------------------------
+The kind is not the only fact a figure rests on. `warm_gate_ms` — the load window itself — is stamped only
+inside `if ch.server.single_model_mode …` (`proxy/router.py:4963`), and when the gate measures a load it
+restarts the attempt clock, so the load leaves `ttft_ms` too. Two consequences, both measured on the live
+fleet across three consecutive 7-day windows (#910), and neither visible in a sidecar that names only the
+kind:
+
+* **A machine without the flag cannot produce a load figure.** Its `NULL` is absence, not cheapness, and it
+  is no evidence the box never swaps. In the read 2026-12-14 .. 2026-12-21 (87 046 rows, 15 machines), 12
+  machines have no warm gate at all, and the 3 that do — `box-anon` by its operator, `box-anon` and
+  `box-anon` by inference — are the only 3 with any load figure.
+* **On such a machine a model load has no column of its own**, so it sits in `ttft_ms` → `prefill_ms` and
+  the prefill predicate divides it by tokens. The same weight on the same box, one fortnight apart: gate
+  on → load 10 598 ms and prefill 179.5 ms/1k; gate off → no load column and prefill 66 921.6 ms/1k. The
+  field therefore decides whether the *prefill* figure is a prefill, not only whether the load figure can
+  exist — and it is a setting rather than a property of a machine: it flipped between two of those windows,
+  and a sidecar with only the kind would have explained nothing about why its numbers moved.
+
+So the sidecar records `single_model_mode` with `single_model_inferred` (#255's provenance: an
+on-by-inference flag is an earlier verdict standing, and inference never lowers it), and both readers say
+it. Naming again, not verdicts — #928 rules on what makes a row a prefill sample, #900 on refusal.
 
 Run it against a live router and point `sim_engine` at what it writes::
 
@@ -101,11 +125,14 @@ _MIN_TEXT_TOKENS = 8
 # name is #900's.
 NON_LOADING_ENGINE_KINDS = frozenset({"openai", "llm_router"})
 
-# Schema 2 adds `engine_type` per machine (#899). Bumped rather than made optional, because a file
-# without it does not merely lack a field: it answers "whose costs are these?" with silence, which is the
-# one question that decides whether the numbers mean anything at all. A schema-1 sidecar is re-readable in
-# thirty seconds, so the honest move is to say so.
-CALIBRATION_SCHEMA = 2
+# Schema 3 adds the warm-gate flag per machine (#930), on top of schema 2's engine kind (#899). Bumped
+# rather than made optional, for #899's reason restated: a file without the field does not merely lack a
+# column, it answers "could this machine's load figure exist at all, and is its prefill figure a prefill?"
+# with silence — and #910's reads are the demonstration that the question is not rhetorical. One machine
+# (box-anon) carried seven pairs with load windows from 239 ms to 33 s in one window and none in the window a
+# fortnight later, and one weight on it went from 179.5 ms/1k prefill to 66 921.6, because one setting on
+# the machine changed between the two and the sidecar had recorded only its kind.
+CALIBRATION_SCHEMA = 3
 
 # The admin pages take a window as `7d` / `36h` / `45m`; the same vocabulary here keeps a caller
 # typing the number they already see on the dashboard.
@@ -125,11 +152,23 @@ class MeasuredModel:
     machine-level map would let a reader price one model with another machine's kind — which is exactly how
     a relay's turn timings end up as a simulated box's prefill rate. None means the machine was never
     fingerprinted, which is a fact worth printing rather than a box to assume.
+
+    `single_model_mode` and `single_model_inferred` (#930) say whether this machine's warm gate can run at
+    all, and who said so. They are on every pair for the same reason the kind is, and they carry the same
+    risk if they are missing. `warm_gate_ms` is stamped only under `if ch.server.single_model_mode …`
+    (`proxy/router.py:4963`), so on a machine without the flag a load has no column of its own and reaches
+    the reader inside `ttft_ms` → `prefill_ms` (#928): the field says both whether the load figure can
+    exist and whether the prefill figure is one. `single_model_inferred` is #255's provenance and it is
+    load-bearing, because inference never lowers the flag — an on-by-inference flag is a standing verdict
+    from an earlier window, not the operator's word. All three are None when the machine was not in the
+    servers answer at all: no claim in either direction (#66).
     """
 
     machine: str
     model: str
     engine_type: str | None = None
+    single_model_mode: bool | None = None
+    single_model_inferred: bool | None = None
     samples: int = 0
     swap_ms_p50: float | None = None
     swap_ms_p90: float | None = None
@@ -165,6 +204,34 @@ class MeasuredModel:
             parts.append(f"{label}={_fmt(value)}ms (n={count})" if value is not None
                          else f"{label}=UNMEASURED")
         return " ".join(parts)
+
+
+@dataclass(frozen=True)
+class ServerFact:
+    """What a machine's own record says about the two instruments that decide its figures (#930).
+
+    Split out of `MeasuredModel` because it is read once per machine, not once per row, and because a
+    machine absent from the servers answer has no fact at all — the two states are "unknown", not "off".
+    See `MeasuredModel`'s fields of the same names for what each one settles about the ledger's numbers.
+    """
+
+    engine_type: str | None = None
+    single_model_mode: bool | None = None
+    single_model_inferred: bool | None = None
+
+    def gate(self) -> str:
+        """One short phrase: can this machine's warm gate run, and who said so (#255, #930).
+
+        Printed as-is by `sim_engine`'s start-up line, so it stays compact. Three states are named and
+        never merged: `None` is not `False` (#66), because "the flag is off" and "this token cannot see the
+        server" both leave `warm_gate_ms` empty and mean entirely different things about the machine.
+        """
+        if self.single_model_mode is None:
+            return "warm gate unknown"
+        if not self.single_model_mode:
+            return "warm gate off"
+        return ("warm gate on by inference" if self.single_model_inferred
+                else "warm gate on by operator")
 
 
 def _fmt(value: float | None) -> str:
@@ -242,18 +309,20 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
 
     A calibration file whose schema this reader does not know would silently mean *different numbers
     with the same names* — the failure mode #66 is about, and the reason the version is checked rather
-    than trusted. Schema 2 specifically carries which kind of engine each machine is (#899), so a schema-1
-    file is not just missing a field: it cannot say whether its figures are a box's costs or a remote
-    API's turn timings.
+    than trusted. Schema 2 specifically carries which kind of engine each machine is (#899) and schema 3
+    whether its warm gate can run at all (#930), so an older file is not just missing fields: it cannot
+    say whether its figures are a box's costs or a remote API's turn timings, nor whether its load column
+    was ever writable.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
     schema = raw.get("schema")
     if schema != CALIBRATION_SCHEMA:
         raise ValueError(
             f"{path}: calibration schema {schema!r}, this reader wants {CALIBRATION_SCHEMA}. Schema "
-            f"{CALIBRATION_SCHEMA} records each machine's engine kind, which is what says whether its "
-            f"load window and prefill rate are a box bringing weights in or an endpoint's turn timings. "
-            f"Re-read the ledger: `python -m scripts.loadtest.calibration --base-url ... "
+            f"{CALIBRATION_SCHEMA} records each machine's engine kind (#899) and whether its warm gate can "
+            f"run at all (#930) — the two facts that say whether its load window is a box bringing weights "
+            f"in, and whether its prefill rate is a prefill rather than a load the router measured nowhere "
+            f"else. Re-read the ledger: `python -m scripts.loadtest.calibration --base-url ... "
             f"--token-file ... --out {path.name}`."
         )
     machines = raw.get("machines") or {}
@@ -264,23 +333,33 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
 
 
 def sidecar_doc(rows: list[dict[str, Any]], *, base_url: str, since: datetime, until: datetime,
-                engine_types: dict[str, str | None] | None = None) -> dict[str, Any]:
+                facts: dict[str, ServerFact] | None = None) -> dict[str, Any]:
     """The sidecar a `sim_engine` run reads: the fleet's measured figures, and whose they are.
 
-    `engine_types` is `{server name: engine_type}` from `read_server_kinds`. A machine missing from it is
-    recorded as None — which covers both a server this token cannot see and one discovery never
-    fingerprinted, and neither is a reason to assume it loads weights (#899).
+    `facts` is `{server name: ServerFact}` from `read_server_facts`. A machine missing from it is recorded
+    with all three fields None — which covers both a server this token cannot see and one discovery never
+    fingerprinted, and neither is a reason to assume it loads weights (#899) or that its prefill figure is
+    not a load (#930).
     """
+    known = facts or {}
     start, end = since.astimezone(UTC).isoformat(), until.astimezone(UTC).isoformat()
-    kinds = engine_types or {}
-    machines = summarise(rows)
+    stamped: dict[str, dict[str, dict[str, Any]]] = {}
+    for machine, models in summarise(rows).items():
+        fact = known.get(machine) or ServerFact()
+        stamped[machine] = {
+            model: asdict(replace(
+                entry,
+                engine_type=fact.engine_type,
+                single_model_mode=fact.single_model_mode,
+                single_model_inferred=fact.single_model_inferred,
+            ))
+            for model, entry in models.items()
+        }
     return {
         "schema": CALIBRATION_SCHEMA,
         "source": {"base_url": base_url.rstrip("/"), "window_start": start, "window_end": end,
                    "rows": len(rows)},
-        "machines": {machine: {model: asdict(replace(entry, engine_type=kinds.get(machine)))
-                               for model, entry in models.items()}
-                     for machine, models in machines.items()},
+        "machines": stamped,
     }
 
 
@@ -322,13 +401,14 @@ async def read_rows(base: str, token: str, since: datetime, until: datetime) -> 
     return sorted(rows.values(), key=lambda item: int(item["id"]))
 
 
-async def read_server_kinds(base: str, token: str) -> dict[str, str | None]:
-    """`GET /admin/api/v1/servers` as `{server name: engine_type}` (#899).
+async def read_server_facts(base: str, token: str) -> dict[str, ServerFact]:
+    """`GET /admin/api/v1/servers` as `{server name: ServerFact}` (#899, extended by #930).
 
     The ledger rows carry a server's name, and the row that says what that server *is* lives on the Server
-    record: `engine_type` is the family discovery fingerprinted from the endpoint's shape (#87). This is
-    the one read that answers "is this a machine that loads weights at all?", and it is one admin GET with
-    nothing written.
+    record: `engine_type` is the family discovery fingerprinted from the endpoint's shape (#87), and
+    `single_model_mode` is the setting that decides whether the warm gate can run there at all. This is the
+    one read that answers "is this a machine that loads weights, and can it show us?", and it is one admin
+    GET with nothing written.
 
     `?deleted=all` because the ledger window can hold traffic for a server that was revoked since, and its
     kind is still the kind that traffic went to. A name can appear twice when a tombstone and the live
@@ -345,15 +425,19 @@ async def read_server_kinds(base: str, token: str) -> dict[str, str | None]:
         r.raise_for_status()
         servers = r.json()
 
-    kinds: dict[str, str | None] = {}
+    facts: dict[str, ServerFact] = {}
     for server in servers:
         name = server.get("name")
         if not name:
             continue
-        if name in kinds and server.get("deleted"):
+        if name in facts and server.get("deleted"):
             continue
-        kinds[name] = server.get("engine_type")
-    return kinds
+        facts[name] = ServerFact(
+            engine_type=server.get("engine_type"),
+            single_model_mode=server.get("single_model_mode"),
+            single_model_inferred=server.get("single_model_inferred"),
+        )
+    return facts
 
 
 # --------------------------------------------------------------------------- what the summary says
@@ -380,6 +464,52 @@ def unknown_kind_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list
     """
     return sorted(machine for machine, models in machines.items()
                   if all(entry.engine_type is None for entry in models.values()))
+
+
+def gate_sentence(entry: MeasuredModel) -> str:
+    """The warm-gate phrase for one pair as it came out of the sidecar (#930).
+
+    One place so the reader's summary and `sim_engine`'s start-up header cannot come to describe the same
+    machine two ways.
+    """
+    return ServerFact(engine_type=entry.engine_type, single_model_mode=entry.single_model_mode,
+                      single_model_inferred=entry.single_model_inferred).gate()
+
+
+def _machines_by_gate(
+    machines: dict[str, dict[str, MeasuredModel]], want: bool | None
+) -> list[str]:
+    """Machines whose every pair says the gate state `want` (#930).
+
+    `False` names the boxes whose warm gate never runs; `True` those whose gate does; `None` those the
+    sidecar knows nothing about. A machine is reported only when *all* its pairs agree, which they always
+    do in a file this module wrote — the flag is stamped per machine — so disagreement would mean a
+    hand-edited sidecar, and saying nothing is better than picking one pair at random.
+    """
+    return sorted(machine for machine, models in machines.items()
+                  if models and all(entry.single_model_mode is want for entry in models.values()))
+
+
+def gate_off_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
+    """Machines with no warm gate: their load figures cannot exist, and their prefill figures may not be
+    prefills (#930). Absence, not cheapness — #411's rule, applied to a column the machine never wrote."""
+    return _machines_by_gate(machines, want=False)
+
+
+def gate_unknown_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
+    """Machines the sidecar cannot answer for, because their server row was not in the read (#930)."""
+    return _machines_by_gate(machines, want=None)
+
+
+def gate_inferred_machines(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
+    """Machines whose gate is on by inference rather than by anybody's word (#255, #930).
+
+    Inference never turns the flag off, so "on" here can be a verdict an earlier window made and nobody
+    has re-checked since. Worth naming beside the figures it is about to validate.
+    """
+    return sorted(machine for machine, models in machines.items()
+                  if models and all(entry.single_model_mode and entry.single_model_inferred
+                                    for entry in models.values()))
 
 
 def measured_load_spreads(machines: dict[str, dict[str, MeasuredModel]]) -> list[str]:
@@ -486,12 +616,12 @@ def main() -> None:
     # The cheap read first: one GET that says what each machine *is*, so a bad token or a wrong base URL
     # fails here rather than after a window's worth of paging, and so the ledger's numbers are written
     # down with their provenance rather than without (#899).
-    kinds = asyncio.run(read_server_kinds(args.base_url, token))
+    facts = asyncio.run(read_server_facts(args.base_url, token))
     rows = asyncio.run(read_rows(args.base_url, token, since, until))
     if args.server:
         wanted = set(args.server)
         rows = [r for r in rows if r.get("server_name") in wanted]
-    doc = sidecar_doc(rows, base_url=args.base_url, since=since, until=until, engine_types=kinds)
+    doc = sidecar_doc(rows, base_url=args.base_url, since=since, until=until, facts=facts)
     save(Path(args.out), doc)
 
     machines = load(Path(args.out))
@@ -513,19 +643,44 @@ def main() -> None:
     if unknown:
         print(f"  {len(unknown)} machine(s) have no engine kind recorded (never fingerprinted, or not "
               f"visible to this token): {', '.join(unknown)}", flush=True)
+    # #930: the kind says what a machine is; this says what its ledger can contain. `warm_gate_ms` is
+    # stamped only under `if ch.server.single_model_mode …` (proxy/router.py:4963), so on a machine
+    # without the flag a model load has no column of its own and reaches the reader inside `ttft_ms`,
+    # which the prefill predicate then divides by tokens (#928).
+    gateless = gate_off_machines(machines)
+    if gateless:
+        print(f"  {len(gateless)} machine(s) have no warm gate, so no load figure can exist on them and "
+              f"their prefill figure may be a load wearing a prefill unit: {', '.join(gateless)}",
+              flush=True)
+        print("    Absence, not cheapness (#411): their empty load column is not evidence they never "
+              "swap. #928 is the ruling on what makes a row a prefill sample.", flush=True)
+    unseen = gate_unknown_machines(machines)
+    if unseen:
+        print(f"  {len(unseen)} machine(s) have no gate state recorded (server not in this token's "
+              f"server list): {', '.join(unseen)}", flush=True)
+    inferred = gate_inferred_machines(machines)
+    if inferred:
+        print(f"  {len(inferred)} machine(s) have their gate on by inference, not by anybody's word — "
+              f"inference never turns it off, so this is an earlier verdict standing (#255): "
+              f"{', '.join(inferred)}", flush=True)
     spreads = measured_load_spreads(machines)
     if spreads:
         print("  measured load windows per machine, both extremes named (compare a pair with its own "
               "box):", flush=True)
         for line in spreads:
             print(f"      {line}", flush=True)
-    unpriced = sum(1 for machine in machines.values() for m in machine.values() if m.swap_ms_p50 is None)
+    unpriced = [entry for models in machines.values() for entry in models.values()
+                if entry.swap_ms_p50 is None]
     if unpriced:
         # #411's own instruction: a model with no traffic has no measurement, and saying so is the
-        # reader's job rather than the simulation's surprise.
-        print(f"  {unpriced} pair(s) report swap=UNMEASURED: the window held no non-zero "
-              f"warm_gate_ms row for them, so sim_engine will name its authored constant instead.",
-              flush=True)
+        # reader's job rather than the simulation's surprise. #930 splits the reason in two, because the
+        # two read differently: "the window held no load window" is a sampling fact, "no warm gate runs
+        # here" is a fact about the machine, and only the first is fixed by reading a longer window.
+        blind = sum(1 for entry in unpriced if entry.single_model_mode is False)
+        reason = ("the window held no non-zero warm_gate_ms row for them" if not blind
+                  else f"{blind} of them are on machines with no warm gate at all, so none can (#930)")
+        print(f"  {len(unpriced)} pair(s) report swap=UNMEASURED: {reason}; sim_engine will name its "
+              f"authored constant instead.", flush=True)
 
 
 if __name__ == "__main__":

@@ -224,10 +224,12 @@ def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) 
     """Different numbers under the same names is the failure this file's version exists to prevent.
 
     The honest move is to stop and say which version the file claims, because a silently accepted schema
-    would let a reader invent a figure the router never recorded. Schema 1 (#411's original) is refused
-    with a reason and not just a number (#899): it lacks the one field that says whether its load window
-    and prefill rate are a box bringing weights in or a remote API's turn timings, and "a machine with
-    6.9 M ms/1k prefill" is not self-evidently the second.
+    would let a reader invent a figure the router never recorded. Schema 1 (#411's original) is refused with
+    a reason and not just a number (#899): it lacks the one field that says whether its load window and
+    prefill rate are a box bringing weights in or a remote API's turn timings, and "a machine with
+    6.9 M ms/1k prefill" is not self-evidently the second. Schema 2 is refused the same way (#930): it
+    names the kind but not whether that machine's ledger can show a model load at all, which is the field
+    that says whether its prefill figure is a prefill.
     """
     path = tmp_path / "old.json"
     path.write_text(json.dumps({"schema": 0, "machines": {}}), encoding="utf-8")
@@ -238,7 +240,12 @@ def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) 
     before_kinds.write_text(json.dumps({"schema": 1, "machines": {}}), encoding="utf-8")
     with pytest.raises(ValueError, match="engine kind"):
         cal.load(before_kinds)
-    assert cal.CALIBRATION_SCHEMA == 2
+
+    before_gate = tmp_path / "schema-2.json"
+    before_gate.write_text(json.dumps({"schema": 2, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="warm gate"):
+        cal.load(before_gate)
+    assert cal.CALIBRATION_SCHEMA == 3
 
 
 def test_the_swap_accessor_takes_only_the_percentiles_the_sidecar_stores() -> None:
@@ -328,11 +335,11 @@ def test_the_period_the_cli_is_given_is_the_period_the_reader_walks(
         seen.append((since, until))
         return []
 
-    async def _kinds(base: str, tok: str) -> dict[str, str | None]:
+    async def _facts(base: str, tok: str) -> dict[str, cal.ServerFact]:
         return {}
 
     monkeypatch.setattr(cal, "read_rows", _rows)
-    monkeypatch.setattr(cal, "read_server_kinds", _kinds)
+    monkeypatch.setattr(cal, "read_server_facts", _facts)
     out = tmp_path / "calibration.json"
     monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
                                       "--token-file", str(token), "--from", "2026-12-07",
@@ -454,8 +461,10 @@ BOX = {
     "box-a": {
         # `engine_type` is here because #899 makes it part of what a calibration says: this fixture is a
         # machine that loads weights, and a fixture that left the kind out would now be read as "unknown",
-        # which is a different claim.
-        "model-x": _measured("box-a", "model-x", engine_type="llama.cpp", samples=20,
+        # which is a different claim. The warm-gate flag (#930) rides with it for the same reason: it is
+        # what says a load window here is visible at all.
+        "model-x": _measured("box-a", "model-x", engine_type="llama.cpp", single_model_mode=True,
+                             samples=20,
                              swap_ms_p50=9000.0, swap_ms_p90=21000.0, swap_samples=5,
                              decode_ms_per_token_p50=15.0, decode_samples=12,
                              prefill_ms_per_1k_p50=2963.0, prefill_samples=18),
@@ -732,7 +741,7 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
 def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path) -> None:
     """The pair is the unit every consumer reads, so the kind rides on the pair (#899).
 
-    A machine absent from `engine_types` is recorded as None rather than guessed a box: that is both the
+    A machine absent from `facts` is recorded as None rather than guessed a box: that is both the
     server this token cannot see and the one discovery never fingerprinted, and #899's whole point is that
     "we do not know what this machine is" is not the same as "it loads weights".
     """
@@ -741,13 +750,75 @@ def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path)
         [_row(id=1, server_name="box-a", warm_gate_ms=4200),
          _row(id=2, server_name="box-anon", warm_gate_ms=4200)],
         base_url="https://router.example", since=since, until=since + timedelta(days=7),
-        engine_types={"box-a": "llama.cpp"})
+        facts={"box-a": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True)})
     path = tmp_path / "calibration.json"
     cal.save(path, doc)
 
     back = cal.load(path)
     assert back["box-a"]["model-x"].engine_type == "llama.cpp"
     assert back["box-anon"]["model-x"].engine_type is None
+
+
+def test_the_sidecar_records_which_machines_can_have_a_load_figure_at_all(tmp_path: Path) -> None:
+    """#930: `warm_gate_ms` is stamped only inside `if ch.server.single_model_mode …`
+    (`proxy/router.py:4963`), so the flag decides both whether a pair's load figure can exist and whether
+    its prefill figure is a prefill rather than a load that reached `ttft_ms` instead (#928).
+
+    The three states stay distinct. `False` is a fact about the machine — its ledger cannot see loads;
+    `None` is a fact about the read — the server was not in this token's list. Merging them, which is what
+    a plain boolean would, turns "I did not look" into "it does not load": #66's confusion, and #910
+    measured `single_model_mode` flipping between two adjacent weeks, so a merged state would also make a
+    machine's silence look like a property of it.
+    """
+    since = datetime(2026, 12, 14, tzinfo=UTC)
+    doc = cal.sidecar_doc(
+        [_row(id=1, server_name="on-by-word", warm_gate_ms=4200),
+         _row(id=2, server_name="on-by-inference", warm_gate_ms=4200),
+         _row(id=3, server_name="gate-off"),
+         _row(id=4, server_name="never-seen")],
+        base_url="https://router.example", since=since, until=since + timedelta(days=7),
+        facts={"on-by-word": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True,
+                                            single_model_inferred=False),
+               "on-by-inference": cal.ServerFact(engine_type="omlx", single_model_mode=True,
+                                                 single_model_inferred=True),
+               "gate-off": cal.ServerFact(engine_type="strata", single_model_mode=False)})
+    path = tmp_path / "calibration.json"
+    cal.save(path, doc)
+
+    back = cal.load(path)
+    assert (back["on-by-word"]["model-x"].single_model_mode,
+            back["on-by-word"]["model-x"].single_model_inferred) == (True, False)
+    assert (back["on-by-inference"]["model-x"].single_model_mode,
+            back["on-by-inference"]["model-x"].single_model_inferred) == (True, True)
+    assert back["gate-off"]["model-x"].single_model_mode is False
+    # The machine nobody answered for is unknown, and not off.
+    assert back["never-seen"]["model-x"].single_model_mode is None
+    assert back["never-seen"]["model-x"].single_model_inferred is None
+    assert cal.gate_sentence(back["on-by-word"]["model-x"]) == "warm gate on by operator"
+    assert cal.gate_sentence(back["on-by-inference"]["model-x"]) == "warm gate on by inference"
+    assert cal.gate_sentence(back["gate-off"]["model-x"]) == "warm gate off"
+    assert cal.gate_sentence(back["never-seen"]["model-x"]) == "warm gate unknown"
+
+
+def test_the_three_gate_states_come_back_as_three_lists_never_one_count() -> None:
+    """Which machine lands in which list is the whole output, so the partition is asserted directly.
+
+    A machine is listed only when all its pairs agree; they always do in a file this module wrote, because
+    the flag is stamped per machine. Disagreement means a hand-edited sidecar, and naming nothing beats
+    picking a pair at random.
+    """
+    machines = {
+        "gate-off": {"m": _measured("gate-off", "m", engine_type="strata", single_model_mode=False,
+                                    single_model_inferred=False)},
+        "off-2": {"m": _measured("off-2", "m", engine_type="strata", single_model_mode=False)},
+        "on": {"m": _measured("on", "m", engine_type="llama.cpp", single_model_mode=True)},
+        "inferred": {"m": _measured("inferred", "m", engine_type="omlx", single_model_mode=True,
+                                    single_model_inferred=True)},
+        "unseen": {"m": _measured("unseen", "m")},
+    }
+    assert cal.gate_off_machines(machines) == ["gate-off", "off-2"]
+    assert cal.gate_unknown_machines(machines) == ["unseen"]
+    assert cal.gate_inferred_machines(machines) == ["inferred"]
 
 
 def test_a_machine_that_never_loads_weights_is_named_and_so_is_one_that_is_unknown() -> None:
@@ -805,13 +876,13 @@ def test_a_machines_measured_loads_are_printed_against_each_other_not_against_a_
     assert "over 3 pair(s)" in lines[0]
 
 
-async def test_the_kinds_come_from_the_servers_record_and_the_live_row_wins_a_name(monkeypatch) -> None:
+async def test_the_facts_come_from_the_servers_record_and_the_live_row_wins_a_name(monkeypatch) -> None:
     """`GET /admin/api/v1/servers?deleted=all`, because the window can hold traffic for a server that was
-    revoked since, and its kind is still the kind that traffic went to.
+    revoked since, and both the kind and the warm-gate flag of that traffic are the ones it went to.
 
     A name can appear twice when a tombstone and the live server that reused it (#677 keeps active names
-    unique) are both in the answer, in either order: the live row is the one whose fingerprint matches what
-    is routing now.
+    unique) are both in the answer, in either order: the live row is the one whose fingerprint and settings
+    match what is routing now.
     """
     class _Response:
         def raise_for_status(self) -> None:
@@ -839,19 +910,31 @@ async def test_the_kinds_come_from_the_servers_record_and_the_live_row_wins_a_na
         AsyncClient = _Client
 
     servers = [
-        {"id": 1, "name": "box-anon", "engine_type": "llama.cpp", "deleted": False},
-        {"id": 2, "name": "box-anon", "engine_type": "openai", "deleted": False},
+        {"id": 1, "name": "box-anon", "engine_type": "llama.cpp", "deleted": False,
+         "single_model_mode": True, "single_model_inferred": False},
+        {"id": 2, "name": "box-anon", "engine_type": "openai", "deleted": False,
+         "single_model_mode": False, "single_model_inferred": False},
         {"id": 3, "name": "revoked", "engine_type": "ollama", "deleted": True},
-        {"id": 4, "name": "reused", "engine_type": "strata", "deleted": True},
-        {"id": 5, "name": "reused", "engine_type": "omlx", "deleted": False},
+        {"id": 4, "name": "reused", "engine_type": "strata", "deleted": True,
+         "single_model_mode": True, "single_model_inferred": True},
+        {"id": 5, "name": "reused", "engine_type": "omlx", "deleted": False,
+         "single_model_mode": True, "single_model_inferred": True},
         {"id": 6, "name": "reused-again", "engine_type": "vllm", "deleted": False},
         {"id": 7, "name": "reused-again", "engine_type": "lmstudio", "deleted": True},
     ]
     monkeypatch.setitem(sys.modules, "httpx", _Httpx)
 
-    kinds = await cal.read_server_kinds("https://router.example", "token")
-    assert kinds == {"box-anon": "llama.cpp", "box-anon": "openai", "revoked": "ollama",
-                     "reused": "omlx", "reused-again": "vllm"}
+    facts = await cal.read_server_facts("https://router.example", "token")
+    assert {name: fact.engine_type for name, fact in facts.items()} == {
+        "box-anon": "llama.cpp", "box-anon": "openai", "revoked": "ollama",
+        "reused": "omlx", "reused-again": "vllm"}
+    # #930: the flag rides with the kind, from the same row and the same read. `ServerOut` answers a bool
+    # for both, so a machine with the gate off reads False here and `None` only for a server the token
+    # cannot see at all — the two states the readers keep apart.
+    assert facts["box-anon"].gate() == "warm gate on by operator"
+    assert facts["box-anon"].gate() == "warm gate off"
+    assert facts["reused"].gate() == "warm gate on by inference"
+    assert facts["revoked"].gate() == "warm gate unknown"
 
 
 def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch, tmp_path, capsys) -> None:
@@ -877,11 +960,12 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
     async def _rows(base: str, token: str, _since: datetime, _until: datetime) -> list[dict]:
         return rows
 
-    async def _kinds(base: str, token: str) -> dict[str, str | None]:
-        return {"box-anon": "llama.cpp", "box-anon": "openai"}
+    async def _facts(base: str, token: str) -> dict[str, cal.ServerFact]:
+        return {"box-anon": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True),
+                "box-anon": cal.ServerFact(engine_type="openai", single_model_mode=False)}
 
     monkeypatch.setattr(cal, "read_rows", _rows)
-    monkeypatch.setattr(cal, "read_server_kinds", _kinds)
+    monkeypatch.setattr(cal, "read_server_facts", _facts)
     monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
                                       "--token-file", str(token_file), "--window", "7d",
                                       "--out", str(out)])
@@ -894,6 +978,11 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
     assert "34447 ms (qwen3.5-9b" in printed, printed
     # and the kinds are not just printed — they are what the file now carries.
     assert cal.load(out)["box-anon"]["gemma-3-4b"].engine_type == "openai"
+    # #930: `box-anon` carries no warm gate, and the read says what that means, because the alternative
+    # reading of its empty load column — "its loads are fast" — is wrong and would price a lease.
+    assert "1 machine(s) have no warm gate" in printed, printed
+    assert "box-anon" in printed.split("1 machine(s) have no warm gate")[1].split("\n")[0], printed
+    assert "#928 is the ruling on what makes a row a prefill sample" in printed, printed
 
 
 def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None:
@@ -967,11 +1056,93 @@ def test_the_start_up_line_names_the_machine_and_what_kind_of_thing_it_was() -> 
     assert "engine kind" not in authored, authored
 
     box, _notes = sim.apply_calibration(_authored(), BOX)
-    assert "calibrated from box-a via p50 (engine kind llama.cpp)" in sim.provenance_line(box)
+    assert ("calibrated from box-a via p50 (engine kind llama.cpp, warm gate on by operator)"
+            in sim.provenance_line(box))
 
     quiet, _notes = sim.apply_calibration(
         _authored(), {"mystery": {"model-x": _measured("mystery", "model-x", swap_ms_p50=9000.0,
                                                         swap_samples=5)}},
         machine="mystery")
-    assert "(engine kind unknown)" in sim.provenance_line(quiet)
+    assert "(engine kind unknown, warm gate unknown)" in sim.provenance_line(quiet)
+
+
+def test_a_machine_with_its_warm_gate_off_is_not_reported_as_loading_cheaply() -> None:
+    """The second half of #930: the same warning-shaped sentence, said by the engine too.
+
+    A calibration over a machine whose `single_model_mode` is off has no load figure by construction
+    (`proxy/router.py:4963`), so every pair on it comes back UNMEASURED and the sim quietly keeps the
+    authored constant. Without the note the run reads as "this box loads fast enough that the ledger never
+    caught it", which is the opposite of the truth, and the prefill figure that *did* survive is not a
+    prefill rate but a load inside `ttft_ms` divided by tokens (#928).
+
+    Still a warning and not a refusal: whether such a calibration may be applied at all is #900's.
+    """
+    gateless = {"quiet-box": {"model-x": _measured(
+        "quiet-box", "model-x", engine_type="strata", single_model_mode=False, samples=40,
+        decode_ms_per_token_p50=18.0, decode_samples=30, prefill_ms_per_1k_p50=63282.0,
+        prefill_samples=25)}}
+    profile = sim.Profile(name="sim-box", models={"model-x": 4000.0}, latency_ms=50.0)
+    calibrated, notes = sim.apply_calibration(profile, gateless, machine="quiet-box")
+
+    assert calibrated.calibration_gate == "warm gate off"
+    assert any("warm gate off on quiet-box" in n and "not its loads being cheap" in n
+               for n in notes), notes
+    assert any("the prefill rate then divides by tokens" in n for n in notes), notes
+    # The figures are still applied — that decision is #900's, and nothing here takes it.
+    assert calibrated.decode_ms_per_token_by_model["model-x"] == 18.0
+
+
+def test_a_machine_the_read_could_not_answer_for_says_unknown_and_never_off() -> None:
+    """#66's rule applied to the gate: absence is not a state of the machine.
+
+    `ServerOut` answers a bool for `single_model_mode`, so `None` here only ever means the server row was
+    not in the answer — invisible to this token, or deleted before the read asked about active servers.
+    Calling that "off" would let a narrower token silently change what a calibration says a fleet can show.
+    """
+    unseen = {"nobody-answered": {"model-x": _measured("nobody-answered", "model-x",
+                                                       swap_ms_p50=9000.0, swap_samples=5)}}
+    calibrated, notes = sim.apply_calibration(sim.Profile(name="sim", models={"model-x": 1.0}),
+                                              unseen, machine="nobody-answered")
+    assert calibrated.calibration_gate == "warm gate unknown"
+    assert any("warm gate state unknown on nobody-answered" in n for n in notes), notes
+    assert not any("warm gate off" in n for n in notes), notes
+
+
+def test_a_gate_on_by_inference_is_named_as_a_verdict_still_standing() -> None:
+    """#255's provenance is load-bearing here, not decorative.
+
+    Inference turns the flag on and never off, so `single_model_mode` true with `single_model_inferred`
+    true is an earlier fingerprint's decision nobody has re-checked. It still lets `warm_gate_ms` be
+    stamped — the figures are fine — but the operator never said this box is single-model, and a run priced
+    from it should be able to see that without opening the Settings page.
+    """
+    inferred = {"omlx-box": {"model-x": _measured("omlx-box", "model-x", engine_type="omlx",
+                                                  single_model_mode=True, single_model_inferred=True,
+                                                  swap_ms_p50=9000.0, swap_samples=5)}}
+    calibrated, notes = sim.apply_calibration(sim.Profile(name="sim", models={"model-x": 1.0}),
+                                              inferred, machine="omlx-box")
+    assert calibrated.calibration_gate == "warm gate on by inference"
+    assert any("by inference rather than by anybody's word" in n and "(#255)" in n
+               for n in notes), notes
+
+
+def test_a_gate_the_operator_set_collects_no_note() -> None:
+    """The ordinary case: the flag is the operator's, the gate runs, the ledger shows its loads.
+
+    Asserted because the three notes above are close enough in wording that "no note for a healthy box" is
+    the only thing separating a warning from noise, and the sim prints its notes to every run.
+    """
+    calibrated, notes = sim.apply_calibration(_authored(), BOX)
+    assert calibrated.calibration_gate == "warm gate on by operator"
+    assert not any("warm gate" in n for n in notes), notes
+    assert "warm gate on by operator" in sim.provenance_line(calibrated)
+
+
+def test_the_engine_reports_the_gate_of_the_machine_its_figures_came_from() -> None:
+    """`/engine/stats` beside the kind and the tier (#898, #899): a reader of a run has to be able to ask
+    "could this machine's ledger ever show a load" without going back to the sidecar."""
+    calibrated, _notes = sim.apply_calibration(_authored(), BOX)
+    stats = sim.Engine(profile=calibrated).stats(0.0)
+    assert stats["calibration_gate"] == "warm gate on by operator"
+    assert stats["calibration_engine_type"] == "llama.cpp"
 

@@ -210,6 +210,14 @@ class Profile:
     # reasoning over; #900 decides whether an engine may be built from them at all. None means the
     # calibration said nothing — an unfingerprinted machine, or an in-process fixture with no kind.
     calibration_engine_type: str | None = None
+    # #930: whether that machine's warm gate can run at all, in one phrase. `warm_gate_ms` is stamped only
+    # under `if ch.server.single_model_mode …` (proxy/router.py:4963), so on a machine without the flag a
+    # load window cannot exist there — and a model load has no column of its own, so it arrives inside
+    # `ttft_ms` → `prefill_ms` and the prefill figure is a load wearing a prefill unit (#928). Said beside
+    # the kind, or "UNMEASURED load on this machine" reads as "its loads are cheap" when it means "this
+    # ledger cannot see loads". The phrase also names the flag's provenance (#255): an on-by-inference
+    # flag is an earlier verdict standing, because inference never turns it off.
+    calibration_gate: str = ""
     # What calibration did and did not do, in lines a run prints. A figure that stayed authored is not
     # a failure — a machine nobody has watched loading has no measured load time (#411) — but it has to
     # be visible, or a tuning answer rests on an invented number that looks like a measured one.
@@ -478,6 +486,9 @@ class Engine:
             # prefill rate below are not what their names say, which a reader has to be able to see without
             # re-reading the sidecar.
             "calibration_engine_type": self.profile.calibration_engine_type,
+            # #930: and whether that machine's warm gate can run. An empty load column on such a machine
+            # is not "its loads are cheap" — the ledger cannot see loads there at all.
+            "calibration_gate": self.profile.calibration_gate,
             "resident": self.resident_models,
             "resident_limit": self.profile.resident,
             "models": {
@@ -775,7 +786,11 @@ def apply_calibration(
     # a relay's `prefill_ms` divided by its tokens is not a prefill rate, and its `warm_gate_ms` is not a
     # load. This is the warning half; whether such a calibration may be applied at all is #900's to answer.
     engine_type = _machine_engine_type(models)
-    from .calibration import NON_LOADING_ENGINE_KINDS  # one source for the fact, restated nowhere
+    single_model_mode, single_model_inferred = _machine_gate(models)
+    from .calibration import (  # one source for the fact, restated nowhere
+        NON_LOADING_ENGINE_KINDS,
+        ServerFact,
+    )
     if engine_type in NON_LOADING_ENGINE_KINDS:
         notes.append(f"engine kind {engine_type} on {machine}: that is not a box the router watches "
                      f"loading weights — a load window or a prefill rate read from its rows prices a "
@@ -783,6 +798,22 @@ def apply_calibration(
     elif engine_type is None:
         notes.append(f"engine kind unknown on {machine}: nothing in the calibration says this machine "
                      f"loads weights, so its load window and prefill rate are unverified")
+    # #930: the kind says what the machine is; this says what its ledger can contain. `warm_gate_ms` is
+    # stamped only under `if ch.server.single_model_mode …` (proxy/router.py:4963), so the flag decides
+    # whether an UNMEASURED load here is "the window held no load" (read longer), "this ledger cannot see
+    # loads" (read a different machine), or "the server was not in the read" (read with a token that can).
+    if single_model_mode is False:
+        notes.append(f"warm gate off on {machine}: no load window can exist in its rows, so an "
+                     f"UNMEASURED load here is not its loads being cheap, and a model load has no column "
+                     f"of its own — it sits inside `ttft_ms`, which the prefill rate then divides by "
+                     f"tokens (#928)")
+    elif single_model_mode is None:
+        notes.append(f"warm gate state unknown on {machine}: nothing in the calibration says a model load "
+                     f"is visible in its rows, so its load window is unverified and its prefill rate may "
+                     f"be a load wearing a prefill unit (#930)")
+    elif single_model_inferred:
+        notes.append(f"warm gate on {machine} by inference rather than by anybody's word (#255): "
+                     f"inference never turns it off, so this is an earlier verdict standing")
     return replace(
         profile,
         models={**profile.models, **loads},
@@ -790,7 +821,23 @@ def apply_calibration(
         decode_ms_per_token_by_model={**profile.decode_ms_per_token_by_model, **decode},
         calibration_source=source,
         calibration_engine_type=engine_type,
+        calibration_gate=ServerFact(engine_type=engine_type, single_model_mode=single_model_mode,
+                                    single_model_inferred=single_model_inferred).gate(),
     ), tuple(notes)
+
+
+def _machine_gate(models: dict[str, Any]) -> tuple[bool | None, bool | None]:
+    """The warm-gate flag and its provenance #930's sidecar recorded for this machine.
+
+    `sidecar_doc` stamps both onto every pair on a machine, so the first pair answers, and a machine absent
+    from the servers read carries None for both — which this reports as unknown and never as off (#66).
+    Same `getattr` reason as `_machine_engine_type`: in-process fixtures here name neither field.
+    """
+    for entry in models.values():
+        flag = getattr(entry, "single_model_mode", None)
+        if flag is not None:
+            return flag, getattr(entry, "single_model_inferred", None)
+    return None, None
 
 
 def _machine_engine_type(models: dict[str, Any]) -> str | None:
@@ -967,13 +1014,16 @@ def provenance_line(profile: Profile) -> str:
     calibration and then lists UNMEASURED quantities is priced from the ledger for some of its behaviour
     and from a constant for the rest; a tier name (#898) tells a reader the figures they are about to
     reason over are not this fleet's at all; and the engine kind (#899) says whether the machine the
-    figures came from loads weights at all. All four are things a report has to say, so they are said
-    together, in one function a test can reach without starting a server.
+    figures came from loads weights at all, and the warm-gate phrase (#930) says whether that machine's
+    ledger can show a model load or whether its loads are hiding inside `ttft_ms` and its prefill rate may
+    be one of them. All five are things a report has to say, so they are said together, in one function a
+    test can reach without starting a server.
     """
     origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
               else "authored constants throughout (no `calibration` in the fleet spec)")
     if profile.calibration_source:
-        origin += f" (engine kind {profile.calibration_engine_type or 'unknown'})"
+        origin += f" (engine kind {profile.calibration_engine_type or 'unknown'}, " \
+                  f"{profile.calibration_gate or 'warm gate unknown'})"
     return f"{profile.name}: {origin}, cost tier {profile.cost_tier}"
 
 
@@ -1077,9 +1127,10 @@ def main() -> None:
     profile, tier_notes = apply_cost_tier(profile, args.cost_tier)
     notes.extend(tier_notes)
     if profile.calibration_source or profile.cost_tier != COST_TIER_MEASURED:
-        origin = (f"calibrated from {profile.calibration_source}" if profile.calibration_source
-                  else "authored constants throughout")
-        print(f"{profile.name}: {origin}, cost tier {profile.cost_tier}", flush=True)
+        # The same sentence a fleet run prints (see `_serve_all`). One engine started on its own is how
+        # most calibration files get used, so it gets the same provenance, kind and gate included
+        # (#899, #930).
+        print(provenance_line(profile), flush=True)
         for note in notes:
             print(f"  {note}", flush=True)
     import uvicorn
