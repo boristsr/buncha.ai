@@ -210,9 +210,10 @@ def test_any_otlp_endpoint_switches_the_export_on(monkeypatch: pytest.MonkeyPatc
         ({}, "otlp"),
         ({"OTEL_TRACES_EXPORTER": "none"}, "none"),
         ({"OTEL_TRACES_EXPORTER": " console "}, "console"),
-        # An unrecognised word is passed through rather than silently disabling a signal, so the operator's
-        # exporter error names an endpoint instead of the sampler never having run.
-        ({"OTEL_TRACES_EXPORTER": "jaeger-pb"}, "jaeger-pb"),
+        # An unrecognised word is not a fourth exporter: it falls back to the spec default and says so,
+        # because letting it through lands the install path on `console` and fills stdout with spans.
+        ({"OTEL_TRACES_EXPORTER": "jaeger-pb"}, "otlp"),
+        ({"OTEL_TRACES_EXPORTER": "otlp-http"}, "otlp"),
     ],
 )
 def test_the_signal_choice_follows_the_standard_variable(
@@ -221,6 +222,23 @@ def test_the_signal_choice_follows_the_standard_variable(
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert otel._signal_choice("OTEL_TRACES_EXPORTER") == expected
+
+
+def test_an_unrecognised_exporter_names_the_variable_it_was_read_from(
+    monkeypatch: pytest.MonkeyPatch, log_lines: list[dict]
+) -> None:
+    """The fallback alone would be the same debugging experience one line later.
+
+    All three signals share this reader, so the warning has to say *which* variable and *what* value, or
+    an operator whose metrics vanished but whose logs arrived still has to diff the environment by hand.
+    """
+    monkeypatch.setenv("OTEL_METRICS_EXPORTER", "prometheus")
+    assert otel._signal_choice("OTEL_METRICS_EXPORTER") == "otlp"
+    told = [line for line in log_lines if line.get("event") == "otel_exporter_unrecognised"]
+    assert len(told) == 1, told
+    assert told[0]["variable"] == "OTEL_METRICS_EXPORTER"
+    assert told[0]["value"] == "prometheus"
+    assert told[0]["fallback"] == "otlp"
 
 
 @pytest.mark.parametrize(

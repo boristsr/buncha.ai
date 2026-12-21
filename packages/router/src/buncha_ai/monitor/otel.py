@@ -126,15 +126,32 @@ def installed() -> bool:
     return _installed
 
 
+#: The exporter names this build understands for the three `OTEL_*_EXPORTER` variables. Anything else is
+#: a typo, and the spec's answer to a typo is its default, not an invention.
+SIGNAL_CHOICES = ("otlp", "console", "none")
+
+
 def _signal_choice(name: str) -> str:
     """`otlp` unless the standard variable says otherwise.
 
     The spec default for all three signals is `otlp`; `none` turns one signal off and `console` sends it
-    to stdout. An unrecognised word falls back to the spec default rather than silently switching a signal
-    off — a deployment whose traces stopped arriving should read an exporter error naming the endpoint,
-    not wonder why the sampler never ran.
+    to stdout. An unrecognised word is a typo in a variable nobody can see at runtime, so it is named in a
+    warning and falls back to the spec default.
+
+    It is not passed through, and the reason is what this function's caller looks like: `setup_opentelemetry`
+    asks `!= "none"` then `== "otlp"`, so an unknown word would land on the `console` branch and fill
+    stdout with spans. That is worse than the silent-off it would replace — an operator debugging missing
+    traces gets a wall of text instead of a line naming the variable they mistyped.
     """
-    return os.environ.get(name, "").strip().lower() or "otlp"
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return "otlp"
+    if raw not in SIGNAL_CHOICES:
+        get_logger("otel").warning(
+            "otel_exporter_unrecognised", variable=name, value=raw, fallback="otlp",
+        )
+        return "otlp"
+    return raw
 
 
 def _log_level_choice() -> str:
