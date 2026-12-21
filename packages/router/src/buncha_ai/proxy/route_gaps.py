@@ -17,6 +17,11 @@ So this is a convenience memory, not a fact, and it is deliberately small:
   gave. A refusal the router raised records nothing;
 * read to skip a candidate before its slot is grabbed, so a known gap costs no queue time and no
   engine round trip;
+* **written through** :func:`note_gap`, which logs the mark (#924). The skip it causes is silent by
+  design — no row, no queue time, no line — so the mark is the only moment this memory is visible in the
+  log, and an operator staring at a machine that looks idle has to be able to see that the router stopped
+  sending it this route. The memory itself also reads back per server at
+  ``GET /admin/api/v1/servers/{id}/route-gaps``;
 * **kept until something says the engine's route table may have moved** — the maintainer's decision on
   #233 (2026-10-30), replacing the 15-minute timeout this module first shipped with. A gap is dropped
   when the engine verdict is re-derived and the engine family or version actually changed
@@ -35,6 +40,10 @@ So this is a convenience memory, not a fact, and it is deliberately small:
 from __future__ import annotations
 
 import time
+
+from ..logging_config import get_logger
+
+log = get_logger("route_gaps")
 
 # The ledger classes that mean "this engine has no such route" rather than "this engine is broken",
 # spelled once here so routing writes and analytics reads cannot drift apart (#234). Both are failover
@@ -87,6 +96,9 @@ class RouteGapTable:
 
     def note(self, server_id: int, path: str, *, now: float | None = None) -> None:
         """Record an engine's own "no such route" answer for ``path`` on ``server_id``.
+
+        The dispatch path calls :func:`note_gap` rather than this, so the mark reaches the log too; this
+        is the bare write, used by the tests that only need the memory filled.
 
         Re-learning a gap also clears the *forgotten* marker for that pair: from now on the router
         knows again, so a later drop reports its own reason afresh rather than repeating an older one
@@ -179,9 +191,58 @@ class RouteGapTable:
         """What is currently remembered about one server — for tests and diagnostics only."""
         return sorted(self._by_server.get(server_id, {}))
 
+    def remembered(self, server_id: int, *, now: float | None = None) -> list[tuple[str, float]]:
+        """What is remembered about one server, as ``(path, seconds since the answer)``, oldest first.
+
+        :meth:`paths` gives the same set without the age. The admin view needs the age (#924) because
+        "how long has the router been refusing this route?" is the next question an operator asks, and
+        #233 rules out an expiry that would answer it — so the only honest answer is how old the mark is.
+        Seconds are monotonic, which makes them this process's uptime rather than wall time: the memory
+        dies with the process anyway.
+        """
+        gaps = self._by_server.get(server_id) or {}
+        current = now if now is not None else time.monotonic()
+        return sorted(((path, current - seen) for path, seen in gaps.items()),
+                      key=lambda item: item[1], reverse=True)
+
     def forgotten_paths(self, server_id: int) -> dict[str, str]:
         """The pairs this server used to know about, as ``path: reason`` (#234 Part 2 diagnostics)."""
         return {path: reason for path, (reason, _) in self._forgotten.get(server_id, {}).items()}
 
 
 route_gaps = RouteGapTable()
+
+
+def note_gap(server_id: int, path: str, *, error_class: str, caller_named: bool,
+             now: float | None = None) -> str:
+    """Remember one "no such route" answer, in the memory **and** in the log, and return its `gap_reason`.
+
+    This is the dispatch path's only way to mark a gap (#924), and the log line is the point of the
+    function rather than a courtesy. A remembered gap makes every later request skip this server *before
+    dispatch*, and a skip writes no ledger row, no queue time and no line (#233's design, which is what
+    makes it cheap). So the mark is the single moment the fact exists anywhere an operator can read, and
+    until now it existed nowhere: the 2026-12-20 blackout of a healthy machine read as an idle one for
+    one hour and forty-nine minutes, and was found by reading the deployed code.
+
+    It is one line per mark, not one per skip, and that is what keeps it at info level: a gap is learned
+    once per (server, path) per process lifetime, because every later attempt on that pair is skipped
+    before it dispatches.
+
+    `error_class` says which answer arrived — :data:`GAP_ENDPOINT` for a 404-shaped one,
+    :data:`GAP_ERROR_BODY` for a success status that answered `error` (#231) — and `caller_named` says
+    whether the client's own model string chose this machine (`<server>/<model>`, #340). Those two are
+    what separate "this engine has no speech route" from the case that cost the blackout: an engine
+    mid-reload lying about a route its caller named.
+
+    The `gap_reason` is read *here*, before the write, and returned for the attempt row (#234 Part 2).
+    Five call sites each repeating that ordering was five chances to get it the wrong way round, which is
+    a row that blames the router's memory for a gap the engine just reported.
+    """
+    reason = route_gaps.why_unknown(server_id, path)
+    route_gaps.note(server_id, path, now=now)
+    log.info(
+        "route_gap_noted", server_id=server_id, path=path, error_class=error_class,
+        caller_named=caller_named, gap_reason=reason,
+    )
+    return reason
+

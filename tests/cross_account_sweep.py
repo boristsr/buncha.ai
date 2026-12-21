@@ -40,6 +40,8 @@ SWEEP: list[dict] = [
      "owner": 200, "stranger": (404, "not_found"), "body": None},
     {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/edits", "kind": "rest",
      "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/route-gaps", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
     # The one read that carries a credential: the connect instructions print the tunnel token.
     {"method": "GET", "path": "/admin/api/v1/servers/{server_id}/connect-instructions", "kind": "rest",
      "owner": 200, "stranger": (404, "not_found"), "body": None},

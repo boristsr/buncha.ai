@@ -1299,7 +1299,11 @@ open, and #414 asks it.
 **Two attempts is the budget** (`_MAX_ATTEMPTS`). An upstream `404`/`405`/`406`/`501`, and a `200`
 whose top-level body is an `error` object (#231), retried on the next server is what teaches
 `proxy/route_gaps.py` that a route is missing (#233) — the fact used to be logged and forgotten, so two
-such engines could spend the whole budget before a working one was reached. A 5xx or a connection
+such engines could spend the whole budget before a working one was reached. Marking the gap writes one
+`route_gap_noted` info line, and the memory reads back per server at
+`GET /admin/api/v1/servers/{id}/route-gaps` (#924). Both exist because the *skip* is silent by design — no
+row, no queue time, no line — so without the mark this memory is invisible exactly when an operator needs
+it: a healthy machine that receives nothing looks like an idle one. A 5xx or a connection
 failure pauses `failover_backoff_s` (`0.25`) before the next server, so failover never hammers an
 engine that is mid-swap.
 

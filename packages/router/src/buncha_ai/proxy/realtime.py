@@ -92,12 +92,13 @@ from .ratelimit import (
     refund_unauthenticated_ip_rate,
 )
 from .realtime_sessions import check_session_capacity, session_closed, session_opened
-from .route_gaps import GAP_ENDPOINT, route_gaps
+from .route_gaps import GAP_ENDPOINT, note_gap, route_gaps
 from .router import (
     _MAX_ATTEMPTS,
     _TERMINAL_REFUSAL_REASONS,
     _UNSUPPORTED,
     _admission_note_of,
+    _caller_named_server,
     _Ctx,
     _extract_cached_tokens,
     _head_within_patience,
@@ -749,16 +750,17 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
                 # candidate — a capability gap is not a health signal (§7).
                 await resp.aclose()
                 await handle.release()
+                # #233: remembered, so the next turn on this server is skipped before its slot — and
+                # the HTTP walk shares the fact, because both surfaces send the same route (#163). The
+                # mark logs itself (#924): a skipped candidate never dispatches, so this line is the only
+                # place the memory shows up in a log. `caller_named` is the same #340 question as on the
+                # HTTP door — a realtime client may name `server/model` too — asked of the same helper.
+                gap_reason = note_gap(ch.server.id, _CHAT_PATH, error_class=GAP_ENDPOINT,
+                                      caller_named=_caller_named_server(named, profile, choices))
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                start, count_error=False,
-                                # #234 Part 2: read before `note`, so the row says why this host was
-                                # asked for a route it does not mount.
-                                gap_reason=route_gaps.why_unknown(ch.server.id, _CHAT_PATH))
+                                start, count_error=False, gap_reason=gap_reason)
                 slot.release()
                 missing_endpoint = True
-                # #233: remembered, so the next turn on this server is skipped before its slot — and
-                # the HTTP walk shares the fact, because both surfaces send the same route (#163).
-                route_gaps.note(ch.server.id, _CHAT_PATH)
                 continue
             if resp.status_code >= 500:  # failure before any delta → failover
                 # The body is not read (#266): this branch only remembers the status and walks on, so

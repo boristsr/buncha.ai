@@ -160,7 +160,7 @@ from .errors import ChainHolderUnavailable, OpenAIAPIError, QueueDepthRefusal, f
 from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .reassemble import NOT_REASSEMBLABLE, Reassembler, StreamNotReassemblable
 from .requirements import Requirements, requirements_for
-from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, route_gaps
+from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, note_gap, route_gaps
 from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
 from .stream_upstream import stream_upstream_for
 from .upstream_clients import ClientHandle, client_for
@@ -5091,16 +5091,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # tells a tunnel agent to abort the request.
                     await resp.aclose()
                     await handle.release()
-                    # #234 Part 2: read the reason *before* noting the answer, so the row says why this
-                    # server was asked — never tried, or remembered and then forgotten.
+                    # #233: remembered so later requests skip this server's slot entirely, and it spends
+                    # no fault attempt — the walk goes on to a server that can answer. The mark logs
+                    # itself (#924) and hands back the reason this row carries (#234 Part 2), which it
+                    # reads before it writes.
+                    gap_reason = note_gap(ch.server.id, engine_path, error_class=GAP_ENDPOINT,
+                                           caller_named=caller_named)
                     _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                    start, count_error=False,
-                                    gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
+                                    start, count_error=False, gap_reason=gap_reason)
                     slot.release()
                     missing_endpoint = True
-                    # #233: remembered so later requests skip this server's slot entirely, and it
-                    # spends no fault attempt — the walk goes on to a server that can answer.
-                    route_gaps.note(ch.server.id, engine_path)
                     continue
                 if resp.status_code >= 500:  # failure before first byte → failover
                     body = await _buffered_answer(resp, handle, ctx, ch, resolved, start, slot)
@@ -5163,16 +5163,16 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # "no such route" answer must still let the walk reach a server that can answer.
                 await resp.aclose()
                 await handle.release()
+                # #233: remembered so later requests skip this server's slot entirely, and it spends no
+                # fault attempt — the walk goes on to a server that can answer. The mark logs itself
+                # (#924) and hands back the reason this row carries (#234 Part 2), read before the write:
+                # never tried, or remembered and then forgotten.
+                gap_reason = note_gap(ch.server.id, engine_path, error_class=GAP_ENDPOINT,
+                                      caller_named=caller_named)
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ENDPOINT,
-                                start, count_error=False,
-                                # #234 Part 2: read before `note`, so the row says why this server was
-                                # asked for a route it does not mount.
-                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
+                                start, count_error=False, gap_reason=gap_reason)
                 slot.release()
                 missing_endpoint = True
-                # #233: remembered so later requests skip this server's slot entirely, and it
-                # spends no fault attempt — the walk goes on to a server that can answer.
-                route_gaps.note(ch.server.id, engine_path)
                 continue
             # #434: the lever's own path. The engine answered a successful ask with a stream, so the answer
             # is put back together and served as the single JSON body the caller asked for. The bookkeeping
@@ -5243,14 +5243,15 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # The row keeps the engine's real status: it answered 200 and was technically
                 # unsuccessful, which is the fact an operator needs to see on the Requests page.
                 # Not a health signal (§7), and it spends no fault attempt (#233's gap rule).
+                # #233: remembered, so the next count on this server is skipped instead of paying
+                # another lied-200 round trip. The mark logs itself (#924), and the reason this row
+                # carries (#234 Part 2) is read before the write inside it.
+                gap_reason = note_gap(ch.server.id, engine_path, error_class=GAP_ERROR_BODY,
+                                      caller_named=caller_named)
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY,
-                                start, count_error=False,
-                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
+                                start, count_error=False, gap_reason=gap_reason)
                 slot.release()
                 missing_endpoint = True
-                # #233: remembered, so the next count on this server is skipped instead of paying
-                # another lied-200 round trip.
-                route_gaps.note(ch.server.id, engine_path)
                 continue
             if (caller_named and endpoint.retry_on_missing and path != _COUNT_TOKENS
                     and _answers_no_route_in_a_success_status(resp)):
@@ -5267,11 +5268,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # next request for this route is not sent here again — including for callers who did
                 # not name a machine. It spends no fault attempt, for the same reason.
                 await handle.release()
-                # Read before `note`: the row says why the router asked this host (#234 Part 2).
+                # The mark logs itself (#924), and this is the branch whose log line matters most: the
+                # caller named this machine, so one transient lied-200 becomes a route this router stops
+                # asking about. `gap_reason` says why it asked at all (#234 Part 2), read before the write.
+                gap_reason = note_gap(ch.server.id, engine_path, error_class=GAP_ERROR_BODY,
+                                      caller_named=caller_named)
                 _record_failure(ctx, ch, resolved, resp.status_code, GAP_ERROR_BODY, start,
-                                count_error=False,
-                                gap_reason=route_gaps.why_unknown(ch.server.id, engine_path))
-                route_gaps.note(ch.server.id, engine_path)
+                                count_error=False, gap_reason=gap_reason)
                 slot.release()
                 # The engine's body with the one edit routing always makes: `model` re-rendered to
                 # what this door reports (§5). Everything else, including the error text, is the

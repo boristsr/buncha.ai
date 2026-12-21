@@ -706,6 +706,34 @@ class ServerConnectOut(BaseModel):
     note: str
 
 
+class ServerRouteGapOut(BaseModel):
+    """One upstream route this router currently refuses to send to this server (#924)."""
+
+    path: str  # the *upstream* path the engine was asked for, e.g. /v1/audio/speech (#163)
+    age_s: float  # monotonic seconds since the engine answered: this process's uptime, not wall time
+
+
+class ServerRouteGapForgottenOut(BaseModel):
+    """A gap this router stopped believing, with the reason (#234 Part 2)."""
+
+    path: str
+    reason: str  # the same words the attempt row's `gap_reason` carries: forgotten_*, route_answered
+
+
+class ServerRouteGapsOut(BaseModel):
+    """The live route-gap memory for one server: the routes the router will not ask it about (#924).
+
+    Both lists describe **this process**. The memory is never written to disk, so a restart forgets the
+    gaps and the reasons they were forgotten with them (#233, #234 Part 2) — which makes an empty `gaps`
+    mean "nothing is being skipped right now", never "this engine mounts every route".
+    """
+
+    server_id: int
+    name: str
+    gaps: list[ServerRouteGapOut]
+    forgotten: list[ServerRouteGapForgottenOut]
+
+
 # The two doors have different contracts and one rule, so the rule is typed per door rather than widened
 # to suit the looser one: `KeyCreate.priority` is required and never sees `None`, while
 # `KeyUpdate.priority` carries the patch's "not mentioned" marker and must pass it through untouched.

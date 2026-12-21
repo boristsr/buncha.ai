@@ -1583,6 +1583,9 @@ is in its own section.
 `GET /admin/api/v1/servers/{server_id}/edits` (that server's trail, #243 D, with #285's source column),
 `GET /admin/api/v1/servers/{server_id}/models` (#99's availability view — owner-or-admin only: a grantee of
 a shared server gets 404, #206),
+`GET /admin/api/v1/servers/{server_id}/route-gaps` (#924: the routes this router currently refuses to send
+this server, and the ones it stopped believing with their reasons — this process only, since the memory is
+never written to disk),
 `GET /admin/api/v1/servers/{server_id}/connect-instructions`,
 `POST /admin/api/v1/servers/{server_id}/refresh`,
 `POST /admin/api/v1/servers/{server_id}/benchmark` (measure one model here on demand, #413),

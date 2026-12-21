@@ -45,6 +45,7 @@ from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server, engine_can_be_asked_now, nested_router_verdict
 from ..proxy.eligibility import model_is_available
 from ..proxy.protocols import stored_protocols
+from ..proxy.route_gaps import route_gaps
 from ..proxy.route_matrix import (
     load_matrices,
     load_matrix,
@@ -67,6 +68,9 @@ from ..schemas.admin import (
     ServerEditOut,
     ServerModelAvailabilityOut,
     ServerOut,
+    ServerRouteGapForgottenOut,
+    ServerRouteGapOut,
+    ServerRouteGapsOut,
     ServerUpdate,
 )
 from ..tunnel.registry import registry
@@ -618,6 +622,43 @@ async def server_edits(
     """
     server = await _get_owned(server_id, user, db, include_deleted=True)
     return [ServerEditOut(**row) for row in await edit_history(db, server.id, limit=limit)]
+
+
+@router.get("/{server_id}/route-gaps", response_model=ServerRouteGapsOut)
+async def server_route_gaps(
+    server_id: RowId,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> ServerRouteGapsOut:
+    """What this router currently refuses to send this server, and what it stopped believing (#924).
+
+    The reason this route exists is an incident, not a feature request. On 2026-12-20 an engine answered
+    one server-named request with a 200 whose body was an `error` object; #340 remembered that as a route
+    gap, and from then on every request skipped this machine **before dispatch** — no ledger row, no
+    queue time, no log line, because a skip that costs nothing is what makes the memory cheap (#233). The
+    machine was healthy for one hour and forty-nine minutes and read as an idle one, and nothing an
+    operator could open said why.
+
+    `gaps` is what is being skipped now, oldest mark first. The age is there because #233 rules out an
+    expiry, so "how long has this stood?" has no other answer, and it is this process's uptime: the
+    memory is never written to disk, so a restart empties both lists and the next attempt on a pair reads
+    `never_tried` (#234 Part 2). `forgotten` is the other half of the story the ledger row already tells —
+    which routes were being skipped and what cleared them: an engine that moved, an operator's *Refresh
+    models*, a deleted server row, or the route answering again.
+
+    Owner-or-admin only, like this server's other operating detail: a user it is merely shared with gets
+    404 (#141), and a tombstoned server 410s, since its memory went with the cascade and there is nothing
+    left to report.
+    """
+    server = await _get_owned(server_id, user, db)
+    return ServerRouteGapsOut(
+        server_id=server.id,
+        name=server.name,
+        gaps=[ServerRouteGapOut(path=path, age_s=round(age, 1))
+              for path, age in route_gaps.remembered(server.id)],
+        forgotten=[ServerRouteGapForgottenOut(path=path, reason=reason)
+                   for path, reason in sorted(route_gaps.forgotten_paths(server.id).items())],
+    )
 
 
 @router.get("/{server_id}/connect-instructions", response_model=ServerConnectOut)
