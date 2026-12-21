@@ -347,6 +347,23 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         _Endpoint("/v1/audio/transcriptions", multipart=True, conversation_turn=False),
         _Endpoint("/v1/audio/translations", multipart=True, conversation_turn=False),
         _Endpoint("/v1/moderations", requires_model=False, fanout=True),
+        # #913: the two structured-decision doors. A decision model is **non-generative** — the caller
+        # sends a `state` plus typed questions and gets typed answers back with calibrated probabilities
+        # (per-option masses, a confidence, `diagnostics`), so there is no prose to parse and no
+        # conversation to carry. The maintainer ruled the purpose in chat on 2026-12-21 (comment 27868):
+        # "It's not about choosing a model, it's a decision model that allows someone to use a model to
+        # make a decision via the API." The two shapes are vLLM's — `/v1/systemone` is the TypeSafe
+        # shape, `/v1/decisions` the OpenAI Decisions shape — and both ride through byte-for-byte: vLLM
+        # validates these bodies itself, including rejecting unknown top-level fields with a 400, so the
+        # router adds no shape vocabulary of its own (§2 thin validation deliberately does not reach here).
+        # An engine that does not mount the door answers 404/405/501 like any other gap, and #233's
+        # memory does the rest; whether a model *offers* the door is a capability question the #64
+        # overlay does not yet carry, so eligibility cannot pre-empt a probe. gen_params stays off (a
+        # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
+        # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
+        # decision engine pays its swap inside the caller's request rather than inside a probe.
+        _Endpoint("/v1/systemone"),
+        _Endpoint("/v1/decisions"),
         # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
         # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
         # eligibility, warm gate, queue/slots, failover, and Anthropic-shaped usage accounting.
@@ -420,6 +437,12 @@ _PATH_FAMILIES: dict[str, str] = {
     "/v1/audio/transcriptions": "audio",
     "/v1/audio/translations": "audio",
     "/v1/moderations": "moderation",
+    # #913: the decision doors are their own family. A JIT engine that swaps to answer a decision
+    # request swaps to a checkpoint with a decision head, which is the same cost shape as an audio
+    # swap, not a chat one — and a family label is only ever used to group waiters at a drain point
+    # (#154), so a name no engine reports as a capability still sorts correctly.
+    "/v1/systemone": "decision",
+    "/v1/decisions": "decision",
     "/v1/messages": "chat",  # #192 Seam B: the Messages route is a chat-family stream
     _COUNT_TOKENS: "chat",  # #163 §9: counted on the same family, gated on the same residency
 }
@@ -5759,6 +5782,41 @@ async def moderations(
     instead: it routes as a model request and its body is rewritten to the resolved concrete id, as
     on every other endpoint."""
     return await _handle(request, principal, db, "/v1/moderations")
+
+
+@router.post("/systemone")
+async def systemone(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """Structured decisions on the TypeSafe shape (#913): a ``state`` plus a keyed ``questions`` map of
+    ``choice`` / ``noul`` / ``score`` reads, answered in parallel over one prefilled state with a
+    probability per option, a confidence and ``diagnostics``.
+
+    Routed, queued, failed over and logged like any other door; the body is forwarded as sent, because
+    vLLM validates these requests itself (an unknown top-level field is its own 400, and the router
+    inventing a shape here would only disagree with the engine about what the caller wrote). Every
+    candidate that answers this door with 404/405/501 is walked around and then remembered (#233), and
+    a fleet that mounts it nowhere answers 404 ``endpoint_not_supported``. Nothing here chooses a model
+    for anybody: the caller names the model and gets its decision back."""
+    return await _handle(request, principal, db, "/v1/systemone")
+
+
+@router.post("/decisions")
+async def decisions(
+    request: Request,
+    principal: KeyPrincipal = Depends(require_client_key),
+    db: AsyncSession = Depends(session_scope),
+) -> Response:
+    """Structured decisions on the OpenAI Decisions shape (#913): a *list* of questions, each with a
+    ``name`` and either a ``predicate`` or ``choices`` / ``levels``, against one ``state``. vLLM serves
+    it as a text-only MVP of the same capability ``/v1/systemone`` carries, which is why one door is not
+    enough — a caller written against the OpenAI SDK's ``client.decisions.create`` and a caller written
+    against the TypeSafe shape cannot reach the same engine through the other.
+
+    Same routing, queue, failover and ledger as every other door, and the same byte-for-byte forwarding."""
+    return await _handle(request, principal, db, "/v1/decisions")
 
 
 @router.get("/models")

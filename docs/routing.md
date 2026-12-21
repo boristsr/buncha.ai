@@ -1952,7 +1952,8 @@ between.
   permanent** — "exempt until we see evidence that something is going wrong here" — so it is reopened by
   a measurement showing an engine keeping per-session state on one of these routes, or a client that
   interleaves chat and speech turns and loses its prefix, and that finding becomes the reason to put the
-  holds back. Embeddings and moderations are single-shot for the same reason and are **not** exempted:
+  holds back. Embeddings, moderations, and the structured-decision doors (#913) are single-shot for
+  the same reason and are **not** exempted:
   the ruling named speech and image, and widening the exemption to a third family is the maintainer's
   call rather than this one's.
 * A model row is either the engine's own claim or the router's, and says which (#523, ruled by the

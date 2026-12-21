@@ -36,6 +36,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `POST /v1/audio/transcriptions` | multipart | |
 | `POST /v1/audio/translations` | multipart | |
 | `POST /v1/moderations` | JSON | `model` optional — see §4. |
+| `POST /v1/systemone` | JSON | Structured decisions, TypeSafe shape (#913): one `state` plus a keyed `questions` map of `choice` / `noul` / `score` reads, answered in parallel over the one prefilled state with a probability per option, a confidence and `diagnostics`. Non-generative — there is no prose to parse. The body is forwarded as sent; `model` is required so the request can be routed. |
+| `POST /v1/decisions` | JSON | The same capability on OpenAI's Decisions shape (#913): a *list* of questions, each with a `name` and either a `predicate` or `choices` / `levels`. Both doors exist because engines serve both and the two clients are not interchangeable. |
 | `POST /v1/messages` | JSON | Anthropic Messages API pass-through (#163) — §10. |
 | `POST /v1/messages/count_tokens` | JSON | Anthropic token counting; heuristic estimate when no eligible engine serves it — §10. |
 | `GET /v1/realtime` (WebSocket) | JSON events | The realtime turn session API (#100) — see §8. Plain HTTP methods on this path still answer the 404 below. |
@@ -91,7 +93,8 @@ it.
 stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
 JSON object is added to the body — but only for fields the request did **not** set. A value your
 request sent is never overwritten. This applies to chat completions, completions, and responses
-requests; embeddings, image, audio, and moderation bodies are forwarded with no injection, and
+requests; embeddings, image, audio, moderation and **decision** (#913) bodies are forwarded with no
+injection, and
 warm-up probes never carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`,
 `stream`, `previous_response_id`) cannot carry a default at all.
 
