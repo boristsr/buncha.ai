@@ -15,8 +15,11 @@ per genuine finding, and a check that cried wolf is not a check.
 `scripts.queue_guard` is imported as a module, never run as a path: `python scripts/queue_guard.py`
 shadows the stdlib `locale` with `scripts/locale` and dies (#527).
 """
+import ast
+import pathlib
 from datetime import UTC, datetime
 
+from scripts import queue_guard
 from scripts.queue_guard import MATCH, NODATA, Row, check_residency_asked
 
 RES_BOX = 1
@@ -183,3 +186,25 @@ def test_a_window_with_no_residency_machine_says_so_rather_than_passing():
                                         residency_asked_server_id=None)], meta)
     assert check.verdict == NODATA, check.summary
     assert check.metrics["residency_enabled_machines"] == 0
+
+
+def test_no_row_field_is_declared_twice():
+    """#532's review finding, turned into a check rather than a review habit.
+
+    `Row` carried `residency_reask_wait_ms` twice, each declaration with its own comment, and only one
+    of the two comments described the column as it now reads. Nothing broke: the later annotation wins,
+    the type was identical, and every read was right — which is exactly why no test noticed. A column
+    whose second comment tells the opposite story is the kind of thing the next reader trusts.
+
+    So this reads the source, not `Row.__annotations__`: a repeated annotation has already collapsed by
+    the time the class exists, and a guard that looks at the class cannot see the mistake it exists to
+    prevent.
+    """
+    tree = ast.parse(pathlib.Path(queue_guard.__file__).read_text())
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        names = [stmt.target.id for stmt in node.body
+                 if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)]
+        repeated = sorted({n for n in names if names.count(n) > 1})
+        assert not repeated, f"{node.name} declares {repeated} more than once"

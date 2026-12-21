@@ -203,11 +203,6 @@ class Row:
     # means what it always meant on an optional read: the router that wrote the row predates the split
     # and put both asks in the one column.
     residency_reask_wait_ms: int | None = None
-    # #532's Q1 ruling split the hold wait into one column per ask, each read against the machine id above
-    # it. Read with a default like the others — a router older than the split answers None, which means
-    # "this build put both asks in one column", not "the second ask owed nothing" — and use `hold_ms`
-    # anywhere a figure is what the caller waited, so a guard does not quietly halve a moved row.
-    residency_reask_wait_ms: int | None = None
     # #569: whose warm claim a hold was defending, as two relations rather than an account. Read with
     # `.get` like the optional columns around them — a router older than #569 answers None, and that is
     # "this build recorded nothing", which is a different reading from "the holder was unknown to a
