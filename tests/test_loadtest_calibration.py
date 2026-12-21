@@ -45,7 +45,7 @@ from scripts.loadtest import calibration as cal
 from scripts.loadtest import sim_engine as sim
 
 from buncha_ai.models import EngineType
-from buncha_ai.monitor.analytics import SPEED_MIN_TEXT_TOKENS
+from buncha_ai.monitor.analytics import SPEED_MIN_TEXT_TOKENS, parse_period_bound
 
 
 def _row(**kw) -> dict:
@@ -259,6 +259,89 @@ def test_the_window_vocabulary_is_the_admin_pages_one() -> None:
     for bad in ("", "d", "7x", "abc", "7", "7s"):
         with pytest.raises(ValueError, match="expected a number with d, h or m"):
             cal.parse_window(bad)
+
+
+def test_an_absolute_period_is_the_two_ends_it_was_given() -> None:
+    """#929: `read_rows` has walked an absolute period since #480; only the CLI could not name one.
+
+    The reason this matters is not convenience. A lookback always ends at now, so two runs are one
+    sample twice — and #910 comment 28040 read the fortnight before its own window and found #899's
+    relay signature (6 855 091 ms/1k) sitting there, where the newer window holds one row of it.
+    """
+    since, until = cal.parse_period("7d", "2026-12-07T00:00:00+00:00", "2026-12-14T09:46:39+00:00")
+    assert (since, until) == (datetime(2026, 12, 7, tzinfo=UTC),
+                              datetime(2026, 12, 14, 9, 46, 39, tzinfo=UTC))
+
+
+def test_one_end_alone_keeps_the_window_the_caller_asked_for() -> None:
+    """`--to` alone is "the week before then"; `--from` alone is "since then, up to now"."""
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert cal.parse_period("7d", to="2026-12-14", now=now) == (
+        datetime(2026, 12, 7, tzinfo=UTC), datetime(2026, 12, 14, tzinfo=UTC))
+    assert cal.parse_period("24h", frm="2026-12-20", now=now) == (
+        datetime(2026, 12, 20, tzinfo=UTC), now)
+
+
+def test_no_endpoints_given_still_reads_the_window_back_from_now() -> None:
+    """The default is the documented one, so every existing invocation keeps reading what it read."""
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    assert cal.parse_period("7d", None, None, now=now) == (
+        datetime(2026, 12, 14, 12, 0, tzinfo=UTC), now)
+
+
+def test_the_reader_and_the_route_agree_on_what_a_bare_date_means() -> None:
+    """`parse_bound` is a restatement, so pin it to the route's own parser — #204's drift rule (#929).
+
+    A stamp with no offset is UTC because that is the clock the ledger is written on. If the two ever
+    disagree, a period typed into the admin page and a period typed into this CLI read different rows
+    while both reporting the same dates.
+    """
+    for value in ("2026-12-14", "2026-12-14T09:46", "2026-12-14 09:46:39", "2026-12-14T09:46:39+00:00",
+                  "2026-12-14T09:46:39Z", "2026-12-14T09:46:39+11:00"):
+        assert cal.parse_bound(value) == parse_period_bound(value), value
+
+
+def test_a_period_that_ends_before_it_started_is_refused_rather_than_reversed() -> None:
+    """Silently swapping the ends would report a period nobody asked to read (#929)."""
+    for bad in (("7d", "2026-12-14", "2026-12-07"), ("7d", "2026-12-14", "2026-12-14")):
+        with pytest.raises(ValueError, match="ends before it starts"):
+            cal.parse_period(*bad)
+
+
+def test_the_cli_exposes_the_period_it_reads() -> None:
+    """Flags that do not parse are one thing; flags that parse and are ignored are another (#929)."""
+    parser = cal.build_parser()
+    args = parser.parse_args(["--base-url", "https://r", "--from", "2026-12-07", "--to", "2026-12-14"])
+    assert (args.frm, args.to, args.window) == ("2026-12-07", "2026-12-14", "7d")
+    assert parser.parse_args(["--base-url", "https://r"]).frm is None
+
+
+def test_the_period_the_cli_is_given_is_the_period_the_reader_walks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The wire from `--from`/`--to` to `read_rows`, so the flags cannot drift from the paging (#929)."""
+    token = tmp_path / "token"
+    token.write_text("an-admin-token", encoding="utf-8")
+    seen: list[tuple[datetime, datetime]] = []
+
+    async def _rows(base: str, tok: str, since: datetime, until: datetime) -> list[dict]:
+        seen.append((since, until))
+        return []
+
+    async def _kinds(base: str, tok: str) -> dict[str, str | None]:
+        return {}
+
+    monkeypatch.setattr(cal, "read_rows", _rows)
+    monkeypatch.setattr(cal, "read_server_kinds", _kinds)
+    out = tmp_path / "calibration.json"
+    monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
+                                      "--token-file", str(token), "--from", "2026-12-07",
+                                      "--to", "2026-12-14", "--out", str(out)])
+    cal.main()
+    assert seen == [(datetime(2026, 12, 7, tzinfo=UTC), datetime(2026, 12, 14, tzinfo=UTC))]
+    # The header names the period that was read, not the duration that was asked for: the file the
+    # next reader opens carries these two ends, and a header saying `7d` proves nothing about either.
+    assert "2026-12-07T00:00Z .. 2026-12-14T00:00Z" in capsys.readouterr().out
 
 
 class _StubRoute:

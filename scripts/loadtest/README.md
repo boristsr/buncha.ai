@@ -1177,6 +1177,25 @@ python -m scripts.loadtest.calibration \
     --window 7d --out calibration.json
 ```
 
+`--window` names a lookback, so it can only ever read the period that ends *now*: two runs a week apart
+are one sample taken twice. `--from` / `--to` (#929) name the period itself — `2026-12-14`,
+`2026-12-14T09:46`, or a full ISO instant, with no offset read as UTC, the clock the ledger is written on,
+and both ends matching what the admin Requests page accepts. `--to` alone ends the period there and keeps
+`--window`'s length (so `--to 2026-12-14 --window 7d` is "the week before that"); `--from` alone runs to
+now; an end that is not after its start is refused rather than quietly reversed. The printed header names
+the period that was read, not the duration that was asked for:
+
+```bash
+python -m scripts.loadtest.calibration \
+    --base-url https://router.example --token-file secure_content/your-admin-token \
+    --from 2026-12-07 --to 2026-12-14 --out calibration-prev.json
+```
+
+That flag is what a second, non-overlapping window needs, and it is worth having: #910 read one 7-day
+window and found #899's relay signature (*box-anon*, 6 855 091 ms/1k prefill) absent from it, then read
+the fortnight before that window and found the signature back, to the row, on 13 rows. A fleet-level
+claim resting on a single sliding window is a claim about who happened to send traffic that week.
+
 Three quantities, each read the way the router's own analytics means it:
 
 | Quantity | From | Why |

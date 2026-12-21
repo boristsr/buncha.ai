@@ -56,6 +56,14 @@ Run it against a live router and point `sim_engine` at what it writes::
     python -m scripts.loadtest.calibration --base-url https://router.example \\
         --token-file secure_content/your-admin-token --window 7d --out calibration.json
     python -m scripts.loadtest.sim_engine --fleet fleet.toml   # [[engine]] calibration = "calibration.json"
+
+`--window` can only read the period that ends now, so two runs a week apart are one sample taken twice.
+`--from` / `--to` name the period instead (#929) — which is what a second, non-overlapping window needs,
+and #910 comment 28040 is why that is worth having: a relay signature at 6 855 091 ms/1k in one fortnight
+and one row of the same relay in the next::
+
+    python -m scripts.loadtest.calibration --base-url ... --token-file ... \\
+        --from 2026-12-07 --to 2026-12-14 --out calibration-prev.json
 """
 from __future__ import annotations
 
@@ -405,24 +413,75 @@ def parse_window(spec: str) -> timedelta:
     return timedelta(**{_WINDOW_UNITS[unit]: int(value)})
 
 
-def main() -> None:
+def parse_bound(value: str) -> datetime:
+    """One end of an absolute period (#929), as a UTC-aware instant.
+
+    Restated from `monitor/analytics.parse_period_bound` for the reason `_MIN_TEXT_TOKENS` is restated:
+    this module runs from a shell against a live router, without importing the package. The test suite
+    pins the two so a reader and the route it reads cannot disagree about what `2026-12-14` means —
+    a stamp with no offset is UTC, the clock the ledger is written on.
+    """
+    stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
+
+
+def parse_period(window: str, frm: str | None = None, to: str | None = None, *,
+                 now: datetime | None = None) -> tuple[datetime, datetime]:
+    """The period a read covers: an absolute `--from`/`--to` pair (#929), else `window` back from now.
+
+    The flags exist because a lookback from now can only ever be *this* period, and the calibration
+    has been cited for fleet-wide claims off one window. #910 comment 28040 read the fortnight before
+    its own window and #899's relay signature walked back into view at 6 855 090.9 ms/1k — the same
+    population the next window holds at one row. Two adjacent reads of a sliding window are one sample
+    twice, so `read_rows` has always taken both ends and only the CLI could not name them.
+
+    `--to` alone ends the period there and keeps the `window` length, which is how "the week before
+    that release" is asked; `--from` alone runs to now. An end that is not after its start is refused
+    rather than swapped: a reader that silently reverses a period reports a window nobody read.
+    """
+    until = parse_bound(to) if to else (now or datetime.now(UTC))
+    since = parse_bound(frm) if frm else until - parse_window(window)
+    if since >= until:
+        raise ValueError(f"period ends before it starts: {since.isoformat()} .. {until.isoformat()}")
+    return since, until
+
+
+def _stamp(moment: datetime) -> str:
+    """An instant the way this module's own output prints it: `2026-12-21T09:46Z`."""
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI, factored out of `main` so a test can assert the flags exist and reach the reader."""
     ap = argparse.ArgumentParser(
         description="Read a live router's measured swap, generation and prefill timings (#411)."
     )
     ap.add_argument("--base-url", required=True)
     ap.add_argument("--token-file", help="file holding the admin bearer token (never printed)")
     ap.add_argument("--window", default="7d", help="how far back to read: 24h, 7d, 45m")
+    ap.add_argument("--from", dest="frm", default=None,
+                    help="absolute period start (#929): 2026-12-14, 2026-12-14T09:46, or a full ISO "
+                         "instant. No offset means UTC. Overrides --window's start; --to or now closes it")
+    ap.add_argument("--to", default=None,
+                    help="absolute period end (#929), same shape; omitted means now. With --from alone "
+                         "this keeps --window's length, so the period ends where you say")
     ap.add_argument("--out", default="calibration.json")
     ap.add_argument("--server", action="append", default=[],
                     help="keep only these server names (repeatable). The route scopes by viewer, not "
                          "by server, so this is a local filter over the fleet window.")
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> None:
+    args = build_parser().parse_args()
 
     token = Path(args.token_file).read_text(encoding="utf-8").strip() if args.token_file else ""
     if not token:
         raise SystemExit("no admin token: pass --token-file")
-    until = datetime.now(UTC)
-    since = until - parse_window(args.window)
+    try:
+        since, until = parse_period(args.window, args.frm, args.to)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     # The cheap read first: one GET that says what each machine *is*, so a bad token or a wrong base URL
     # fails here rather than after a window's worth of paging, and so the ledger's numbers are written
@@ -436,8 +495,10 @@ def main() -> None:
     save(Path(args.out), doc)
 
     machines = load(Path(args.out))
-    print(f"#411 calibration: {len(rows)} rows over {args.window} from {args.base_url.rstrip('/')} "
-          f"-> {args.out}", flush=True)
+    # The window is named as it was read, not as it was asked: `--window 7d` over a period that was
+    # given absolutely would otherwise print a duration the file does not contain (#929).
+    print(f"#411 calibration: {len(rows)} rows over {args.window} ({_stamp(since)} .. {_stamp(until)}) "
+          f"from {args.base_url.rstrip('/')} -> {args.out}", flush=True)
     for machine in sorted(machines):
         for model in sorted(machines[machine]):
             print(f"  {machines[machine][model].report()}", flush=True)
