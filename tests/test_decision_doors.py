@@ -2,7 +2,7 @@
 
 A decision model is non-generative: the caller sends a `state` plus typed questions and gets typed answers
 with calibrated probabilities back, so there is nothing to stream and nothing to parse. What the router has
-to get right is therefore not translation but *routing*, and these six tests are the evidence #913 asked
+to get right is therefore not translation but *routing*, and these eight tests are the evidence #913 asked
 for:
 
 * a decision request reaches an engine with its body forwarded as sent and its `model` rewritten to the
@@ -12,6 +12,9 @@ for:
   this door and a decision model generates nothing;
 * the engine's own 400 about a field the caller invented is relayed in the engine's words, and is *not*
   filed as a route gap — one caller's typo must not take the door away from the fleet;
+* a model the operator has declared unable for a door is refused by the router *before* any engine is
+  contacted (#64), and the two doors are declared separately, because a deployment can mount one shape and
+  not the other;
 * a chat-only host that answers the door with 404 is walked around rather than ending the search, because a
   capability gap spends no fault attempt (#233);
 * the gap is then remembered, and the next caller is refused *before* that host is contacted — the skip
@@ -26,6 +29,7 @@ and exclude the host at eligibility before the walk this file measures ever runs
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import socket
 import uuid
@@ -265,6 +269,22 @@ async def _set_params(server_id: int, model: str, blob: str) -> None:
         await session.commit()
 
 
+async def _declare(server_id: int, model: str, declared: dict[str, bool]) -> None:
+    """The operator's word about this model's capabilities (#64's `declared` scope), written to the row.
+
+    Straight to storage because the admin route is tested where it lives; what matters here is how routing
+    reads the overlay once it exists.
+    """
+    async with get_session_factory()() as session:
+        row = (await session.exec(select(ServerModel).where(
+            ServerModel.server_id == server_id, ServerModel.model_id == model
+        ))).first()
+        assert row is not None
+        row.capability_overlay_json = json.dumps({"declared": declared})
+        session.add(row)
+        await session.commit()
+
+
 async def _rows(model: str) -> list[RequestLog]:
     await flush_logs()
     async with get_session_factory()() as session:
@@ -458,6 +478,90 @@ async def test_a_remembered_decision_gap_is_skipped_before_the_host_is_asked():
             f"{[(r.server_id, r.status, r.error_class) for r in after]}")
     finally:
         await _shutdown((chat, chat_task), (dec, dec_task), (router, router_task))
+
+
+@pytest.mark.slow  # long set (#354): a capable engine, declared unable
+async def test_a_model_declared_unable_for_the_door_is_refused_before_the_engine_is_asked():
+    """The engine here *does* mount the door. Declaring the model unable is what makes the router refuse.
+
+    That is the point of #64's rule and the evidence #913 asked for: an explicit `false` excludes and an
+    absent key only ranks last, so a declared fact lets the router decline without asking anybody — and it
+    must, because a decision request that reaches a model with no decision head answers an engine's opaque
+    501 *after* the machine has been admitted, queued and possibly pinned.
+
+    Nothing here carries a `server_id`: a refusal the router reached from its own table is not that
+    machine's error, and #133's per-server error rate must not move for traffic the fleet never saw.
+
+    The `/v1/models` read at the end is the other half of #913's ask — the catalog has to say which doors
+    a model answers — and this is the only shape in which it can say so honestly today: the operator's
+    declared flag, not an inference from the model's name.
+    """
+    dec_port, router_port = _free_port(), _free_port()
+    dec, dec_task = await _start(decision_app, dec_port)
+    router, router_task = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        model = _model("declined")
+        server_id = await _create_server(admin_id, dec_port, f"jev-{dec_port}")
+        await _declare(server_id, model, {"systemone": False})
+
+        got = await _post(router_port, key, SYSTEMONE, {**SYSTEMONE_BODY, "model": model})
+        assert got.status_code == 400, got.text
+        err = got.json()["error"]
+        assert err["code"] == "capability_not_supported", got.text
+        assert "systemone" in err["message"], got.text  # names the capability, not "unsupported task"
+
+        rows = await _rows(model)
+        assert all(r.server_id is None for r in rows), [(r.server_id, r.status) for r in rows]
+        assert all(r.gap_reason is None for r in rows), "a capability refusal was remembered as a route gap"
+
+        # And the caller can see the fact *before* asking: #913 asks `/v1/models` to say which doors a
+        # model answers, and a declared flag is what makes that answer more than a guess.
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20,
+                                     headers={"Authorization": f"Bearer {key}"}) as client:
+            listing = (await client.get("/v1/models")).json()
+        entry = next(m for m in listing["data"] if m["id"].endswith(f"/{model}"))
+        assert entry["capabilities"]["systemone"] is False, entry["capabilities"]
+    finally:
+        await _shutdown((dec, dec_task), (router, router_task))
+
+
+@pytest.mark.slow  # long set (#354): the same model, able on one door and not the other
+async def test_the_two_decision_doors_are_declared_separately():
+    """Two flags, because a deployment can mount one door and not the other (#913).
+
+    vLLM serves both shapes; a shim can serve OpenAI's Decisions without TypeSafe's System One, or the
+    reverse. One shared flag would make the router either refuse a request it could have served or send one
+    it knew would fail, and the refusal would name a capability the caller never mentioned.
+
+    This is also the assertion that a refusal on one door leaves no residue on the other: the served door
+    answers, records a normal attempt, and the refused one writes no gap the next caller could inherit.
+    """
+    dec_port, router_port = _free_port(), _free_port()
+    dec, dec_task = await _start(decision_app, dec_port)
+    router, router_task = await _start(router_app, router_port)
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        model = _model("split")
+        server_id = await _create_server(admin_id, dec_port, f"jev-{dec_port}")
+        await _declare(server_id, model, {"systemone": True, "decisions": False})
+
+        served = await _post(router_port, key, SYSTEMONE, {**SYSTEMONE_BODY, "model": model})
+        assert served.status_code == 200, served.text
+
+        refused = await _post(router_port, key, DECISIONS, {**DECISIONS_BODY, "model": model})
+        assert refused.status_code == 400, refused.text
+        assert refused.json()["error"]["code"] == "capability_not_supported", refused.text
+        assert "decisions" in refused.json()["error"]["message"], refused.text
+
+        rows = await _rows(model)
+        ok = [r for r in rows if r.status == 200]
+        assert len(ok) == 1 and ok[0].server_id is not None, [(r.status, r.server_id) for r in rows]
+        assert all(r.gap_reason is None for r in rows)
+    finally:
+        await _shutdown((dec, dec_task), (router, router_task))
 
 
 @pytest.mark.slow  # long set (#354): boots a router and an engine that cannot do the door

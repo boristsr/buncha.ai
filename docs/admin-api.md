@@ -2071,8 +2071,12 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
   *unknown*, deliberately not an empty list.
 - `GET /model-capabilities/fields` → the vocabulary: `key`, `label`, and the `hint` an operator
   declares from. Known flags are `tools`, `vision`, `audio`, `embedding`, `reasoning`,
-  `structured_output` — the last of which no engine endpoint the router reads reports today, so
-  that flag is nearly always the operator's word.
+  `structured_output`, `systemone` and `decisions`. The last three are ones no engine endpoint the
+  router reads reports today, so each is nearly always the operator's word. The two decision flags are
+  **per door** (#913): `systemone` is what a model offers on `POST /v1/systemone`, `decisions` what it
+  offers on `POST /v1/decisions`, and a deployment that mounts one shape and not the other declares
+  exactly that. Both name a property of the checkpoint — a decision head, JEV-style — rather than of the
+  machine, and an undeclared model is *unknown*: dispatched on, and ranked last, not refused.
 - `PATCH /model-capabilities/{row_id}` `{declared: {"tools": true, "structured_output": false}}`
   **replaces** that scope. `{}` clears it back to "inherit the engine's answer"; omitting the key, or
   sending `null`, leaves it alone. `{protocols: {"anthropic": {"tools": false}}}` writes one door.

@@ -307,7 +307,9 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   no account, so there is no view to describe.
 - **Capability-aware routing (#64):** a request states what it needs of the model — tool definitions,
   image or audio content, a thinking channel, a JSON-schema constraint, or simply the
-  `/v1/embeddings` route — and the router reads that requirement **from the door the request speaks**
+  `/v1/embeddings` route, or one of the two structured-decision doors (#913: the need rides in the door
+  itself, and they are two flags because a deployment can mount either shape without the other) — and
+  the router reads that requirement **from the door the request speaks**
   (`proxy/requirements.py`). The two wires spell the same need differently and one of them cannot
   express it at all: the Messages API has no `response_format`, so a client that wants schema-shaped
   JSON out of it declares a tool and forces `tool_choice`, and requiring structured output *there*

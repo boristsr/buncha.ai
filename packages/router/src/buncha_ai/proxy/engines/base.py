@@ -44,7 +44,13 @@ from ...models import EngineType
 # read, so an absent key means "unknown" (#64's eligibility policy ranks such a candidate last
 # rather than excluding it) and the fact comes from the overlay's declared tags. The fold below
 # exists so an engine that *does* spell it lands on this key instead of being dropped.
-CAP_KEYS = ("tools", "vision", "audio", "embedding", "reasoning", "structured_output")
+# `systemone` and `decisions` (#913) are the same case in stronger form: a decision head is a property
+# of the checkpoint and of how the engine was launched, and no endpoint the router reads reports it, so
+# these two keys exist for the operator's declared tags alone. They are two keys rather than one because
+# the two doors are two doors — a deployment can mount either shape without the other, and a refusal that
+# named a capability the caller never mentioned would send them looking in the wrong place.
+CAP_KEYS = ("tools", "vision", "audio", "embedding", "reasoning", "structured_output",
+            "systemone", "decisions")
 
 # Normalized engine load state (#103 Tier 1). Lives here so adapters and warmth's proxy
 # (engine_state) share one definition; engine_state re-exports it for existing callers.

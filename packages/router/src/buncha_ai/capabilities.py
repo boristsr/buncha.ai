@@ -116,6 +116,20 @@ CAPABILITY_FIELDS: dict[str, CapabilityField] = {f.key: f for f in (
         "Declare it when a response_format / json_schema request is honored. No engine endpoint the "
         "router reads reports it today, so this flag is almost always the operator's word.",
     ),
+    CapabilityField(
+        "systemone", "Structured decisions (System One)",
+        "Declare it when this checkpoint answers POST /v1/systemone: a non-generative read that prefills "
+        "one state and returns a probability per option, a confidence and label masses. It needs a "
+        "decision checkpoint (JEV-style), and the engine must expose the logprobs the answer is built "
+        "from. No engine endpoint the router reads reports a decision head today, so this flag is the "
+        "operator's word; an undeclared model is unknown, not refused.",
+    ),
+    CapabilityField(
+        "decisions", "Structured decisions (OpenAI Decisions)",
+        "Declare it when this checkpoint answers POST /v1/decisions. It is a separate flag from "
+        "`systemone` because a deployment can mount one door and not the other, and a refusal should "
+        "name the door the caller asked for rather than the capability they might have meant.",
+    ),
 )}
 
 

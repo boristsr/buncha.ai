@@ -38,6 +38,11 @@ _REASON_TOOL = "the request sends tool definitions"
 _REASON_IMAGE = "the request sends image content"
 _REASON_AUDIO = "the request sends or asks for audio"
 _REASON_EMBED = "the endpoint is /v1/embeddings"
+# #913: each decision door names itself, rather than sharing one flag with its sibling. A deployment can
+# mount one shape and not the other (vLLM serves both; a shim may serve only OpenAI's Decisions), and the
+# refusal has to name the door the caller actually asked for.
+_REASON_SYSTEMONE = "the endpoint is /v1/systemone"
+_REASON_DECISIONS = "the endpoint is /v1/decisions"
 _REASON_REASONING = "the request asks for a thinking / reasoning channel"
 _REASON_STRUCTURED = "the request requires JSON constrained by a schema"
 
@@ -222,6 +227,11 @@ _AUDIO_PATHS = frozenset({"/v1/audio/speech", "/v1/audio/transcriptions", "/v1/a
 # sends none, so it demands nothing (our vocabulary has no image-*output* flag, and inventing one
 # for a route no bundled engine serves would rank every model "unknown" for nothing).
 _IMAGE_INPUT_PATHS = frozenset({"/v1/images/variations", "/v1/images/edits"})
+# The two structured-decision doors (#913). Like the media routes, the door *is* the requirement: there is
+# no body shape to read that says "this one needs a decision head", because the body is the decision. Each
+# door requires its own flag so a deployment that mounts only one answers honestly about the other.
+_SYSTEMONE_PATHS = frozenset({"/v1/systemone"})
+_DECISIONS_PATHS = frozenset({"/v1/decisions"})
 
 # OpenAI content-part type names, including the bare-key spellings engines accept.
 _OPENAI_IMAGE_TYPES = ("image_url", "image", "image_path")
@@ -248,6 +258,10 @@ def requirements_for(protocol: str, path: str, payload: dict | None) -> Requirem
         endpoint_needs.append(_needs("audio", _REASON_AUDIO))
     if path in _IMAGE_INPUT_PATHS:
         endpoint_needs.append(_needs("vision", _REASON_IMAGE))
+    if path in _SYSTEMONE_PATHS:
+        endpoint_needs.append(_needs("systemone", _REASON_SYSTEMONE))
+    if path in _DECISIONS_PATHS:
+        endpoint_needs.append(_needs("decisions", _REASON_DECISIONS))
 
     if payload is None:
         return _merge(*endpoint_needs)

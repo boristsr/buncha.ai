@@ -178,6 +178,25 @@ def test_the_embeddings_and_media_routes_require_their_own_capability():
     assert requirements_for(OPENAI, "/v1/moderations", None).is_empty()
 
 
+def test_each_decision_door_requires_its_own_capability_flag():
+    """#913: the door *is* the requirement, and the two doors are not one requirement.
+
+    A decision body says nothing that distinguishes a model with a decision head from one without — the
+    body is the decision — so unlike chat, where the flags are read out of `tools` and content parts, the
+    route carries the need. Splitting it per door is what lets a deployment that mounts only OpenAI's
+    shape decline the other by name.
+    """
+    assert flags(OPENAI, "/v1/systemone", {"state": "s", "questions": {}}) == {"systemone"}
+    assert flags(OPENAI, "/v1/decisions", {"state": "s", "questions": []}) == {"decisions"}
+    # A multipart body is never parsed; like the media routes, the door answers without it.
+    assert flags(OPENAI, "/v1/systemone", None) == {"systemone"}
+    assert flags(OPENAI, "/v1/decisions", None) == {"decisions"}
+    # And an unknown flag is still not a denial: a fleet that has never been asked is dispatched on.
+    req = requirements_for(OPENAI, "/v1/systemone", None)
+    assert req.missing({}) == [] and req.missing({"decisions": False}) == []
+    assert req.describe("systemone") == "the endpoint is /v1/systemone"
+
+
 def test_an_unknown_protocol_requires_nothing():
     """A wire this module has no vocabulary for must not exclude servers on guesses."""
     assert requirements_for("grpc", "/v1/chat/completions", {"tools": [{"type": "function"}]}).is_empty()
@@ -227,14 +246,17 @@ def test_the_path_families_agree_with_the_endpoint_table():
     from buncha_ai.proxy.requirements import (
         _AUDIO_PATHS,
         _CHAT_PATHS,
+        _DECISIONS_PATHS,
         _IMAGE_INPUT_PATHS,
         _MESSAGES_PATHS,
         _RESPONSES_PATHS,
+        _SYSTEMONE_PATHS,
     )
     from buncha_ai.proxy.router import _ENDPOINTS
 
     mounted = set(_ENDPOINTS)
-    for family in (_CHAT_PATHS, _RESPONSES_PATHS, _MESSAGES_PATHS, _AUDIO_PATHS, _IMAGE_INPUT_PATHS):
+    for family in (_CHAT_PATHS, _RESPONSES_PATHS, _MESSAGES_PATHS, _AUDIO_PATHS, _IMAGE_INPUT_PATHS,
+                   _SYSTEMONE_PATHS, _DECISIONS_PATHS):
         assert family <= mounted, f"{sorted(family - mounted)} is not a mounted route"
     anthropic_routes = {p for p, ep in _ENDPOINTS.items() if ep.protocol == ANTHROPIC}
     assert anthropic_routes == _MESSAGES_PATHS
