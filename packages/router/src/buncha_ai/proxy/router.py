@@ -187,6 +187,15 @@ _DROP_REQUEST_HEADERS = {
     # authorization it must never reach an engine host. Engine-side credentials come from
     # build_client's protocol-aware injection instead.
     "x-api-key",
+    # #950: the caller's cookies are the same class of credential, and the router's own session
+    # cookie is the worst one to lose. `lr_session` is set with `path="/"`, so a browser that is
+    # signed in also sends it on same-origin `/v1/...` traffic — Swagger's Try-it-out, a JS client,
+    # an extension. It used to ride along to the engine, and along the tunnel frame to someone
+    # else's agent, which can replay it against `/admin`. Nothing on an inference request needs a
+    # browser cookie: the caller's credential is the client key, and the engine's is injected.
+    # `set-cookie` is not listed because it is a response header and that direction is already an
+    # allow-list (`_FORWARD_RESPONSE_HEADERS`, #267).
+    "cookie",
 }
 # What an upstream may say about its own answer, and nothing else (#267).
 #

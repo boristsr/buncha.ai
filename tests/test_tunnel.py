@@ -52,10 +52,10 @@ from buncha_ai.routing.metrics import metrics_registry
 from buncha_ai.routing.scheduler import scheduler_registry
 from buncha_ai.security import hash_password
 from buncha_ai.tunnel import endpoint
-from buncha_ai.tunnel.protocol import b64d, b64e
+from buncha_ai.tunnel.protocol import CROSS_TUNNEL_DROP, HOP_BY_HOP, b64d, b64e
 from buncha_ai.tunnel.registry import TunnelConnection, registry
 from buncha_ai.tunnel.transport import TunnelHeadTimeout, TunnelTransport, _TunnelByteStream
-from buncha_ai_tunnel.client import connect_and_run
+from buncha_ai_tunnel.client import DROP_TO_ENGINE, connect_and_run
 
 # Long set (#354): 6.8 s measured — each test pays real argon2 hashes and waits on real router timers.
 pytestmark = pytest.mark.slow
@@ -422,6 +422,10 @@ class _FakeAgent:
         self._model_id = model_id
         self.mode = "ok"  # "ok" | "error" | "die_mid_stream" | "huge_answer" | "hold"
         self.pre_frames: list[str] = []  # sent verbatim, right after the handshake
+        # Every `req` frame as it arrived, headers included. What the *agent's* side of the wire sees is
+        # the thing #950 has to prove: a caller's cookie that reaches this list reaches someone else's
+        # engine one line later, and no router-side assertion would notice.
+        self.requests: list[dict] = []
         # `cancel` ids the router sent us: an answer nobody is reading is supposed to be aborted,
         # so a test that refuses one has to be able to see the abort (#266).
         self.cancels: list[int] = []
@@ -474,6 +478,7 @@ class _FakeAgent:
                 return b"".join(parts)
 
     async def _answer(self, ws, msg: dict) -> None:
+        self.requests.append(msg)
         rid = msg["id"]
         await self._read_body(ws, rid)
         path = msg.get("path", "")
@@ -1541,3 +1546,60 @@ async def test_a_second_connection_with_the_same_token_replaces_the_first() -> N
             "the replaced connection's in-flight request did not fail on its head future")
     finally:
         registry.unregister(4242, new)
+
+
+async def test_a_tunnel_frame_carries_no_caller_cookie() -> None:
+    """#950: an agent is somebody else's process, so what a frame carries is a disclosure.
+
+    The direct hop has its own assertion (`tests/test_api_surface.py`); this is the tunnel's half, read
+    from the agent's side of the wire rather than from the router's dict. A `Cookie:` here is one line
+    away from a third-party engine, and the cookie most likely to be in it is `lr_session` — set with
+    `path="/"`, so a browser signed into the panel sends it on same-origin `/v1` traffic too. An
+    ordinary caller header is asserted beside it, because a filter that dropped everything would pass
+    a check written only for the leak.
+    """
+    router_server = await _start(router_app)
+    router_port = router_server.port
+    server_id, token, key = await _tunnel_row("tunnel-no-cookie", max_concurrent=2)
+    model = f"nocookie-{server_id}"
+    agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
+    agent.start()
+    try:
+        await asyncio.wait_for(agent.connected.wait(), timeout=15)
+        await _wait_online(server_id, model)
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"}, timeout=30.0,
+        ) as client:
+            r = await client.post(
+                "/v1/chat/completions",
+                json={"model": model, "messages": [{"role": "user", "content": "hi"}]},
+                headers={"cookie": "lr_session=forged-by-the-browser", "x-caller-tag": "keep-me"},
+            )
+            assert r.status_code == 200, r.text
+        chat = [m for m in agent.requests
+                if str(m.get("path", "")).startswith("/v1/chat/completions")]
+        assert chat, f"the agent never saw the chat request: {[m.get('path') for m in agent.requests]}"
+        names = {str(h[0]).lower() for h in chat[-1]["headers"]}
+        assert "cookie" not in names, f"the caller's cookie crossed the tunnel: {chat[-1]['headers']}"
+        assert "authorization" not in names, "the caller's client key stays off the engine hop (#163)"
+        assert "x-caller-tag" in names, "an ordinary caller header still relays"
+        assert "content-type" in names, "the body's own type relays"
+    finally:
+        if agent.task is not None:
+            agent.task.cancel()
+        await live_uvicorn.stop(router_server)
+
+
+def test_both_ends_of_the_tunnel_drop_the_same_credential() -> None:
+    """The rule is not one door's private behaviour (#950).
+
+    The router filters the frame it writes, and the agent filters what it hands its local engine. A
+    change to either set alone would leave the other still carrying a session credential, and neither
+    end runs the other's code, so the two names are asserted together rather than trusted to match.
+    `HOP_BY_HOP` is asserted *without* the cookie on purpose: a cookie is not a hop-by-hop header, and
+    folding it in there would make that set describe something it is not.
+    """
+    assert "cookie" in CROSS_TUNNEL_DROP and "cookie" in DROP_TO_ENGINE
+    assert "cookie" not in HOP_BY_HOP
+    assert CROSS_TUNNEL_DROP >= HOP_BY_HOP, "the tunnel still drops what is hop-by-hop"

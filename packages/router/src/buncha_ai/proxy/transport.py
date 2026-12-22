@@ -84,9 +84,10 @@ class NoStoreCookieJar(httpx.Cookies):
 
     One method is overridden because that is the whole mechanism: nothing is ever stored, so the jar
     stays empty, and httpx's `_merge_cookies` (`_client.py:413`) then leaves a request's own `Cookie`
-    header alone — §7 still forwards a caller's cookies to their own engine. That half is asserted in
-    `tests/test_upstream_clients.py` rather than assumed, because a jar that *stripped* incoming
-    headers would look identical here and would forward less than it should.
+    header alone. The jar is therefore not the place where a caller's cookies are stopped — #950 drops
+    `cookie` at `_forward_headers`, one gate earlier — and `tests/test_upstream_clients.py` asserts both
+    halves: that this jar stores nothing, and that it does not *strip* what it is given. A jar that
+    stripped would look identical here while forwarding less than the transport promises.
     """
 
     def extract_cookies(self, response: httpx.Response) -> None:

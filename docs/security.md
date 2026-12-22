@@ -91,8 +91,10 @@ and reviewing it again should not re-file the ticket. Three reasons:
   with no agent restart. Giving the agent its own `ENGINE_API_KEY` would move rotation to a restart on
   every inference host and split one credential's authority across two places.
 
-The agent does not persist or log it: `buncha_ai_tunnel/client.py` drops hop-by-hop headers and the only log
-on that path, `proxy_error`, records the exception text rather than the headers. What this design does
+The agent does not persist or log it: `buncha_ai_tunnel/client.py` drops hop-by-hop headers and the
+caller's cookies (`DROP_TO_ENGINE`, #950 — a session cookie for the router's own `/admin` has no job on
+someone else's engine), and the only log on that path, `proxy_error`, records the exception text rather
+than the headers. What this design does
 *not* cover is a tunnel whose own link is plaintext — see `BUNCHA_AI_PUBLIC_URL` in
 `docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about
 unencrypted engine URLs in direct mode.
@@ -1658,10 +1660,24 @@ stored one, and a read of it returns only the marker.
   next request to that machine — on the router's own origin, beside the router's own engine
   credential. `proxy/transport.py::NoStoreCookieJar` stores nothing, so nothing can be replayed, and
   `tests/test_upstream_clients.py` asserts both the quarantine and the control (a plain client on the
-  same transport *does* replay it, so the check cannot rot into a no-op). §7's forwarding of a caller's
-  own `Cookie:` header to their own engine is untouched, and that is asserted too — a jar that
-  stripped would look exactly like a jar that stores nothing. The response allow-list (#267) covers the
-  other direction, an engine's cookie reaching a *caller*; neither test catches the other's regression.
+  same transport *does* replay it, so the check cannot rot into a no-op). A caller's own `Cookie:`
+  header no longer travels at all — see the next bullet (#950). The response allow-list (#267) covers
+  the other direction, an engine's cookie reaching a *caller*; neither test catches the other's
+  regression.
+* **A caller's cookies never leave the router (#950).** `lr_session` is set with `path="/"`, so a
+  browser signed into the panel also sends it on same-origin `/v1/...` requests — Swagger's Try-it-out,
+  a JS client, a browser extension. It used to be relayed upstream, which meant a third-party engine, or
+  anyone running a tunneled server's agent, received an administrator's session credential and could
+  replay it against `/admin`. `cookie` is now in `_DROP_REQUEST_HEADERS`, beside the caller's client key
+  (#163), on both connect modes: the direct hop drops it, and the tunnel frame is built through
+  `tunnel/protocol.filter_headers`, whose set carries it (`CROSS_TUNNEL_DROP`) as well. The agent applies
+  the same rule on its own leg to the local engine (`DROP_TO_ENGINE`), so the drop is not one door's
+  private behaviour — a frame written by any door meets it. An inference request needs no browser
+  cookie: the caller authenticates with a client key and the engine with `build_client`'s injected
+  credential. What this costs is an engine that authenticates its *inbound* leg with cookies, which
+  today has to be fronted by something that converts that to a header; a per-server opt-in to forward
+  cookies was raised in #950 and not built, because forwarding a session credential is the thing to
+  justify, not the thing to default.
 * **A decrypted engine key now lives as long as the server's client, not as long as a request (#529).**
   `build_client` puts the decrypted engine key into the client's default headers, so one keyed server
   holds one plaintext copy of that key in process memory between requests, until the row's address,

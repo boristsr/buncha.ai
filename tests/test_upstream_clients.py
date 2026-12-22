@@ -727,12 +727,19 @@ async def test_the_quarantine_is_the_jar_and_not_an_absence():
     )
 
 
-async def test_a_callers_own_cookie_header_still_travels():
-    """§7 forwards `Cookie` to the engine; quarantining the jar must not forward less.
+async def test_the_jar_passes_a_cookie_header_it_is_given():
+    """The jar stores nothing; it does not strip. Only one of those is #529's job.
 
-    A jar that stripped would look exactly like a jar that stores nothing and would break the one
-    caller who sends cookies through to their own engine. So the no-op jar is tested against an
-    *incoming* header, not only against a stored one.
+    A jar that dropped incoming `Cookie` headers would read the same as this one in the test above —
+    nothing replayed — while quietly forwarding less than the transport is asked to carry. So the
+    no-op jar is tested against an *incoming* header, not only a stored one.
+
+    On a real request no caller header arrives here at all: #950 drops `cookie` at
+    `_forward_headers`, because `lr_session` is set with `path="/"` and a signed-in browser therefore
+    sends it on same-origin `/v1` traffic. That boundary is asserted at the far end of the hop in
+    `tests/test_api_surface.py`. This test keeps the jar honest about why nothing arrives — the drop
+    is upstream of it, not inside it — so a future change that moves the drop into the jar still has
+    to say so here.
     """
     seen: list[str | None] = []
 

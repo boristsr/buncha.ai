@@ -24,13 +24,19 @@ HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
 }
+# What goes to the local engine: the hop-by-hop set plus the caller's cookies (#950). The router
+# already strips cookies before it frames a request, so this is the second gate rather than the
+# only one — an agent runs on someone else's host and reads a wire another door could write, and a
+# `Cookie:` in that frame is a browser session credential for the router's own `/admin`. A cookie
+# is not hop-by-hop, which is why this is a separate name and `HOP_BY_HOP` stays what it says.
+DROP_TO_ENGINE = HOP_BY_HOP | {"cookie"}
 
 
 async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str,
                  headers: list[list[str]], body: bytes, log) -> None:
     """Forward one request to the local engine and stream the response back."""
     try:
-        fwd = [(k, v) for k, v in headers if k.lower() not in HOP_BY_HOP]
+        fwd = [(k, v) for k, v in headers if k.lower() not in DROP_TO_ENGINE]
         async with engine.stream(method, path, content=body, headers=fwd) as resp:
             await ws.send(json.dumps({
                 "type": "res", "id": rid, "status": resp.status_code,

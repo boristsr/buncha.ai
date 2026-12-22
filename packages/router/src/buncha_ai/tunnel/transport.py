@@ -17,7 +17,7 @@ import asyncio
 import httpx
 
 from ..config import get_settings
-from .protocol import MAX_BODY_CHUNK_BYTES, b64e
+from .protocol import MAX_BODY_CHUNK_BYTES, b64e, filter_headers
 from .registry import PendingRequest, registry
 
 
@@ -129,7 +129,12 @@ class TunnelTransport(httpx.AsyncBaseTransport):
                 "id": pending.id,
                 "method": request.method,
                 "path": request.url.raw_path.decode("ascii"),
-                "headers": [[k, v] for k, v in request.headers.items()],
+                # Filtered, not raw (#950). The caller's cookies and credentials are already gone
+                # because `_forward_headers` built this request, but the frame is what a third
+                # party's agent reads, so the drop belongs on the wire as well and not only on the
+                # one door that happens to use it. `filter_headers` existed and was never called;
+                # this is the only place a request enters the tunnel.
+                "headers": filter_headers([[k, v] for k, v in request.headers.items()]),
             })
             body = await request.aread()
             # One frame per MAX_BODY_CHUNK_BYTES of raw body, `fin` on the last. The agent

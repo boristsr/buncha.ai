@@ -52,6 +52,15 @@ HOP_BY_HOP = {
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
 }
 
+# What `filter_headers` actually drops: the hop-by-hop set, plus the caller's cookies (#950).
+# Kept separate from `HOP_BY_HOP` because a cookie is not hop-by-hop — RFC-wise it travels
+# end-to-end — and calling it that would make the set lie about what it is. It is dropped for the
+# same reason `authorization` is dropped on the direct hop: the frame is read by whoever runs the
+# agent, and on a shared server that is another tenant, while a session cookie in it replays against
+# `/admin`. The router also strips it before the request is built; this is the second gate, so a door
+# that frames a request without going through `_forward_headers` cannot put it back.
+CROSS_TUNNEL_DROP = HOP_BY_HOP | {"cookie"}
+
 
 def encode(msg: dict) -> str:
     return json.dumps(msg)
@@ -141,5 +150,5 @@ def b64d(value: str) -> bytes:
 
 
 def filter_headers(headers: list[list[str]]) -> list[tuple[str, str]]:
-    """Drop hop-by-hop headers when forwarding across the tunnel."""
-    return [(k, v) for k, v in headers if k.lower() not in HOP_BY_HOP]
+    """Drop hop-by-hop headers and the caller's cookies when forwarding across the tunnel."""
+    return [(k, v) for k, v in headers if k.lower() not in CROSS_TUNNEL_DROP]

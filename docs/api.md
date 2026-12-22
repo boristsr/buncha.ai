@@ -386,6 +386,16 @@ on a stream, `content-length`, and the `Retry-After` on a router-generated refus
 also what keeps a hop-by-hop header the tunnel's `HOP_BY_HOP` set misses from slipping through, which
 a deny-list of names could not.
 
+**The outbound leg drops credentials too (#950).** What the router sends upstream is the caller's
+headers minus a deny-list (`proxy/router.py`'s `_DROP_REQUEST_HEADERS`): the hop-by-hop set,
+`host`, `content-length`, `accept-encoding` (the router sets `identity` so the relay stays byte-for-byte),
+the caller's own credential under either name (`authorization`, `x-api-key`, #163), and **`cookie`**.
+That last one is the router's own exposure: `lr_session` is set with `path="/"`, so a browser signed
+into the panel sends it on same-origin `/v1` traffic as well, and it used to ride to the engine — to a
+third-party provider, or to whoever runs a tunneled server's agent, either of which can replay it
+against `/admin`. On the tunnel the frame is filtered as well (`tunnel/protocol.filter_headers`), and
+the agent repeats the rule on its leg to the local engine, so no single door owns the boundary.
+
 ### What a reasoning engine's answer looks like
 
 `reasoning_content` is not a field this router reads, writes, or knows the name of. It reaches a caller

@@ -859,6 +859,68 @@ def test_the_header_relay_is_an_allow_list() -> None:
     assert set(router._response_headers(resp)) == {"content-type", "retry-after"}
 
 
+# An engine that reports the headers it was handed, so the outbound hop is read from the far end
+# rather than from the router's own dict (#950): what matters is what an upstream receives.
+_mirror_app = FastAPI()
+_mirror_seen: dict[str, dict[str, str]] = {}
+
+
+@_mirror_app.get("/v1/models")
+async def _mirror_models(request: Request):
+    port = _port(request)
+    return {"object": "list", "data": [
+        {"id": f"mirror-{port}", "object": "model", "owned_by": "mock"},
+    ]}
+
+
+@_mirror_app.post("/v1/chat/completions")
+async def _mirror_chat(request: Request):
+    _mirror_seen["headers"] = dict(request.headers.items())
+    body = await request.json()
+    return JSONResponse(
+        {"id": "chatcmpl-mirror", "object": "chat.completion", "model": body.get("model") or "",
+         "choices": [{"index": 0, "message": {"role": "assistant", "content": "mirror"},
+                      "finish_reason": "stop"}],
+         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}},
+    )
+
+
+async def test_a_callers_cookie_never_reaches_the_engine() -> None:
+    """#950: a signed-in browser's own session credential used to ride along to the upstream.
+
+    `lr_session` is set with `path="/"`, so it is sent on same-origin `/v1/...` traffic too — Swagger's
+    Try-it-out, a JS client, an extension. Forwarding it handed a third-party engine, or anyone running
+    a tunneled server's agent, an administrator's session cookie, replayable against `/admin`. Asserted
+    at the engine rather than at the router's dict, because that is where the leak was; and beside it, a
+    caller header that *must* still arrive, so the fix cannot quietly become a blanket strip.
+    """
+    engine = await _start(_mirror_app)
+    engine_port = engine.port
+    router_server = await _start(router_app)
+    router_port = router_server.port
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port, "mirror-headers")
+        async with _client(router_port, key) as client:
+            r = await client.post(
+                "/v1/chat/completions",
+                json={"model": f"mirror-{engine_port}",
+                      "messages": [{"role": "user", "content": "hi"}]},
+                headers={"cookie": "lr_session=forged-by-the-browser; theme=dark",
+                         "x-caller-tag": "keep-me"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["choices"][0]["message"]["content"] == "mirror"
+        seen = _mirror_seen["headers"]
+        assert "cookie" not in seen, f"the caller's cookies reached the engine: {seen.get('cookie')!r}"
+        assert "authorization" not in seen, "the caller's client key stays off the engine hop (#163)"
+        assert seen.get("x-caller-tag") == "keep-me", "an ordinary caller header still relays (§7)"
+        assert seen.get("content-type") == "application/json", "the body's own type relays"
+    finally:
+        await _shutdown(engine, router_server)
+
+
 async def test_responses_retrieve_cancel_and_delete():
     """The Responses API sub-resources follow the server that owns the chain (§6.8)."""
     engine = await _start(engine_app)
