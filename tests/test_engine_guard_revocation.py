@@ -41,18 +41,17 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-import socket
 import uuid
 from pathlib import Path
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 from buncha_ai import settings_catalog
 from buncha_ai.admin.engine_policy import (
     PRIVATE_ENGINE_URLS_KEY,
@@ -995,23 +994,9 @@ def test_the_settings_tooltip_says_the_switch_is_a_revocation():
 
 
 # --------------------------------------------------------------------------- the ticket's own repro
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-async def _start(app_to_run: FastAPI, port: int):
-    """Same harness as `tests/test_tunnel.py`: real uvicorn servers for engine and router."""
-    config = uvicorn.Config(app_to_run, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
 
 
 async def _completion(port: int, key: str, model: str) -> httpx.Response:
@@ -1063,10 +1048,10 @@ async def test_a_loopback_engine_answers_before_the_switch_and_refuses_after_it(
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
-    engine_port = _free_port()
-    router_port = _free_port()
-    engine_server, engine_task = await _start(engine_app, engine_port)
-    router_server, router_task = await _start(app, router_port)
+    engine_server = await _start(engine_app)
+    engine_port = engine_server.port
+    router_server = await _start(app)
+    router_port = router_server.port
     advertised = f"{name}/{model}"
     server_id = 0
 
@@ -1128,13 +1113,7 @@ async def test_a_loopback_engine_answers_before_the_switch_and_refuses_after_it(
         assert again.status_code == 200, again.text
     finally:
         get_settings().allow_private_engine_urls = True
-        router_server.should_exit = True
-        engine_server.should_exit = True
-        for task in (router_task, engine_task):
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+        await live_uvicorn.stop(router_server, engine_server)
 
 
 def test_a_tunnel_row_is_never_touched_even_aimed_at_loopback():

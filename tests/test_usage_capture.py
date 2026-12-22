@@ -22,14 +22,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -142,34 +141,10 @@ _chat_routes(uc_strata_app, always_usage=True)
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -214,13 +189,14 @@ async def _probe(engine_app: FastAPI, name: str, payload: dict) -> dict:
     RequestLog fields, and the engine_type discovery left on the server. Row fields are read
     after the router's lifespan shutdown flushes the log writer.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    model = f"chat-{engine_port}"
     tid = f"uc-{name}"
     eng = rtr = None
     try:
-        eng = await _start(engine_app, engine_port)
-        rtr = await _start(router_app, router_port)
+        eng = await _start(engine_app)
+        engine_port = eng.port
+        model = f"chat-{engine_port}"
+        rtr = await _start(router_app)
+        router_port = rtr.port
         admin_id = await _admin_id()
         server_id = await _create_direct_server(admin_id, engine_port, f"uc-{name}")
         key = await _create_key(admin_id, f"uc-key-{name}")

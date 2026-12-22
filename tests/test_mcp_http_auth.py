@@ -18,15 +18,13 @@ by any route.
 """
 from __future__ import annotations
 
-import asyncio
-import socket
 import sys
 from pathlib import Path
 
 import httpx
-import uvicorn
 from mcp.server.mcpserver import MCPServer
 
+import live_uvicorn
 from buncha_ai_mcp.client import RouterClient
 from buncha_ai_mcp.http_guard import (
     ALLOWED_HOSTS_ENV,
@@ -54,29 +52,10 @@ INITIALIZE = {
 }
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-async def _start(app, port: int, bind: str = "127.0.0.1"):
-    config = uvicorn.Config(app, host=bind, port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(server, task) -> None:
-    server.should_exit = True
-    try:
-        await asyncio.wait_for(task, timeout=5)
-    except (TimeoutError, asyncio.CancelledError, Exception):
-        pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _post(url: str, *, headers: dict[str, str] | None = None,
@@ -306,10 +285,10 @@ async def test_a_bind_outside_the_sdk_s_three_names_still_refuses_a_foreign_host
     protection off for it — the same class of bind as the documented `--host 0.0.0.0`. With the caller's
     credential present, a foreign `Host` is still 421 and a foreign `Origin` still 403.
     """
-    port = _free_port()
     mcp = build_server(RouterClient(httpx.AsyncClient()))
     app = build_http_app(mcp, transport="sse", host="127.0.0.2", token=CALLER_TOKEN)
-    server, task = await _start(app, port, bind="127.0.0.2")
+    live = await _start(app, host="127.0.0.2")
+    port = live.port
     messages = f"http://127.0.0.2:{port}/messages/"
     try:
         anonymous = await _post(messages, body={})
@@ -324,7 +303,7 @@ async def test_a_bind_outside_the_sdk_s_three_names_still_refuses_a_foreign_host
         allowed = await _post(messages, headers=AUTH, body={})
         assert allowed.status_code not in (401, 421, 403), allowed.text  # reached the SDK handler
     finally:
-        await _shutdown(server, task)
+        await _shutdown(live)
 
 
 async def test_the_streamable_http_endpoint_answers_only_for_a_credentialed_caller() -> None:
@@ -332,10 +311,10 @@ async def test_the_streamable_http_endpoint_answers_only_for_a_credentialed_call
     hand out the tool surface — including `create_server` and `regenerate_token`, which mint shown-once
     tunnel tokens. The loopback bind keeps its Host check too.
     """
-    port = _free_port()
     mcp = build_server(RouterClient(httpx.AsyncClient()))
     app = build_http_app(mcp, transport="streamable-http", host="127.0.0.1", token=CALLER_TOKEN)
-    server, task = await _start(app, port)
+    server = await _start(app)
+    port = server.port
     url = f"http://127.0.0.1:{port}/mcp"
     try:
         anonymous = await _post(url)
@@ -353,7 +332,7 @@ async def test_the_streamable_http_endpoint_answers_only_for_a_credentialed_call
         foreign_host = await _post(url, headers={**AUTH, "host": "evil.example"})
         assert foreign_host.status_code == 421, foreign_host.text
     finally:
-        await _shutdown(server, task)
+        await _shutdown(server)
 
 
 # --------------------------------------------------------------------------- what an operator is told

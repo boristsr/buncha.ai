@@ -40,16 +40,15 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
-import socket
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.admin.servers import _set_enabled
 from buncha_ai.auth.keys import KeyPrincipal
 from buncha_ai.auth.tokens import (
@@ -638,25 +637,9 @@ def test_ssr_toggle_parks_the_fleet_and_says_so_on_the_card():
         assert f"/servers/{sid}/enabled" in card and 'aria-checked="true"' in card  # their switch
 
 # --------------------------------------------------------------------------- #245: disable is a routing switch, not a connection cut
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app_to_run: FastAPI, port: int):
-    """Same harness as `tests/test_tunnel.py`: real uvicorn servers for engine and router."""
-    config = uvicorn.Config(app_to_run, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
 
 
 async def _wait(predicate, message: str, timeout_s: float = 10.0) -> None:
@@ -752,10 +735,10 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
     async def _models():  # a stand-in engine advertising one model
         return {"object": "list", "data": [{"id": model, "object": "model", "owned_by": "test"}]}
 
-    engine_port = _free_port()
-    router_port = _free_port()
-    engine_server, engine_task = await _start(engine_app, engine_port)
-    router_server, router_task = await _start(app, router_port)
+    engine_server = await _start(engine_app)
+    engine_port = engine_server.port
+    router_server = await _start(app)
+    router_port = router_server.port
     agent_task = None
 
     try:
@@ -829,12 +812,4 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
     finally:
         if agent_task is not None:
             agent_task.cancel()
-        router_server.should_exit = True
-        engine_server.should_exit = True
-        for task in (agent_task, router_task, engine_task):
-            if task is None:
-                continue
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+        await live_uvicorn.stop(engine_server, router_server, (None, agent_task))

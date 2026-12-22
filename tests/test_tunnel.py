@@ -11,18 +11,17 @@ import asyncio
 import contextlib
 import json
 import os
-import socket
 import time
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, WebSocketDisconnect
 from sqlmodel import select
 from structlog.testing import capture_logs
 from websockets.asyncio.client import connect
 
+import live_uvicorn
 from buncha_ai.auth.tokens import (
     generate_admin_token,
     generate_client_key,
@@ -90,31 +89,17 @@ async def _models():
     return {"object": "list", "data": [{"id": "mock-model", "object": "model", "owned_by": "test"}]}
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
 
 
 async def test_tunnel_round_trip_models():
-    engine_port = _free_port()
-    router_port = _free_port()
 
-    engine_server, engine_task = await _start(engine_app, engine_port)
-    router_server, router_task = await _start(router_app, router_port)
+    engine_server = await _start(engine_app)
+    engine_port = engine_server.port
+    router_server = await _start(router_app)
+    router_port = router_server.port
     agent_task = None
 
     try:
@@ -165,15 +150,7 @@ async def test_tunnel_round_trip_models():
     finally:
         if agent_task is not None:
             agent_task.cancel()
-        router_server.should_exit = True
-        engine_server.should_exit = True
-        for task in (agent_task, router_task, engine_task):
-            if task is None:
-                continue
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+        await live_uvicorn.stop(engine_server, router_server, (None, agent_task))
 
 
 async def test_tunnel_transport_offline_raises():
@@ -192,10 +169,10 @@ async def test_user_delete_closes_live_tunnel_socket():
     cleanup — unregister, fail_all, offline badge — runs immediately instead of the
     socket lingering until the agent's next handshake re-auth.
     """
-    engine_port = _free_port()
-    router_port = _free_port()
-    engine_server, engine_task = await _start(engine_app, engine_port)
-    router_server, router_task = await _start(router_app, router_port)
+    engine_server = await _start(engine_app)
+    engine_port = engine_server.port
+    router_server = await _start(router_app)
+    router_port = router_server.port
     agent_task = None
 
     try:
@@ -266,15 +243,7 @@ async def test_user_delete_closes_live_tunnel_socket():
     finally:
         if agent_task is not None:
             agent_task.cancel()
-        router_server.should_exit = True
-        engine_server.should_exit = True
-        for task in (agent_task, router_task, engine_task):
-            if task is None:
-                continue
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+        await live_uvicorn.stop(engine_server, router_server, (None, agent_task))
 
 
 def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> None:
@@ -768,8 +737,8 @@ async def test_a_failed_tunnel_request_does_not_burn_its_server_capacity() -> No
     `queue_wait_timeout_s` is shortened so a leak surfaces as a 504 in two seconds instead of
     hanging on the 60 s default.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-burn", max_concurrent=1)
     model = f"burn-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -840,11 +809,7 @@ async def test_a_failed_tunnel_request_does_not_burn_its_server_capacity() -> No
         settings.queue_wait_timeout_s = original_timeout
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
@@ -854,8 +819,8 @@ async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
     the next request is served — which is what proves the slot came back rather than the client
     simply having given up.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-midstream", max_concurrent=1)
     model = f"mid-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -919,11 +884,7 @@ async def test_a_tunnel_stream_that_dies_gives_its_slot_back() -> None:
         settings.queue_wait_timeout_s = original_timeout
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 # --------------------------------------------------------------------------- malformed frames (#265)
@@ -1004,8 +965,8 @@ async def test_garbage_frames_do_not_take_a_live_server_offline() -> None:
     offered. Four of the eight variants used to kill the connection outright, and with it every
     multiplexed request, the server's pins, its learned warmth, and its online badge.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-garbage", max_concurrent=2)
     model = f"garbage-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1042,11 +1003,7 @@ async def test_garbage_frames_do_not_take_a_live_server_offline() -> None:
     finally:
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 async def test_a_real_disconnect_still_tears_the_tunnel_down() -> None:
@@ -1056,8 +1013,8 @@ async def test_a_real_disconnect_still_tears_the_tunnel_down() -> None:
     means the host went away. The agent's socket closing is that event, and the endpoint's cleanup
     (unregister, fail everything in flight, offline badge) has to run exactly as before.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, _key = await _tunnel_row("tunnel-drop", max_concurrent=2)
     model = f"drop-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1088,11 +1045,7 @@ async def test_a_real_disconnect_still_tears_the_tunnel_down() -> None:
     finally:
         if agent.task is not None and not agent.task.done():
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
@@ -1103,8 +1056,8 @@ async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
     `hello`, and `tunnel_connected` used to print it into the startup record, where a log shipper
     picks it up. The row is unaffected by the save-time guard; only the reporting changes.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, _key = await _tunnel_row("tunnel-hello", max_concurrent=2)
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, f"hello-{server_id}")
     agent.hello_engine_url = "http://agentuser:url-pass-7Gm2@127.0.0.1:1"
@@ -1124,11 +1077,7 @@ async def test_the_tunnel_hello_never_prints_its_credentials() -> None:
     finally:
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 async def test_the_two_kinds_of_silence_about_a_build_stay_apart() -> None:
@@ -1142,8 +1091,8 @@ async def test_the_two_kinds_of_silence_about_a_build_stay_apart() -> None:
     here too, because the log line is the only record of which build was connected when — the registry
     forgets it the moment the tunnel drops, deliberately.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     baked_id, baked_token, _k1 = await _tunnel_row("tunnel-build-baked", max_concurrent=2)
     quiet_id, quiet_token, _k2 = await _tunnel_row("tunnel-build-quiet", max_concurrent=2)
 
@@ -1175,11 +1124,7 @@ async def test_the_two_kinds_of_silence_about_a_build_stay_apart() -> None:
         for agent in (baked, quiet):
             if agent.task is not None:
                 agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
         # The endpoint unregisters on disconnect; this is the same cleanup made explicit, because the
         # registry is a process-wide singleton and this suite shares it across tests.
         for sid in (baked_id, quiet_id):
@@ -1272,8 +1217,8 @@ async def test_a_tunnel_answer_over_the_response_cap_is_refused_before_it_is_hel
     of it is queued, so this test asserts the overflow row as well as the answer: without it, the
     router answered correctly and still paid the memory.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-huge", max_concurrent=1)
     model = f"huge-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1328,11 +1273,7 @@ async def test_a_tunnel_answer_over_the_response_cap_is_refused_before_it_is_hel
     finally:
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 # --------------------------------------------------------------------------- a caller that hangs up (#322)
@@ -1348,8 +1289,8 @@ async def test_an_abandoned_tunnel_request_tells_its_agent_to_stop() -> None:
     reads that as its `cancel` frame), and free the single slot inside a poll rather than at the
     transport's 30 s head timeout.
     """
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-abandon", max_concurrent=1)
     model = f"abandon-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1389,11 +1330,7 @@ async def test_an_abandoned_tunnel_request_tells_its_agent_to_stop() -> None:
     finally:
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 # --------------------------------------------------------------------------- a wait that ran out (#432)
@@ -1416,8 +1353,8 @@ async def test_a_head_that_never_arrives_is_recorded_without_blaming_the_machine
     settings = get_settings()
     original = settings.tunnel_head_timeout_s
     settings.tunnel_head_timeout_s = 0.5
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-patience", max_concurrent=2)
     model = f"patience-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1477,11 +1414,7 @@ async def test_a_head_that_never_arrives_is_recorded_without_blaming_the_machine
         settings.tunnel_head_timeout_s = original
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 # --------------------------------------------------------------------------- the same wait, on a realtime turn (#615)
@@ -1504,8 +1437,8 @@ async def test_a_realtime_turn_that_waited_out_charges_nothing_to_the_machine() 
     settings = get_settings()
     original = settings.tunnel_head_timeout_s
     settings.tunnel_head_timeout_s = 0.5
-    router_port = _free_port()
-    router_server, router_task = await _start(router_app, router_port)
+    router_server = await _start(router_app)
+    router_port = router_server.port
     server_id, token, key = await _tunnel_row("tunnel-rt-patience", max_concurrent=1)
     model = f"rt-patience-{server_id}"
     agent = _FakeAgent(f"ws://127.0.0.1:{router_port}/tunnel", token, model)
@@ -1572,11 +1505,7 @@ async def test_a_realtime_turn_that_waited_out_charges_nothing_to_the_machine() 
         settings.tunnel_head_timeout_s = original
         if agent.task is not None:
             agent.task.cancel()
-        router_server.should_exit = True
-        try:
-            await asyncio.wait_for(router_task, timeout=5)
-        except (TimeoutError, asyncio.CancelledError, Exception):
-            pass
+        await live_uvicorn.stop(router_server)
 
 
 # --------------------------------------------------------------------------- one connection per server (#692)

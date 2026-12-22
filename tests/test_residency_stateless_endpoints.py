@@ -23,16 +23,14 @@ rather than where the reasoning would extend it.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import os
-import socket
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
@@ -106,34 +104,10 @@ def _settings(**overrides):
             setattr(s, k, v)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -219,9 +193,10 @@ def test_the_conversation_routes_keep_their_turns():
 
 # --------------------------------------------------------------------------- the request path
 async def test_stateless_requests_carry_no_identity_and_ask_no_residency():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id, "stateless-key")

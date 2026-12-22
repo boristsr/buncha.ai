@@ -410,9 +410,9 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   the `engine_url` row that points at it**, not after. A test that drives the router synchronously and
   needs its engine on a real HTTP loop of its own uses `live = live_uvicorn.start_blocking(app)` and
   `live_uvicorn.stop_blocking(live)` — the same guarantee, with `.task` the thread (#939).
-  `tests/test_live_server_ports.py` lists the modules still pre-picking, and fails when a new one joins.
-  Converting one means converting the modules that borrow
-  its `_free_port`/`_start`/`_shutdown` from outside — they are on the same list, and the host alone breaks
+  `tests/test_live_server_ports.py` is the fence: no module pre-picks today, and one that starts again fails
+  with its own name. Converting a borrowed helper means converting the modules that call
+  its `_free_port`/`_start`/`_shutdown` from outside — they are guarded too, and the host alone breaks
   them.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test
   does not need the HTTP surface.

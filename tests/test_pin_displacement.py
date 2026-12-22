@@ -22,18 +22,17 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import socket
 import time
 import uuid
 from datetime import timedelta
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai import settings_catalog
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
@@ -110,34 +109,10 @@ def _decide(*, pinned_id: int | None = 5, pinned_startable: bool = False,
         outranking=outranking, alt_count=alt_count, chain_chars=chars, now=now)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app_obj: FastAPI, port: int):
-    config = uvicorn.Config(app_obj, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -457,10 +432,12 @@ def test_the_ledger_records_why_a_pinned_client_left_its_server_and_routing_is_u
     """
     async def _go() -> dict:
         model = f"flip-{uuid.uuid4().hex[:8]}"
-        port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-        engine_a = await _start(_make_engine(model, "A"), port_a)
-        engine_b = await _start(_make_engine(model, "B"), port_b)
-        router = await _start(app, router_port)
+        engine_a = await _start(_make_engine(model, "A"))
+        port_a = engine_a.port
+        engine_b = await _start(_make_engine(model, "B"))
+        port_b = engine_b.port
+        router = await _start(app)
+        router_port = router.port
         client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
         loop = asyncio.get_running_loop()
         waiters: list[tuple[ServerScheduler, QueueEntry]] = []
@@ -597,10 +574,12 @@ def test_the_pin_write_honours_the_flip_window_and_a_zero_window_does_not():
     """
     async def _go() -> dict:
         model = f"hold-{uuid.uuid4().hex[:8]}"
-        port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-        engine_a = await _start(_make_engine(model, "A"), port_a)
-        engine_b = await _start(_make_engine(model, "B"), port_b)
-        router = await _start(app, router_port)
+        engine_a = await _start(_make_engine(model, "A"))
+        port_a = engine_a.port
+        engine_b = await _start(_make_engine(model, "B"))
+        port_b = engine_b.port
+        router = await _start(app)
+        router_port = router.port
         client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
         loop = asyncio.get_running_loop()
         waiters: list[tuple[ServerScheduler, QueueEntry]] = []

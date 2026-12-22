@@ -19,19 +19,16 @@ import json
 import logging
 import os
 import re
-import socket
-import threading
-import time
 import uuid
 from pathlib import Path
 
-import uvicorn
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.logging_config import configure_logging
 from buncha_ai.main import app as router_app
@@ -196,34 +193,10 @@ def _plain_engine_app() -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"upstream on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _ensure_tables() -> None:
@@ -291,15 +264,15 @@ async def _facts(sid: int) -> dict:
 async def _refuse(app: FastAPI, **mk_kw) -> dict:
     """Point a fresh server at ``app``, run discovery twice — the second cycle decides from
     the cached fingerprint without re-probing — and return both verdicts plus the facts."""
-    port = _free_port()
-    server, task = await _start(app, port)
+    server = await _start(app)
+    port = server.port
     try:
         sid = await _mk_server(f"http://127.0.0.1:{port}", **mk_kw)
         ok = await discover_server(sid)
         ok_cached = await discover_server(sid)
         return {"ok": ok, "ok_cached": ok_cached, **await _facts(sid)}
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 # --------------------------------------------------------------------------- enforcement
@@ -387,8 +360,8 @@ def test_override_lifts_a_prior_refusal():
     as the override is set on the row — the cached ``llm_router`` verdict stands, it is now
     honored instead of enforced."""
     async def flow() -> dict:
-        port = _free_port()
-        server, task = await _start(_router_upstream_app(), port)
+        server = await _start(_router_upstream_app())
+        port = server.port
         try:
             sid = await _mk_server(f"http://127.0.0.1:{port}")
             refused = not await discover_server(sid)
@@ -401,7 +374,7 @@ def test_override_lifts_a_prior_refusal():
             lifted = await discover_server(sid)
             return {"refused": refused, "lifted": lifted, **await _facts(sid)}
         finally:
-            await _shutdown((server, task))
+            await _shutdown(server)
 
     out = asyncio.run(flow())
     assert out["refused"] is True
@@ -416,9 +389,10 @@ def test_url_fix_recovers_on_forced_reprobe():
     ``force_reprobe=True`` on a URL change (#139), which re-runs the router gate against the
     new endpoint, overwrites the stale ``llm_router`` cache, and restores normal flow."""
     async def flow() -> dict:
-        bad_port, good_port = _free_port(), _free_port()
-        srv1, t1 = await _start(_router_upstream_app(), bad_port)
-        srv2, t2 = await _start(_plain_engine_app(), good_port)
+        srv1 = await _start(_router_upstream_app())
+        bad_port = srv1.port
+        srv2 = await _start(_plain_engine_app())
+        good_port = srv2.port
         try:
             sid = await _mk_server(f"http://127.0.0.1:{bad_port}")
             refused = not await discover_server(sid)
@@ -431,7 +405,7 @@ def test_url_fix_recovers_on_forced_reprobe():
             ok = await discover_server(sid, force_reprobe=True)
             return {"refused": refused, "ok": ok, **await _facts(sid)}
         finally:
-            await _shutdown((srv1, t1), (srv2, t2))
+            await _shutdown((srv1), (srv2))
 
     out = asyncio.run(flow())
     assert out["refused"] is True
@@ -449,20 +423,11 @@ def test_url_fix_recovers_on_forced_reprobe():
 # refused → allowed → refused round trip is visible in the very next response — and an
 # edit that does not mention the flag never touches the verdict.
 
-def _free_upstream(upstream_app: FastAPI) -> tuple[int, uvicorn.Server]:
-    """Serve a mock upstream on a daemon thread: the admin tests drive the router with a
-    synchronous TestClient, which owns its own event loop, so the upstream cannot reuse the
-    task-based `_start` above."""
-    port = _free_port()
-    config = uvicorn.Config(upstream_app, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(200):
-        if server.started:
-            return port, server
-        time.sleep(0.05)
-    raise RuntimeError(f"upstream on port {port} failed to start")
+def _free_upstream(upstream_app: FastAPI) -> live_uvicorn.Live:
+    """Serve a mock upstream on a daemon thread: the admin tests drive the router with a synchronous
+    `TestClient`, which owns its own event loop, so the upstream cannot reuse the task-based `_start` above.
+    The port is the one uvicorn bound (#939), so callers read it off what comes back."""
+    return live_uvicorn.start_blocking(upstream_app)
 
 
 def _login(client: TestClient) -> None:
@@ -504,7 +469,8 @@ def test_rest_override_round_trip_refused_allowed_refused():
     (badge + version + held degraded + zero models, `allow_nested_router: false`), opening
     the gate re-probes *in the PATCH* (models back exactly as advertised, online, routable),
     an unrelated PATCH leaves the flag standing, and closing it re-refuses in the PATCH."""
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     name = f"nest-rest-{uuid.uuid4().hex[:8]}"
     try:
         with TestClient(router_app) as client:
@@ -550,7 +516,7 @@ def test_rest_override_round_trip_refused_allowed_refused():
             assert body["model_count"] == 0  # the nested ids are tombstoned again
             assert body["routable"] is False
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
@@ -558,7 +524,8 @@ def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
     unreachable status), and the Connection settings checkbox decides the verdict: checked
     saves re-probe the direct server to online (and the box renders checked); a save without
     the box re-closes the gate — replace semantics like the #98 box."""
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     name = f"nest-page-{uuid.uuid4().hex[:8]}"
     try:
         with TestClient(router_app) as client:
@@ -606,14 +573,15 @@ def test_servers_page_badges_the_refusal_and_the_settings_checkbox_lifts_it():
             assert 'class="status status-degraded"' in card
             assert "0 model(s)" in card
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_register_form_checkbox_creates_an_allowed_nested_server():
     """The opt-in also exists at registration: with the box ticked, the create-time eager
     probe records the nested ids exactly as advertised and the server comes up online and
     routable instead of refused."""
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     name = f"nest-reg-{uuid.uuid4().hex[:8]}"
     try:
         with TestClient(router_app) as client:
@@ -637,7 +605,7 @@ def test_register_form_checkbox_creates_an_allowed_nested_server():
             assert "2 model(s)" in card  # the eager probe recorded both advertised ids
             assert "gpu1/qwen3.5" in card
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_config_document_round_trips_the_nested_override():
@@ -727,7 +695,8 @@ def test_the_server_response_states_the_verdict_at_create_edit_and_list():
     `refused`, opening the gate answers `allowed` inside the PATCH, closing it answers `refused`
     again — and a tunnel row, which no create probes, answers None whatever its gate says.
     """
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     name = f"nest-out-{uuid.uuid4().hex[:8]}"
     staged = f"nest-out-t-{uuid.uuid4().hex[:8]}"
     try:
@@ -769,7 +738,7 @@ def test_the_server_response_states_the_verdict_at_create_edit_and_list():
             assert staged_row.json()["nested_router"] is None, \
                 "nothing has dialled a tunnel endpoint yet: unknown, not allowed"
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_the_register_form_says_the_verdict_with_the_save():
@@ -780,7 +749,8 @@ def test_the_register_form_says_the_verdict_with_the_save():
     the operator's to choose — and the explicit opt-in renders as information, so an operator who
     meant the nesting sees it applied rather than inferring it from a healthy-looking card.
     """
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     refused_name = f"nest-form-{uuid.uuid4().hex[:8]}"
     allowed_name = f"nest-form-ok-{uuid.uuid4().hex[:8]}"
     try:
@@ -815,7 +785,7 @@ def test_the_register_form_says_the_verdict_with_the_save():
             plain = client.get("/servers").text
             assert NESTED_REFUSED_NOTICE not in plain
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_the_settings_save_announces_the_verdict_it_just_re_probed():
@@ -825,7 +795,8 @@ def test_the_settings_save_announces_the_verdict_it_just_re_probed():
     where the operator is already looking. Opening the gate reads as success, closing it as a
     warning, and a server nobody has ever probed keeps the plain message — there is nothing to say.
     """
-    port, upstream = _free_upstream(_router_upstream_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
     name = f"nest-save-{uuid.uuid4().hex[:8]}"
     try:
         with TestClient(router_app) as client:
@@ -881,7 +852,7 @@ def test_the_settings_save_announces_the_verdict_it_just_re_probed():
             assert NESTED_ALLOWED_NOTICE not in body and NESTED_REFUSED_NOTICE not in body, \
                 "an unprobed row has no outcome to report, so the save says only that it saved"
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_the_config_import_reports_the_verdict_per_entry_it_applied():
@@ -895,8 +866,10 @@ def test_the_config_import_reports_the_verdict_per_entry_it_applied():
     boot must not block on unreachable engines. An ordinary engine entry that neither is probed nor
     asks for nesting is counted nowhere.
     """
-    port, upstream = _free_upstream(_router_upstream_app())
-    engine_port, engine_upstream = _free_upstream(_plain_engine_app())
+    upstream = _free_upstream(_router_upstream_app())
+    port = upstream.port
+    engine_upstream = _free_upstream(_plain_engine_app())
+    engine_port = engine_upstream.port
     name = f"nest-cfg296-{uuid.uuid4().hex[:8]}"
     fresh = f"nest-cfg-new-{uuid.uuid4().hex[:8]}"
     plain = f"nest-cfg-plain-{uuid.uuid4().hex[:8]}"
@@ -957,8 +930,8 @@ def test_the_config_import_reports_the_verdict_per_entry_it_applied():
                 "an ordinary engine nobody has probed and nobody opted in is counted nowhere"
             assert plain_import.json()["nested_servers"] == []
     finally:
-        upstream.should_exit = True
-        engine_upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
+        live_uvicorn.stop_blocking(engine_upstream)
 
 
 def test_a_skipped_entry_declares_no_verdict():
@@ -1021,8 +994,8 @@ def test_a_stored_engine_url_with_credentials_is_dialed_without_printing_them():
         sink = _LineCapture()
         logger = logging.getLogger("httpx")
         logger.addHandler(sink)
-        port = _free_port()
-        upstream, task = await _start(_router_upstream_app(), port)
+        upstream = await _start(_router_upstream_app())
+        port = upstream.port
         sid = await _mk_server(f"http://enguser:url-pass-7Gm2@127.0.0.1:{port}")
         try:
             with capture_logs() as events:
@@ -1030,7 +1003,7 @@ def test_a_stored_engine_url_with_credentials_is_dialed_without_printing_them():
             return refused, await _facts(sid), list(events), sink.lines, port
         finally:
             logger.removeHandler(sink)
-            await _shutdown((upstream, task))
+            await _shutdown(upstream)
 
     refused, facts, events, lines, port = asyncio.run(_go())
 

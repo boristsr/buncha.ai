@@ -17,15 +17,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import socket
 import uuid
 from datetime import timedelta
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
@@ -101,34 +100,10 @@ def _conv(conv_id: str, chain_chars: int) -> ConvIdentity:
     return ConvIdentity(conversation_id=conv_id, turn_no=1, prefix_blocks=0, chain_chars=chain_chars)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -295,9 +270,10 @@ def test_idle_residency_expires_like_the_identity_rule():
 # --------------------------------------------------------------------------- request path
 def test_shadow_columns_record_the_counterfactual():
     async def _go() -> list[RequestLog]:
-        engine_port, router_port = _free_port(), _free_port()
-        engine = await _start(engine_app, engine_port)
-        router = await _start(router_app, router_port)
+        engine = await _start(engine_app)
+        engine_port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)

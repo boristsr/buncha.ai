@@ -28,19 +28,17 @@ and exclude the host at eligibility before the walk this file measures ever runs
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import socket
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -188,34 +186,10 @@ async def _strict_decisions(request: Request):
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -313,9 +287,10 @@ async def test_a_decision_request_reaches_the_engine_with_its_body_forwarded():
     this must not pre-empt), and `model` arrives as a name the engine actually has — rewritten when the
     caller sent the qualified public id, untouched when they sent the bare one.
     """
-    dec_port, router_port = _free_port(), _free_port()
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -349,7 +324,7 @@ async def test_a_decision_request_reaches_the_engine_with_its_body_forwarded():
         rows = await _rows(model) + await _rows(f"{name}/{model}")
         assert sorted(r.status for r in rows) == [200, 200], [(r.status, r.error_class) for r in rows]
     finally:
-        await _shutdown((dec, dec_task), (router, router_task))
+        await _shutdown((dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): a server with stored defaults and a router on the wire
@@ -361,9 +336,10 @@ async def test_a_stored_generation_default_never_reaches_a_decision_body():
     apart, and a flag is exactly the kind of thing a later reader flips by accident: the assertion is on
     the fields the engine sees, so flipping it goes red here rather than in someone's probabilities.
     """
-    dec_port, router_port = _free_port(), _free_port()
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -377,7 +353,7 @@ async def test_a_stored_generation_default_never_reaches_a_decision_body():
             assert got.json()["fields"] == ["model", "questions", "state"], (
                 f"{path} carried an injected generation field: {got.json()['fields']}")
     finally:
-        await _shutdown((dec, dec_task), (router, router_task))
+        await _shutdown((dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): a door that answers like vLLM does
@@ -392,9 +368,10 @@ async def test_the_engines_own_400_is_relayed_and_is_not_read_as_a_missing_door(
     route gap — if it were, one caller's typo would stop the fleet answering the door for everybody, which
     is precisely the failure #927 was about.
     """
-    strict_port, router_port = _free_port(), _free_port()
-    strict, strict_task = await _start(strict_app, strict_port)
-    router, router_task = await _start(router_app, router_port)
+    strict = await _start(strict_app)
+    strict_port = strict.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -410,7 +387,7 @@ async def test_the_engines_own_400_is_relayed_and_is_not_read_as_a_missing_door(
         assert [(r.status, r.error_class) for r in rows] == [(400, "upstream_4xx")], rows
         assert all(r.gap_reason is None for r in rows), "a caller's typo was remembered as a missing route"
     finally:
-        await _shutdown((strict, strict_task), (router, router_task))
+        await _shutdown((strict), (router))
 
 
 @pytest.mark.slow  # long set (#354): a three-server walk with real HTTP 404s
@@ -421,10 +398,12 @@ async def test_a_chat_only_host_is_walked_around_on_the_decision_door():
     walks on to the capable host and serves, and the incapable host's answer is recorded as a route gap —
     a discovery, not a fault.
     """
-    chat_port, dec_port, router_port = _free_port(), _free_port(), _free_port()
-    chat, chat_task = await _start(chat_only_app, chat_port)
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    chat = await _start(chat_only_app)
+    chat_port = chat.port
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         model = _model("walk")
@@ -441,7 +420,7 @@ async def test_a_chat_only_host_is_walked_around_on_the_decision_door():
         assert gaps[0].server_id == chat_id
         assert [r.status for r in rows if r.server_id != chat_id] == [200]
     finally:
-        await _shutdown((chat, chat_task), (dec, dec_task), (router, router_task))
+        await _shutdown((chat), (dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): the same walk, twice, to see the memory work
@@ -452,10 +431,12 @@ async def test_a_remembered_decision_gap_is_skipped_before_the_host_is_asked():
     not grow (#233). A fresh key is used, because a served request pins that key to its server and a
     pinned request would not walk at all — that would prove the pin instead.
     """
-    chat_port, dec_port, router_port = _free_port(), _free_port(), _free_port()
-    chat, chat_task = await _start(chat_only_app, chat_port)
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    chat = await _start(chat_only_app)
+    chat_port = chat.port
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         model = _model("skip")
@@ -477,7 +458,7 @@ async def test_a_remembered_decision_gap_is_skipped_before_the_host_is_asked():
             "the host that already said 'no such route' was asked again: "
             f"{[(r.server_id, r.status, r.error_class) for r in after]}")
     finally:
-        await _shutdown((chat, chat_task), (dec, dec_task), (router, router_task))
+        await _shutdown((chat), (dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): a capable engine, declared unable
@@ -496,9 +477,10 @@ async def test_a_model_declared_unable_for_the_door_is_refused_before_the_engine
     a model answers — and this is the only shape in which it can say so honestly today: the operator's
     declared flag, not an inference from the model's name.
     """
-    dec_port, router_port = _free_port(), _free_port()
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -524,7 +506,7 @@ async def test_a_model_declared_unable_for_the_door_is_refused_before_the_engine
         entry = next(m for m in listing["data"] if m["id"].endswith(f"/{model}"))
         assert entry["capabilities"]["systemone"] is False, entry["capabilities"]
     finally:
-        await _shutdown((dec, dec_task), (router, router_task))
+        await _shutdown((dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): the same model, able on one door and not the other
@@ -538,9 +520,10 @@ async def test_the_two_decision_doors_are_declared_separately():
     This is also the assertion that a refusal on one door leaves no residue on the other: the served door
     answers, records a normal attempt, and the refused one writes no gap the next caller could inherit.
     """
-    dec_port, router_port = _free_port(), _free_port()
-    dec, dec_task = await _start(decision_app, dec_port)
-    router, router_task = await _start(router_app, router_port)
+    dec = await _start(decision_app)
+    dec_port = dec.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -561,7 +544,7 @@ async def test_the_two_decision_doors_are_declared_separately():
         assert len(ok) == 1 and ok[0].server_id is not None, [(r.status, r.server_id) for r in rows]
         assert all(r.gap_reason is None for r in rows)
     finally:
-        await _shutdown((dec, dec_task), (router, router_task))
+        await _shutdown((dec), (router))
 
 
 @pytest.mark.slow  # long set (#354): boots a router and an engine that cannot do the door
@@ -573,9 +556,10 @@ async def test_a_fleet_with_no_answer_says_so_without_inventing_one():
     is refused by the router without contacting an engine, so no attempt row carries a `server_id`: the
     difference between "nobody here has that" and "everybody here failed" is what a caller acts on.
     """
-    chat_port, router_port = _free_port(), _free_port()
-    chat, chat_task = await _start(chat_only_app, chat_port)
-    router, router_task = await _start(router_app, router_port)
+    chat = await _start(chat_only_app)
+    chat_port = chat.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         model = _model("nowhere")
@@ -594,4 +578,4 @@ async def test_a_fleet_with_no_answer_says_so_without_inventing_one():
         # than merely asserted about a column.
         assert await _rows(absent) == []
     finally:
-        await _shutdown((chat, chat_task), (router, router_task))
+        await _shutdown((chat), (router))

@@ -76,13 +76,23 @@ def bound_port(server: uvicorn.Server) -> int:
     return int(sockets[0].getsockname()[1])
 
 
-async def start(app: FastAPI, *, lifespan: str = "on", log_level: str = "warning") -> Live:
-    """Serve `app` on 127.0.0.1 on a kernel-chosen port, and return it with that port (#935).
+async def start(
+    app: FastAPI,
+    *,
+    host: str = "127.0.0.1",
+    lifespan: str = "on",
+    log_level: str = "warning",
+) -> Live:
+    """Serve `app` on a kernel-chosen port, and return it with that port (#935).
+
+    `host` defaults to loopback. One test needs a second loopback address (`127.0.0.2`, which is loopback
+    but not one of the three names a dependency trusts), so the address is the caller's, not hard-coded —
+    the port is still `0`, which is the whole point.
 
     Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it, and
     `log_level` when the test reads uvicorn's own access log and needs it turned up to see the line.
     """
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level=log_level, lifespan=lifespan)
+    config = uvicorn.Config(app, host=host, port=0, log_level=log_level, lifespan=lifespan)
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     loop = asyncio.get_running_loop()

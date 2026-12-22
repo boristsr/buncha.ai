@@ -15,16 +15,15 @@ from __future__ import annotations
 
 import asyncio
 import os
-import socket
 import time
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -35,34 +34,10 @@ from buncha_ai.routing.log_writer import flush_logs
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -161,10 +136,12 @@ async def _chat(client: httpx.AsyncClient, key: str, model: str) -> httpx.Respon
 async def test_saturated_pinned_server_falls_through_to_the_idle_one():
     model = f"pin-{uuid.uuid4().hex[:8]}"
     slow_s = 0.8
-    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-    engine_a = await _start(_make_engine(model, "A", slow_s), port_a)   # pinned target: slow
-    engine_b = await _start(_make_engine(model, "B", 0.05), port_b)    # the idle candidate
-    router = await _start(router_app, router_port)
+    engine_a = await _start(_make_engine(model, "A", slow_s))  # pinned target: slow
+    port_a = engine_a.port
+    engine_b = await _start(_make_engine(model, "B", 0.05))  # the idle candidate
+    port_b = engine_b.port
+    router = await _start(router_app)
+    router_port = router.port
     client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
     try:
         admin_id = await _admin_id()

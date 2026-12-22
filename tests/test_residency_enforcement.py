@@ -49,17 +49,16 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import socket
 import time
 import uuid
 from pathlib import Path
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.admin.server_authority import reduction_refusal
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
@@ -221,34 +220,10 @@ def _enforce(**overrides) -> dict:
     return {**base, **overrides}
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -1192,17 +1167,18 @@ def test_a_held_caller_pays_nothing_toward_the_queue():
     ~900 ms on top of the hold. Asserting the queue window is near-zero is therefore a real check on
     the code's placement, not a restatement of the row.
     """
-    port = _free_port()
+    uid = uuid.uuid4().hex[:8]  # a unique name suffix, nothing more
 
     async def _go() -> list[RequestLog]:
-        engine_port, router_port = _free_port(), _free_port()
-        engine = await _start(engine_app, engine_port)
-        router = await _start(router_app, router_port)
+        engine = await _start(engine_app)
+        engine_port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)
             await _create_direct_server(
-                admin_id, engine_port, name=f"enf-a-{port}", residency_enabled=True)
+                admin_id, engine_port, name=f"enf-a-{uid}", residency_enabled=True)
             model = f"slow-{engine_port}"
             with _settings(**_enforce(conv_residency_window_s=4)):
                 residency_planner.clear()
@@ -1247,16 +1223,17 @@ def test_a_chained_owner_cannot_starve_a_waiting_conversation():
     `window-elapsed`) and its wait becomes `queue_wait_ms`: behind A's turn in flight, ahead of A's
     next turn, which is the yield.
     """
-    port = _free_port()
+    uid = uuid.uuid4().hex[:8]  # a unique name suffix, nothing more
 
     async def _go() -> list[RequestLog]:
-        engine_port, router_port = _free_port(), _free_port()
-        engine = await _start(engine_app, engine_port)
-        router = await _start(router_app, router_port)
+        engine = await _start(engine_app)
+        engine_port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)
-            await _create_direct_server(admin_id, engine_port, name=f"enforce-y-{port}",
+            await _create_direct_server(admin_id, engine_port, name=f"enforce-y-{uid}",
                                         residency_enabled=True)
             model = f"slow-{engine_port}"
             with _settings(**_enforce(conv_residency_window_s=1)):
@@ -1293,17 +1270,18 @@ def test_a_chained_owner_cannot_starve_a_waiting_conversation():
 def test_the_per_server_flag_off_is_byte_identical_to_enforcement_off():
     # The global switch on, this machine not flagged: the acting path is never consulted and the
     # columns stay NULL. This is the A/B's control leg, so "off" has to mean nothing was asked.
-    port = _free_port()
+    uid = uuid.uuid4().hex[:8]  # a unique name suffix, nothing more
 
     async def _go() -> list[RequestLog]:
-        engine_port, router_port = _free_port(), _free_port()
-        engine = await _start(engine_app, engine_port)
-        router = await _start(router_app, router_port)
+        engine = await _start(engine_app)
+        engine_port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)
             model = f"chat-{engine_port}"
-            await _create_direct_server(admin_id, engine_port, name=f"enf-b-{port}",
+            await _create_direct_server(admin_id, engine_port, name=f"enf-b-{uid}",
                                         residency_enabled=False)
             with _settings(**_enforce()):
                 residency_planner.clear()
@@ -1321,18 +1299,19 @@ def test_the_per_server_flag_off_is_byte_identical_to_enforcement_off():
 
 
 def test_enforcement_off_leaves_the_columns_null():
-    port = _free_port()
+    uid = uuid.uuid4().hex[:8]  # a unique name suffix, nothing more
 
     async def _go() -> list[RequestLog]:
-        engine_port, router_port = _free_port(), _free_port()
-        engine = await _start(engine_app, engine_port)
-        router = await _start(router_app, router_port)
+        engine = await _start(engine_app)
+        engine_port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             admin_id = await _admin_id()
             key = await _create_key(admin_id)
             model = f"chat-{engine_port}"
             # Machine flagged, global switch off: nothing asks, nothing is recorded (#66).
-            await _create_direct_server(admin_id, engine_port, name=f"enf-c-{port}",
+            await _create_direct_server(admin_id, engine_port, name=f"enf-c-{uid}",
                                         residency_enabled=True)
             with _settings(**{**_enforce(), "conv_residency_enabled": False}):
                 residency_planner.clear()
@@ -1509,7 +1488,6 @@ def test_every_other_pair_of_accounts_keeps_today_s_bounds():
             # when the other is the reason the cap could not speak at all.
             assert h.caller_owns_asked is None, (
                 f"{why}: the caller relation invents an owner that was never given")
-
 
 
 def test_the_caller_relation_survives_an_unattributable_holder():
@@ -1964,7 +1942,6 @@ def test_the_claim_expiry_name_is_writable_everywhere_a_reader_meets_it() -> Non
             f"{name} speaks for the `residency_declined_by` column and does not name "
             f"{HOLD_DECLINED_CLAIM_EXPIRED!r}: a column value with no entry where the column is documented "
             "is how a fleet reads a verdict it cannot explain")
-
 
 
 # ------------------------------------------------------- the machine's slots (#896)

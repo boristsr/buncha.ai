@@ -1,8 +1,10 @@
 """#935: a live test server is started on a socket the test holds, and the old way is guarded out.
 
 `tests/live_uvicorn.py` exists because test modules picked a port by binding `0`, reading the number back,
-**closing the socket**, and handing that number to uvicorn — 57 modules at filing, `HANDS_A_GUESSED_PORT`
-below is what is still owed. Another process can take the number in that gap.
+**closing the socket**, and handing that number to uvicorn — 57 modules at filing. #939 converted all of them,
+so `HANDS_A_GUESSED_PORT` below is empty and this file is a fence, not a work list: it exists so the pattern
+does not come back, and its first test fails with the name of any module that reintroduces it. Another
+process can take the number in that gap.
 When it does, uvicorn's `Server.startup()` calls `sys.exit(3)`; the `SystemExit` is raised inside a task,
 asyncio's handling of that cancels the sibling awaits on the loop, and the thing that reports the failure is
 whatever was polling `server.started` — as `CancelledError`, with the real cause parked on an abandoned task.
@@ -20,9 +22,21 @@ That is #226's confusing traceback — a `CancelledError` on an awaited getter *
 chain, which that comment guessed were "two causes in one traceback": they are one cause seen from two places.
 And it is why #932's failure named a test and no mechanism.
 
-Seven of the modules below never define the helper: they `import test_something as x` and call
-`x._free_port()` / `x._start()`. They are on the ledger too, because a borrower runs the host's race and
-because converting a host without its borrowers breaks tests in a third file.
+The conversion is done, but a new offender arrives in one of the four shapes below, and the shape decides the
+fix, so they are recorded here:
+
+1. **The port is read before its server is up.** The `engine_url` row, or a client base URL, is built from the
+   number *before* the engine starts. Start, take `live.port`, then write the row. That is judgement, not
+   substitution: in some tests "the row was registered while the engine was down" is the behaviour under test.
+2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a non-`_start`
+   helper. There is no `_start` to alias: the block becomes `live = await live_uvicorn.start(app)`. A test
+   whose surface is synchronous starts uvicorn in a `threading.Thread` instead, with
+   `live_uvicorn.start_blocking` / `stop_blocking` (#939).
+3. **Borrowers**: modules calling `x._free_port()` on a sibling. They convert with the host they borrow from,
+   in the same commit; the borrower check below is what puts both names on a list, and its failure message
+   names the pair.
+4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked from
+   one generator expression, or taken from something that is not a `_free_port()` call at all.
 """
 from __future__ import annotations
 
@@ -39,46 +53,11 @@ import live_uvicorn
 
 TESTS = Path(__file__).resolve().parent
 
-#: The offender list lives in the guard so that reading the test says what is still owed.
-#:
-#: Four shapes are in here, and they are not the same job. No file names are listed on purpose: the list
-#: itself is the checklist, and a comment that names members goes stale on every conversion.
-#:
-#: 1. **The port is read before its server is up** — the bulk. The `engine_url` row, or a client base URL,
-#:    is built from the number *before* the engine starts, so the number has to exist before a server that
-#:    has not started yet does. Each needs its statements reordered: start, take `live.port`, write the row.
-#:    That is per-file judgement, because in some of them "the row was registered while the engine was down"
-#:    is the behaviour under test, and a blind reorder would weaken it with the suite still green. **None of
-#:    these converts by substitution.**
-#: 2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a non-`_start`
-#:    helper. There is no `_start` to alias: the block becomes `live = await live_uvicorn.start(app)` and the
-#:    number becomes `live.port`. Those whose test is synchronous start uvicorn in a `threading.Thread`
-#:    instead, and use `live_uvicorn.start_blocking` / `stop_blocking` (#939).
-#: 3. **Borrowers**: modules calling `x._free_port()` on a sibling. They convert with the host they borrow
-#:    from, in the same commit; the borrower check below is what puts both names on this list, and its
-#:    failure message names the pair.
-#: 4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked
-#:    from one generator expression, or taken from something that is not a `_free_port()` call at all.
-HANDS_A_GUESSED_PORT: tuple[str, ...] = (
-    "test_conversation_telemetry.py",
-    "test_decision_doors.py",
-    "test_engine_guard_revocation.py",
-    "test_failover_backoff.py",
-    "test_fake_engine.py",
-    "test_mcp_http_auth.py",
-    "test_nested_router.py",
-    "test_pin_capacity.py",
-    "test_pin_displacement.py",
-    "test_residency_enforcement.py",
-    "test_residency_shadow.py",
-    "test_residency_stateless_endpoints.py",
-    "test_responses_stream_usage.py",
-    "test_server_enabled.py",
-    "test_tunnel.py",
-    "test_usage_capture.py",
-    "test_virtual_last_used.py",
-
-)
+#: Empty since #939. Kept, in the same shape, because the guard below reads it as the whole offender list:
+#: a module that pre-picks a port lands here and the test names it. The four shapes are described at the top of
+#: this file, because the shape decides the fix — and because #932's flake was this pattern, so a new entry is
+#: not style drift but the intermittent failure coming back.
+HANDS_A_GUESSED_PORT: tuple[str, ...] = ()
 
 
 def _answering_app() -> FastAPI:
@@ -109,6 +88,20 @@ async def test_the_port_returned_answers_on_that_port() -> None:
                 assert got.status_code == 200, f"nothing answers on the reported port {live.port}"
     finally:
         await live_uvicorn.stop(first, second)
+
+
+async def test_the_caller_can_name_the_address_it_wants_bound() -> None:
+    """Loopback is not one address. The MCP door's own test binds `127.0.0.2` — loopback, but not one of the
+    three names that dependency trusts — so `host` is a parameter rather than a hard-coded string, and the
+    port stays `0` either way.
+    """
+    live = await live_uvicorn.start(_answering_app(), host="127.0.0.2")
+    try:
+        sock = live.server.servers[0].sockets[0]
+        assert sock.getsockname()[0] == "127.0.0.2", f"asked for 127.0.0.2, bound to {sock.getsockname()[0]}"
+        assert live.port > 0, "naming the address must not cost the kernel-chosen port"
+    finally:
+        await live_uvicorn.stop(live)
 
 
 def _port_taken(port: int) -> bool:

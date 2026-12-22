@@ -18,16 +18,13 @@ fixed latency.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import socket
 import sys
 import time
 from pathlib import Path
 
 import httpx
-import uvicorn
 from fastapi import FastAPI  # noqa: F401  (mirrors the harness imports used across tests)
 from sqlmodel import select
 
@@ -35,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # repo root: `scri
 
 from scripts.loadtest import fake_engine
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
@@ -197,34 +195,10 @@ async def test_latency_is_simulated_on_the_wall_clock():
 
 
 # --------------------------------------------------------------------------- router harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _seed_admin() -> int:
@@ -273,16 +247,16 @@ async def _create_server(owner_id: int, engine_port: int, *, name: str) -> int:
 # --------------------------------------------------------------------------- router integration
 async def test_fake_engine_registers_and_serves_through_the_router():
     _fx(models=["fx-router-echo"], latency_ms=30)
-    eng_port = _free_port()
-    router_port = _free_port()
 
     admin_id = await _seed_admin()
     key = await _create_key(admin_id)
 
-    eng_server = eng_task = router_server = router_task = None
+    eng_server = router_server = None
     try:
-        eng_server, eng_task = await _start(fake_engine.app, eng_port)
-        router_server, router_task = await _start(router_app, router_port)
+        eng_server = await _start(fake_engine.app)
+        eng_port = eng_server.port
+        router_server = await _start(router_app)
+        router_port = router_server.port
         server_id = await _create_server(admin_id, eng_port, name="fake1")
 
         factory = get_session_factory()
@@ -325,7 +299,7 @@ async def test_fake_engine_registers_and_serves_through_the_router():
         # Both rows carry the fixture's exact counts — the stream row via usage-chunk capture.
         assert all((r.prompt_tokens, r.completion_tokens) == (5, 6) for r in rows)
     finally:
-        await _shutdown((eng_server, eng_task), (router_server, router_task))
+        await _shutdown((eng_server), (router_server))
 
 
 async def _log_rows(model_requested: str) -> list[RequestLog]:

@@ -16,15 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
 import time
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import SQLModel
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app as router_app
@@ -132,12 +131,10 @@ def test_profile_candidates_prefers_last_used_when_offered():
 
 
 # --------------------------------------------------------------------------- end-to-end proxy
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 def _make_engine(models: list[str]) -> FastAPI:
@@ -160,28 +157,6 @@ def _make_engine(models: list[str]) -> FastAPI:
     return app
 
 
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
-
-
 async def _wait_models(server_id: int, want: int, timeout_s: float = 10.0) -> bool:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_s
@@ -200,12 +175,13 @@ def test_proxy_records_signal_and_biases_profile_selection():
     by that model instead of the pool-order one."""
     hot, cold = f"hot-{uuid.uuid4().hex[:8]}", f"cold-{uuid.uuid4().hex[:8]}"
     profile_name = f"pool-{uuid.uuid4().hex[:8]}"
-    port, router_port = _free_port(), _free_port()
 
     async def _run():
         await _ensure_tables()
-        engine = await _start(_make_engine([hot, cold]), port)
-        router = await _start(router_app, router_port)
+        engine = await _start(_make_engine([hot, cold]))
+        port = engine.port
+        router = await _start(router_app)
+        router_port = router.port
         try:
             suffix = uuid.uuid4().hex[:8]
             raw = generate_client_key()
