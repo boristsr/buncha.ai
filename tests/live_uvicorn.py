@@ -43,6 +43,8 @@ the test. The failure being removed here is the machine refusing a port nobody e
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from typing import NamedTuple
 
 import uvicorn
@@ -104,6 +106,70 @@ async def start(app: FastAPI, *, lifespan: str = "on") -> Live:
         await asyncio.sleep(0.05)
 
 
+def start_blocking(app: FastAPI, *, lifespan: str = "on") -> Live:
+    """Serve `app` in a daemon thread, for a **synchronous** test (#939), and return it with its port.
+
+    Some modules run their whole test synchronously — a `TestClient` against the router, or a plain
+    `httpx.Client` — and need the mock engine answering on real HTTP from another thread, so that
+    per-step `asyncio.run()` calls cannot deadlock against the loop serving it. Those modules cannot use
+    `start`, which needs a running loop, so they built the same race by hand: pick a number, release it,
+    hand it to `uvicorn.Config`, and start `server.run()` in a thread.
+
+    Same fix, same shape: uvicorn binds port `0` itself, and the number comes back from the socket it
+    bound. `.task` is the `threading.Thread` here rather than an `asyncio.Task`, so the teardown is
+    `stop_blocking`, not `stop`.
+    """
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, daemon=True, name="live-uvicorn")
+    thread.start()
+    deadline = time.monotonic() + STARTUP_TIMEOUT_S
+    while True:
+        if server.started:
+            return Live(server, thread, bound_port(server))
+        if not thread.is_alive():
+            raise RuntimeError(
+                "uvicorn's thread exited before the server reported `started`: `SystemExit(3)` is "
+                "uvicorn's STARTUP_FAILURE — a listen socket it could not open, or a lifespan startup "
+                "that raised (#226, #932)."
+            )
+        if time.monotonic() > deadline:
+            server.should_exit = True
+            raise RuntimeError(
+                f"uvicorn had not started within {STARTUP_TIMEOUT_S:.0f}s while its thread is still alive: "
+                f"a box too slow to bring a server up, not a refused bind"
+            )
+        time.sleep(0.05)
+
+
+def stop_blocking(*lives: Live | tuple) -> None:
+    """Stop servers started by `start_blocking`, and never fail a test over one that would not stop.
+
+    The best-effort rule is the same as `stop`'s: a teardown that raises hides the real failure that
+    happened before it. `join` is bounded, because a server stuck in a request must not hang the suite.
+    """
+    for item in lives:
+        if item is None:
+            continue
+        if isinstance(item, Live):
+            server, thread = item.server, item.task
+        elif isinstance(item, tuple) and len(item) == 2:
+            server, thread = item
+        else:
+            raise TypeError(
+                f"stop_blocking takes a `Live` or a `(server, thread)` pair, not {type(item).__name__}"
+            )
+        if server is not None:
+            server.should_exit = True
+        if thread is None:
+            continue
+        if not isinstance(thread, threading.Thread):
+            raise TypeError(
+                "stop_blocking takes a thread; an `asyncio.Task` belongs to `stop`, which awaits it"
+            )
+        thread.join(timeout=5)
+
+
 async def stop(*lives: Live | tuple) -> None:
     """Ask each server to exit, and never fail a test over a server that would not be stopped.
 
@@ -129,6 +195,11 @@ async def stop(*lives: Live | tuple) -> None:
             server.should_exit = True
         if task is None:
             continue
+        if isinstance(task, threading.Thread):
+            raise TypeError(
+                "stop takes an `asyncio.Task`; a server started by `start_blocking` is stopped by "
+                "`stop_blocking`, which joins the thread instead of awaiting it"
+            )
         try:
             await asyncio.wait_for(task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):

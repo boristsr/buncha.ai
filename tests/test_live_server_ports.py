@@ -41,26 +41,24 @@ TESTS = Path(__file__).resolve().parent
 
 #: The offender list lives in the guard so that reading the test says what is still owed.
 #:
-#: Four shapes are in here, and they are not the same job (measured by an AST pass over each entry; the
-#: counts move as files convert, so run the pass rather than trusting a number written here):
+#: Four shapes are in here, and they are not the same job. No file names are listed on purpose: the list
+#: itself is the checklist, and a comment that names members goes stale on every conversion.
 #:
-#: 1. **The port is read before its server is up** — the bulk, e.g. `test_streaming`, `test_proxy`,
-#:    `test_tunnel`. They build the `engine_url` row, or a client base URL, from the number *before* the
-#:    engine starts, so the number has to exist before a server that has not started yet does. Each needs
-#:    its statements reordered: start, take `live.port`, write the row. That is per-file judgement, because
-#:    in some of them "the row was registered while the engine was down" is the behaviour under test, and a
-#:    blind reorder would weaken it with the suite still green. **None of these converts by substitution.**
-#: 2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a
-#:    non-`_start` helper (`test_health_event_log`, `test_model_availability`, `test_response_cap`,
-#:    `test_stream_upstream_proxy`, the `test_loadtest_*` four). There is no `_start` to alias: the block
-#:    becomes `live = await live_uvicorn.start(app)` and the number becomes `live.port`.
-#: 3. **Borrowers** (`test_admission_note`, `test_no_message_content_logging`, `test_pool_order_stepover`,
-#:    `test_queue_full_hint`, `test_route_knowledge`, `test_loadtest_realtime`): they call `x._free_port()`
-#:    on a sibling module. They convert with the host they borrow from, in the same commit — see the
-#:    borrower guard below, which is what puts both names on this list.
-#: 4. The same defect, reached another way: `port = _free_port()` inside a loop body
-#:    (`test_request_patience`), or four names unpacked from one generator
-#:    (`gap_a, gap_b, good, router = (_free_port() for _ in range(4))`, `test_endpoint_gap_walk`).
+#: 1. **The port is read before its server is up** — the bulk. The `engine_url` row, or a client base URL,
+#:    is built from the number *before* the engine starts, so the number has to exist before a server that
+#:    has not started yet does. Each needs its statements reordered: start, take `live.port`, write the row.
+#:    That is per-file judgement, because in some of them "the row was registered while the engine was down"
+#:    is the behaviour under test, and a blind reorder would weaken it with the suite still green. **None of
+#:    these converts by substitution.**
+#: 2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a non-`_start`
+#:    helper. There is no `_start` to alias: the block becomes `live = await live_uvicorn.start(app)` and the
+#:    number becomes `live.port`. Those whose test is synchronous start uvicorn in a `threading.Thread`
+#:    instead, and use `live_uvicorn.start_blocking` / `stop_blocking` (#939).
+#: 3. **Borrowers**: modules calling `x._free_port()` on a sibling. They convert with the host they borrow
+#:    from, in the same commit; the borrower check below is what puts both names on this list, and its
+#:    failure message names the pair.
+#: 4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked
+#:    from one generator expression, or taken from something that is not a `_free_port()` call at all.
 HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_admission_note.py",
     "test_anthropic_passthrough.py",
@@ -76,14 +74,9 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_failover_backoff.py",
     "test_fake_engine.py",
     "test_gap_invalidation_events.py",
-    "test_health_event_log.py",
-    "test_loadtest_fair_lanes.py",
-    "test_loadtest_id_forms.py",
     "test_loadtest_realtime.py",
-    "test_loadtest_stream_mix.py",
     "test_matrix_dispatch_skip.py",
     "test_mcp_http_auth.py",
-    "test_model_availability.py",
     "test_model_capabilities.py",
     "test_model_params.py",
     "test_model_status_verdicts.py",
@@ -101,14 +94,12 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_residency_enforcement.py",
     "test_residency_shadow.py",
     "test_residency_stateless_endpoints.py",
-    "test_response_cap.py",
     "test_responses_stream_usage.py",
     "test_route_knowledge.py",
     "test_route_matrix.py",
     "test_routing_integration.py",
     "test_server_enabled.py",
     "test_start_now_admission.py",
-    "test_stream_upstream_proxy.py",
     "test_streaming.py",
     "test_tunnel.py",
     "test_usage_capture.py",
@@ -207,6 +198,37 @@ async def test_stop_names_the_shape_it_wanted_rather_than_leaking_a_server() -> 
     with pytest.raises(TypeError, match="not Server"):
         await live_uvicorn.stop(live.server, live.task)
     await live_uvicorn.stop(live)
+
+
+def test_a_synchronous_test_gets_a_port_that_answers_too() -> None:
+    """The thread entry point carries the same guarantee as `start`, for tests that cannot await it.
+
+    `test_model_availability`, `test_response_cap` and `test_stream_upstream_proxy` drive a live engine from
+    synchronous code, and each had its own copy of the released-port race. `start_blocking` removes it there
+    too: the number comes from the socket uvicorn bound, and it is held while the server runs.
+    """
+    live = live_uvicorn.start_blocking(_answering_app())
+    try:
+        assert live.server.started
+        assert _port_taken(live.port), f"port {live.port} is free while its server is running"
+        got = httpx.get(f"http://127.0.0.1:{live.port}/ping", timeout=5.0)
+        assert got.status_code == 200, f"nothing answers on the reported port {live.port}"
+    finally:
+        live_uvicorn.stop_blocking(live)
+    assert not live.task.is_alive(), "the engine thread outlived its stop: a leak the suite never sees"
+
+
+async def test_stop_points_at_the_teardown_a_thread_needs() -> None:
+    """A thread handed to `stop` fails inside that helper's own best-effort except clause, as an `AttributeError`.
+
+    The quietness is deliberate for a server that will not come back, but it would also swallow the one
+    mistake a converting module makes for real — handing a thread to the async teardown, where `wait_for`
+    raises `TypeError`, the except swallows it, and `task.cancel()` on the thread is what actually surfaces.
+    """
+    live = live_uvicorn.start_blocking(_answering_app())
+    with pytest.raises(TypeError, match="stop_blocking"):
+        await live_uvicorn.stop(live)
+    live_uvicorn.stop_blocking(live)
 
 
 # -------------------------------------------------------------------------------- the guard

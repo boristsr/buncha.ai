@@ -23,12 +23,10 @@ import io
 import json
 import pathlib
 import random
-import socket
 import sys
 import time
 
 import pytest
-import uvicorn
 from fastapi import FastAPI
 
 _ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -39,6 +37,8 @@ from scripts.loadtest import batchsoak  # noqa: E402  patched, not imported for 
 from scripts.loadtest.batchsoak import Lane, _burst_targets, build_lanes, cmd_batchsoak  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome, RouterClient  # noqa: E402
 from scripts.loadtest.run import _build_parser  # noqa: E402
+
+import live_uvicorn  # noqa: E402
 
 # Long set (#354): 7.3 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow
@@ -184,15 +184,6 @@ def test_build_lanes_groups_by_server_and_spreads_profiles():
     assert build_lanes([PROFILE]) == []  # profiles only: there is no server to build a lane from
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-
 async def test_list_models_reads_the_created_zero_profile_sentinel():
     """Lane membership depends on telling a server's ids from a virtual profile's (#200).
 
@@ -210,13 +201,8 @@ async def test_list_models_reads_the_created_zero_profile_sentinel():
             {"id": "srvB/bge-embed", "object": "model", "owned_by": "srvB"},  # no created key
         ]}
 
-    port = _free_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            break
-        await asyncio.sleep(0.05)
+    live = await live_uvicorn.start(app)  # the kernel binds it, so nothing can take the number (#939)
+    port = live.port
     try:
         client = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0)
         try:
@@ -228,8 +214,7 @@ async def test_list_models_reads_the_created_zero_profile_sentinel():
         finally:
             await client.aclose()
     finally:
-        server.should_exit = True
-        await asyncio.wait_for(task, timeout=10)
+        await live_uvicorn.stop(live)
 
 
 # --------------------------------------------------------------------------- the fairness behaviour

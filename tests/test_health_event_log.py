@@ -18,13 +18,13 @@ import contextlib
 import time
 import uuid
 
-import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlmodel import select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.auth.tokens import generate_tunnel_token, hash_token
 from buncha_ai.config import get_settings
@@ -156,16 +156,6 @@ def test_a_write_of_the_status_a_server_already_has_records_nothing() -> None:
 
 
 # --------------------------------------------------------------------------- the health cycle
-def _free_port() -> int:
-    import socket
-
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 def test_the_health_cycle_lines_name_the_count_and_the_threshold() -> None:
     """Degradation says how many failures crossed which threshold; recovery names the cycle."""
     state = {"fail": True}
@@ -177,16 +167,11 @@ def test_the_health_cycle_lines_name_the_count_and_the_threshold() -> None:
             return JSONResponse({"error": "engine down"}, status_code=500)
         return {"object": "list", "data": [{"id": f"hel-{uuid.uuid4().hex[:6]}", "object": "model"}]}
 
-    port = _free_port()
-    config = uvicorn.Config(engine, host="127.0.0.1", port=port, log_level="warning")
-    server = uvicorn.Server(config)
-
     async def _run() -> list[dict]:
-        task = asyncio.create_task(server.serve())
-        for _ in range(200):
-            if server.started:
-                break
-            await asyncio.sleep(0.05)
+        # Started first, and the row is written from the port it was *given*: the old shape picked a free
+        # port, closed the socket, and handed the number to uvicorn, which is the race #935 is about.
+        live = await live_uvicorn.start(engine)
+        port = live.port
         clear_health_state()
         try:
             await _ensure_tables()
@@ -227,11 +212,7 @@ def test_the_health_cycle_lines_name_the_count_and_the_threshold() -> None:
             assert server_id is not None
         finally:
             clear_health_state()
-            server.should_exit = True
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+            await live_uvicorn.stop(live)
 
     with TestClient(app):
         asyncio.run(_run())

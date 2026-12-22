@@ -401,8 +401,11 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   process takes it, and the failure is not "address in use" — uvicorn raises `SystemExit` inside its task,
   which cancels the loop's other awaits, so the test dies as `CancelledError` around a cause nobody sees
   (#935, #226 comment 5773). Because the number only exists after startup, **start the engine before writing
-  the `engine_url` row that points at it**, not after. `tests/test_live_server_ports.py` lists the modules
-  still pre-picking, and fails when a new one joins. Converting one means converting the modules that borrow
+  the `engine_url` row that points at it**, not after. A test that drives the router synchronously and
+  needs its engine on a real HTTP loop of its own uses `live = live_uvicorn.start_blocking(app)` and
+  `live_uvicorn.stop_blocking(live)` — the same guarantee, with `.task` the thread (#939).
+  `tests/test_live_server_ports.py` lists the modules still pre-picking, and fails when a new one joins.
+  Converting one means converting the modules that borrow
   its `_free_port`/`_start`/`_shutdown` from outside — they are on the same list, and the host alone breaks
   them.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test

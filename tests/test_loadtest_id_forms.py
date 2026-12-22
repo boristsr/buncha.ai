@@ -13,16 +13,13 @@ class #126 hit when the SSE success path dropped `streamed`.
 """
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 import pathlib
 import random
-import socket
 import sys
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -34,6 +31,8 @@ from scripts.loadtest.batchsoak import cmd_batchsoak  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome, RouterClient, bare_id, bare_spec, qualified_spec  # noqa: E402
 from scripts.loadtest.commands import IdFormMix, cmd_soak, cmd_stress  # noqa: E402
 from scripts.loadtest.run import _build_parser  # noqa: E402
+
+import live_uvicorn  # noqa: E402
 
 A = ModelSpec(id="srvA/tiny-0.8b", owned_by="srvA")
 # An HF-style engine id: the namespaced form has TWO slashes, so its bare form still contains one.
@@ -263,14 +262,6 @@ def test_bare_pct_combines_with_both_transport_knobs():
 
 
 # --------------------------------------------------------------------------- the real client stamp
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 def _engine() -> FastAPI:
     """Mock engine that answers any model id — bare ids are simply unknown-but-served.
 
@@ -313,14 +304,8 @@ async def test_router_client_stamps_bare_on_every_outcome():
     inside the client — the same failure class #126 hit when the SSE success path dropped
     `streamed`, which collapsed a whole split report into one bucket.
     """
-    port = _free_port()
-    config = uvicorn.Config(_engine(), host="127.0.0.1", port=port, log_level="warning")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            break
-        await asyncio.sleep(0.05)
+    live = await live_uvicorn.start(_engine())  # the kernel binds it, so nothing can take the number (#939)
+    port = live.port
     try:
         client = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0)
         try:
@@ -350,8 +335,7 @@ async def test_router_client_stamps_bare_on_every_outcome():
         finally:
             await client.aclose()
     finally:
-        server.should_exit = True
-        await asyncio.wait_for(task, timeout=10)
+        await live_uvicorn.stop(live)
 
     dead = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=3.0)  # engine gone: transport error
     try:

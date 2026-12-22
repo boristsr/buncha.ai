@@ -25,18 +25,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
-import threading
-import time
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.logging_config import apply_log_level
@@ -65,14 +62,6 @@ PROMPT_TOKENS = 7
 COMPLETION_TOKENS = 2
 USAGE = {"prompt_tokens": PROMPT_TOKENS, "completion_tokens": COMPLETION_TOKENS,
          "total_tokens": PROMPT_TOKENS + COMPLETION_TOKENS}
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def _uniq(prefix: str) -> str:
@@ -201,24 +190,16 @@ class _Engine:
         yield "data: [DONE]\n\n"
 
 
-def _start_engine(engine: _Engine, port: int) -> tuple[uvicorn.Server, threading.Thread]:
+def _start_engine(engine: _Engine) -> live_uvicorn.Live:
     """The engine on its own daemon-thread loop, so synchronous TestClient calls reach it — the
-    arrangement `tests/test_response_cap.py` uses for the same reason."""
-    config = uvicorn.Config(engine.app, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            return server, thread
-        time.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
+    arrangement `tests/test_response_cap.py` uses for the same reason.
+
+    The port comes from the socket uvicorn bound, not from one this module picked and released (#939).
+    """
+    return live_uvicorn.start_blocking(engine.app)
 
 
-def _stop(server: uvicorn.Server, thread: threading.Thread) -> None:
-    server.should_exit = True
-    thread.join(timeout=5)
+_stop = live_uvicorn.stop_blocking
 
 
 async def _seed_admin_with_key() -> tuple[int, str]:
@@ -280,14 +261,14 @@ class _Harness:
         self.servers = servers
         self.engine_type = engine_type
         self.engine = _Engine(self.model, behaviour)
-        self._engine_pair: tuple[uvicorn.Server, threading.Thread] | None = None
+        self._live: live_uvicorn.Live | None = None
         self.server_ids: list[int] = []
         self.key: str | None = None
         self._seed_hits = 0
 
     def __enter__(self) -> _Harness:
-        port = _free_port()
-        self._engine_pair = _start_engine(self.engine, port)
+        self._live = live = _start_engine(self.engine)
+        port = live.port
         admin_id, raw = asyncio.run(_seed_admin_with_key())
         self.key = raw
         self.server_ids = [
@@ -298,8 +279,8 @@ class _Harness:
         return self
 
     def __exit__(self, *exc_info) -> None:
-        assert self._engine_pair is not None
-        _stop(*self._engine_pair)
+        assert self._live is not None
+        _stop(self._live)
 
     def post(self, path: str = "/v1/chat/completions", **body) -> httpx.Response:
         assert self.key is not None

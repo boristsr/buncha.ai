@@ -21,17 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import socket
-import threading
-import time
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel
 
+import live_uvicorn
 from buncha_ai.admin.model_capacity import _group_by_model
 from buncha_ai.auth.keys import clear_key_cache
 from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
@@ -90,32 +87,15 @@ def _engine_app() -> FastAPI:
     return engine
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 # The mock engine runs in its own daemon thread (its own event loop), so synchronous
 # TestClient calls and per-step asyncio.run() helpers can both reach it over real HTTP
-# without deadlocking against the loop that serves it.
-def _start_engine(port: int) -> tuple[uvicorn.Server, threading.Thread]:
-    config = uvicorn.Config(_engine_app(), host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            return server, thread
-        time.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
+# without deadlocking against the loop that serves it. The port is the one uvicorn bound,
+# not one this module picked and released (#939).
+def _start_engine() -> live_uvicorn.Live:
+    return live_uvicorn.start_blocking(_engine_app())
 
 
-def _stop_engine(server: uvicorn.Server, thread: threading.Thread) -> None:
-    server.should_exit = True
-    thread.join(timeout=5)
+_stop_engine = live_uvicorn.stop_blocking
 
 
 # --------------------------------------------------------------------------- seeding helpers
@@ -297,8 +277,8 @@ def test_blocked_model_404s_never_503():
     """Chat to a blocked model must behave like a model that does not exist (404
     model_not_found) — even though the hosting server is live — never a 503."""
     _ADVERTISED[:] = ["x", "y"]
-    port = _free_port()
-    engine, engine_thread = _start_engine(port)
+    live = _start_engine()
+    port = live.port
     try:
         async def _go() -> tuple[str, str, str, int, str]:
             username, password, key, sid, name = await _seed_api(
@@ -367,7 +347,7 @@ def test_blocked_model_404s_never_503():
             back = c.get(f"/admin/api/v1/servers/{sid}").json()
             assert back["model_count"] == 2 and back["routable"] is True
     finally:
-        _stop_engine(engine, engine_thread)
+        _stop_engine(live)
 
 
 # --------------------------------------------------------------------------- the core guarantee
@@ -375,8 +355,8 @@ def test_selection_survives_rediscovery():
     """The #99 invariant: re-discovery never re-enables a blocked model and never loses the
     selection — availability is computed from mode+selection, not from what the engine last said."""
     _ADVERTISED[:] = ["x", "y"]
-    port = _free_port()
-    engine, engine_thread = _start_engine(port)
+    live = _start_engine()
+    port = live.port
     try:
         async def _go() -> tuple[str, str, int]:
             username, _password, key, sid, _name = await _seed_api(engine_url=f"http://127.0.0.1:{port}")
@@ -415,7 +395,7 @@ def test_selection_survives_rediscovery():
             out = c.get(f"/admin/api/v1/servers/{sid}").json()
             assert out["model_count"] == 2 and out["model_selection"] == ["y"]
     finally:
-        _stop_engine(engine, engine_thread)
+        _stop_engine(live)
 
 
 # --------------------------------------------------------------------------- admin REST surface
@@ -472,8 +452,8 @@ def test_create_server_applies_availability_at_discovery():
     """Direct-mode REST create runs discovery; the #99 fields at creation bind availability to
     the models discovered by that same create."""
     _ADVERTISED[:] = ["x", "y"]
-    port = _free_port()
-    engine, engine_thread = _start_engine(port)
+    live = _start_engine()
+    port = live.port
     try:
         username, password, key, _sid, _name = asyncio.run(_seed_api(models=()))
         with TestClient(app) as c:
@@ -499,7 +479,7 @@ def test_create_server_applies_availability_at_discovery():
             srv = asyncio.run(_read_server(sid))
             assert public_id(srv.name, "x") in ids and public_id(srv.name, "y") not in ids
     finally:
-        _stop_engine(engine, engine_thread)
+        _stop_engine(live)
 
 
 # --------------------------------------------------------------------------- web UI surface

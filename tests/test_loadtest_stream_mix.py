@@ -15,12 +15,10 @@ import io
 import json
 import pathlib
 import random
-import socket
 import sys
 import time
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
@@ -32,6 +30,8 @@ from scripts.loadtest.batchsoak import cmd_batchsoak  # noqa: E402
 from scripts.loadtest.client import ModelSpec, Outcome, RouterClient, fault_bucket  # noqa: E402
 from scripts.loadtest.commands import TransportMix, cmd_soak, cmd_stress  # noqa: E402
 from scripts.loadtest.run import _build_parser, main  # noqa: E402
+
+import live_uvicorn  # noqa: E402
 
 # Long set (#354): 6.2 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow
@@ -93,14 +93,6 @@ def _stream_share(calls: list[tuple[str, bool]]) -> tuple[int, int]:
 
 
 # --------------------------------------------------------------------------- the client transport stamp
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 def _sse_engine() -> FastAPI:
     """Mock engine with an SSE chat route and a JSON embeddings route — the surfaces the real
     RouterClient's transport stamping is tested against."""
@@ -142,14 +134,8 @@ async def test_router_client_stamps_streamed_on_every_sse_outcome():
     path — success, upstream error, transport error — plus the embeddings stream guard must carry
     the flag; the JSON route must never claim it.
     """
-    port = _free_port()
-    config = uvicorn.Config(_sse_engine(), host="127.0.0.1", port=port, log_level="warning")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            break
-        await asyncio.sleep(0.05)
+    live = await live_uvicorn.start(_sse_engine())  # the kernel binds it, so nothing can take the number (#939)
+    port = live.port
     try:
         client = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0)
         try:
@@ -172,8 +158,7 @@ async def test_router_client_stamps_streamed_on_every_sse_outcome():
         finally:
             await client.aclose()
     finally:
-        server.should_exit = True
-        await asyncio.wait_for(task, timeout=5)
+        await live_uvicorn.stop(live)
     dead = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=3.0)  # same port, engine now gone
     try:
         out = await dead.send(ModelSpec(id="mix-chat"), prompt="p", stream=True)
@@ -325,14 +310,8 @@ async def test_stream_stall_guard_cuts_mid_stream_wedges_but_not_queue_waits():
     default client shows the guard is opt-in — the same 1.5 s mid-stream gap is not a failure
     unless `--stream-stall-timeout` arms it.
     """
-    port = _free_port()
-    config = uvicorn.Config(_stalling_sse_engine(), host="127.0.0.1", port=port, log_level="warning")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            break
-        await asyncio.sleep(0.05)
+    live = await live_uvicorn.start(_stalling_sse_engine())  # the kernel binds it (#939)
+    port = live.port
     chat = ModelSpec(id="mix-chat")
     try:
         guarded = RouterClient(f"http://127.0.0.1:{port}", "k", timeout=15.0, stream_stall_s=0.5)
@@ -359,5 +338,4 @@ async def test_stream_stall_guard_cuts_mid_stream_wedges_but_not_queue_waits():
         finally:
             await plain.aclose()
     finally:
-        server.should_exit = True
-        await asyncio.wait_for(task, timeout=10)
+        await live_uvicorn.stop(live)

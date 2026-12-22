@@ -29,18 +29,16 @@ import asyncio
 import contextlib
 import json
 import os
-import socket
-import threading
 import time
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import Settings, get_settings
 from buncha_ai.db import get_engine, get_session_factory
@@ -82,14 +80,6 @@ def _cap(limit: int):
         yield
     finally:
         settings.max_response_body_bytes = prev
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def _uniq(prefix: str) -> str:
@@ -221,25 +211,17 @@ def _padded_completion(model: str, size: int) -> dict:
     return {**_completion(model), "filler": "y" * size}
 
 
-def _start_engine(engine: _Engine, port: int) -> tuple[uvicorn.Server, threading.Thread]:
+def _start_engine(engine: _Engine) -> live_uvicorn.Live:
     """The engine on its own daemon-thread loop, so synchronous TestClient calls reach it: TestClient
     runs the router on its own thread, and a uvicorn mock on the test's loop would never be scheduled
-    (the arrangement `tests/test_model_availability.py` uses)."""
-    config = uvicorn.Config(engine.app, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    for _ in range(200):
-        if server.started:
-            return server, thread
-        time.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
+    (the arrangement `tests/test_model_availability.py` uses).
+
+    The port comes from the socket uvicorn bound, not from one this module picked and released (#939).
+    """
+    return live_uvicorn.start_blocking(engine.app)
 
 
-def _stop(server: uvicorn.Server, thread: threading.Thread) -> None:
-    server.should_exit = True
-    thread.join(timeout=5)
+_stop = live_uvicorn.stop_blocking
 
 
 # --------------------------------------------------------------------------- seeding
@@ -291,21 +273,21 @@ class _Harness:
         self.behaviour = behaviour
         self.servers = servers
         self.engine = _Engine(self.model, behaviour)
-        self._engine_pair: tuple[uvicorn.Server, threading.Thread] | None = None
+        self._live: live_uvicorn.Live | None = None
         self.server_ids: list[int] = []
         self.key: str | None = None
 
     def __enter__(self) -> _Harness:
-        port = _free_port()
-        self._engine_pair = _start_engine(self.engine, port)
+        self._live = live = _start_engine(self.engine)
+        port = live.port
         admin_id, raw = asyncio.run(_seed_admin_with_key())
         self.key = raw
         self.server_ids = [asyncio.run(_seed_server(admin_id, port)) for _ in range(self.servers)]
         return self
 
     def __exit__(self, *exc_info) -> None:
-        assert self._engine_pair is not None
-        _stop(*self._engine_pair)
+        assert self._live is not None
+        _stop(self._live)
 
     def post(self, **body):
         assert self.key is not None
