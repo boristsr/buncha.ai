@@ -24,12 +24,10 @@ import asyncio
 import json
 import logging
 import os
-import socket
 import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
@@ -39,6 +37,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.typing import Subprotocol
 
+import live_uvicorn
 from buncha_ai.auth.keys import clear_key_cache
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import Settings, get_settings
@@ -213,34 +212,11 @@ async def _nochat_models(request: Request):
                                         "owned_by": "mock"}]}
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int, log_level: str = "warning"):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level=log_level, lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939), and to its
+# `log_level` so the one test that greps the access log still turns it on. `test_loadtest_realtime`
+# imports this module for `_start`, `_shutdown`, and the two apps, so the names stay.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -339,9 +315,10 @@ def _text(events: list[dict]) -> str:
 async def test_realtime_stream_round_trip():
     """Happy path: session.created, streamed deltas, done + completed with usage, and the
     turn lands in RequestLog + scheduler accounting exactly like an HTTP streaming request."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -389,9 +366,12 @@ async def test_realtime_stream_round_trip():
 async def test_realtime_handshake_denials():
     """Every rejection that prevents a session lands before the upgrade, carrying the usual
     OpenAI error envelope — no socket opens only to die."""
-    engine_port, dead_port, router_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    dead = live_uvicorn.hold_unused_port()  # configured, and unreachable: the connection is refused
+    dead_port = dead.getsockname()[1]
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -446,6 +426,7 @@ async def test_realtime_handshake_denials():
             await ws.close()
             raise AssertionError("expected a model-less handshake to be denied")
     finally:
+        dead.close()
         await _shutdown(engine, router)
 
 
@@ -453,9 +434,10 @@ async def test_realtime_handshake_respects_the_address_cap():
     """#212: the unauthenticated cap applies at the upgrade, so a keyless flood cannot keep
     opening denied handshakes for free — and the flooded address still gets a session with a key
     the router already knows, because a cached credential costs no lookup and is never charged."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev = settings.rate_limit_per_ip_unauth_per_min
     settings.rate_limit_per_ip_unauth_per_min = 2
@@ -491,9 +473,10 @@ async def test_realtime_handshake_respects_the_address_cap():
 
 async def test_realtime_access_token_query_auth():
     """Browsers cannot set headers on an upgrade; ?access_token= authenticates too."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -568,9 +551,10 @@ async def test_the_query_credential_never_reaches_the_access_log() -> None:
     attachment. Asserted on both an accepted session and a refused one, because a mistyped key in a
     demo page's URL used to land in the log too.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port, log_level="info")  # access log on, as deployed
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app, log_level="info")  # access log on, as deployed
+    router_port = router.port
     lines: list[str] = []
 
     class _Capture(logging.Handler):
@@ -610,9 +594,10 @@ async def test_realtime_admission_serializes_turns():
     """Turns hold a queue slot on their server for their duration (§6.2): with
     max_concurrent=1, a second session's turn queues behind the first — the queue wait is
     recorded in RequestLog, and the accounting ends at zero."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -661,9 +646,10 @@ async def _until(ws, event_type: str, wait_s: float = 25.0) -> list[dict]:
 async def test_realtime_session_update_and_overrides():
     """session.update sets session-scoped sampling defaults; a per-turn override wins.
     The engine echoes what the router actually forwarded, so the wire shape is verified."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -700,10 +686,12 @@ async def test_realtime_unsupported_engine_fails_the_turn_not_the_session():
     #234 Part 2 covers the other half of the same fact: the turn writes the route-gap memory the HTTP
     door uses (a turn is sent on `/v1/chat/completions`, #163), so the next turn skips that host before
     its slot and asks it no more — and the row the first refusal produced says why it happened."""
-    nochat_port, engine_port, router_port = _free_port(), _free_port(), _free_port()
-    nochat = await _start(nochat_app, nochat_port)
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    nochat = await _start(nochat_app)
+    nochat_port = nochat.port
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -747,10 +735,12 @@ async def test_a_remembered_gap_does_not_outweigh_a_real_engine_fault():
     skips it and must still relay the engine that actually broke, as the HTTP walk does (§7). Preferring
     the remembered gap here would tell the client its model is unimplementable when an engine is down.
     """
-    nochat_port, boom_port, router_port = _free_port(), _free_port(), _free_port()
-    nochat = await _start(nochat_app, nochat_port)
-    boom = await _start(engine_app, boom_port)
-    router = await _start(router_app, router_port)
+    nochat = await _start(nochat_app)
+    nochat_port = nochat.port
+    boom = await _start(engine_app)
+    boom_port = boom.port
+    router = await _start(router_app)
+    router_port = router.port
     shared = f"rt-500-{boom_port}"
     route_gaps.clear()
     try:
@@ -793,9 +783,10 @@ async def test_a_served_realtime_turn_clears_a_gap_the_memory_learned_mid_flight
     skipped before dispatch (#233), so there would be no answer to test — which is the whole reason the memory
     could keep a lie traffic had disproved.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     global _racing_gap
     try:
@@ -830,9 +821,10 @@ async def test_a_cold_realtime_turn_clears_a_gap_the_memory_learned_mid_flight()
     the same fact the HTTP walk treats as clearing. A cold turn that left the gap standing would mean the
     router stops asking a machine whose only crime was warming up.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     global _racing_gap
     try:
@@ -862,9 +854,10 @@ async def test_a_realtime_engine_fault_leaves_a_route_gap_believed():
     gap, and the pair still waits for a re-derived verdict (#233). A fix that cleared on every upstream answer
     would put the probe back on the per-turn path this memory exists to remove.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     global _racing_gap
     try:
@@ -892,9 +885,10 @@ async def test_a_realtime_engine_fault_leaves_a_route_gap_believed():
 async def test_realtime_upstream_5xx_ends_turn_with_upstream_error():
     """A fault before the first byte: every candidate is attempted, then the turn closes
     with an upstream_error event; the session survives for the next model."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -922,9 +916,10 @@ async def test_realtime_upstream_5xx_ends_turn_with_upstream_error():
 async def test_realtime_engine_rejection_is_relayed_verbatim():
     """An engine 4xx is an answer, not a fault (§7): its own error object rides into the
     error event, the log records upstream_4xx, and the session keeps serving."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -952,9 +947,10 @@ async def test_realtime_midstream_failure_closes_the_turn_honestly():
     """Engine dies after one delivered delta: no server swap over delivered output —
     error event + response.failed, slot released, log shows the stream_error, and the
     session stays usable for the next turn."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -1002,9 +998,10 @@ async def test_realtime_midstream_failure_closes_the_turn_honestly():
 async def test_realtime_nonstreaming_engine_answer_emulates_a_turn():
     """An engine that ignores "stream" still answers the turn: the JSON completion becomes
     a single delta, and its usage lands in response.completed."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -1030,9 +1027,10 @@ async def test_a_turn_whose_answer_is_over_the_response_cap_is_refused_not_buffe
     the router's own refusal — no delta, no `completed` — and the session goes on serving turns, which
     is the same shape as every other clean failure here. The streamed path is not the cap's business:
     deltas are relayed as they arrive and nothing accumulates, so a long generation still works."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev_cap = settings.max_response_body_bytes
     settings.max_response_body_bytes = 4096
@@ -1070,9 +1068,10 @@ async def test_an_oversized_engine_rejection_ends_the_turn_before_it_is_announce
     """§7 relays an engine's 4xx as an error event, and that relay needs the body in the router first.
     Over the cap there is nothing to relay, so the refusal replaces it — and it arrives before
     `response.created`, because the answer was refused before the turn could be announced."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev_cap = settings.max_response_body_bytes
     settings.max_response_body_bytes = 4096
@@ -1102,9 +1101,10 @@ async def test_an_oversized_engine_rejection_ends_the_turn_before_it_is_announce
 async def test_realtime_bad_frames_error_but_do_not_kill_the_session():
     """Garbage in: invalid JSON, an unknown event type, and an oversized frame each get an
     error event; the session keeps serving turns."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original_limit = settings.max_request_body_bytes
     try:
@@ -1148,9 +1148,10 @@ async def test_realtime_bad_frames_error_but_do_not_kill_the_session():
 async def test_realtime_revoked_key_ends_the_session_immediately():
     """A key revoked mid-session is caught at the next turn: error event, close 1008 —
     the session does not keep riding the handshake."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key(admin_id)
@@ -1217,9 +1218,10 @@ async def test_a_second_socket_past_the_per_key_cap_is_refused_before_the_upgrad
     could knock — the per-key request bucket charges one token per handshake, so 4 requests/minute
     still meant 4 new sessions a minute forever. Now the count itself is capped, and closing one
     returns the slot."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev = settings.realtime_max_sessions_per_key
     settings.realtime_max_sessions_per_key = 1
@@ -1259,9 +1261,10 @@ async def test_a_second_socket_past_the_per_key_cap_is_refused_before_the_upgrad
 async def test_a_session_dying_mid_turn_returns_its_slot():
     """The release lives in the handler's `finally`, not in a turn's: a client that vanishes
     mid-stream must not keep a slot that no live socket occupies."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev = settings.realtime_max_sessions_per_key
     settings.realtime_max_sessions_per_key = 1
@@ -1320,9 +1323,10 @@ async def test_a_turn_abandoned_mid_stream_gives_its_queue_slot_back():
     all. What `docs/routing.md` already promises for this door is that a vanishing client "aborts the
     upstream and logs the turn as a completed stream", so a row exists and the capacity returns.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -1363,9 +1367,10 @@ async def test_the_next_turn_is_admitted_after_one_is_abandoned():
     slot no live socket holds and the door answers its own queue refusal — an engine that is idle, healthy
     and in the panel, permanently unable to serve, one closed browser tab at a time.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev_wait = settings.queue_wait_timeout_s
     settings.queue_wait_timeout_s = 5  # so a leaked slot answers quickly rather than holding the line
@@ -1401,9 +1406,10 @@ async def test_the_next_turn_is_admitted_after_one_is_abandoned():
 async def test_the_per_address_cap_bounds_sockets_across_keys_sharing_one_address():
     """The per-address half is off by default and opt-in: two different keys from one NAT used to
     accumulate sockets without any shared bound, and the per-key cap alone cannot see that."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev_ip = settings.realtime_max_sessions_per_ip
     prev_key = settings.realtime_max_sessions_per_key
@@ -1437,9 +1443,10 @@ async def test_a_session_that_floods_itself_is_told_and_still_serves():
     while one turn ran, and every banked frame is a later engine request that takes a queue slot
     and is billed to the key. Now the excess is refused as an error event and dropped, while the
     events already accepted still run in order."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     prev = settings.realtime_max_queued_events
     settings.realtime_max_queued_events = 1  # read when the session opens, so set it before
@@ -1503,9 +1510,10 @@ async def test_a_turn_that_waited_out_the_read_window_says_what_it_waited_for():
     read window rides on no exception — and the attempt charges the machine nothing. The socket shares
     every fact about the engine in front of its first delta (#615), so the flip lands on this door too.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.upstream_read_timeout
     settings.upstream_read_timeout = 0.4
@@ -1558,9 +1566,10 @@ async def test_a_turns_own_ceiling_ends_its_queue_wait_and_the_session_lives() -
     And the session lives: "per turn" is the ruling's scope, so the next `response.create` takes a fresh
     ceiling and is served, which is what a conversation that means to outlive an hour needs.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.request_timeout_s
     busy = f"rt-busy-{engine_port}"
@@ -1629,9 +1638,10 @@ async def test_a_turns_ceiling_ends_the_wait_for_an_engines_head() -> None:
     refusal gets. Keeping the two apart is the whole point of the ruling's refusal code, and this is
     where a reader could reasonably expect the engine's window to still own the answer.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.request_timeout_s
     late = f"rt-late-{engine_port}"
@@ -1682,9 +1692,10 @@ async def test_a_turn_with_no_ceiling_left_is_refused_before_any_engine_is_asked
     answered, and the only row is the router's own null-server refusal (#133) rather than an attempt row
     naming a machine that was never asked. The session survives, and the next turn is served.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.request_timeout_s
     asked = f"rt-{engine_port}"
@@ -1730,9 +1741,10 @@ async def test_the_queue_still_answers_for_a_realtime_turn_it_times_out() -> Non
     ceiling, `queue_wait_timeout_s` cut to 0.3 s, and the caller behind a busy slot is still refused
     `queue_timeout`. SPEC-Q5's two clocks, one budget, and the answer naming whichever stopped it.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     patience_s, queue_s = settings.request_timeout_s, settings.queue_wait_timeout_s
     busy = f"rt-busy-{engine_port}"
@@ -1793,9 +1805,10 @@ async def test_the_realtime_door_shares_the_pool_and_holds_nothing_when_a_turn_e
     client that vanishes mid-turn — is what the attempt's `finally` is for, covered by
     `test_a_session_dying_mid_turn_returns_its_slot`.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     built: list[tuple[int, str]] = []
     real_build = upstream_clients.build_client
 

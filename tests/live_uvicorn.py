@@ -76,12 +76,13 @@ def bound_port(server: uvicorn.Server) -> int:
     return int(sockets[0].getsockname()[1])
 
 
-async def start(app: FastAPI, *, lifespan: str = "on") -> Live:
+async def start(app: FastAPI, *, lifespan: str = "on", log_level: str = "warning") -> Live:
     """Serve `app` on 127.0.0.1 on a kernel-chosen port, and return it with that port (#935).
 
-    Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it.
+    Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it, and
+    `log_level` when the test reads uvicorn's own access log and needs it turned up to see the line.
     """
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan)
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level=log_level, lifespan=lifespan)
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     loop = asyncio.get_running_loop()

@@ -51,9 +51,10 @@ async def _run_mode(router_port: int, key: str, *, model_filter: str, **flags) -
 async def test_realtime_mode_clean_engine_passes(capsys):
     """All three request styles + concurrency + sustained sessions against a healthy engine:
     exit 0, sessions held and reconnected, every realtime turn logged like an HTTP one."""
-    engine_port, router_port = rth._free_port(), rth._free_port()
-    engine = await rth._start(rth.engine_app, engine_port)
-    router = await rth._start(rth.router_app, router_port)
+    engine = await rth._start(rth.engine_app)
+    engine_port = engine.port
+    router = await rth._start(rth.router_app)
+    router_port = router.port
     try:
         admin_id = await rth._admin_id()
         key, _ = await rth._create_key(admin_id)
@@ -94,9 +95,10 @@ async def test_realtime_mode_clean_engine_passes(capsys):
 async def test_realtime_mode_attributes_turn_faults(capsys):
     """An engine that dies mid-stream must fail the verdict — realtime and HTTP styles both
     attribute the failure, sessions drop honestly, and the run exits 2."""
-    engine_port, router_port = rth._free_port(), rth._free_port()
-    engine = await rth._start(rth.engine_app, engine_port)
-    router = await rth._start(rth.router_app, router_port)
+    engine = await rth._start(rth.engine_app)
+    engine_port = engine.port
+    router = await rth._start(rth.router_app)
+    router_port = router.port
     try:
         admin_id = await rth._admin_id()
         key, _ = await rth._create_key(admin_id)
