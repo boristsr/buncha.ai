@@ -1007,7 +1007,13 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
     the friendly check above and here, which is precisely the window this closes.
     """
     async with get_session_factory()() as session:
-        claim = await session.execute(
+        # `exec`, not `execute`: SQLModel deprecates its session's inherited `execute()`, and `ty`
+        # (the third gate, `make tycheck`) fails the build on it even though mypy passes. `exec()` is
+        # what the rest of this repo does for a write — `routing/pins.py::clear_persisted` reads
+        # `result.rowcount` off it the same way — and it keeps #947's two properties: the session is
+        # empty here, so autoflush writes nothing ahead of the claim, and the account insert below
+        # stays in this transaction.
+        claim = await session.exec(
             update(InviteCode)
             .where(InviteCode.code == code,
                    InviteCode.expires_at > utcnow(),
@@ -1020,7 +1026,7 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
         session.add(user)
         await session.flush()
         session.add(InviteUse(code=code, user_id=user.id))
-        await session.execute(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
+        await session.exec(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
         await session.commit()
         return user
 
