@@ -1,7 +1,8 @@
 """#935: a live test server is started on a socket the test holds, and the old way is guarded out.
 
-`tests/live_uvicorn.py` exists because 57 test modules picked a port by binding `0`, reading the number back,
-**closing the socket**, and handing that number to uvicorn. Another process can take the number in that gap.
+`tests/live_uvicorn.py` exists because test modules picked a port by binding `0`, reading the number back,
+**closing the socket**, and handing that number to uvicorn — 57 modules at filing, `HANDS_A_GUESSED_PORT`
+below is what is still owed. Another process can take the number in that gap.
 When it does, uvicorn's `Server.startup()` calls `sys.exit(3)`; the `SystemExit` is raised inside a task,
 asyncio's handling of that cancels the sibling awaits on the loop, and the thing that reports the failure is
 whatever was polling `server.started` — as `CancelledError`, with the real cause parked on an abandoned task.
@@ -18,6 +19,10 @@ Task finished name='Task-2' coro=<Server.serve() ... exception=SystemExit(3)>
 That is #226's confusing traceback — a `CancelledError` on an awaited getter *with* a `SystemExit` in the
 chain, which that comment guessed were "two causes in one traceback": they are one cause seen from two places.
 And it is why #932's failure named a test and no mechanism.
+
+Seven of the modules below never define the helper: they `import test_something as x` and call
+`x._free_port()` / `x._start()`. They are on the ledger too, because a borrower runs the host's race and
+because converting a host without its borrowers breaks tests in a third file.
 """
 from __future__ import annotations
 
@@ -27,6 +32,7 @@ import socket
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 import live_uvicorn
@@ -34,7 +40,29 @@ import live_uvicorn
 TESTS = Path(__file__).resolve().parent
 
 #: The offender list lives in the guard so that reading the test says what is still owed.
+#:
+#: Four shapes are in here, and they are not the same job (measured by an AST pass over each entry; the
+#: counts move as files convert, so run the pass rather than trusting a number written here):
+#:
+#: 1. **The port is read before its server is up** — the bulk, e.g. `test_streaming`, `test_proxy`,
+#:    `test_tunnel`. They build the `engine_url` row, or a client base URL, from the number *before* the
+#:    engine starts, so the number has to exist before a server that has not started yet does. Each needs
+#:    its statements reordered: start, take `live.port`, write the row. That is per-file judgement, because
+#:    in some of them "the row was registered while the engine was down" is the behaviour under test, and a
+#:    blind reorder would weaken it with the suite still green. **None of these converts by substitution.**
+#: 2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a
+#:    non-`_start` helper (`test_health_event_log`, `test_model_availability`, `test_response_cap`,
+#:    `test_stream_upstream_proxy`, the `test_loadtest_*` four). There is no `_start` to alias: the block
+#:    becomes `live = await live_uvicorn.start(app)` and the number becomes `live.port`.
+#: 3. **Borrowers** (`test_admission_note`, `test_no_message_content_logging`, `test_pool_order_stepover`,
+#:    `test_queue_full_hint`, `test_route_knowledge`, `test_loadtest_realtime`): they call `x._free_port()`
+#:    on a sibling module. They convert with the host they borrow from, in the same commit — see the
+#:    borrower guard below, which is what puts both names on this list.
+#: 4. The same defect, reached another way: `port = _free_port()` inside a loop body
+#:    (`test_request_patience`), or four names unpacked from one generator
+#:    (`gap_a, gap_b, good, router = (_free_port() for _ in range(4))`, `test_endpoint_gap_walk`).
 HANDS_A_GUESSED_PORT: tuple[str, ...] = (
+    "test_admission_note.py",
     "test_anthropic_passthrough.py",
     "test_api_surface.py",
     "test_capability_probe.py",
@@ -43,10 +71,7 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_client_cancel.py",
     "test_conversation_telemetry.py",
     "test_decision_doors.py",
-    "test_discovery_enrichment.py",
     "test_endpoint_gap_walk.py",
-    "test_engine_adapters.py",
-    "test_engine_fingerprint.py",
     "test_engine_guard_revocation.py",
     "test_failover_backoff.py",
     "test_fake_engine.py",
@@ -54,6 +79,7 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_health_event_log.py",
     "test_loadtest_fair_lanes.py",
     "test_loadtest_id_forms.py",
+    "test_loadtest_realtime.py",
     "test_loadtest_stream_mix.py",
     "test_matrix_dispatch_skip.py",
     "test_mcp_http_auth.py",
@@ -61,17 +87,15 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_model_capabilities.py",
     "test_model_params.py",
     "test_model_status_verdicts.py",
-    "test_model_tombstone.py",
-    "test_monitor.py",
     "test_nested_router.py",
+    "test_no_message_content_logging.py",
     "test_pin_capacity.py",
     "test_pin_displacement.py",
-    "test_protocol_discovery.py",
+    "test_pool_order_stepover.py",
     "test_proxy.py",
+    "test_queue_full_hint.py",
     "test_realtime.py",
     "test_reasoning_effort_authority.py",
-    "test_recovery_revalidation.py",
-    "test_refresh_models.py",
     "test_refusal_log.py",
     "test_request_patience.py",
     "test_residency_enforcement.py",
@@ -79,10 +103,10 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_residency_stateless_endpoints.py",
     "test_response_cap.py",
     "test_responses_stream_usage.py",
+    "test_route_knowledge.py",
     "test_route_matrix.py",
     "test_routing_integration.py",
     "test_server_enabled.py",
-    "test_single_model_inference.py",
     "test_start_now_admission.py",
     "test_stream_upstream_proxy.py",
     "test_streaming.py",
@@ -91,6 +115,7 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_virtual_last_used.py",
     "test_virtual_model_params.py",
     "test_warm_guard.py",
+
 )
 
 
@@ -158,6 +183,32 @@ async def test_stop_is_quiet_about_a_server_that_will_not_stop() -> None:
     await live_uvicorn.stop(live)  # must not raise
 
 
+async def test_stop_also_takes_the_older_server_task_pair() -> None:
+    """A `(server, task)` pair is accepted as well as a `Live`, and that is a documented part of the interface.
+
+    A module converting off its own `_start` unpacks `server, task, port = await _start(app)` and hands its
+    teardown the pair it already had, which is what keeps those diffs to the harness block. Accepting the
+    pair is therefore deliberate rather than accidental duck typing — and `None` members are a module that
+    failed partway through starting, which a teardown must survive as well.
+    """
+    live = await live_uvicorn.start(_answering_app())
+    await live_uvicorn.stop((live.server, live.task))
+    await live_uvicorn.stop((None, None))
+    await live_uvicorn.stop(None)
+
+
+async def test_stop_names_the_shape_it_wanted_rather_than_leaking_a_server() -> None:
+    """`stop(server, task)` is the obvious mis-call, and a server nobody stops is the expensive failure.
+
+    Both wrong shapes keep the server running: the suite has dozens of them, so an unpack error nobody reads
+    or a silent skip costs a port and a task for the rest of the run. Naming the argument is cheap.
+    """
+    live = await live_uvicorn.start(_answering_app())
+    with pytest.raises(TypeError, match="not Server"):
+        await live_uvicorn.stop(live.server, live.task)
+    await live_uvicorn.stop(live)
+
+
 # -------------------------------------------------------------------------------- the guard
 def _picks_its_own_port(tree: ast.AST) -> bool:
     """Does this module define the bind-0-read-close-and-forget helper? AST rather than text, because the
@@ -177,29 +228,45 @@ def _uses_uvicorn(tree: ast.AST) -> bool:
     return False
 
 
+def _borrows_the_helper(tree: ast.AST) -> bool:
+    """Does this module reach into a sibling's helper — `ea._free_port()` — instead of owning one?
+
+    A borrower executes the same defective sequence the definer wrote, so it is the same offender. This is
+    not a hypothetical: converting `test_engine_adapters.py` removed its `def _free_port`, and
+    `test_audio_engines.py`, which had been calling it from outside, failed nine tests. Seven modules borrow
+    the trio today, and converting a host without its borrowers breaks the suite.
+    """
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "_free_port":
+            return True
+        if isinstance(node, ast.ImportFrom) and any(a.name == "_free_port" for a in node.names):
+            return True
+    return False
+
+
 def _offenders_in(directory: Path) -> list[str]:
-    """Modules that define the port-picking helper *and* start a uvicorn server.
+    """Modules that hand a released port to uvicorn, whether they picked it here or borrowed the picker.
 
     The defect is the pair: a module that picks a port for a client URL while uvicorn binds its own is fine.
 
     The substring test in front of the parse is not laziness, it is the difference between this guard costing
-    30 ms and 0.8 s: 376 files in `tests/`, and the overwhelming majority mention neither name.
+    30 ms and 0.8 s: 376 files in `tests/`, and the overwhelming majority do not mention the helper at all.
     """
     found = []
     for path in sorted(directory.glob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if "_free_port" not in text or "uvicorn" not in text:
+        if "_free_port" not in text:
             continue
         tree = ast.parse(text)
-        if _picks_its_own_port(tree) and _uses_uvicorn(tree):
+        if _borrows_the_helper(tree) or (_picks_its_own_port(tree) and _uses_uvicorn(tree)):
             found.append(path.name)
     return found
 
 
 @functools.cache
 def _offenders() -> tuple[str, ...]:
-    """The repo-wide answer, computed once: the ledger has 56 names in it and a guard that rescans the tree
-    per entry turns this file into the slowest thing in the suite (#935 measured 75 s the first time)."""
+    """The repo-wide answer, computed once: the ledger is dozens of names long, and a guard that rescans the
+    tree per entry turns this file into the slowest thing in the suite (#935 measured 75 s the first time)."""
     return tuple(_offenders_in(TESTS))
 
 
@@ -227,6 +294,23 @@ def test_the_guard_notices_the_pattern_it_exists_to_stop(tmp_path: Path) -> None
     (tmp_path / "innocent_server.py").write_text(
         "async def go(app):\n    return uvicorn.Config(app)\n", encoding="utf-8")
     assert _offenders_in(tmp_path) == ["guilty.py"]
+
+
+def test_the_guard_notices_a_module_that_borrows_the_helper(tmp_path: Path) -> None:
+    """`ea._free_port()` is the same race, reached through an import — so it is the same offender.
+
+    Seven modules borrow the host module's `_free_port`/`_start`/`_shutdown` trio as a harness, which means
+    converting a host silently breaks its borrowers (#935 found this by breaking nine tests in
+    `test_audio_engines.py`). Listing the borrowers is what makes converting a host and its borrowers one
+    piece of work instead of two.
+    """
+    (tmp_path / "borrower.py").write_text(
+        "import host\n\n\ndef go():\n    return host._free_port()\n", encoding="utf-8")
+    (tmp_path / "importer.py").write_text(
+        "from host import _free_port\n\n\ndef go():\n    return _free_port()\n", encoding="utf-8")
+    (tmp_path / "mentions_it_in_prose.py").write_text(
+        '"""`_free_port` is the bug."""\n\n\ndef go():\n    return 0\n', encoding="utf-8")
+    assert _offenders_in(tmp_path) == ["borrower.py", "importer.py"]
 
 
 def test_the_ratchet_is_not_padded_with_an_entry_that_learns_nothing() -> None:

@@ -10,15 +10,14 @@ after a refresh), the unreachable path (502), and the button's presence on the s
 from __future__ import annotations
 
 import asyncio
-import socket
 import uuid
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.admin.servers import refresh_server
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
@@ -30,31 +29,12 @@ DEAD_ENGINE = "http://127.0.0.1:59997"
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(engine: FastAPI, port: int):
-    config = uvicorn.Config(engine, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
+# `live_uvicorn` instead of a hand-picked port: #935. A released port can be taken by another process
+# before uvicorn binds it, and the failure lands as CancelledError in whoever is waiting for the server.
+_start = live_uvicorn.start
 
 async def _shutdown(server, task) -> None:
-    server.should_exit = True
-    try:
-        await asyncio.wait_for(task, timeout=5)
-    except (TimeoutError, asyncio.CancelledError, Exception):
-        pass
+    await live_uvicorn.stop((server, task))
 
 
 async def _ensure_tables() -> None:
@@ -95,8 +75,7 @@ def test_refresh_endpoint_discovers_a_model_the_router_had_not_seen():
 
     async def _go() -> tuple[int, int]:
         await _ensure_tables()
-        port = _free_port()
-        server, task = await _start(engine, port)
+        server, task, port = await _start(engine)
         try:
             factory = get_session_factory()
             async with factory() as session:

@@ -104,15 +104,32 @@ async def start(app: FastAPI, *, lifespan: str = "on") -> Live:
         await asyncio.sleep(0.05)
 
 
-async def stop(*lives: Live) -> None:
+async def stop(*lives: Live | tuple) -> None:
     """Ask each server to exit, and never fail a test over a server that would not be stopped.
 
-    A teardown that raises hides the real failure that happened before it — which is how #226's probe leak
-    read as a probe bug. Best-effort is the right shape here.
+    Accepts the `(server, task)` pair as well as a `Live`, because a module converting off its own `_start`
+    keeps the shape its teardown already passed (#935), and a helper that rejects it fails tests for the
+    wrong reason. `None`, and a pair with `None` in it, is a module that failed before it had a server:
+    skipping it is the point. A teardown that raises hides the real failure that happened before it — which
+    is how #226's probe leak read as a probe bug. Best-effort is the right shape here.
     """
-    for live in lives:
-        live.server.should_exit = True
+    for item in lives:
+        if item is None:
+            continue
+        if isinstance(item, Live):
+            server, task = item.server, item.task
+        elif isinstance(item, tuple) and len(item) == 2:
+            server, task = item
+        else:
+            raise TypeError(
+                f"stop takes a `Live` or a `(server, task)` pair, not {type(item).__name__}: passing the "
+                f"two handles as separate arguments means `stop(a, b)`, and neither one is a pair"
+            )
+        if server is not None:
+            server.should_exit = True
+        if task is None:
+            continue
         try:
-            await asyncio.wait_for(live.task, timeout=5)
+            await asyncio.wait_for(task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):
-            live.task.cancel()
+            task.cancel()

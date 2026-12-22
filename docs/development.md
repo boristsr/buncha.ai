@@ -395,12 +395,16 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
 - **Proxy / streaming tests** run the router and a mock engine in one loop with uvicorn
   (`tests/test_proxy.py`, `tests/test_streaming.py`), and advertise port-unique model ids so servers never
   collide. Start those servers with `tests/live_uvicorn.py` — `live = await live_uvicorn.start(app)`, then
-  connect to `live.port`, then `await live_uvicorn.stop(live)`. **Do not pick a port yourself**: binding `0`,
+  connect to `live.port`, then `await live_uvicorn.stop(live)`; a test that never reads the number unpacks
+  `server, task, _ = await live_uvicorn.start(app)`. **Do not pick a port yourself**: binding `0`,
   reading the number, closing the socket and handing that number to uvicorn leaves a window in which another
   process takes it, and the failure is not "address in use" — uvicorn raises `SystemExit` inside its task,
   which cancels the loop's other awaits, so the test dies as `CancelledError` around a cause nobody sees
-  (#935, #226 comment 5773). `tests/test_live_server_ports.py` lists the modules still pre-picking, and
-  fails when a new one joins.
+  (#935, #226 comment 5773). Because the number only exists after startup, **start the engine before writing
+  the `engine_url` row that points at it**, not after. `tests/test_live_server_ports.py` lists the modules
+  still pre-picking, and fails when a new one joins. Converting one means converting the modules that borrow
+  its `_free_port`/`_start`/`_shutdown` from outside — they are on the same list, and the host alone breaks
+  them.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test
   does not need the HTTP surface.
 

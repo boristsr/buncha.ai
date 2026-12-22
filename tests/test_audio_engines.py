@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse
 from sqlmodel import select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 import test_engine_adapters as ea
 from buncha_ai.db import get_session_factory
 from buncha_ai.models import (
@@ -215,18 +216,22 @@ async def _detect_only(app: FastAPI) -> tuple[str | None, str | None]:
 
 
 def _with_server(app: FastAPI, work):
-    """Run an async ``work(server_id)`` against ``app`` served on a free port, with a direct
-    ``Server`` row pointed at it and the engine shut down afterwards either way."""
+    """Run an async ``work(server_id)`` against ``app`` served on a live port, with a direct
+    ``Server`` row pointed at it and the engine shut down afterwards either way.
+
+    The engine is started first and the row points at the port it was given: with uvicorn choosing the
+    number there is nothing to pick beforehand (#935). This module used to borrow ``ea._free_port`` from
+    ``test_engine_adapters``, which is the same released-port race reached through an import.
+    """
     async def go():
-        port = ea._free_port()
-        server, task = await ea._start(app, port)
+        live = await live_uvicorn.start(app)
         try:
             owner_id = await ea._owner_id()
             factory = get_session_factory()
             async with factory() as session:
                 srv = Server(
                     owner_id=owner_id, name=f"audio-{uuid.uuid4().hex[:8]}",
-                    connect_mode=ConnectMode.direct, engine_url=f"http://127.0.0.1:{port}",
+                    connect_mode=ConnectMode.direct, engine_url=f"http://127.0.0.1:{live.port}",
                     share_scope=ShareScope.owner,
                 )
                 session.add(srv)
@@ -235,7 +240,7 @@ def _with_server(app: FastAPI, work):
                 sid = srv.id
             return await work(sid)
         finally:
-            await ea._shutdown((server, task))
+            await live_uvicorn.stop(live)
 
     return asyncio.run(go())
 

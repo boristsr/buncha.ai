@@ -21,15 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-import socket
 import time
 import uuid
 
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.models import (
     ConnectMode,
@@ -84,34 +83,10 @@ def _lmstudio_like(states: dict[str, str], native_calls: list[int]) -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# `live_uvicorn` instead of a hand-picked port: #935. A released port can be taken by another process
+# before uvicorn binds it, and the failure lands as CancelledError in whoever is waiting for the server.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _ensure_tables() -> None:
@@ -177,8 +152,7 @@ def test_recovery_republishes_cold_models_as_unloaded():
     native_calls: list[int] = []
 
     async def _go() -> None:
-        port = _free_port()
-        server, task = await _start(_lmstudio_like(states, native_calls), port)
+        server, task, port = await _start(_lmstudio_like(states, native_calls))
         try:
             sid = await _seed_server(port)
             warmth.reset()
@@ -221,8 +195,7 @@ def test_first_dispatch_after_recovery_rederives_warmth():
     native_calls: list[int] = []
 
     async def _go() -> None:
-        port = _free_port()
-        server, task = await _start(_lmstudio_like(states, native_calls), port)
+        server, task, port = await _start(_lmstudio_like(states, native_calls))
         try:
             sid = await _seed_server(port)
             warmth.reset()
@@ -268,8 +241,7 @@ def test_steady_cycles_read_load_state_once_and_never_invalidate_warmth():
     native_calls: list[int] = []
 
     async def _go() -> None:
-        port = _free_port()
-        server, task = await _start(_lmstudio_like(states, native_calls), port)
+        server, task, port = await _start(_lmstudio_like(states, native_calls))
         try:
             sid = await _seed_server(port)
             warmth.reset()

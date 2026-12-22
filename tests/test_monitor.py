@@ -3,19 +3,17 @@ consecutive-failure threshold, retention pruning, and the dashboard / analytics 
 """
 from __future__ import annotations
 
-import asyncio
 import os
-import socket
 import uuid
 from datetime import timedelta
 
 import httpx
-import uvicorn
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
@@ -39,34 +37,10 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# `live_uvicorn` instead of a hand-picked port: #935. A released port can be taken by another process
+# before uvicorn binds it, and the failure lands as CancelledError in whoever is waiting for the server.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _ensure_tables() -> None:
@@ -141,8 +115,8 @@ async def test_health_degrades_after_consecutive_failures_and_recovers():
             return JSONResponse({"error": "engine down"}, status_code=500)
         return {"object": "list", "data": [{"id": "hm", "object": "model", "owned_by": "mock"}]}
 
-    port = _free_port()
-    engine_pair = await _start(engine, port)
+    engine_pair = await _start(engine)
+    port = engine_pair.port
     clear_health_state()
     try:
         owner = await _make_owner()
@@ -262,8 +236,8 @@ async def test_retention_prunes_old_logs_and_expired_state():
 
 # --------------------------------------------------------------------------- dashboard / analytics
 async def test_dashboard_and_analytics_pages_render_for_admin():
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         # Ensure the admin (bootstrap skips when other tests created users first) and
         # seed a request log so the pages have data to render.

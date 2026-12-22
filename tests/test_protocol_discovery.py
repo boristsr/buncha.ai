@@ -24,16 +24,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.models import ConnectMode, Server, ShareScope, User
 from buncha_ai.proxy.discovery import discover_server
@@ -225,34 +224,10 @@ def test_stored_protocols_reports_unknown_without_the_routing_fallback():
 
 
 # --------------------------------------------------------------------------- discovery wiring
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# `live_uvicorn` instead of a hand-picked port: #935. A released port can be taken by another process
+# before uvicorn binds it, and the failure lands as CancelledError in whoever is waiting for the server.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _owner_id() -> int:
@@ -282,8 +257,7 @@ async def _serve(app: FastAPI):
         return await call_next(request)
 
     app.middleware("http")(_counting)
-    port = _free_port()
-    server, task = await _start(app, port)
+    server, task, port = await _start(app)
     owner_id = await _owner_id()
     factory = get_session_factory()
     async with factory() as session:
