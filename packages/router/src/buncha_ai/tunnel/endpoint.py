@@ -8,7 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Awaitable
+from typing import Any
 
+import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from sqlmodel import select
 
@@ -116,6 +119,45 @@ async def _heartbeat(conn: TunnelConnection) -> None:
         pass
     except Exception:  # pragma: no cover - defensive
         pass
+
+
+# How long one tunnel teardown step may take before the handler stops waiting for it. The same ceiling
+# as `db.session_scope`'s teardown (#175), because it is the same class of step: an await that has to
+# finish for the fleet's picture to be right, on a task whose link is being cancelled.
+TEARDOWN_GUARD_S = 10.0
+
+
+async def _cleanup_step(step: Awaitable[Any], *, name: str, server_id: int, log) -> bool:
+    """Run one teardown step where neither an interruption nor a stall can leave the fleet wrong.
+
+    `tunnel_ws`'s `finally` is the only owner of a machine's "the link is gone" bookkeeping, and two of
+    its statements are awaits. A cancellation delivered at one of them aborts everything after it: the
+    row goes on reading `online` for a socket that is gone, the registry keeps holding the dead
+    connection, and callers parked in that machine's queue are never failed. That is #175's cancellation
+    interaction on a different path, so it gets #175's shape — a shielded scope takes the step out of
+    anyio's cancellation-delivery reach, and the deadline bounds a step that cannot finish.
+
+    Each step is shielded and guarded **on its own**, rather than the whole cleanup inside one scope, and
+    the order of the two calls in the handler is what makes that matter: a stalled outbound close must not
+    be able to starve the status write, which is the statement the rest of the router reads.
+
+    Returns whether the step completed. A step that timed out is recorded and the cleanup carries on —
+    the handler is allowed to die, and letting one stalled step go is what lets the other still run.
+    Anything else the step raises travels out unchanged: this is not a place to hide a real fault.
+    """
+    try:
+        with anyio.CancelScope(shield=True), anyio.fail_after(TEARDOWN_GUARD_S):
+            await step
+    except TimeoutError:
+        log.warning(
+            "tunnel_teardown_step_timed_out",
+            server_id=server_id,
+            step=name,
+            guard_s=TEARDOWN_GUARD_S,
+            rule="one teardown step may not hold the fleet's picture of a machine open (#999)",
+        )
+        return False
+    return True
 
 
 def _pending_id(conn: TunnelConnection, msg: dict) -> int | None:
@@ -423,6 +465,16 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         # two lines above, so there is no pool underneath it. Asking again after the agent returns builds
         # a fresh one, which is the point — this process should not be holding transport state for a
         # machine it can no longer reach, and a reconnect is exactly when the row's facts move.
-        await close_server_clients(server.id)
-        await _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code)
+        #
+        # The two awaits below are the reason #999 exists: an interruption delivered at either one used to
+        # skip the rest, so the row kept reading `online` for a socket that was gone. Each runs through
+        # `_cleanup_step`, and the close is deliberately *before* the write only because that is the order
+        # this path has always had — the guard on each step is what means a stalled close can no longer
+        # cost the write.
+        await _cleanup_step(close_server_clients(server.id), name="close_server_clients",
+                            server_id=server.id, log=log)
+        await _cleanup_step(
+            _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code),
+            name="set_status_offline", server_id=server.id, log=log,
+        )
         log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)

@@ -623,6 +623,13 @@ Queue bounds and drain order:
   answered when the switch moved. `fail_server`, the tunnel-close path, keeps failing **every** waiter it
   held — gone is a harder event than switched off, and re-routing a mid-wait caller is still §12's open
   half.
+  That path now runs to completion even when the link's own task is cancelled mid-teardown (#999): each
+  awaitable step of `tunnel_ws`'s cleanup runs inside a shielded scope with its own bounded guard, so a
+  cancellation that lands inside it cannot leave the row reading `online` for a socket that is gone, the
+  registry holding the dead connection, or these waiters never failed. Before it, a cancellation
+  delivered at the first of those two awaits skipped everything after it — which is the failure the queue
+  would otherwise have to notice on its own, and the reason #948's harness could not leave a websocket
+  session whose handler was still cleaning up.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
 * **A stateless request pays no residency hold (#690).** The speech and image routes — image
