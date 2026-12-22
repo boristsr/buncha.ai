@@ -64,7 +64,7 @@
     </form>
   </details>
 
-  <h2>{% if user.is_admin %}{% trans %}All tokens{% endtrans %}{% else %}{% trans %}Your tokens{% endtrans %}{% endif %}</h2>
+  <h2>{% if admin_view %}{% trans %}All tokens{% endtrans %}{% else %}{% trans %}Your tokens{% endtrans %}{% endif %}</h2>
   {# #822's containment view: an administrator's list is every account's rows, each naming its owner,
      so a leaked or abandoned credential under any account is visible and stoppable from here. An
      ordinary account's list stays its own (#206) — and no account's list ever carries another
@@ -77,7 +77,7 @@
       <thead>
         <tr>
           <th title="{{ _('The label you gave the token. The token itself is shown once, at mint, and cannot be read back.') }}">{% trans %}Name{% endtrans %}</th>
-          {% if user.is_admin %}<th title="{{ _('The account this token authenticates as, with its rights over the servers and keys that account owns. Tokens are minted for the caller only, so this is normally the account whose name appears in Minted by; a difference here is a historical hand-out — a token minted for another account, from the days when that was allowed.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
+          {% if admin_view %}<th title="{{ _('The account this token authenticates as, with its rights over the servers and keys that account owns. Tokens are minted for the caller only, so this is normally the account whose name appears in Minted by; a difference here is a historical hand-out — a token minted for another account, from the days when that was allowed.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
           <th title="{{ _('When the token was minted, in UTC; your browser shows local time once JavaScript runs.') }}">{% trans %}Created{% endtrans %}</th>
           <th title="{{ _('The last admin API call that authenticated with this token. &#8220;never&#8221; means nothing has used it since it was minted — it is still live and still able to call.') }}">{% trans %}Last used{% endtrans %}</th>
           <th title="{{ _('When it stops authenticating. &#8220;never&#8221; means no expiry was set, so revoking here is the only way to retire it. Enforced at auth: an expired token answers 401, and it is listed below as expired rather than silently kept.') }}">{% trans %}Expires{% endtrans %}</th>
@@ -90,7 +90,7 @@
         {% for t in live_tokens %}
           <tr>
             <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
-            {% if user.is_admin %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
+            {% if admin_view %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
             <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>
@@ -137,7 +137,7 @@
       <thead>
         <tr>
           <th title="{{ _('The label the token had.') }}">{% trans %}Name{% endtrans %}</th>
-          {% if user.is_admin %}<th title="{{ _('The account this token authenticated as.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
+          {% if admin_view %}<th title="{{ _('The account this token authenticated as.') }}">{% trans %}Owner{% endtrans %}</th>{% endif %}
           <th title="{{ _('When it was minted, in UTC.') }}">{% trans %}Created{% endtrans %}</th>
           <th title="{{ _('The last call that authenticated with it, in UTC. A &#8220;never&#8221; here means the token was never used at all.') }}">{% trans %}Last used{% endtrans %}</th>
           <th title="{{ _('The moment it stopped authenticating.') }}">{% trans %}Expired{% endtrans %}</th>
@@ -150,7 +150,7 @@
         {% for t in dead_tokens %}
           <tr>
             <td>{{ t.name }} <span class="muted">#{{ t.id }}</span></td>
-            {% if user.is_admin %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
+            {% if admin_view %}<td>{{ t.owner_username or '—' }}</td>{% endif %}
             <td><time class="ts" datetime="{{ t.created_at | iso_utc }}">{{ t.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
             <td>
               {% if t.last_used_at %}<time class="ts" datetime="{{ t.last_used_at | iso_utc }}">{{ t.last_used_at.strftime('%Y-%m-%d %H:%M') }}</time>

@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import Server, ServerModel, User
@@ -75,7 +76,7 @@ async def _priceable_row(db: AsyncSession, row_id: int, user: User) -> tuple[Ser
     if row is None:
         raise HTTPException(status_code=404, detail="Model row not found")
     server = await db.get(Server, row.server_id)
-    if server is not None and server.owner_id != user.id and not user.is_admin:
+    if server is not None and server.owner_id != user.id and not admin_authority_holds(user):
         raise HTTPException(status_code=404, detail="Model row not found")
     if row.deleted_at is not None:
         raise HTTPException(
@@ -122,7 +123,7 @@ async def list_costs(
         .join(Server, Server.id == ServerModel.server_id)
         .order_by(ServerModel.model_id)
     )
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     if not include_tombstoned:
         stmt = stmt.where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))

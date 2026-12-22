@@ -16,6 +16,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import buildinfo
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
@@ -200,7 +201,7 @@ async def list_tokens(
     `expired: true`, because a stale credential somebody is still trying to use is worth seeing.
     """
     stmt = select(AdminApiToken).order_by(AdminApiToken.id)
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(AdminApiToken.user_id == user.id)
     rows = (await db.exec(stmt)).all()
     people = {u.id: u for u in (await db.exec(
@@ -242,7 +243,7 @@ async def revoke_token(
     already keeps revoke for the same reason. Minting refuses, revoking does not.
     """
     record = await db.get(AdminApiToken, token_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         raise HTTPException(status_code=404, detail="Token not found")
     await db.delete(record)
     await db.commit()

@@ -17,7 +17,7 @@
      #809: the clause carries its capital, because a paragraph directly under the page title
      reads as the start of one; the msgid stays a clause (#353), capitalised with it. #}
   <p class="muted">
-    {% if user.is_admin %}{% trans %}Admin (all activity){% endtrans %}{% else %}{% trans %}Your activity{% endtrans %}{% endif %}: <strong>{{ user.username }}</strong>.
+    {% if admin_view %}{% trans %}Admin (all activity){% endtrans %}{% else %}{% trans %}Your activity{% endtrans %}{% endif %}: <strong>{{ user.username }}</strong>.
     {% trans %}Metrics below cover the last 24 hours.{% endtrans %}
   </p>
 
@@ -32,7 +32,7 @@
        tiles are the load on the servers they own — stated rather than implied. #}
     <div class="stat" title="Requests the engines are answering right now, against each server's concurrency cap. Not a windowed count: it is the scheduler's live state, refreshed by the poll rather than by a reload.">
       <span class="stat-value" id="live-active-total">{{ live_active }}</span>
-      <span class="stat-label">{% trans trimmed count=live_active %}Request in flight{% pluralize %}Requests in flight{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_active %}Request in flight{% pluralize %}Requests in flight{% endtrans %}{% if not admin_view %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     {# #763: the other half of the question the tile above asks. That one is scoped to the servers
        this viewer can see, and a server shared with them carries no live figures (#206), so it says
@@ -44,11 +44,11 @@
     </div>
     <div class="stat" title="Requests the router is holding a slot for but has not dispatched yet: waiting behind a server's concurrency cap or a warm-model gate. This is queue depth, not queue wait — the wait itself is the Avg latency tiles below and the Wait column on the Requests page.">
       <span class="stat-value" id="live-queued-total">{{ live_queued }}</span>
-      <span class="stat-label">{% trans trimmed count=live_queued %}Request queued{% pluralize %}Requests queued{% endtrans %}{% if not user.is_admin %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_queued %}Request queued{% pluralize %}Requests queued{% endtrans %}{% if not admin_view %} {% trans %}on your servers{% endtrans %}{% endif %}</span>
     </div>
     <div class="stat" title="Realtime sockets open right now. Not scheduler state: an idle session holds no slot and queues nothing, so the two tiles beside it can read 0 while a key is holding several sockets open — and every turn one of them later asks for takes a slot for its whole duration. Refused at the handshake past `realtime_max_sessions_per_key` (and `realtime_max_sessions_per_ip` when set).">
       <span class="stat-value" id="live-realtime-total">{{ live_realtime }}</span>
-      <span class="stat-label">{% trans trimmed count=live_realtime %}Realtime session{% pluralize %}Realtime sessions{% endtrans %}{% if not user.is_admin %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
+      <span class="stat-label">{% trans trimmed count=live_realtime %}Realtime session{% pluralize %}Realtime sessions{% endtrans %}{% if not admin_view %} {% trans %}from your keys{% endtrans %}{% endif %}</span>
     </div>
   </section>
 
@@ -122,7 +122,7 @@
   </p>
 
   <h2>{% trans %}Servers{% endtrans %}</h2>
-  <p class="muted">{% trans %}Servers your keys can route to: ones you own, plus ones shared with you{% endtrans %}{% if not user.is_admin %} — {% trans %}a server you don't own is configured by its owner{% endtrans %}{% endif %}.</p>
+  <p class="muted">{% trans %}Servers your keys can route to: ones you own, plus ones shared with you{% endtrans %}{% if not admin_view %} — {% trans %}a server you don't own is configured by its owner{% endtrans %}{% endif %}.</p>
   {% if servers %}
     {# #204: the shared per-server component, so this table, the Servers page and Analytics
        report the same fields over the same window instead of three vocabularies. #}

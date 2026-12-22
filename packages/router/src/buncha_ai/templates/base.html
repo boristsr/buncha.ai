@@ -110,8 +110,9 @@
         {# #292: administrative authority goes with the account's live state, not with the flag —
            a suspended admin keeps the pages about their own objects and loses the two that act on
            everybody else's. The routes behind these links refuse the same way (`_require_admin_page`),
-           so hiding them is honest rather than a shortcut. #}
-        {% if user.is_admin and user.is_active %}
+           so hiding them is honest rather than a shortcut. #944: `admin_view` is that rule, computed
+           once in `render()`; `user.is_admin` alone would put these links back on a suspended account. #}
+        {% if admin_view %}
           <a href="/users">{% trans %}Users{% endtrans %}</a>
           <a href="/settings">{% trans %}Settings{% endtrans %}</a>
           {# #408: the routing digest sits with Users and Settings rather than beside Analytics because

@@ -213,7 +213,7 @@
                      the tooltip says both halves on the spot rather than leaving a grantee to infer
                      which is which. An admin's wording differs only because nothing is hidden from
                      them, and a tooltip must not claim otherwise. #}
-                  {% set admin_viewer = user is defined and user.is_admin %}
+                  {% set admin_viewer = admin_view %}
                   <span class="tag" title="{% if admin_viewer %}{% trans name=s.owner %}Owned by {{ name }}. As an admin you read this server in full: its capacity, load, models and metrics are all shown to you.{% endtrans %}{% else %}{% trans name=s.owner %}Owned by {{ name }}, who shares it with you. You may route to it and see whether the health monitor reaches it; its capacity, load, models and metrics stay its owner's.{% endtrans %}{% endif %}">{% trans %}shared{% endtrans %}{% if s.owner %} · {{ s.owner }}{% endif %}</span>
                 {% endif %}
                 {#- #194: the connect mode is withheld from a viewer who does not own the server

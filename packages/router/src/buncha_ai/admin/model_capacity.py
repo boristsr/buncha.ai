@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_user
 from ..db import session_scope
 from ..models import Server, ServerModel, User
@@ -34,7 +35,7 @@ async def _contributing_servers(user: User, db: AsyncSession) -> dict[int, Serve
     here too, or the capacity page would count slots nobody can actually reach.
     """
     stmt = select(Server).where(Server.deleted_at.is_(None))
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     servers = (await db.exec(stmt)).all()
     inactive = await inactive_owner_ids(db)

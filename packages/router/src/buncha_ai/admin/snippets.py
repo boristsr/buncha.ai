@@ -48,6 +48,7 @@ from fastapi import Request
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.keys import KeyPrincipal
 from ..config import Settings, get_settings
 from ..genparams import stored_params
@@ -374,7 +375,7 @@ def key_principal(record: ClientKey, owner: User | None) -> KeyPrincipal:
         user_id=record.user_id,
         priority=record.priority,
         privacy_mode=record.privacy_mode,
-        is_admin=bool(owner and owner.is_admin),
+        is_admin=bool(owner and admin_authority_holds(owner)),
     )
 
 

@@ -14,7 +14,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db import session_scope
 from ..models import AdminApiToken, User, utcnow
-from .account_state import DISABLED_ADMIN_REFUSAL, write_refusal
+from .account_state import DISABLED_ADMIN_REFUSAL, admin_authority_holds, write_refusal
 from .session_epoch import current_epoch
 from .sessions import SESSION_COOKIE, read_session_cookie
 from .tokens import hash_token
@@ -124,13 +124,20 @@ async def require_active_account(user: User = Depends(require_user)) -> User:
 
 
 async def require_admin(user: User = Depends(require_user)) -> User:
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="Admin privileges required")
     # #292: a deactivated account keeps managing its own objects, and that is all it keeps. Admin
     # authority is not one of its objects — it is the router's, and the flag that says the account
     # is suspended has to mean something on the surfaces that act on everybody else's servers,
     # accounts and settings. The last-active-admin guard (`admin/users._ensure_not_last_admin`) is
     # what keeps this from ever being a lockout: someone always holds the re-enable lever.
-    if user.deleted_at is not None or not user.is_active:
+    #
+    # #944 is why this calls the predicate instead of testing the two state columns here: the same
+    # rule is asked on the far larger surface that authenticates with `require_user` and then decides
+    # with the raw flag (`_get_owned`, the analytics scope, the SSR helpers), and a second spelling of
+    # "is this authority live" is how one door suspends an account and another does not. The generic
+    # refusal for a non-admin is answered first, so an ordinary account is not told that suspension
+    # exists.
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+    if not admin_authority_holds(user):
         raise HTTPException(status_code=403, detail=DISABLED_ADMIN_REFUSAL)
     return user

@@ -25,6 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_user
 from ..capabilities import (
     CAPABILITY_FIELDS,
@@ -69,7 +70,7 @@ async def _visible_row(db: AsyncSession, user: User, row_id: int) -> tuple[Serve
     server = await db.get(Server, row.server_id)
     if server is None or server.deleted_at is not None:
         raise HTTPException(404, "Model row not found")
-    if not user.is_admin and server.owner_id != user.id:
+    if not admin_authority_holds(user) and server.owner_id != user.id:
         raise HTTPException(404, "Model row not found")
     return row, server
 
@@ -104,7 +105,7 @@ async def list_model_capabilities(
         .join(Server, Server.id == ServerModel.server_id)
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
     )
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all()
     return [_to_out(row, server) for row, server in rows]

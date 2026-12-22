@@ -2247,8 +2247,12 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   credential, enabling a
   server (REST `/enable`, the PATCH `enabled` field, the SSR Enable form — the enable guard stays, so
   whoever suspended the account cannot keep its fleet running through the switch). A suspended admin
-  keeps its own pages and loses Users and Settings (`403`), which is safe because the last-active-admin
-  guard means an active administrator always exists (§10.4). An account cannot reactivate itself.
+  keeps its own pages and loses administrative authority everywhere it is exercised, not only on Users
+  and Settings (`403` / `404`): #944 made every owner-or-admin test and every fleet-wide analytics scope
+  ask `auth/account_state.admin_authority_holds` rather than read the `is_admin` flag, so a retired
+  operator cannot read or change another account's servers, keys, profiles, model rows or request ledger
+  with a credential that still signs in. This is safe because the last-active-admin guard means an active
+  administrator always exists (§10.4). An account cannot reactivate itself.
   A model hosted only on a parked fleet answers `403 owner_disabled` without `Retry-After`
   (`docs/api.md` §7), not `503` — retrying cannot change an account's state. A reactivation stamps
   `sessions_invalidated_at` (#276) because a session may have been signed in during the suspension.

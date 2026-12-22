@@ -169,7 +169,7 @@
        rhythm is the `<h2>`, and N cards under one h2 stacked flush without a rule of their own. #}
     <div class="card-list">
     {% for p in profiles %}
-      {% set editable = p.owner_id == user.id or user.is_admin %}
+      {% set editable = p.owner_id == user.id or admin_view %}
       {% set public = owner_names[p.owner_id] ~ '/' ~ p.name %}
       <div class="card">
         <div class="server-head">

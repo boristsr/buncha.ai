@@ -15,7 +15,7 @@
          so splitting here is what lets a language put the clause wherever it reads correctly instead
          of bolting it to one side. `period` is the page's own label for the range; it is already
          English, so it interpolates and the sentence frame still translates. #}
-      {% if user.is_admin %}
+      {% if admin_view %}
         {% trans period=period %}Period: <strong>{{ period }}</strong>. Latest 100 attempts in it.{% endtrans %}
       {% else %}
         {% trans period=period %}Period: <strong>{{ period }}</strong> — your requests and the requests that ran on servers you own. Latest 100 attempts in it.{% endtrans %}
@@ -36,7 +36,7 @@
          `{% pluralize %}` — which extracts as the `(singular, plural)` pair `ngettext` needs and is
          the reason `i18n` installs `ngettext` at all. Byte-identical English in both cases: the two
          forms are the two strings the conditional was producing. #}
-      {% if user.is_admin %}
+      {% if admin_view %}
         — {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
       {% else %}
         — {% trans n=window %}last {{ n }} hour for your requests and the requests that ran on servers you own{% pluralize %}last {{ n }} hours for your requests and the requests that ran on servers you own{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
@@ -88,7 +88,7 @@
         {% endfor %}
       </select>
     </label>
-    {% if user.is_admin %}
+    {% if admin_view %}
     <label>
       {% trans %}User{% endtrans %}
       <select name="user_id">
@@ -125,7 +125,7 @@
   <p class="muted">
     {% trans %}Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.{% endtrans %}
   </p>
-  {% if not user.is_admin %}
+  {% if not admin_view %}
     <p class="muted">
       {% trans trimmed %}A row from another account that ran on a server you own keeps its timings and token counts — that is your load — and reads "another user" / "another user's key" instead of naming them. The client address stays: it is how you diagnose a server, and it identifies a network source, not an account here.{% endtrans %}
     </p>

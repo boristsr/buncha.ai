@@ -742,11 +742,32 @@ So a suspension is now a **gate on live account state**, never a write to the fl
 | Creating a server, minting a client key, creating a virtual profile, minting an admin API token, regenerating a tunnel credential, enabling a server | `auth/deps.require_active_account` on the REST routes, `_refuse_suspended_write` on the panel forms; `admin/cascade.owner_account_active` keeps the enable guard. Revoking stays open on every credential, including `DELETE /admin/api/v1/tokens/{id}` (#356) — a parked account keeps the levers that reduce its exposure |
 | The health cycle probing or re-probing its engines, and `POST /servers/{id}/refresh` | `monitor/health.py` skips the server **without advancing the offline backoff** (#32 — a suspension says nothing about the machine), `proxy/discovery.discover_server` returns before dialling, and both surfaces answer `403` rather than `502`/unreachable |
 | A model hosted only on a parked fleet | `403 owner_disabled` (§9) with no `Retry-After`: retrying cannot change an account's state. A model with at least one genuinely retryable host still answers `503` `model_unavailable` (#64's "retrying is honest" rule) |
-| Its administrative authority — the Users and Settings pages, and `require_admin` | `auth/deps.require_admin`, `_require_admin_page`. Safe because the last-active-admin guard means an active administrator always exists (§10.4) |
+| Its administrative authority — every door that lets one account act on another's objects | `auth/account_state.admin_authority_holds`, read by `require_admin`, `_require_admin_page` **and every owner-or-admin helper and fleet-wide scope** (`#944`, see below). Safe because the last-active-admin guard means an active administrator always exists (§10.4) |
+
+**Authority is suspended on every door, not only the administrator's one (#944).** `require_admin`
+refused a deactivated account from the start, but most owner-or-admin routes authenticate with
+`require_user` — which answers identity, not state — and then decide with the raw flag:
+
+```python
+if server is None or (server.owner_id != user.id and not user.is_admin):   # admin/servers.py
+```
+
+A suspended administrator therefore kept a working cookie or bearer token and kept another account's
+servers, client keys, virtual profiles, model params, capabilities and costs, fleet-wide analytics and
+the request ledger. Every one of those decisions now asks `admin_authority_holds(user)` — 69 call sites
+across the admin modules — so the question has one answer. The panel renders the same rule once, as
+`admin_view`, computed in `render()` and read by 28 template branches, so a page cannot offer "All
+tokens", an owner column, or an edit control on someone else's machine that the route behind it refuses.
+Two things are deliberately **not** changed by this: the Profile page still shows the account its
+**admin** tag, because that reports the flag the account carries rather than what it currently grants,
+and the page's own deactivation line says an administrator has to restore it; and revoking stays open on
+every credential (#356), including `admin/channels.py`, which never reads the flag at all.
+`tests/test_deactivated_admin_cross_account.py`
+pins the refusals, that nothing is written behind a refusal, that listings and analytics become
+own-scope, that the account still manages what it owns, and that an active administrator is unaffected.
 
 What it does **not** stop, because an admin flipping one flag must not strip someone of control
 over their own machines:
-
 * Signing in. The login gate checks `deleted_at`, not `is_active` — a **deleted** account is
   credential-inert, a suspended one is not. Every page about the account's own objects still works
   (Servers, Keys, Virtual, Params, Costs, Profile), with a banner naming what the suspension stops.

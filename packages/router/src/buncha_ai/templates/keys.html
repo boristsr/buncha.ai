@@ -116,7 +116,7 @@
      heading. The split is by `user_id`, the column the query itself filtered on, so the two lists
      cannot disagree with the rows the database handed over. #}
   {% set all_keys = keys | list %}
-  {% if user.is_admin %}
+  {% if admin_view %}
     {% set own_keys = all_keys | selectattr('user_id', 'eq', user.id) | list %}
     {% set foreign_keys = all_keys | rejectattr('user_id', 'eq', user.id) | list %}
   {% else %}
@@ -225,7 +225,7 @@
               {% if k.waiting_bound is none %}<span class="muted">{% trans %}inherits{% endtrans %}</span>
               {% elif k.waiting_bound == 0 %}<span class="muted">{% trans %}unbounded{% endtrans %}</span>
               {% else %}{{ k.waiting_bound }}{% endif %}
-              {% if user.is_admin %}
+              {% if admin_view %}
                 <form method="post" action="/keys/{{ k.id }}/bound" class="inline key-bound">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <label class="sr-only" for="key-bound-{{ k.id }}">

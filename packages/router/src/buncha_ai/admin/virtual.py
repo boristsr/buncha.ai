@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
 from ..models import ProfileUser, ShareScope, User, VirtualProfile
@@ -181,7 +182,7 @@ async def update_profile(
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
-    if profile.owner_id != user.id and not user.is_admin:
+    if profile.owner_id != user.id and not admin_authority_holds(user):
         raise HTTPException(status_code=403, detail="Not your profile")
     if profile.deleted_at is not None:
         # #168 gap 2: tombstoned profiles are immutable — mirror the servers' 410 on mutation.
@@ -226,7 +227,7 @@ async def delete_profile(
     profile = await db.get(VirtualProfile, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail="Profile not found")
-    if profile.owner_id != user.id and not user.is_admin:
+    if profile.owner_id != user.id and not admin_authority_holds(user):
         raise HTTPException(status_code=403, detail="Not your profile")
     # #168 gap 2: tombstone instead of hard-deleting (the row and name survive for analytics)
     # and wipe the ProfileUser grant rows. tombstone_profile no-ops on an already-deleted

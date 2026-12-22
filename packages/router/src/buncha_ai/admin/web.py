@@ -24,6 +24,7 @@ from ..account_rules import validate_username_password
 from ..auth.account_state import (
     DISABLED_ADMIN_REFUSAL,
     account_may_route,
+    admin_authority_holds,
     write_refusal,
 )
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
@@ -696,6 +697,11 @@ def render(request: Request, name: str, *, user: User | None = None,
     context = {
         "csrf_token": token,
         "user": user,
+        # #944: whether administrative authority is in force for this viewer, asked once here so no
+        # template can render a fleet-wide label ("All tokens", "Admin (all activity)", an edit button
+        # on someone else's card) that the route behind it has already refused. `user.is_admin` stays
+        # the flag the account carries; `admin_view` is what that flag currently grants.
+        "admin_view": user is not None and admin_authority_holds(user),
         "flash": flash,
         "locale": locale,
         "locale_explicit": source in i18n.EXPLICIT_LOCALE_SOURCES,
@@ -1561,7 +1567,7 @@ async def _speed_report(db: AsyncSession, user: User) -> dict:
     return await analytics.speed_report(
         db,
         since=utcnow() - timedelta(hours=_SPEED_WINDOW_HOURS),
-        user_id=None if user.is_admin else user.id,
+        user_id=None if admin_authority_holds(user) else user.id,
         min_samples=_SPEED_MIN_SAMPLES,
         limit=None,
         min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
@@ -1630,7 +1636,7 @@ async def _model_speed_rows(db: AsyncSession, user: User) -> list[dict]:
     report = await _speed_report(db, user)
     principal = KeyPrincipal(
         key_id=0, user_id=user.id, priority=KeyPriority.medium,
-        privacy_mode=False, is_admin=user.is_admin,
+        privacy_mode=False, is_admin=admin_authority_holds(user),
     )
     servers = await authorized_servers(db, principal)
     by_id = {s.id: s for s in servers}
@@ -1675,12 +1681,12 @@ async def dashboard(
         # entry points instead of being bounced straight to the login form.
         return render(request, "landing.html", user=None)
     since = utcnow() - timedelta(hours=24)
-    scope = None if user.is_admin else user.id  # admins see everything (§10.1)
+    scope = None if admin_authority_holds(user) else user.id  # admins see everything (§10.1)
     # #204: one per-server stat set (live queue state + EWMA + the 24 h aggregates) from
     # `analytics.server_rollup`, rendered by the shared component. The window matches the tiles
     # above so a column and a tile reading the same thing cannot report different numbers.
     servers = await analytics.server_rollup(
-        db, since=since, user_id=user.id, is_admin=user.is_admin, min_samples=_SPEED_MIN_SAMPLES
+        db, since=since, user_id=user.id, is_admin=admin_authority_holds(user), min_samples=_SPEED_MIN_SAMPLES
     )
     recent = await analytics.recent_activity(db, user_id=scope, limit=15)
     stats = await analytics.summary(db, since=since, user_id=scope)
@@ -1691,7 +1697,7 @@ async def dashboard(
     live_series = await analytics.minute_series(db, minutes=60, user_id=scope)
     # #270: live realtime sockets, per key. They are not scheduler state — an idle session holds no
     # slot and queues nothing — so they render beside the two live tiles rather than inside them.
-    live_realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
+    live_realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=admin_authority_holds(user))
     # #763: the viewer's own requests in flight, wherever they are being served. The two tiles above
     # are scoped to servers the viewer can see, so for a non-admin they exclude the shared engines
     # their keys are actually running on; this one is scoped to their account instead.
@@ -2027,7 +2033,7 @@ async def _filter_options(
     distinct model_requested values in the window, scoped the same way as the requests themselves.
     """
     # Servers: a non-admin sees only servers they own.
-    if user.is_admin:
+    if admin_authority_holds(user):
         server_rows = (await db.exec(select(Server.id, Server.name).order_by(Server.name))).all()
     else:
         server_rows = (
@@ -2040,7 +2046,7 @@ async def _filter_options(
     servers = [{"id": r[0], "name": r[1]} for r in server_rows]
 
     # Keys: a non-admin sees only their own keys.
-    if user.is_admin:
+    if admin_authority_holds(user):
         key_rows = (
             await db.exec(select(ClientKey.id, ClientKey.name).order_by(ClientKey.name))
         ).all()
@@ -2058,7 +2064,7 @@ async def _filter_options(
     # return different shapes — a `Row` sequence and a plain list — and mypy otherwise infers the type
     # from whichever arm it reads first (#764).
     user_rows: list[tuple[int | None, str | None]]
-    if user.is_admin:
+    if admin_authority_holds(user):
         user_rows = [tuple(row) for row in
                      (await db.exec(select(User.id, User.username).order_by(User.username))).all()]
     else:
@@ -2067,7 +2073,7 @@ async def _filter_options(
 
     # Models: distinct model_requested in the window, scoped to what the user can see.
     conds = [RequestLog.ts >= since]
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         conds.append(or_(
             RequestLog.user_id == user.id,
             RequestLog.server_id.in_(analytics._owned_server_ids(user.id)),
@@ -2112,7 +2118,7 @@ async def analytics_page(
     # #915: one bucket decision for the whole page — the series, the bar links and the caption
     # below all read the same unit, so they cannot disagree about what a bar covers.
     bucket_hours = _bucket_hours(since, until, window)
-    scope = None if user.is_admin else user.id
+    scope = None if admin_authority_holds(user) else user.id
     stats = await analytics.summary(db, since=since, until=until, user_id=scope)
     series = await analytics.usage_over_time(
         db, since=since, until=until, user_id=scope, bucket_hours=bucket_hours
@@ -2136,7 +2142,7 @@ async def analytics_page(
     # `usage_by_server` and `routing_by_server` stay on the REST surface for agents, but the page
     # no longer splits one server across two tables with different vocabularies.
     server_rows = await analytics.server_rollup(
-        db, since=since, until=until, user_id=user.id, is_admin=user.is_admin,
+        db, since=since, until=until, user_id=user.id, is_admin=admin_authority_holds(user),
         min_samples=_SPEED_MIN_SAMPLES,
     )
     # #125: failure breakdown by error class over the same window as every other table here.
@@ -2676,7 +2682,7 @@ async def requests_page(
     note = _join_notes(window_note, errors_note, server_note, key_note, user_note, note)
     window = max(1, min(window, 24 * 30))
     since = start or utcnow() - timedelta(hours=window)
-    scope = None if user.is_admin else user.id
+    scope = None if admin_authority_holds(user) else user.id
     # #764: filter parameters become URL parameters so a filtered view is bookmarkable.
     server_ids = [server_id] if server_id is not None else None
     # `q` is a four-way `ILIKE '%…%'` over the ledger, which no index serves, so one submit is a
@@ -2740,7 +2746,7 @@ async def request_detail_page(
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    row = await analytics.request_detail(db, log_id=log_id, user_id=None if user.is_admin else user.id)
+    row = await analytics.request_detail(db, log_id=log_id, user_id=None if admin_authority_holds(user) else user.id)
     if row is None:
         return await _redirect(request, "/requests", category="error", message="Request not found.")
     return render(request, "request_detail.html", user=user, row=row)
@@ -2891,7 +2897,7 @@ def _norm_enabled(value: str) -> str:
 async def _list_servers(user: User, db: AsyncSession) -> list[Server]:
     """All accessible servers, live and tombstoned; the template splits them (#95)."""
     stmt = select(Server).order_by(Server.id)
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         # Show servers the user can access: their own plus any shared to them
         # (scope=all, or a specific ServerUser grant). Management is gated in the template.
         granted = (
@@ -3150,7 +3156,7 @@ async def _owned_server(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server | None:
     server = await db.get(Server, server_id)
-    if server is None or (server.owner_id != user.id and not user.is_admin):
+    if server is None or (server.owner_id != user.id and not admin_authority_holds(user)):
         return None
     if server.deleted_at is not None and not include_deleted:
         return None
@@ -3218,7 +3224,7 @@ async def _render_servers(
     # #125: recent failed attempts per server, for the card mini-tables. The 24 h window is
     # fixed — a card answers "what did this server fail on recently?", independent of filters.
     server_errors = await analytics.recent_errors(
-        db, since=utcnow() - timedelta(hours=24), user_id=None if user.is_admin else user.id
+        db, since=utcnow() - timedelta(hours=24), user_id=None if admin_authority_holds(user) else user.id
     )
     owner_ids = {s.owner_id for s in servers}
     owner_rows = (
@@ -3235,7 +3241,7 @@ async def _render_servers(
     # account did it.
     parked_owners = {
         s.id: (owner_by_id[s.owner_id].username if s.owner_id in owner_by_id else None)
-        if (user.is_admin or s.owner_id == user.id)
+        if (admin_authority_holds(user) or s.owner_id == user.id)
         else None
         for s in servers
         if not account_may_route(owner_by_id.get(s.owner_id))
@@ -3251,7 +3257,7 @@ async def _render_servers(
     shared_owners = {
         s.id: (owner_by_id[s.owner_id].username if s.owner_id in owner_by_id else None)
         for s in servers
-        if not (user.is_admin or s.owner_id == user.id)
+        if not (admin_authority_holds(user) or s.owner_id == user.id)
     }
     # #102/#140: candidates are search-driven per owned card (no share_q → grantees only;
     # share_q → a CANDIDATE_LIMIT shortlist); grantees always render so the no-JS submit preserves
@@ -3267,7 +3273,7 @@ async def _render_servers(
     share_remaining: dict[int, int | None] = {}
     share_more: dict[int, bool] = {}
     for s in servers:
-        if s.id is None or (s.owner_id != user.id and not user.is_admin):
+        if s.id is None or (s.owner_id != user.id and not admin_authority_holds(user)):
             continue  # only owned cards render the sharing editor
         granted = shared.get(s.id) or set()
         share_selected[s.id] = [grantee_by_id[uid] for uid in sorted(granted) if uid in grantee_by_id]
@@ -3279,7 +3285,7 @@ async def _render_servers(
             share_candidates[s.id],
             share_remaining[s.id],
             share_more[s.id],
-        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=user.is_admin)
+        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=admin_authority_holds(user))
     # #202: average tokens/sec per (server, model) for the card model tables, over the same fixed
     # window the recent-error mini-tables use (a card answers "what does this model do here?").
     # The report's own gates travel with it, so the card prose states the same ones the numbers
@@ -3291,13 +3297,13 @@ async def _render_servers(
     # scope as the eight-column table above — a benchmark figure describes how an owner runs their
     # engine, so it is #206's read rule that a grantee does not get it.
     benchmark_facts = await _benchmark_cells(
-        db, [s.id for s in servers if s.id is not None and (user.is_admin or s.owner_id == user.id)]
+        db, [s.id for s in servers if s.id is not None and (admin_authority_holds(user) or s.owner_id == user.id)]
     )
     # #204: the shared per-server stat set, so this page shows runtime state as well as config.
     # Same fixed window as the model speeds and the recent-error tables above.
     server_rows = await analytics.server_rollup(
         db, since=utcnow() - timedelta(hours=_SPEED_WINDOW_HOURS),
-        user_id=user.id, is_admin=user.is_admin, min_samples=speed_min_samples,
+        user_id=user.id, is_admin=admin_authority_holds(user), min_samples=speed_min_samples,
     )
     # #243 D: an owner reads their card to find out whether somebody else got at their server. One
     # query for the whole page, newest edit per server. Only the owner is told: rows are filtered to
@@ -3479,7 +3485,7 @@ async def users_search(
         list((await db.exec(select(User).where(User.id.in_(exclude)))).all()) if exclude else []
     )
     users, remaining, more = await _share_candidates(
-        db, q=q, exclude_rows=exclude_rows, is_admin=user.is_admin
+        db, q=q, exclude_rows=exclude_rows, is_admin=admin_authority_holds(user)
     )
     return JSONResponse({
         "users": [{"id": u.id, "name": u.username, "admin": u.is_admin} for u in users],
@@ -4296,7 +4302,7 @@ async def servers_delete(
 async def _list_keys(user: User, db: AsyncSession, *, deleted: str = "all") -> list[ClientKey]:
     stmt = select(ClientKey).order_by(ClientKey.id)
     stmt = _apply_deleted(stmt, ClientKey.revoked_at, deleted)
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(ClientKey.user_id == user.id)
     return list((await db.exec(stmt)).all())
 
@@ -4435,7 +4441,7 @@ async def keys_revoke(
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     if record.revoked_at is None:
         record.revoked_at = utcnow()
@@ -4551,7 +4557,7 @@ async def keys_privacy(
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     if record.user_id != user.id:
         # An admin on another account's key: #821's table shows the row, and the admin may still
@@ -4633,7 +4639,7 @@ async def keys_priority(
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     if record.user_id != user.id:
         # An admin on another account's key: #821's table shows the row, and the admin may still
@@ -4701,7 +4707,7 @@ async def keys_config(
                                           fallback="leaving the model list out of OpenCode's block")
     flag_note = _join_notes(params_note, models_note)
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     own_base = client_base_url(get_settings(), request)
     base_refusal: str | None = None
@@ -4861,7 +4867,7 @@ async def _token_rows(db: AsyncSession, user: User) -> list[_TokenRow]:
     live while a call with that same value answers 401, whichever account's list is reading it.
     """
     stmt = select(AdminApiToken).order_by(AdminApiToken.id.desc())
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(AdminApiToken.user_id == user.id)
     rows = (await db.exec(stmt)).all()
     people_ids = {r.user_id for r in rows} | {r.created_by for r in rows if r.created_by}
@@ -4967,7 +4973,7 @@ async def tokens_revoke(
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
     record = await db.get(AdminApiToken, token_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/tokens", category="error", message="Token not found.")
     await db.delete(record)
     await db.commit()
@@ -4986,7 +4992,7 @@ async def _require_admin_page(request: Request, user: User | None):
     # Settings surfaces, where one account acts on everybody else's. `_has_other_admin` and
     # `_ensure_not_last_admin` guarantee an active administrator always exists, so this can never be
     # the router's lockout; the same rule is on the REST side in `auth/deps.require_admin`.
-    if not account_may_route(user):
+    if not admin_authority_holds(user):
         return await _redirect(request, "/", category="error", message=DISABLED_ADMIN_REFUSAL)
     return None
 
@@ -5411,7 +5417,7 @@ async def _owned_profile(
     success, mirroring `_owned_server`/server delete.
     """
     profile = await db.get(VirtualProfile, profile_id)
-    if profile is None or (profile.owner_id != user.id and not user.is_admin):
+    if profile is None or (profile.owner_id != user.id and not admin_authority_holds(user)):
         return None
     if profile.deleted_at is not None and not include_deleted:
         return None
@@ -5459,7 +5465,7 @@ async def virtual_page(
     # admin sees all. They are kept out of `profiles` so no picker or form is built for
     # a dead pool (their grants were already wiped at tombstone time).
     stmt = select(VirtualProfile).where(VirtualProfile.deleted_at.is_not(None)).order_by(VirtualProfile.id)
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(VirtualProfile.owner_id == user.id)
     tombstones = list((await db.exec(stmt)).all())
     entries = {p.id: _profile_entries(p) for p in profiles + tombstones}
@@ -5472,14 +5478,14 @@ async def virtual_page(
     # #241: that count is an admin's number; a normal owner gets `more` (is there anything else?)
     # rather than how many accounts exist.
     create_candidates, create_remaining, create_more = await _share_candidates(
-        db, q=share_q, exclude_rows=[user], is_admin=user.is_admin
+        db, q=share_q, exclude_rows=[user], is_admin=admin_authority_holds(user)
     )
     share_selected: dict[int, list[User]] = {}
     share_candidates: dict[int, list[User]] = {}
     share_remaining: dict[int, int | None] = {}
     share_more: dict[int, bool] = {}
     for p in profiles:
-        if p.id is None or (p.owner_id != user.id and not user.is_admin):
+        if p.id is None or (p.owner_id != user.id and not admin_authority_holds(user)):
             continue
         granted = set(grants.get(p.id) or [])
         share_selected[p.id] = [user_by_id[uid] for uid in sorted(granted) if uid in user_by_id]
@@ -5488,7 +5494,7 @@ async def virtual_page(
             share_candidates[p.id],
             share_remaining[p.id],
             share_more[p.id],
-        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=user.is_admin)
+        ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=admin_authority_holds(user))
     # Known model ids on servers this user can route to, offered as prefixed `server/model`
     # ids so a pool entry can pin a specific server (or stay bare to span servers).
     principal = KeyPrincipal(
@@ -6259,7 +6265,7 @@ async def _inventory_servers(db: AsyncSession, identity: User, *, privacy: bool)
     to servers this account owns, exactly as a privacy-mode key does.
     """
     stmt = select(Server).where(Server.deleted_at.is_(None)).order_by(Server.id)
-    if not identity.is_admin:
+    if not admin_authority_holds(identity):
         granted = (
             select(ServerUser.server_id)
             .where(ServerUser.server_id == Server.id, ServerUser.user_id == identity.id)
@@ -6326,7 +6332,7 @@ async def models_page(
     identity = user
     notice: str | None = None
     wanted = as_user.strip()
-    if wanted and user.is_admin:
+    if wanted and admin_authority_holds(user):
         found = (await db.exec(
             # #677: the admin typing `Alice` in the filter means the same account as `alice`.
             select(User).where(func.lower(User.username) == fold_name(wanted)).order_by(User.id)
@@ -6338,7 +6344,7 @@ async def models_page(
 
     principal = KeyPrincipal(
         key_id=0, user_id=identity.id, priority=KeyPriority.medium,
-        privacy_mode=privacy, is_admin=identity.is_admin,
+        privacy_mode=privacy, is_admin=admin_authority_holds(identity),
     )
     # Key mode shows only what a request could reach, which is exactly what the wire lists. The fleet
     # view is the account's inventory instead — offline, switched-off and unshared servers included —

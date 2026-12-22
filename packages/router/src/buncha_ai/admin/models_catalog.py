@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_user
 from ..capabilities import parse_flags, parse_overlay, stored_capabilities
 from ..db import session_scope
@@ -134,7 +135,7 @@ async def list_models(
     required = _capability_filter(capabilities)
     door = _protocol_filter(protocol)
     stmt = select(Server).where(Server.deleted_at.is_(None))
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     servers = (await db.exec(stmt)).all()
     names = {s.id: s.name for s in servers}
@@ -155,7 +156,7 @@ async def list_models(
     # is the concrete engine id, which is exactly the catalog's model_id. limit=None: the catalog is
     # a full table — the top-N cut belongs on the speed board, not here.
     speed = await analytics.speed_report(
-        db, since=_since(window), user_id=(None if user.is_admin else user.id), limit=None
+        db, since=_since(window), user_id=(None if admin_authority_holds(user) else user.id), limit=None
     )
     speed_map = {(sm["server_id"], sm["model"]): sm for sm in speed["server_models"]}
 

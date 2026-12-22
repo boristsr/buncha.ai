@@ -48,7 +48,7 @@
          pair — the shape `models.html` uses for its "— from your own requests" clause. A locale gets to
          put the scope where its grammar puts a parenthetical, rather than receiving a sentence cut in
          half at an `{% if %}`. #}
-      {% if user.is_admin %}
+      {% if admin_view %}
         {% trans trimmed when=period %}Period: <strong>{{ when }}</strong>. Every figure below covers this fixed range, not a rolling window, and where a column says &#8220;window&#8221; it means this period.{% endtrans %}
       {% else %}
         {% trans trimmed when=period %}Period: <strong>{{ when }}</strong> — your requests and the
@@ -67,7 +67,7 @@
       <a class="{{ 'active' if window == 720 else '' }}" href="/analytics?window=720">30d</a>
       {# #391: rolling window phrased two whole ways, one per viewer, exactly as it renders: the
          count carries the plural, and the scope clause is inside the message that needs it. #}
-      {% if user.is_admin %}
+      {% if admin_view %}
         {% trans trimmed count=window %}— last {{ count }} hour.{% pluralize %}— last {{ count }} hours.{% endtrans %}
       {% else %}
         {% trans trimmed count=window %}— last {{ count }} hour for your requests and the servers you
@@ -492,7 +492,7 @@
         {% endfor %}
       </tbody>
     </table>
-    {% if not user.is_admin %}
+    {% if not admin_view %}
       <p class="muted">
         {% trans trimmed %}Another account's row keeps its counts and its timings — that is load and cost on the
         machines you can see — and reads "another user's key" and "another server" for the pin it
@@ -579,7 +579,7 @@
         {% endfor %}
       </tbody>
     </table>
-    {% if not user.is_admin %}
+    {% if not admin_view %}
       <p class="muted">
         {% trans trimmed %}A machine you do not own keeps its counts, its timings and its worth-it rate — the queueing
         it removed and the prefix it spent are facts about traffic you may see — and reads

@@ -19,6 +19,10 @@ gates that *produce* work:
   routable while its owner is live *and* it is enabled. Nothing is flipped on the server rows, so
   reactivating the account restores exactly what its owner had enabled and leaves the servers they
   switched off alone.
+- **Administrative authority answers state on every door, not only ``require_admin``.** See
+  ``admin_authority_holds`` (#944): the owner-or-admin helpers and the fleet-scope guards ask it rather
+  than reading ``user.is_admin``, so suspending an account takes away its reach over other accounts
+  while leaving its own objects editable.
 
 One predicate, ``account_may_route``, backs all of it: the row-level check (discovery, the enable
 guard) and the bulk check (``eligibility.inactive_owner_ids``, one query per request) are the same
@@ -50,6 +54,31 @@ DISABLED_ADMIN_REFUSAL = (
     "active administrator has to reactivate the account before you can act on other accounts, "
     "servers or settings."
 )
+
+
+def admin_authority_holds(user: User) -> bool:
+    """Whether this account's administrative authority is in force (#944).
+
+    #292 ruled this — "administrative authority is the router's, not the account's" — and
+    ``require_admin`` enforced it. What it did not reach is the much larger surface that authenticates
+    with ``require_user`` and then decides with the raw flag:
+
+    ```python
+    if server is None or (server.owner_id != user.id and not user.is_admin):   # admin/servers.py
+    ```
+
+    A suspended administrator keeps signing in with a still-valid cookie or bearer token, so every one
+    of those predicates answered yes and an offboarded account kept another account's servers, keys,
+    profiles, model rows and fleet-wide analytics while the operator believed the suspension had
+    removed them. This is therefore the *only* place that question is asked, and the owner-or-admin
+    helpers and the scope guards call it instead of reading the flag.
+
+    The state half is ``account_may_route``: the same two facts, ``is_active`` and ``deleted_at``, that
+    say an account is live. A tombstoned account is refused here too, because deletion clears
+    ``is_admin`` anyway and a row anonymized by hand should not keep fleet scope. Reading the flag
+    alone is what made authority a permanent fact rather than one the operator can withdraw.
+    """
+    return user.is_admin and account_may_route(user)
 
 
 def account_may_route(user: User | None) -> bool:

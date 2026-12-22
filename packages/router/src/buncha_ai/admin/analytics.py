@@ -24,6 +24,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_admin, require_user
 from ..config import get_settings
 from ..db import session_scope
@@ -102,7 +103,7 @@ def _bucket_hours(since: datetime, until: datetime | None, requested: int) -> in
 
 
 def _scope(user: User) -> int | None:
-    return None if user.is_admin else user.id
+    return None if admin_authority_holds(user) else user.id
 
 
 @router.get("/summary")
@@ -279,7 +280,7 @@ async def get_live(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> list[dict]:
-    return await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+    return await analytics.server_status(db, user_id=user.id, is_admin=admin_authority_holds(user))
 
 
 @router.get("/queue")
@@ -300,7 +301,7 @@ async def get_queue(
     withheld everywhere else in the fleet views (#206), so a count assembled from it would still be
     a statement about it. A model whose backlog is entirely on such machines is absent, not zero.
     """
-    return await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
+    return await analytics.queue_backlog(db, user_id=user.id, is_admin=admin_authority_holds(user))
 
 
 @router.get("/dashboard")
@@ -335,12 +336,12 @@ async def get_dashboard(
     # agree about who is reading them.
     token = current_locale.set(locale_source(request, user, get_settings().ui_locale)[0])
     try:
-        servers = await analytics.server_status(db, user_id=user.id, is_admin=user.is_admin)
+        servers = await analytics.server_status(db, user_id=user.id, is_admin=admin_authority_holds(user))
         series = await analytics.minute_series(db, minutes=minutes, user_id=_scope(user))
         # #270: realtime sockets ride beside the scheduler's counters rather than inside them — an idle
         # session takes no slot, so the two totals below can read 0 while a key holds four open.
-        realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=user.is_admin)
-        backlog = await analytics.queue_backlog(db, user_id=user.id, is_admin=user.is_admin)
+        realtime = await analytics.realtime_session_rows(db, user_id=user.id, is_admin=admin_authority_holds(user))
+        backlog = await analytics.queue_backlog(db, user_id=user.id, is_admin=admin_authority_holds(user))
         return {
             "servers": servers,
             "totals": {

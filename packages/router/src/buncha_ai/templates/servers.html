@@ -191,7 +191,7 @@
       {# #79: each live server is a single row (name + status + quick toggle); settings and
          models collapse behind a details element so the list stays scannable. #}
       <div class="card server-card server-row"{% if parked_owners.get(s.id) %} data-owner-parked="true"{% endif %}>
-        {% set owned = user.is_admin or s.owner_id == user.id %}
+        {% set owned = admin_view or s.owner_id == user.id %}
         {# #194: `owned` says whose operating detail this viewer may read (owner or admin);
            `mine` says whose machine it is, which is the only test that may turn it on. #}
         {% set mine = s.owner_id == user.id %}
@@ -226,7 +226,7 @@
              the page explains the 403 a request here now answers, and the owner has nothing to tell a
              suspension apart from a broken engine. Named to its owner and to an admin only (#206's
              read rule): a grantee needs the fact that the route is parked, not somebody's username. #}
-          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or user.is_admin %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
+          {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or admin_view %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
@@ -252,7 +252,7 @@
              loads no CDN, so a font icon would add a network dependency to the one page that must
              work while the rest of the internet is unreachable. A 12px path in the badge costs
              nothing and inherits the badge's colour. #}
-          {# #687, review: the badge is gated on `mine`, not `owned`. `owned` is `user.is_admin or
+          {# #687, review: the badge is gated on `mine`, not `owned`. `owned` is `admin_view or
              s.owner_id == user.id` (#194), so on an admin's card for somebody else's machine the
              first draft printed "accounts **you** chose" about a list the admin never touched. The
              sharing state is the owner's decision and the wording says so; an admin reading it gets
@@ -1187,7 +1187,7 @@
             <span class="status status-offline">{% trans %}deleted{% endtrans %}</span>
             {# #194: a tombstone is still someone's former machine — how the router reached it is
                the owner's detail, so a viewer who does not own it gets the anonymized note only. #}
-            <span class="muted">{% trans %}anonymized{% endtrans %}{% if user.is_admin or s.owner_id == user.id %} · {{ s.connect_mode.value }}{% endif %}</span>
+            <span class="muted">{% trans %}anonymized{% endtrans %}{% if admin_view or s.owner_id == user.id %} · {{ s.connect_mode.value }}{% endif %}</span>
           </div>
           <p class="muted">{% trans %}Deleted server — its metrics and request history are retained for analytics.{% endtrans %}</p>
         </div>

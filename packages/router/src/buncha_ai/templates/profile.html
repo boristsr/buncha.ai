@@ -4,7 +4,10 @@
   <h1>{% trans %}Profile{% endtrans %}</h1>
   {# #391: two messages rather than one with the admin tag interpolated, because the tag is a `<span>`
      the template owns and a translator must not have to keep. The space before it is inside the admin
-     branch, which is where it was, so both branches render the bytes they rendered before. #}
+     branch, which is where it was, so both branches render the bytes they rendered before. #
+     This one stays `user.is_admin` rather than `admin_view`: it reports the flag the account carries,
+     and a suspended administrator has to be able to see that they hold it and that the Profile page's
+     own deactivation line says only an administrator can restore what that flag currently grants. #}
   {% if user.is_admin %}
     <p>{% trans name=user.username %}Signed in as <strong>{{ name }}</strong> <span class="tag">admin</span>.{% endtrans %}</p>
   {% else %}

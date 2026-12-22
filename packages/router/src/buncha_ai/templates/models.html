@@ -41,7 +41,7 @@
   <form method="get" action="/models" class="cost-filter">
     <input type="hidden" name="view" value="{{ view }}">
     <input type="hidden" name="protocol" value="{{ protocol }}">
-    {% if user.is_admin %}
+    {% if admin_view %}
       {# An admin diagnostic: render another account's requestable list to answer "why can't this
          user request this id?". Read-only — it changes no share state (#141, #243) and shows no
          secret material. #241's rule: the picker names an account, it never lists anyone else's keys. #}
@@ -147,7 +147,7 @@
        translator can move is the whole message. Hence two whole messages, one per role, differing only
        in that clause. #}
     <p class="muted">
-      {%- if user.is_admin %}
+      {%- if admin_view %}
       {% trans trimmed hours=speed_hours %}<em>Tok/s avg</em> is this model's mean per-request rate on that server over the last
       {{ hours }} h, as prefill / decode.{% endtrans %}
       {%- else %}

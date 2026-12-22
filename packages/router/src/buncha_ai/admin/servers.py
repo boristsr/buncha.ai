@@ -22,7 +22,7 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from .. import share_windows
-from ..auth.account_state import account_may_route
+from ..auth.account_state import account_may_route, admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
 from ..command import container_name, generate_docker_command, tunnel_ws_url
@@ -316,7 +316,7 @@ async def _get_owned(
     server_id: int, user: User, db: AsyncSession, *, include_deleted: bool = False
 ) -> Server:
     server = await db.get(Server, server_id)
-    if server is None or (server.owner_id != user.id and not user.is_admin):
+    if server is None or (server.owner_id != user.id and not admin_authority_holds(user)):
         raise HTTPException(status_code=404, detail="Server not found")
     if server.deleted_at is not None and not include_deleted:
         raise HTTPException(status_code=410, detail="Server has been deleted")
@@ -520,7 +520,7 @@ async def list_servers(
         stmt = stmt.where(Server.deleted_at.is_(None))
     elif deleted == "deleted":
         stmt = stmt.where(Server.deleted_at.is_not(None))
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     rows = (await db.exec(stmt)).all()
     counts = await _model_counts(db, rows)

@@ -12,6 +12,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..auth.keys import evict_client_key
 from ..auth.tokens import generate_client_key, hash_token, key_prefix
@@ -116,7 +117,7 @@ async def create_key(
     # #342: naming an exception to the waiting bound is the router's decision, not the key owner's — a
     # bound an account can lift for itself protects nobody — so only an admin may set it. It is refused
     # rather than dropped: a client that tried to name its own exception should hear that it did not.
-    if payload.waiting_bound is not None and not user.is_admin:
+    if payload.waiting_bound is not None and not admin_authority_holds(user):
         raise HTTPException(
             status_code=403,
             detail="A key's waiting-bound exception is admin-only. Omit `waiting_bound` to inherit the "
@@ -244,7 +245,7 @@ async def update_key(
     route must not look like it writes them.
     """
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         raise HTTPException(status_code=404, detail="Key not found")
     fields = payload.model_fields_set & {"waiting_bound", "privacy_mode", "priority"}
     if not fields:
@@ -252,7 +253,7 @@ async def update_key(
     # #710, unchanged by #748: the waiting-bound exception is admin-only — a bound an account lifts for
     # itself protects nobody. Opening the route to owners must not leak this field, and the refusal is
     # the create route's own sentence rather than a new one.
-    if "waiting_bound" in fields and not user.is_admin:
+    if "waiting_bound" in fields and not admin_authority_holds(user):
         raise HTTPException(
             status_code=403,
             detail="A key's waiting-bound exception is admin-only. Omit `waiting_bound` to inherit the "
@@ -330,7 +331,7 @@ async def list_keys(
         stmt = stmt.where(ClientKey.revoked_at.is_(None))
     elif deleted == "deleted":
         stmt = stmt.where(ClientKey.revoked_at.is_not(None))
-    if not user.is_admin:
+    if not admin_authority_holds(user):
         stmt = stmt.where(ClientKey.user_id == user.id)
     rows = (await db.exec(stmt)).all()
     last_used = await last_used_by_key(db, [r.id for r in rows])
@@ -389,7 +390,7 @@ async def key_snippets(
     JSON with no comment slot, and their ``limit`` wants an output ceiling the router never learns.
     """
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         raise HTTPException(status_code=404, detail="Key not found")
     own_base = client_base_url(get_settings(), request)
     try:
@@ -431,7 +432,7 @@ async def revoke_key(
     with `revoked` set, and will not authenticate (#123).
     """
     record = await db.get(ClientKey, key_id)
-    if record is None or (record.user_id != user.id and not user.is_admin):
+    if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         raise HTTPException(status_code=404, detail="Key not found")
     record.revoked_at = utcnow()
     db.add(record)
