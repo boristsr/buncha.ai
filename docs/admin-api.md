@@ -484,7 +484,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "node_type": "auto", "max_concurrent": 4, "share_scope": "owner",
   "share_windows": [], "share_windows_now": true,
   "online": false, "enabled": true, "deleted": false,
-  "model_count": 0, "routable": false,
+  "model_count": 0, "routable": false, "routable_reason": "link_down",
   "model_access_mode": "blocklist", "model_selection": [],
   "single_model_mode": false, "single_model_inferred": false, "single_model_evidence": null,
   "residency_enabled": false,
@@ -537,6 +537,27 @@ its `status` is `degraded`, and **so is a tunnel server marked `degraded`** — 
 through a live tunnel and marks an engine that stopped answering behind it (#556). `routable`
 already folds both modes in, so it is the single field an agent should poll: a row with
 `online: true` and `routable: false` is a machine whose link is up and whose engine is not.
+
+**While `routable` is false, read `routable_reason`** (#934). It is the first rule the request path
+would decline this machine on, one of six codes, and `null` when the row routes something:
+
+| `routable_reason` | The half that is false | Where it comes from |
+|---|---|---|
+| `owner_parked` | its owner's account is deactivated or tombstoned | #292, `owner_active: false` |
+| `disabled` | the manual switch is off | #33, `enabled: false` (read `disabled_by_guard` next: #277/#289) |
+| `degraded` | the health loop marked the engine unreachable | #556/#121, `status: "degraded"` |
+| `link_down` | no tunnel agent is connected | #245, `online: false` on a `tunnel` row |
+| `no_available_model` | nothing it advertises is routable | #99, `model_count: 0` |
+| `deleted` | the row is a tombstone | #88, `deleted: true` |
+
+One code, not the list of everything wrong: the question is what to fix first, and the rest stay
+readable as the fields above. It is the same order eligibility declines a candidate in
+(`proxy/eligibility.py::liveness_reason`), so the reason on the row and the gate that excluded the
+machine from routing are one function — which is the point. Before #934 the row carried only the
+conjunction, and a server reading `status: online`, `online: true`, `model_count: 1`,
+`routable: false`, `guard_reason: null` was reported as a lost tunnel: its switch had been off since
+2026-11-24, and its `last_seen_at` had not moved since that boot because a disabled server is never
+probed, which is the separate question #937 is holding.
 
 `GET /admin/api/v1/servers` lists everything (query `?deleted=active|deleted|all`). **The default is
 `all`** (`admin/servers.py:237`), so tombstoned servers are in the response unless you ask for `active`;
@@ -1583,7 +1604,8 @@ excludes a direct one** (#556). Until that fix, a tunnel row's liveness was read
 connection alone, so a machine the badge already called unreachable kept taking traffic: one host
 on this fleet was dispatched 204 requests in 24 h and failed all 204 of them, with no refusal row
 naming it. `online` and `routable` now disagree in exactly that situation — the link is up, the
-engine behind it is not.
+engine behind it is not — and `routable_reason` names it as `degraded` rather than leaving the reader
+to tell that apart from a dead link (#934).
 
 **What the window looks like from the outside.** Until the badge flips, a dead direct server is
 still eligible and requests sent to it fail as ordinary upstream/transport errors — visible
