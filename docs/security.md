@@ -1891,6 +1891,18 @@ stored one, and a read of it returns only the marker.
   such form still needs a session cookie or a bearer credential, which is the thing that cannot be forged.
   `auth/serializers.py` deliberately has no third serializer for it (#804), and
   `tests/test_cookie_forgery.py` fails if one appears without that decision being made again.
+* **The language switch cannot send the browser to another host (#963).** `POST /locale` carries the
+  page the control was pressed on, so its return target is caller-supplied and is checked rather than
+  trusted. A leading-slash test is not enough: `/\evil.example` starts with a slash and is not
+  `//`, and Chrome, Firefox and Safari all normalise a backslash in a `Location` header into a slash,
+  so the router believes it redirected to a path while the browser goes to another host — a phishing
+  shape the panel must not offer, even though the form carries a CSRF token (#448) and a token is
+  trivial to get on any page of the panel. The rule is what the redirect needs rather than the shape
+  the caller typed: no scheme, no authority, no backslash, no control byte (a tab or CR in a path is
+  header splitting), and a leading slash that is not doubled, decided through `urlsplit` rather than a
+  prefix test. The referer fallback is judged by the same predicate, because a referer is
+  caller-supplied too and its path can carry either shape. With nothing usable the answer is `/`; the
+  switch still happens, and the viewer lands on this origin.
 * **This project ships no certificate provisioning (#807).** The router serves plain HTTP and whatever
   fronts it holds the key — no front-end image, no ACME service, and no variable naming a domain or a
   Let's Encrypt address. For a box with no managed proxy in front of it,

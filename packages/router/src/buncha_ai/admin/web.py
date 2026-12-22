@@ -655,23 +655,55 @@ def _locale_choice_notice(stored: str | None) -> tuple[str, str]:
     return ("success", f"Language set to {i18n.locale_label(stored)}.")
 
 
+def _on_this_origin(value: str) -> bool:
+    r"""Whether `value` can only be read as a path on this origin (#963).
+
+    Three shapes have to fail, and the old single test caught one of them:
+
+    * a scheme or an authority — `https://evil.example/x`, and the protocol-relative `//evil.example`
+      a browser resolves against the current scheme;
+    * a **backslash**. `\evil.example` starts with a slash and is not `//`, so the previous guard
+      returned it, and Chrome, Firefox and Safari all normalise a backslash in a `Location` header
+      into a slash — which makes the response a redirect to another host while the router believes it
+      wrote a path on this one. That is a phishing shape the panel must not offer, even though the
+      form carries a CSRF token (#448): a token is trivial to obtain on any page of the panel.
+    * a **control character**. A tab, CR, LF or NUL inside the value is a header-splitting shape, not
+      part of a path, and nothing rejects it when the response header is written.
+
+    `urlsplit` decides the first shape rather than a prefix test, because there are several ways to
+    spell a host and a prefix test has to guess which one the caller picked. The query and fragment
+    survive: switching language should not lose the board or window someone was reading.
+    """
+    # Checked before stripping: a control character in the posted field means the caller did not
+    # send a path, and a stripped value would answer as though they had.
+    if not value or "\\" in value:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    value = value.strip()
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return False
+    # `//host` reaches here with no scheme, and a browser turns it into one.
+    return value.startswith("/") and not value.startswith("//")
+
+
 def _locale_return_path(request: Request, candidate: str) -> str:
     """Where the language switch sends the viewer back, restricted to a path on this origin.
 
     The form carries the page it was pressed on, because switching language should not navigate
     anyone away from what they were reading. That makes the value caller-supplied, so it is checked
-    rather than trusted: a leading slash, not a protocol-relative `//host`, and no scheme or host —
-    an attacker who could get a viewer to post this form must not be able to send their browser
-    somewhere else with it. With no usable value, the referer's own path is the answer, and `/` is
-    the last resort.
+    rather than trusted — :func:`_on_this_origin` lists the shapes that must not come back. With no
+    usable value the referer's own path is the answer, judged by the same rule: a referer is
+    caller-supplied too, and its path can carry a backslash or a doubled leading slash that a
+    leading-slash test accepts as a path on this origin. `/` is the last resort.
     """
-    path = candidate.strip()
-    if path.startswith("/") and not path.startswith("//"):
-        return path
+    if _on_this_origin(candidate):
+        return candidate.strip()
     referer = request.headers.get("referer", "")
     if referer:
         path = urlsplit(referer).path
-        if path.startswith("/") and not path.startswith("//"):
+        if _on_this_origin(path):
             return path
     return "/"
 
