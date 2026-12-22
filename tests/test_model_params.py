@@ -26,18 +26,17 @@ import asyncio
 import json
 import os
 import re
-import socket
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.genparams import (
@@ -158,34 +157,10 @@ async def _responses(request: Request):
 
 
 # --------------------------------------------------------------------------- harness (test_proxy pattern)
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(server_app: FastAPI, port: int):
-    config = uvicorn.Config(server_app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -249,9 +224,10 @@ async def _read_params(row_id: int) -> str:
 
 # --------------------------------------------------------------------------- proxy injection
 async def test_defaults_fill_only_the_fields_the_request_omitted():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -292,9 +268,10 @@ async def test_defaults_fill_only_the_fields_the_request_omitted():
 
 
 async def test_completions_get_defaults_embeddings_do_not():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -328,9 +305,10 @@ async def test_completions_get_defaults_embeddings_do_not():
 
 
 async def test_defaults_reapply_on_a_sticky_responses_chain():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -368,9 +346,10 @@ async def test_warm_probe_never_carries_the_defaults():
     """#103 × #150: the internal 1-token warm-up probe is the router's own body — stored
     defaults must not ride on it (max_tokens 128 on a probe could turn a warm-up into a load
     storm), and the client request it precedes still gets them."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -406,8 +385,8 @@ async def test_warm_probe_never_carries_the_defaults():
 async def test_stored_params_survive_rediscovery():
     """The write path validates, the storage path endures: a second discovery pass rewrites
     context/capabilities/status but must never touch params_json (the cost-column precedent)."""
-    engine_port = _free_port()
-    engine = await _start(engine_app, engine_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
     try:
         admin_id = await _admin_id()
         sid, _name = await _create_server(admin_id, engine_port)
@@ -421,9 +400,10 @@ async def test_stored_params_survive_rediscovery():
 
 
 async def test_a_malformed_blob_behaves_as_no_defaults():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -476,9 +456,10 @@ async def _mint_admin_token(user_id: int) -> str:
 async def test_rest_mirror_scopes_lists_and_drives_patch_copy_apply():
     """GET list scoping (stranger 404s a hidden row, owner sees their own), PATCH validation,
     copy, apply-to-server — the whole REST surface, bearer-token authenticated, no SSR page."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         sid, _name = await _create_server(admin_id, engine_port)
@@ -538,9 +519,10 @@ async def test_an_admin_editing_a_foreign_row_is_told_it_is_foreign():
     which case it is, on the listing and on the write answer, so an agent can say "this will be announced"
     before it makes the change instead of guessing after. A normal account never sees a false row: the flag
     and the scoping have to agree with each other."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         owner_id, _username, _password = await _seed_owner()

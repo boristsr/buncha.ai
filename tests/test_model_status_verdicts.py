@@ -25,18 +25,16 @@ Assertions go through the stored rows, which are the same values the Models page
 """
 from __future__ import annotations
 
-import asyncio
 import itertools
 import os
-import socket
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -181,34 +179,10 @@ def _opaque_app(hits: list[str]) -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -294,8 +268,8 @@ async def test_an_ordinary_cycle_keeps_the_cold_verdict_the_engine_gave():
     which is #218's rule for that column."""
     hits: list[str] = []
     states = {MODEL: "not-loaded"}
-    port = _free_port()
-    engine = await _start(_lmstudio_app(states, hits), port)
+    engine = await _start(_lmstudio_app(states, hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "clobber-gate")
@@ -317,8 +291,8 @@ async def test_the_health_cycle_clears_a_cold_verdict_when_the_engine_loads():
     no warm probe, no waiting for a fingerprint cycle."""
     hits: list[str] = []
     states = {MODEL: "not-loaded"}
-    port = _free_port()
-    engine = await _start(_lmstudio_app(states, hits), port)
+    engine = await _start(_lmstudio_app(states, hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "health-clears")
@@ -348,8 +322,8 @@ async def test_load_state_costs_one_native_request_per_server_per_cycle():
     `test_discovery_enrichment.py`)."""
     hits: list[str] = []
     states = {MODEL: "not-loaded"}
-    port = _free_port()
-    engine = await _start(_lmstudio_app(states, hits), port)
+    engine = await _start(_lmstudio_app(states, hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "one-read")
@@ -378,8 +352,8 @@ async def test_an_engine_that_publishes_no_load_state_is_never_asked_and_never_a
     starts from §6.9's default — there is no stored verdict to contradict — and once the warm path
     has observed coldness, a health cycle with nothing to say leaves it alone."""
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_opaque_app(hits), port)
+    engine = await _start(_opaque_app(hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "opaque-engine")
@@ -404,8 +378,8 @@ async def test_a_native_read_on_the_request_path_publishes_the_verdict_it_saw():
     the column, which is the half of rule 4 the health cadence cannot cover."""
     hits: list[str] = []
     states = {MODEL: "not-loaded"}
-    port = _free_port()
-    engine = await _start(_lmstudio_app(states, hits), port)
+    engine = await _start(_lmstudio_app(states, hits))
+    port = engine.port
     warmth.reset()
     try:
         admin_id = await _admin_id()
@@ -427,8 +401,8 @@ async def test_a_probe_answer_and_a_swap_refusal_are_published_too():
     only observation there is, and Tier 3's instant refusal is the only evidence a served model
     stopped being resident. Neither reaches the column through discovery at all."""
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_opaque_app(hits), port)
+    engine = await _start(_opaque_app(hits))
+    port = engine.port
     warmth.reset()
     try:
         admin_id = await _admin_id()
@@ -486,8 +460,8 @@ async def test_one_native_read_is_one_session_whatever_the_catalog_size():
     models = ["multi-a", "multi-b", "multi-c", "multi-d"]
     states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    engine = await _start(_lmstudio_multi_app(models, states, hits))
+    port = engine.port
     warmth.reset()
     try:
         admin_id = await _admin_id()
@@ -524,8 +498,8 @@ async def test_a_group_in_which_nothing_moved_reports_no_change_and_writes_nothi
     models = ["group-a", "group-b"]
     states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    engine = await _start(_lmstudio_multi_app(models, states, hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "group-noop")
@@ -552,8 +526,8 @@ async def test_a_tombstoned_model_is_still_left_alone_by_a_group_write():
     models = ["live-model", "gone-model"]
     states = dict.fromkeys(models, "not-loaded")
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    engine = await _start(_lmstudio_multi_app(models, states, hits))
+    port = engine.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, port, "group-tombstone")
@@ -591,8 +565,8 @@ async def test_a_swap_publishes_the_model_and_every_rival_it_pushed_out_in_one_s
     models = ["swap-a", "swap-b", "swap-c"]
     states = dict.fromkeys(models, "loaded")
     hits: list[str] = []
-    port = _free_port()
-    engine = await _start(_lmstudio_multi_app(models, states, hits), port)
+    engine = await _start(_lmstudio_multi_app(models, states, hits))
+    port = engine.port
     warmth.reset()
     try:
         admin_id = await _admin_id()
@@ -630,9 +604,10 @@ async def test_the_ledger_records_the_verdict_routing_chose_on_and_none_where_th
     because its `ServerModel` is a scoring placeholder and not an observation."""
     hits: list[str] = []
     states = {MODEL: "not-loaded"}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_lmstudio_app(states, hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_lmstudio_app(states, hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         sid = await _server(admin_id, engine_port, "ledger-verdict")

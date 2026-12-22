@@ -29,16 +29,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 from typing import Any
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.capabilities import merge_probe_observations, parse_overlay, stored_capabilities
 from buncha_ai.db import get_engine, get_session_factory
@@ -265,34 +264,10 @@ def test_merging_an_unchanged_verdict_does_not_churn_the_row():
 
 
 # --------------------------------------------------------------------------- discovery wiring
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
-
-async def _stop(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_stop = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -308,8 +283,8 @@ async def _serve(app: FastAPI, name: str, *, protocols: tuple[str, ...] = (OPENA
     """A direct server with a *cached* engine verdict, so the battery runs only when the cycle is a
     fingerprint cycle (`force_reprobe`) — exactly the cadence an admin's pin survives on."""
     owner = await _admin_id()
-    port = _free_port()
-    engine = await _start(app, port)
+    engine = await _start(app)
+    port = engine.port
     async with get_session_factory()() as session:
         session.add(Server(
             owner_id=owner, name=name, connect_mode=ConnectMode.direct,
@@ -462,14 +437,14 @@ async def test_a_proven_absent_route_refuses_an_embeddings_request():
     model = f"probe-{uuid.uuid4().hex[:8]}"
     host_absent = f"pabs-{model}"
     host_mounted = f"pmnt-{model}"
-    router_port = _free_port()
     owner = await _admin_id()
     sid_a, engine_a = await _serve(_embeddings_variant("absent", model), host_absent)
     sid_b, engine_b = await _serve(_embeddings_variant("mounted", model), host_mounted)
     assert await discover_server(sid_a, force_reprobe=True)
     assert await discover_server(sid_b, force_reprobe=True)
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}

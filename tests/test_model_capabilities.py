@@ -29,14 +29,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 
-import uvicorn
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
+import live_uvicorn
 from buncha_ai.capabilities import (
     CAP_KEYS,
     CapabilitiesError,
@@ -196,34 +195,10 @@ def _drop_user(user_id: int) -> None:
     return asyncio.run(_go())
 
 
-def _free_port() -> int:
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    return port
-
-
-async def _start(engine_app: FastAPI, port: int):
-    config = uvicorn.Config(engine_app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
-
-async def _stop(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_stop = live_uvicorn.stop
 
 
 # --------------------------------------------------------------------------- the overlay contract
@@ -302,8 +277,6 @@ class _raises:
         assert kind is self.exc, f"expected {self.exc.__name__}, got {kind}"
         assert self.needle in str(value), str(value)
         return True
-
-
 
 
 def test_a_typo_is_refused_rather_than_stored_as_a_fact_nobody_can_read():
@@ -490,14 +463,14 @@ def test_discovery_rewrites_the_floor_and_never_the_overlay():
     state = {"ctx": 8192, "caps": {"tool_use": True}}
     declared = {"declared": {"structured_output": True}, "protocols": {"anthropic": {"tools": False}}}
 
-    # The port is chosen before the row exists: a direct server points at it from the moment
-    # discovery first probes it.
-    port = _free_port()
+    # A direct server points at its engine from the moment discovery first probes it, so the engine has
+    # to be listening before the row is written. `_seed_server` runs its own loop, which means the engine
+    # comes up in a thread rather than in the loop discovery runs in.
+    engine = live_uvicorn.start_blocking(_lm_engine(state))
     sid = _seed_server(f"disc-{uuid.uuid4().hex[:8]}", _admin_id(),
-                       engine_url=f"http://127.0.0.1:{port}")
+                       engine_url=f"http://127.0.0.1:{engine.port}")
 
     async def _go() -> None:
-        server, task = await _start(_lm_engine(state), port)
         try:
             assert await discover_server(sid)
 
@@ -542,7 +515,7 @@ def test_discovery_rewrites_the_floor_and_never_the_overlay():
                 # The operator's word still outranks the engine's fresh `false`.
                 assert stored_capabilities(row)["structured_output"] is True
         finally:
-            await _stop((server, task))
+            live_uvicorn.stop_blocking(engine)
 
     asyncio.run(_go())
     _cleanup([sid])

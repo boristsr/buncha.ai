@@ -37,18 +37,17 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.capabilities import overlay_json
 from buncha_ai.db import get_session_factory
@@ -78,34 +77,10 @@ TOOLS = [{"type": "function", "function": {"name": "get_weather"}}]
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _stop(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_stop = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -186,8 +161,8 @@ async def _fleet(specs: list[tuple[str, str, dict, bool]],
     engines: list[Any] = []
     server_ids: dict[str, int] = {}
     for name, tag, models, messages in specs:
-        port = _free_port()
-        handle = await _start(_engine(tag, models, messages=messages), port)
+        handle = await _start(_engine(tag, models, messages=messages))
+        port = handle.port
         engines.append(handle)
         async with get_session_factory()() as session:
             session.add(Server(
@@ -199,8 +174,8 @@ async def _fleet(specs: list[tuple[str, str, dict, bool]],
         assert await discover_server(sid), f"{name}: the mock engine must be discoverable"
         server_ids[name] = sid
 
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         if prepare is not None:
             await prepare(server_ids)

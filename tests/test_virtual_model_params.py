@@ -32,14 +32,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.admin.model_params import router as model_params_router
 from buncha_ai.auth.tokens import generate_admin_token, generate_client_key, hash_token
 from buncha_ai.db import get_engine, get_session_factory
@@ -92,34 +91,10 @@ def _engine_app() -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(server_app: FastAPI, port: int):
-    config = uvicorn.Config(server_app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _ensure_tables() -> None:
@@ -216,12 +191,13 @@ async def _row_id(server_id: int, model_id: str) -> int:
 # --------------------------------------------------------------------------- the ruling, on the wire
 def test_a_profile_request_carries_the_backing_models_stored_defaults():
     """The rule's plain case: name the profile, get the model's defaults to the engine (#701)."""
-    engine_port, router_port = _free_port(), _free_port()
 
     async def _go():
         await _ensure_tables()
-        engine = await _start(_engine_app(), engine_port)
-        router = await _start(app, router_port)
+        engine = await _start(_engine_app())
+        engine_port = engine.port
+        router = await _start(app)
+        router_port = router.port
         try:
             admin = await _admin_id()
             sid = await _seed_server(admin, engine_port)
@@ -258,13 +234,15 @@ def test_the_model_that_answers_supplies_the_defaults_not_the_pool():
     concrete model row, and #150's injection reads that row. So switching which machine may serve switches
     which sampling values the engine is sent, and the profile contributes none of its own to either.
     """
-    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
 
     async def _go():
         await _ensure_tables()
-        engine_a = await _start(_engine_app(), port_a)
-        engine_b = await _start(_engine_app(), port_b)
-        router = await _start(app, router_port)
+        engine_a = await _start(_engine_app())
+        port_a = engine_a.port
+        engine_b = await _start(_engine_app())
+        port_b = engine_b.port
+        router = await _start(app)
+        router_port = router.port
         try:
             admin = await _admin_id()
             sid_a = await _seed_server(admin, port_a)
@@ -314,12 +292,13 @@ def test_the_model_that_answers_supplies_the_defaults_not_the_pool():
 
 def test_a_value_the_caller_sent_still_wins_through_a_profile():
     """#150's fill-missing-only rule survives the indirection: the caller's value is never overwritten."""
-    engine_port, router_port = _free_port(), _free_port()
 
     async def _go():
         await _ensure_tables()
-        engine = await _start(_engine_app(), engine_port)
-        router = await _start(app, router_port)
+        engine = await _start(_engine_app())
+        engine_port = engine.port
+        router = await _start(app)
+        router_port = router.port
         try:
             admin = await _admin_id()
             sid = await _seed_server(admin, engine_port)

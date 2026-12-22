@@ -32,17 +32,16 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 import uuid
 from typing import Any
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.capabilities import overlay_json
 from buncha_ai.db import get_session_factory
@@ -82,34 +81,10 @@ ANTHROPI = {"anthropic-version": "2023-06-01"}
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _stop(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_stop = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -229,8 +204,8 @@ async def _live_server(owner_id: int, name: str, tag: str, models: dict[str, Any
     only the OpenAI floor. Returns (server_id, engine_handle) — the caller shuts the engine down with
     its own handles.
     """
-    port = _free_port()
-    engine = await _start(_make_engine(tag, models, served), port)
+    engine = await _start(_make_engine(tag, models, served))
+    port = engine.port
     async with get_session_factory()() as session:
         session.add(Server(
             owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
@@ -452,13 +427,13 @@ async def test_a_refusing_model_is_answered_by_the_router_not_the_engine():
     one null-server log row, the refusing engine never asked, its runtime metrics untouched."""
     model = f"refuse-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     sid, engine = await _live_server(owner, f"ref-{model}", "R", {model: {}}, served)
     key = await _create_key(owner)
     await _declare(f"ref-{model}", model, declared={"tools": False})
     pid = public_id(f"ref-{model}", model)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}
@@ -496,11 +471,11 @@ async def test_a_silent_engine_still_routes_a_tools_request():
     """
     model = f"silent-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"sil-{model}", "S", {model: {}}, served)
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             r = await client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
@@ -517,14 +492,14 @@ async def test_a_refusing_server_is_never_asked_while_another_serves():
     denies tools is not even attempted, and the capable one answers."""
     model = f"two-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _a, eng_a = await _live_server(owner, f"twoA-{model}", "A",
                                    {model: {"capabilities": ["tools"]}}, served)
     _b, eng_b = await _live_server(owner, f"twoB-{model}", "B", {model: {}}, served)
     await _declare(f"twoB-{model}", model, declared={"tools": False})
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             r = await client.post("/v1/chat/completions",
@@ -543,13 +518,13 @@ async def test_embeddings_requires_the_embedding_capability():
     chat = f"echat-{uuid.uuid4().hex[:8]}"
     emb = f"eemb-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"emb-{chat}", "E",
                                      {chat: {}, emb: {"capabilities": ["embeddings"]}}, served)
     await _declare(f"emb-{chat}", chat, declared={"embedding": False})
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}
@@ -574,12 +549,12 @@ async def test_a_refused_model_is_400_and_an_unhosted_one_is_still_404():
     refused_model = f"nr-{uuid.uuid4().hex[:8]}"
     ghost = f"ghost-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"nr-{refused_model}", "N", {refused_model: {}}, served)
     await _declare(f"nr-{refused_model}", refused_model, declared={"vision": False})
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}
@@ -602,11 +577,11 @@ async def test_an_offline_host_that_could_serve_answers_503_not_400():
     """#32 keeps priority: the model lives only on a degraded server that does not deny the
     capability, so the honest answer is a retry-later 503, not a capability refusal."""
     model = f"off-{uuid.uuid4().hex[:8]}"
-    router_port = _free_port()
     owner = await _admin_id()
     await _offline_server(owner, f"off-{model}", model)
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             r = await client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
@@ -625,14 +600,14 @@ async def test_a_refusing_live_host_and_an_offline_supporting_host_answer_503():
     "this model cannot do tools, don't retry" would be wrong twice over."""
     model = f"mix-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _live_sid, engine = await _live_server(owner, f"mixLive-{model}", "L", {model: {}}, served)
     await _declare(f"mixLive-{model}", model, declared={"tools": False})
     _offline = await _offline_server(owner, f"mixOff-{model}", model)
     await _declare(f"mixOff-{model}", model, declared={"tools": True})
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             # The bare id: a `<server>/<model>` public id names one server, and the offline host
@@ -653,14 +628,14 @@ async def test_the_anthropic_door_gates_on_its_own_observation_end_to_end():
     and a plain Messages request on this one."""
     model = f"wire-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"wire-{model}", "W",
                                      {model: {"capabilities": ["tools"]}}, served)
     await _declare(f"wire-{model}", model, protocols={"anthropic": {"tools": False}})
     key = await _create_key(owner)
     pid = public_id(f"wire-{model}", model)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}
@@ -695,7 +670,6 @@ async def test_a_profile_pool_skips_a_member_that_refuses():
     a candidate, so the pool routes to the one that can serve the request."""
     model = f"pool-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid_a, eng_a = await _live_server(owner, f"poolA-{model}", "PA", {model: {}}, served)
     _sid_b, eng_b = await _live_server(owner, f"poolB-{model}", "PB", {model: {}}, served)
@@ -703,7 +677,8 @@ async def test_a_profile_pool_skips_a_member_that_refuses():
     await _declare(f"poolB-{model}", model, declared={"tools": True})
     await _profile(owner, f"pool-{model}", [model])
     key = await _create_key(owner)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             r = await client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
@@ -720,14 +695,14 @@ async def test_a_pool_whose_only_refusing_member_is_asked_refuses_the_profile():
     profile's own name is what the client asked for, so that is what the refusal names."""
     model = f"poolno-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"pn-{model}", "PN", {model: {}}, served)
     await _declare(f"pn-{model}", model, declared={"tools": False})
     await _profile(owner, f"pn-{model}", [model])
     key = await _create_key(owner)
     profile_id = f"{ADMIN_USER}/pn-{model}"
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             r = await client.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}"},
@@ -747,12 +722,12 @@ async def test_a_sticky_chain_to_a_server_that_refuses_is_refused():
     null-server row naming the chain's model."""
     model = f"sticky-{uuid.uuid4().hex[:8]}"
     served: list[str] = []
-    router_port = _free_port()
     owner = await _admin_id()
     _sid, engine = await _live_server(owner, f"stk-{model}", "K", {model: {}}, served)
     key = await _create_key(owner)
     pid = public_id(f"stk-{model}", model)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=20) as client:
             auth = {"Authorization": f"Bearer {key}"}

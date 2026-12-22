@@ -70,18 +70,16 @@ receives, because "what the engine actually got" is the only witness an injectio
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import socket
 import uuid
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
@@ -158,34 +156,10 @@ async def _chat(request: Request):
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(server_app: FastAPI, port: int):
-    config = uvicorn.Config(server_app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _fleet(engine_port: int) -> tuple[int, str]:
@@ -262,9 +236,10 @@ async def _log_rows(model_requested: str) -> list[RequestLog]:
 # --------------------------------------------------------------------------- the ruling, on traffic
 async def test_a_pinned_level_the_engine_has_never_heard_of_still_reaches_the_engine():
     """The `apoc` shape, reproduced rather than fixed: the engine's refusal, the engine's words."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         key = await _client_key()
         sid, name = await _fleet(engine_port)
@@ -295,9 +270,10 @@ async def test_a_pinned_level_the_engine_has_never_heard_of_still_reaches_the_en
 
 async def test_a_caller_asking_for_an_undeclared_level_is_answered_by_the_engine_not_the_router():
     """The declared list changes what the engine says, and never what the router does."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         key = await _client_key()
         sid, name = await _fleet(engine_port)
@@ -323,9 +299,10 @@ async def test_a_caller_asking_for_an_undeclared_level_is_answered_by_the_engine
 
 async def test_declaring_levels_changes_nothing_about_what_the_router_sends():
     """#502's blob is a menu for the client. Two rows, one blob, one identical wire."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(app)
+    router_port = router.port
     try:
         key = await _client_key()
         sid, name = await _fleet(engine_port)
