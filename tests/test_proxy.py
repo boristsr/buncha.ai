@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import asyncio
 import os
-import socket
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from buncha_ai.db import get_session_factory, session_scope
 from buncha_ai.main import app as router_app
@@ -71,34 +70,10 @@ async def _embed(request: Request):
             "data": [{"object": "embedding", "embedding": [0.1, 0.2, 0.3], "index": 0}]}
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -153,9 +128,10 @@ async def _wait_models(server_id: int, timeout_s: float = 10.0) -> bool:
 
 
 async def test_direct_chat_completion_and_embedding_round_trip():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -189,9 +165,10 @@ async def test_direct_chat_completion_and_embedding_round_trip():
 
 
 async def test_tunnel_chat_completion_round_trip():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     agent_task = None
     server_id = None
     try:
@@ -245,9 +222,10 @@ async def test_tunnel_chat_completion_round_trip():
 
 
 async def test_authorization_reflects_share_scope():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         factory = get_session_factory()
@@ -359,14 +337,15 @@ async def _probe_chat(request: Request):
 
 
 async def test_proxy_releases_its_db_session_before_dialling_the_engine():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(probe_engine, engine_port)
+    engine = await _start(probe_engine)
+    engine_port = engine.port
     _traced_sessions.clear()
     _probe_state.clear()
     router_app.dependency_overrides[session_scope] = _traced_session_scope
     router = None
     try:
-        router = await _start(router_app, router_port)
+        router = await _start(router_app)
+        router_port = router.port
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
         await _create_direct_server(admin_id, engine_port)
@@ -397,9 +376,9 @@ async def test_proxy_releases_its_db_session_before_dialling_the_engine():
 
 
 async def test_missing_and_invalid_key_use_openai_envelope():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
             missing = await client.get("/v1/models")

@@ -60,12 +60,9 @@ TESTS = Path(__file__).resolve().parent
 #: 4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked
 #:    from one generator expression, or taken from something that is not a `_free_port()` call at all.
 HANDS_A_GUESSED_PORT: tuple[str, ...] = (
-    "test_anthropic_passthrough.py",
-    "test_api_surface.py",
     "test_capability_probe.py",
     "test_capability_routing.py",
     "test_capability_surfacing.py",
-    "test_client_cancel.py",
     "test_conversation_telemetry.py",
     "test_decision_doors.py",
     "test_engine_guard_revocation.py",
@@ -78,15 +75,12 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_nested_router.py",
     "test_pin_capacity.py",
     "test_pin_displacement.py",
-    "test_proxy.py",
     "test_reasoning_effort_authority.py",
     "test_residency_enforcement.py",
     "test_residency_shadow.py",
     "test_residency_stateless_endpoints.py",
     "test_responses_stream_usage.py",
-    "test_routing_integration.py",
     "test_server_enabled.py",
-    "test_streaming.py",
     "test_tunnel.py",
     "test_usage_capture.py",
     "test_virtual_last_used.py",

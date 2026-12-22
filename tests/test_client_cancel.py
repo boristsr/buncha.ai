@@ -57,11 +57,11 @@ from datetime import timedelta
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient  # noqa: F401  (mirrors test_refusal_log's harness imports)
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
@@ -111,34 +111,10 @@ def _settings(**overrides):
             setattr(s, k, v)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _seed_admin() -> int:
@@ -367,9 +343,10 @@ async def test_client_socket_close_cancels_queued_waiter():
     while the still-connected B survives and succeeds."""
     uid = uuid.uuid4().hex[:8]
     model = f"cc-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.5), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.5))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -420,9 +397,10 @@ async def test_kill_switch_restores_dispatch_anyway():
     soon as it holds its slot — that combination is the next test."""
     uid = uuid.uuid4().hex[:8]
     model = f"ccoff-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.5), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.5))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -465,9 +443,10 @@ async def test_queued_switch_off_still_cancels_once_granted():
     gone long before the grant, and the engine spent its seconds anyway."""
     uid = uuid.uuid4().hex[:8]
     model = f"ccmix-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.5), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.5))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -512,9 +491,10 @@ async def test_abandoned_dispatch_returns_its_slot_and_names_the_caller():
     uid = uuid.uuid4().hex[:8]
     model = f"cd-{uid}"
     hits: dict[str, int] = {"asked": 0}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=3.0, hits=hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=3.0, hits=hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -559,9 +539,10 @@ async def test_kill_switch_lets_an_abandoned_dispatch_run_on():
     uid = uuid.uuid4().hex[:8]
     model = f"cdoff-{uid}"
     hits: dict[str, int] = {"asked": 0}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.5, hits=hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.5, hits=hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -605,9 +586,10 @@ async def test_abandoning_the_warm_gate_is_the_caller_not_the_engine():
     uid = uuid.uuid4().hex[:8]
     model = f"cg-{uid}"
     hits: dict[str, int] = {"asked": 0}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_never_engine(model, hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_never_engine(model, hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -672,9 +654,10 @@ async def test_the_gate_row_is_not_governed_by_the_dispatch_switch():
     uid = uuid.uuid4().hex[:8]
     model = f"cgs-{uid}"
     hits: dict[str, int] = {"asked": 0}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_never_engine(model, hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_never_engine(model, hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _seed_admin()
         key = await _create_key(admin_id)
@@ -714,9 +697,10 @@ async def test_a_load_wait_the_caller_abandoned_is_the_caller():
     uid = uuid.uuid4().hex[:8]
     model = f"lt-{uid}"
     hits: dict[str, int] = {"asked": 0}
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_loading_engine(model, hits), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_loading_engine(model, hits))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         warmth.reset()
         admin_id = await _seed_admin()

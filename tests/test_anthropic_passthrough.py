@@ -70,15 +70,14 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.keys import KeyPrincipal
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
@@ -407,34 +406,10 @@ class _Engine:
 # --------------------------------------------------------------------------- harness plumbing
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:  # type: ignore[no-untyped-def]
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -547,9 +522,9 @@ def _body(model: str, **extra) -> dict:  # type: ignore[no-untyped-def]
 
 
 async def _run_passthrough() -> None:
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-direct", protocols=[ANTHROPIC],
@@ -572,13 +547,13 @@ async def _run_passthrough() -> None:
         # which already understood input/output/cache_read before any Messages route existed).
         assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (11, 7, 3)
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_stream() -> None:
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-stream", protocols=[ANTHROPIC],
@@ -598,15 +573,16 @@ async def _run_stream() -> None:
         # output_tokens total — the gap commit 3's anthropic scanner closes.
         assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (11, 7, 3)
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_protocol_filter() -> None:
-    port_a, port_b = _free_port(), _free_port()
     engine_a = _Engine()               # anthropic-pinned: no OpenAI chat route at all
     engine_b = _Engine(chat=True)     # default protocols (openai floor), messages route too
-    a_server, a_task = await _start(engine_a.app, port_a)
-    b_server, b_task = await _start(engine_b.app, port_b)
+    a_server = await _start(engine_a.app)
+    port_a = a_server.port
+    b_server = await _start(engine_b.app)
+    port_b = b_server.port
     try:
         admin = await _admin_id()
         sid_a = await _seed_server(admin, port_a, name="apx-filter-a", protocols=[ANTHROPIC],
@@ -647,15 +623,16 @@ async def _run_protocol_filter() -> None:
         assert engine_b.hit("POST", "/v1/chat/completions") == 1
         assert engine_a.hit("POST", "/v1/chat/completions") == 0
     finally:
-        await _shutdown((a_server, a_task), (b_server, b_task))
+        await _shutdown((a_server), (b_server))
 
 
 async def _run_failover() -> None:
-    port1, port2 = _free_port(), _free_port()
     engine1 = _Engine(fail_messages=True)  # seeded first → first candidate → fails → failover
     engine2 = _Engine()
-    s1, t1 = await _start(engine1.app, port1)
-    s2, t2 = await _start(engine2.app, port2)
+    s1 = await _start(engine1.app)
+    port1 = s1.port
+    s2 = await _start(engine2.app)
+    port2 = s2.port
     try:
         admin = await _admin_id()
         sid1 = await _seed_server(admin, port1, name="apx-fail-1", protocols=[ANTHROPIC],
@@ -674,15 +651,15 @@ async def _run_failover() -> None:
         assert (rows[1].status, rows[1].error_class, rows[1].server_id) == (200, None, sid2)
         assert (rows[1].prompt_tokens, rows[1].completion_tokens) == (11, 7)
     finally:
-        await _shutdown((s1, t1), (s2, t2))
+        await _shutdown((s1), (s2))
 
 
 async def _run_queue_slots() -> None:
     """max_concurrent=1: two concurrent Messages requests serialize on the engine — the
     slot admits one while the priority queue holds the other, and the hold is logged."""
-    port = _free_port()
     engine = _Engine(sleep_s=0.35)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-queue", protocols=[ANTHROPIC],
@@ -701,16 +678,16 @@ async def _run_queue_slots() -> None:
         assert rows[0].queue_wait_ms is not None and rows[0].queue_wait_ms <= 50
         assert rows[1].queue_wait_ms is not None and rows[1].queue_wait_ms >= 150
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_live_routes() -> None:
     """#163 Phase 2 end-to-end through the mounted door: both listing shapes, the credential
     drop, cross-protocol invisibility, the alias echo, and accounting on the live route;
     Phase 5 adds the live count_tokens → estimate chain (§9)."""
-    engine_port, router_port = _free_port(), _free_port()
     engine = _Engine(chat=True)  # both wires physically present on one mock engine
-    e_server, e_task = await _start(engine.app, engine_port)
+    e_server = await _start(engine.app)
+    engine_port = e_server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, engine_port, name="apx-live-a", protocols=[ANTHROPIC],
@@ -723,7 +700,8 @@ async def _run_live_routes() -> None:
             session.add(VirtualProfile(owner_id=admin, name="apx-alias-claude",
                                        entries_json=json.dumps([{"model": "apx-live-anth"}])))
             await session.commit()
-        r_server, r_task = await _start(router_app, router_port)
+        r_server = await _start(router_app)
+        router_port = r_server.port
         try:
             base = f"http://127.0.0.1:{router_port}"
             auth = {"authorization": f"Bearer {raw}"}
@@ -792,7 +770,7 @@ async def _run_live_routes() -> None:
                 assert data["input_tokens"] == (
                     len(json.dumps(msgs, separators=(",", ":"))) + 3) // 4
         finally:
-            await _shutdown((r_server, r_task))
+            await _shutdown(r_server)
         rows = await _rows("apx-live-anth")
         # The §9 chain on the live door: relay, stream, endpoint-missing attempt, estimate row.
         assert [r.status for r in rows] == [200, 200, 404, 200]
@@ -808,7 +786,7 @@ async def _run_live_routes() -> None:
         assert engine.hit("POST", "/v1/messages") == 3  # 1+2+alias; the 404 never touched it
         assert engine.hit("POST", "/v1/chat/completions") == 0  # nothing crossed protocols
     finally:
-        await _shutdown((e_server, e_task))
+        await _shutdown(e_server)
 
 
 async def _run_engine_credential() -> None:
@@ -816,9 +794,9 @@ async def _run_engine_credential() -> None:
     adapter's credential shape is what authenticates. single_model_mode arms the warm gate, so
     the internal probe rides the same headers — broken protocol threading would surface as
     503 model_warming (the 401'd probe fails the gate), not as this 200."""
-    port = _free_port()
     engine = _Engine(require_x_api_key="apx-engine-key")
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-keyed", protocols=[ANTHROPIC],
@@ -837,16 +815,16 @@ async def _run_engine_credential() -> None:
         joined = " ".join(v for h in engine.headers_seen for v in h.values())
         assert raw not in joined  # the client's router key never traveled to the engine host
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_stream_kinds() -> None:
     """§6 relay acceptance: ``ping`` events, a bare SSE comment heartbeat, tool-use
     ``input_json_delta`` fragments, and an engine-emitted ``error`` event all reach the
     client byte-for-byte. Usage accounting keeps reading whichever events carry it."""
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-kinds", protocols=[ANTHROPIC],
@@ -867,16 +845,16 @@ async def _run_stream_kinds() -> None:
         # dies after message_start — its accounting stops at that event's output_tokens.
         assert sorted(r.completion_tokens for r in rows) == [1, 7, 7]
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_keepalive_on_messages() -> None:
     """Upstream silence past the keepalive interval injects ``: keep-alive`` comment frames
     ahead of the first engine event; strip the exact injected frames and the relay is still
     byte-identical (§6: comments, never event synthesis)."""
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-ka", protocols=[ANTHROPIC],
@@ -890,16 +868,16 @@ async def _run_keepalive_on_messages() -> None:
         rows = await _rows("apx-ka")
         assert len(rows) == 1 and rows[0].status == 200
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_dying_stream() -> None:
     """Engine dies mid-stream: the relayed stream ends exactly where the engine stopped,
     and the Anthropic wire synthesizes nothing (§6; §13 non-goal). The OpenAI wire's
     shipped terminal event stays intact — asserted at the adapter level."""
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-die", protocols=[ANTHROPIC],
@@ -911,21 +889,22 @@ async def _run_dying_stream() -> None:
         assert collected == _message_events("apx-die")[0]  # only what the engine managed to send
         assert b"stream_error" not in collected  # …and no OpenAI-shaped frame bolted on
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_disconnect() -> None:
     """Client disconnect on a mounted Messages stream aborts the in-flight engine request
     — #169 cancel semantics carry over to this wire unchanged."""
-    engine_port, router_port = _free_port(), _free_port()
     engine = _Engine()
-    e_server, e_task = await _start(engine.app, engine_port)
+    e_server = await _start(engine.app)
+    engine_port = e_server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, engine_port, name="apx-disc", protocols=[ANTHROPIC],
                            models=["apx-disc"])
         _principal, raw = await _seed_principal(admin, "apx-key-disc")
-        r_server, r_task = await _start(router_app, router_port)
+        r_server = await _start(router_app)
+        router_port = r_server.port
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
                                          timeout=20.0) as client:
@@ -945,9 +924,9 @@ async def _run_disconnect() -> None:
                 await asyncio.sleep(0.05)
             raise AssertionError(f"engine stream not cancelled: {engine.stream_states}")
         finally:
-            await _shutdown((r_server, r_task))
+            await _shutdown(r_server)
     finally:
-        await _shutdown((e_server, e_task))
+        await _shutdown(e_server)
 
 
 async def _run_field_passthrough() -> None:
@@ -957,9 +936,9 @@ async def _run_field_passthrough() -> None:
     field-for-field (the echo engine hands the body straight back, and the engine's recorded
     raw bytes prove byte-identical forwarding in the no-alias case), while a body missing a
     *required* field is rejected before routing: the engine never hears of it."""
-    port = _free_port()
     engine = _Engine(echo=True)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-fields", protocols=[ANTHROPIC],
@@ -1010,7 +989,7 @@ async def _run_field_passthrough() -> None:
                 assert exc.param == field, (field, exc.param)
         assert len(engine.raw_bodies) == 1  # all three broken bodies stopped at the router's door
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_served() -> None:
@@ -1018,9 +997,9 @@ async def _run_count_served() -> None:
     vLLM shape) receives the body as sent — thin validation accepts it without ``max_tokens`` —
     and its numeric answer relays verbatim. The count response carries no usage object, so the
     row stays token-NULL: a count is context-budget UX, never billed data."""
-    port = _free_port()
     engine = _Engine(count=True)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-count", protocols=[ANTHROPIC],
@@ -1040,7 +1019,7 @@ async def _run_count_served() -> None:
         assert all(t is None for t in (rows[0].prompt_tokens, rows[0].completion_tokens,
                                        rows[0].cached_tokens))
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_estimate() -> None:
@@ -1049,9 +1028,9 @@ async def _run_count_estimate() -> None:
     the compact JSON of system + messages + tools, marked ``estimated: true``. The RequestLog
     shows the §9 discipline end-to-end: the engine's own endpoint-missing attempt row, then a
     plain 200 estimate row crediting no server and leaving every token column NULL (#66)."""
-    port = _free_port()
     engine = _Engine()  # no count route → FastAPI's own 404, a _UNSUPPORTED failover
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-est", protocols=[ANTHROPIC],
@@ -1077,7 +1056,7 @@ async def _run_count_estimate() -> None:
         assert est.model_resolved == "apx-est-count"
         assert all(t is None for t in (est.prompt_tokens, est.completion_tokens, est.cached_tokens))
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_all_candidates_known_gaps() -> None:
@@ -1085,9 +1064,9 @@ async def _run_count_all_candidates_known_gaps() -> None:
     The first request's 404 is remembered (#233), so the second skips every candidate before dispatching
     anything and falls through to §9's estimate — which needs `resolved` and the attempt clock, and
     nothing was ever dispatched. Before the fix this raised `UnboundLocalError` and answered 500."""
-    port = _free_port()
     engine = _Engine()  # no count route at all: FastAPI's own 404, so the gap is noted
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     route_gaps.clear()
     try:
         admin = await _admin_id()
@@ -1110,7 +1089,7 @@ async def _run_count_all_candidates_known_gaps() -> None:
         assert rows[2].model_resolved is None
     finally:
         route_gaps.clear()
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_error_body_estimates() -> None:
@@ -1121,9 +1100,9 @@ async def _run_count_error_body_estimates() -> None:
     instead of an object with no such key. The attempt row keeps the engine's real 200 under
     ``unsupported_error_body`` (the engine lied, the router did not fail), and #233's gap memory
     means the next count is not sent there again."""
-    port = _free_port()
     engine = _Engine(count_error_body=True)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     route_gaps.clear()
     try:
         admin = await _admin_id()
@@ -1153,17 +1132,18 @@ async def _run_count_error_body_estimates() -> None:
         assert len(await _rows("apx-lms-count")) == 3  # attempt, estimate, estimate
     finally:
         route_gaps.clear()
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_error_body_fails_over_to_a_counter() -> None:
     """#231's routing half on a two-server fleet: the lied-200 does not end the request, it walks on.
     A fleet with one Anthropic server that really counts gets an exact engine count and no estimate;
     the incapable host's attempt row is still recorded against it, at its real 200."""
-    liar_port, real_port = _free_port(), _free_port()
     liar, real = _Engine(count_error_body=True), _Engine(count=True, count_reported=42)
-    s1, t1 = await _start(liar.app, liar_port)
-    s2, t2 = await _start(real.app, real_port)
+    s1 = await _start(liar.app)
+    liar_port = s1.port
+    s2 = await _start(real.app)
+    real_port = s2.port
     route_gaps.clear()
     try:
         admin = await _admin_id()
@@ -1192,16 +1172,16 @@ async def _run_count_error_body_fails_over_to_a_counter() -> None:
         assert liar.hit("POST", "/v1/messages/count_tokens") == 1
     finally:
         route_gaps.clear()
-        await _shutdown((s1, t1), (s2, t2))
+        await _shutdown((s1), (s2))
 
 
 async def _run_error_body_relayed_on_generation_route() -> None:
     """Pass-through purity is kept everywhere else (#231's bound): the same 200-with-error-body shape
     on ``/v1/messages`` is an engine answer like any other — it rides to the client byte-for-byte, and
     the router records a plain 200 success row. Only the count route reads the shape."""
-    port = _free_port()
     engine = _Engine(messages_error_body=True)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-pure", protocols=[ANTHROPIC],
@@ -1218,7 +1198,7 @@ async def _run_error_body_relayed_on_generation_route() -> None:
         assert len(rows) == 1 and rows[0].status == 200 and rows[0].error_class is None
         assert rows[0].server_id == sid
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_count_warms_via_messages() -> None:
@@ -1226,9 +1206,9 @@ async def _run_count_warms_via_messages() -> None:
     single-model server the gate's 1-token probe rides the Messages generation route and the
     counted request follows. The generation route sees only the probe; the count route only
     ever sees the real request."""
-    port = _free_port()
     engine = _Engine(count=True)
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-warm", protocols=[ANTHROPIC],
@@ -1243,16 +1223,16 @@ async def _run_count_warms_via_messages() -> None:
         assert engine.count_bodies == [body]
         assert engine.hit("POST", "/v1/messages") == 1  # probe only — the count never touched it
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_usage_mapping() -> None:
     """§8 end-to-end: a reported ``cache_creation_input_tokens`` folds into prompt_tokens (the
     1.25x write premium bills as ordinary input — the documented approximation), cache_read →
     cached, output → completion: 11 + 4 = 15 prompt, 7 completion, 3 cached."""
-    port = _free_port()
     engine = _Engine(usage_extra={"cache_creation_input_tokens": 4})
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-cache", protocols=[ANTHROPIC],
@@ -1263,7 +1243,7 @@ async def _run_usage_mapping() -> None:
         row = (await _rows("apx-cache-map"))[0]
         assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (15, 7, 3)
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_alias_recipe() -> None:
@@ -1274,9 +1254,9 @@ async def _run_alias_recipe() -> None:
     reaches *inside* the pool: a member on an OpenAI-only server is invisible to Anthropic
     requests — and routes fine on OpenAI ones, where the shipped echo reports the concrete id
     instead of the alias."""
-    port = _free_port()
     engine = _Engine(chat=True, count=True)  # both doors physically open on one mock engine
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-alias-host", protocols=[ANTHROPIC],
@@ -1331,7 +1311,7 @@ async def _run_alias_recipe() -> None:
         assert len(qual) == 1 and qual[0].virtual_profile == f"admin/{alias}"
         assert qual[0].model_resolved == "apx-alias-real"
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 async def _run_error_envelopes() -> None:
@@ -1340,11 +1320,12 @@ async def _run_error_envelopes() -> None:
     byte-verbatim pass-through, the client may authenticate Anthropic-style with `x-api-key`
     alone (the credential still never reaches the engine), and anthropic-beta rides through
     untouched beside anthropic-version. The OpenAI door beside it renders exactly as shipped."""
-    port, bad_port, router_port = _free_port(), _free_port(), _free_port()
     engine = _Engine(chat=True)                   # healthy host: both doors physically open
     broken = _Engine(fail_messages=True)          # engine-served failure stand-in
-    server, task = await _start(engine.app, port)
-    b_server, b_task = await _start(broken.app, bad_port)
+    server = await _start(engine.app)
+    port = server.port
+    b_server = await _start(broken.app)
+    bad_port = b_server.port
     try:
         admin = await _admin_id()
         await _seed_server(admin, port, name="apx-env-host", protocols=[ANTHROPIC],
@@ -1355,7 +1336,8 @@ async def _run_error_envelopes() -> None:
                            models=["apx-env-broken"])
         _principal, raw = await _seed_principal(admin, "apx-key-env")
         bearer = {"authorization": f"Bearer {raw}"}
-        r_server, r_task = await _start(router_app, router_port)
+        r_server = await _start(router_app)
+        router_port = r_server.port
         try:
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
                                          timeout=20.0) as client:
@@ -1407,9 +1389,9 @@ async def _run_error_envelopes() -> None:
                 assert resp.json() == {"type": "error",
                                        "error": {"type": "api_error", "message": "mock failure"}}
         finally:
-            await _shutdown((r_server, r_task))
+            await _shutdown(r_server)
     finally:
-        await _shutdown((server, task), (b_server, b_task))
+        await _shutdown((server), (b_server))
 
 
 # --------------------------------------------------------------------------- tests
@@ -1750,9 +1732,9 @@ async def _run_stream_cache_only_in_message_start() -> None:
     The mock engine sends the spec shape — cache counters only in message_start, the delta
     repeating input_tokens without them — split across separate chunks, as TCP delivers them.
     """
-    port = _free_port()
     engine = _Engine()
-    server, task = await _start(engine.app, port)
+    server = await _start(engine.app)
+    port = server.port
     try:
         admin = await _admin_id()
         sid = await _seed_server(admin, port, name="apx-cache", protocols=[ANTHROPIC],
@@ -1771,7 +1753,7 @@ async def _run_stream_cache_only_in_message_start() -> None:
         # would otherwise have dropped.
         assert (row.prompt_tokens, row.completion_tokens, row.cached_tokens) == (100, 43, 500)
     finally:
-        await _shutdown((server, task))
+        await _shutdown(server)
 
 
 def test_streamed_messages_row_keeps_the_cache_counters_from_message_start():

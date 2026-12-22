@@ -8,16 +8,15 @@ from __future__ import annotations
 
 import asyncio
 import os
-import socket
 import time
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
@@ -33,12 +32,10 @@ pytestmark = pytest.mark.slow
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 def _make_engine(model_name: str, served_by: str, *, slow_s: float = 0.0) -> FastAPI:
@@ -118,28 +115,6 @@ def _make_recording_engine(
     return app
 
 
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
-
-
 async def _admin_id() -> int:
     factory = get_session_factory()
     async with factory() as session:
@@ -197,10 +172,12 @@ async def test_sticky_responses_hard_routes_to_owning_server():
     """A `previous_response_id` request must return to the server that produced the
     response, even when scoring would prefer a different (faster) server (§6.8)."""
     model_name = f"resp-{uuid.uuid4().hex[:8]}"
-    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-    engine_a = await _start(_make_engine(model_name, "A"), port_a)
-    engine_b = await _start(_make_engine(model_name, "B"), port_b)
-    router = await _start(router_app, router_port)
+    engine_a = await _start(_make_engine(model_name, "A"))
+    port_a = engine_a.port
+    engine_b = await _start(_make_engine(model_name, "B"))
+    port_b = engine_b.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -248,10 +225,12 @@ async def test_sticky_conflict_honors_model_and_drops_chain():
     must honor the requested model (route X normally) instead of overriding it back to M (§6.8)."""
     model_m = f"chainM-{uuid.uuid4().hex[:8]}"
     model_x = f"otherX-{uuid.uuid4().hex[:8]}"
-    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-    engine_a = await _start(_make_engine(model_m, "A"), port_a)
-    engine_b = await _start(_make_engine(model_x, "B"), port_b)
-    router = await _start(router_app, router_port)
+    engine_a = await _start(_make_engine(model_m, "A"))
+    port_a = engine_a.port
+    engine_b = await _start(_make_engine(model_x, "B"))
+    port_b = engine_b.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -293,9 +272,10 @@ async def test_queue_saturates_and_rejects_over_cap_with_503():
     projection, its floor, the unmeasured-candidate exclusion, and it arriving over a live router).
     """
     model_name = f"queued-{uuid.uuid4().hex[:8]}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model_name, "Q", slow_s=0.3), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model_name, "Q", slow_s=0.3))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -339,9 +319,10 @@ async def test_single_model_mode_never_interleaves_models_on_a_server():
     model_x, model_y = f"smmx-{uid}", f"smmy-{uid}"
     delays = {model_x: 0.8, model_y: 0.4}
     runs: list[tuple[str, float, float]] = []
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_recording_engine(delays, runs), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_recording_engine(delays, runs))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     # The warm-handoff guard (#103) would add 1-token probe requests that this mock engine
     # must record as runs (they are real engine traffic by design) and that would skew the
     # run-counting below. This test isolates the #98 admission-queue semantics; the guard's
@@ -407,9 +388,10 @@ async def test_single_model_mode_defers_embeddings_across_model_types():
     model_x, model_e, model_c = f"smmx-{uid}", f"embed-{uid}", f"smmc-{uid}"
     delays = {model_x: 0.6, model_e: 1.0, model_c: 0.6}
     runs: list[tuple[str, float, float]] = []
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_recording_engine(delays, runs), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_recording_engine(delays, runs))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     settings.warm_guard_enabled = False  # same harness choice as the #98 acceptance test
     try:
@@ -482,9 +464,10 @@ async def test_single_model_mode_drain_prefers_same_family_end_to_end():
     model_x, model_c, model_e = f"affx-{uid}", f"affc-{uid}", f"embed-{uid}"
     delays = {model_x: 0.6, model_c: 0.6, model_e: 0.5}
     runs: list[tuple[str, float, float]] = []
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_recording_engine(delays, runs), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_recording_engine(delays, runs))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     settings.warm_guard_enabled = False  # admission-order semantics only
     try:
@@ -547,9 +530,10 @@ async def test_multi_model_server_still_interleaves_models():
     model_c, model_d = f"smmc-{uid}", f"smmd-{uid}"
     delays = {model_c: 0.5, model_d: 0.5}
     runs: list[tuple[str, float, float]] = []
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_recording_engine(delays, runs), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_recording_engine(delays, runs))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)

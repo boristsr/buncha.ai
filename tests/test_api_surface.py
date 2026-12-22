@@ -23,16 +23,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import socket
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
@@ -282,34 +281,10 @@ async def _bare_models():
     ]}
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -366,8 +341,8 @@ def _client(router_port: int, key: str) -> httpx.AsyncClient:
 
 async def test_unknown_v1_path_gets_openai_error_envelope():
     """A path outside the API surface answers in OpenAI's format, not FastAPI's (§7)."""
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         key, _ = await _create_key(await _admin_id())
         async with _client(router_port, key) as client:
@@ -384,9 +359,10 @@ async def test_unknown_v1_path_gets_openai_error_envelope():
 
 
 async def test_retrieve_model_is_answered_from_the_catalog():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -414,9 +390,10 @@ async def test_retrieve_model_is_answered_from_the_catalog():
 
 
 async def test_audio_speech_proxies_binary_response():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -435,9 +412,10 @@ async def test_audio_speech_proxies_binary_response():
 
 
 async def test_multipart_upload_rewrites_only_the_model_field():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -478,9 +456,10 @@ async def test_multipart_upload_rewrites_only_the_model_field():
 
 async def test_moderations_routes_without_a_model_field():
     """No moderation model in the catalog: the endpoint itself picks the server (§7)."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -517,11 +496,13 @@ def _pins_for(model: str) -> list[int]:
 
 async def test_capability_gap_fails_over_without_pin_or_penalty():
     """Case B: the model is advertised, the endpoint is not. Route around it (§7)."""
-    engine_port, bare_port, router_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
     _bare_advertises[:] = [f"chat-{engine_port}"]  # both servers advertise the same model
-    bare = await _start(bare_app, bare_port)
-    router = await _start(router_app, router_port)
+    bare = await _start(bare_app)
+    bare_port = bare.port
+    router = await _start(router_app)
+    router_port = router.port
     incapable = capable = None
     try:
         admin_id = await _admin_id()
@@ -564,11 +545,13 @@ async def test_capability_gap_fails_over_for_stream_requests_too():
     """#126 stream twin: the pre-first-delta boundary must hold across a capability gap too — the
     incapable server emits nothing, the client gets a clean 200 SSE from the server that can
     answer, and the gap still costs no pin and no health penalty."""
-    engine_port, bare_port, router_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
     _bare_advertises[:] = [f"chat-{engine_port}"]  # both servers advertise the same model
-    bare = await _start(bare_app, bare_port)
-    router = await _start(router_app, router_port)
+    bare = await _start(bare_app)
+    bare_port = bare.port
+    router = await _start(router_app)
+    router_port = router.port
     incapable = capable = None
     try:
         admin_id = await _admin_id()
@@ -606,10 +589,11 @@ async def test_capability_gap_fails_over_for_stream_requests_too():
 
 
 async def test_endpoint_missing_everywhere_is_an_openai_404():
-    engine_port, router_port = _free_port(), _free_port()
+    bare = await _start(bare_app)
+    engine_port = bare.port
     _bare_advertises[:] = [f"chat-{engine_port}"]
-    bare = await _start(bare_app, engine_port)
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     server_id = None
     try:
         admin_id = await _admin_id()
@@ -637,9 +621,10 @@ async def test_endpoint_missing_everywhere_is_an_openai_404():
 
 async def test_upstream_rejection_is_forwarded_without_pin_or_verdict():
     """A 4xx that is a real answer: pass it through, but do not learn anything from it (§7)."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     server_id = None
     try:
         admin_id = await _admin_id()
@@ -672,9 +657,10 @@ async def test_stream_upstream_rejection_answers_json_before_any_delta():
     """#126 stream twin: an engine that refuses the request does so before any stream byte — the
     `stream: true` client gets the engine's JSON error envelope (never a half-open SSE stream),
     and the same no-verdict / no-pin rules apply."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     server_id = None
     try:
         admin_id = await _admin_id()
@@ -712,9 +698,10 @@ async def test_a_reasoning_answer_with_null_content_relays_untouched():
     neither rewrites the null into an empty string nor books the request as a failure — a caller that ran
     out of budget is not an engine that broke.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     server_id = None
     try:
         admin_id = await _admin_id()
@@ -750,9 +737,10 @@ async def test_a_reasoning_answer_with_null_content_relays_untouched():
 
 
 async def test_oversized_body_is_refused_before_buffering():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.max_request_body_bytes
     try:
@@ -817,9 +805,10 @@ async def test_an_upstream_cannot_put_headers_on_the_routers_origin() -> None:
     different sites: a JSON completion, an SSE stream, and the cold-model 503 whose `Retry-After` is
     the one upstream header the router deliberately forwards (§6.9).
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_planted_app, engine_port)
-    router_server = await _start(router_app, router_port)
+    engine = await _start(_planted_app)
+    engine_port = engine.port
+    router_server = await _start(router_app)
+    router_port = router_server.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -872,9 +861,10 @@ def test_the_header_relay_is_an_allow_list() -> None:
 
 async def test_responses_retrieve_cancel_and_delete():
     """The Responses API sub-resources follow the server that owns the chain (§6.8)."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -952,9 +942,10 @@ async def test_the_responses_relay_routes_share_the_body_ceiling():
     that travels the tunnel frame path on a tunnel server), was unbounded. It now takes the same ceiling
     as any other request from this caller, and the engine must not see the refused one.
     """
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     settings = get_settings()
     original = settings.max_request_body_bytes
     try:
@@ -997,9 +988,12 @@ async def test_a_relay_that_cannot_reach_its_engine_keeps_the_reason_for_the_ope
     nothing, and this is the *only* door that can answer for a chain — nothing else would have seen it.
     Asserting both sides: the caller gets the router's sentence, the operator gets the transport's.
     """
-    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    dead = live_uvicorn.hold_unused_port()  # configured, and unreachable: a `ConnectError`, not a 503
+    dead_port = dead.getsockname()[1]
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, _ = await _create_key(admin_id)
@@ -1045,14 +1039,16 @@ async def test_a_relay_that_cannot_reach_its_engine_keeps_the_reason_for_the_ope
             assert "connection attempts failed" in failed[0]["error"], failed[0]
     finally:
         await _shutdown(engine, router)
+        dead.close()
 
 
 async def test_tunnel_carries_a_body_larger_than_one_frame():
     """A 13 MB body is 17 MB base64: one frame would blow the 16 MB cap and drop the
     tunnel. Chunked `req_data` frames keep it (and the connection) alive (§4)."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     agent_task = None
     server_id = None
     try:

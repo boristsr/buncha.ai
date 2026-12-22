@@ -13,15 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import os
-import socket
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, generate_tunnel_token, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -118,34 +117,10 @@ async def _bad_chat(request: Request):
     )
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -251,9 +226,10 @@ async def _collect_stream(client: httpx.AsyncClient, payload: dict) -> bytes:
 
 # --------------------------------------------------------------------------- keep-alive
 async def test_sse_keepalive_injection_direct():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -275,9 +251,10 @@ async def test_sse_keepalive_injection_direct():
 
 
 async def test_sse_keepalive_injection_tunnel():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     agent_task = None
     try:
         admin_id = await _admin_id()
@@ -307,9 +284,10 @@ async def test_sse_keepalive_injection_tunnel():
 
 # --------------------------------------------------------------------------- terminal error
 async def test_terminal_error_event_direct():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -331,9 +309,10 @@ async def test_terminal_error_event_direct():
 
 
 async def test_terminal_error_event_tunnel():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     agent_task = None
     try:
         admin_id = await _admin_id()
@@ -385,9 +364,10 @@ async def _assert_disconnect_cancels(router_port: int, key: str, model: str, tid
 
 
 async def test_disconnect_cancels_upstream_direct():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -398,9 +378,10 @@ async def test_disconnect_cancels_upstream_direct():
 
 
 async def test_disconnect_cancels_upstream_tunnel():
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     agent_task = None
     try:
         admin_id = await _admin_id()
@@ -420,10 +401,12 @@ async def test_disconnect_cancels_upstream_tunnel():
 
 # --------------------------------------------------------------------------- failover
 async def test_failover_before_first_byte():
-    bad_port, good_port, router_port = _free_port(), _free_port(), _free_port()
-    bad = await _start(bad_engine_app, bad_port)
-    good = await _start(engine_app, good_port)
-    router = await _start(router_app, router_port)
+    bad = await _start(bad_engine_app)
+    bad_port = bad.port
+    good = await _start(engine_app)
+    good_port = good.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -456,9 +439,10 @@ async def test_failover_before_first_byte():
 async def test_streaming_usage_and_routing_fields():
     """A streamed request with a usage chunk records token counts plus the new
     routing-analytics fields (client IP, queue wait, pin state, model status)."""
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(engine_app, engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     model = f"chat-{engine_port}"
     try:
         admin_id = await _admin_id()
