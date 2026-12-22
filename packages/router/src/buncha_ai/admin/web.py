@@ -120,7 +120,12 @@ from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
-from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.ssrf import (
+    EngineUrlVerdict,
+    note_insecure_transport,
+    validate_engine_url,
+    validate_tunnel_engine_url,
+)
 from ..proxy.stream_upstream import stream_to_upstream_state
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
@@ -3617,6 +3622,15 @@ async def servers_register(
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
+    else:
+        # #951: this route prints the value back as the agent command, and the form accepted anything for a
+        # tunnel row. Loopback stays fine — the shape guard is about quotes and metacharacters, not address.
+        try:
+            validate_tunnel_engine_url(engine_url)
+        except ValueError as exc:
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
 
     token = None
     engine_key = upstream_api_key.strip() if upstream_api_key else ""
@@ -3907,6 +3921,16 @@ async def servers_update(
             )
         # #284: the badge follows the URL, so `http` → `https` clears it and the reverse sets it.
         server.insecure_transport = url_verdict.insecure_transport
+    elif url_changed:
+        # #951: a tunnel row's URL is re-printed as the agent command on this page and on
+        # *Regenerate token*, so a re-pointed tunnel row gets the shape check even though nothing here
+        # dials it.
+        try:
+            validate_tunnel_engine_url(url_form)
+        except ValueError as exc:
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
     new_name = name_form
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):

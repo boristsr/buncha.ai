@@ -207,8 +207,8 @@ SETTING_LABELS: dict[str, str] = {
 # `allow_private_engine_urls` used to sit here: it is an admission question about what this router
 # may dial, so #279 moved it to the Security posture card beside the other two posture keys.
 DEPLOYMENT_HELP: dict[str, str] = {
-    "tunnel_container_name": "Base container name in the generated tunnel command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes.",
-    "tunnel_image": "Docker image the tunnel agent runs (docker run … <image>).",
+    "tunnel_container_name": "Base container name in the generated tunnel command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes. A value Docker would not accept at all is refused when you save it: an alphanumeric first character, then letters, digits, `_`, `.` or `-`.",
+    "tunnel_image": "Docker image the tunnel agent runs (docker run … <image>). Validated as an image reference when you save it, because that command is handed to you to paste: spaces and shell metacharacters are refused rather than stored.",
     "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
 }
 
