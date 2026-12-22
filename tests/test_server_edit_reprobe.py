@@ -29,18 +29,15 @@ Everything here is about that condition and nothing else:
 from __future__ import annotations
 
 import asyncio
-import socket
-import threading
-import time
 import uuid
 from typing import Any
 
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.testclient import TestClient
 
+import live_uvicorn
 from buncha_ai.admin import servers as servers_api
 from buncha_ai.admin import web as web_pages
 from buncha_ai.main import app
@@ -97,27 +94,6 @@ def _origin(*, require_key: bool) -> tuple[FastAPI, dict[str, int]]:
         return PlainTextResponse(text, status_code=status)
 
     return app_, calls
-
-
-def _serve_thread(origin: FastAPI) -> tuple[int, uvicorn.Server]:
-    """Serve the mock engine on a daemon thread.
-
-    The admin surfaces here are driven by a synchronous `TestClient`, which owns its own event
-    loop, so the engine cannot be started as a task in the caller's loop — the same reason #139's
-    tests put their upstream on a thread.
-    """
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    sock.close()
-    config = uvicorn.Config(origin, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(200):
-        if server.started:
-            return port, server
-        time.sleep(0.05)
-    raise RuntimeError(f"mock engine on port {port} failed to start")
 
 
 # --------------------------------------------------------------------------- scaffolding
@@ -203,11 +179,14 @@ def test_a_key_only_edit_re_runs_the_battery_and_rewrites_the_matrix(monkeypatch
     Clearing the key is the same event in the other direction.
     """
     origin, calls = _origin(require_key=True)
-    port, engine = _serve_thread(origin)
+    # A synchronous `TestClient` owns its own event loop, so the mock engine cannot be a task in the
+    # caller's loop — the same reason #139's tests put their upstream on a thread. #939: the port comes
+    # from the socket uvicorn bound, not from a number this module picked and released.
+    engine = live_uvicorn.start_blocking(origin)
     try:
         with TestClient(app) as c:
             _login(c)
-            sid = _create(c, f"http://127.0.0.1:{port}")
+            sid = _create(c, f"http://127.0.0.1:{engine.port}")
             body = c.get(f"/admin/api/v1/servers/{sid}").json()
             assert body["route_matrix_authenticated"] is False, body["route_matrix"]
             assert body["route_matrix"]["embeddings"] == UNMEASURED, body["route_matrix"]
@@ -230,8 +209,7 @@ def test_a_key_only_edit_re_runs_the_battery_and_rewrites_the_matrix(monkeypatch
             assert cleared.json()["route_matrix"]["embeddings"] == UNMEASURED
             assert calls[speech] == asked_once + 2
     finally:
-        engine.should_exit = True
-        time.sleep(0.4)
+        live_uvicorn.stop_blocking(engine)
 
 
 @pytest.mark.parametrize("edit", [
