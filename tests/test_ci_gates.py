@@ -44,7 +44,7 @@ by breaking — it is by quietly stopping:
   publish paths to a step that checks the resolved tag list before the image is built.
 - **a release that is half-published.** Those steps trust the action's own output, which is the right
   thing to trust about a tag spelling and blind to a push that never landed, and the build matrix runs
-  with `fail-fast: false` — so a release where `buncha-ai` published and `buncha-ai-agent` did not is a
+  with `fail-fast: false` — so a release where `buncha-ai` published and `buncha-ai-tunnel` did not is a
   green run. #625's ruling adds a job after the matrix that asks GHCR for both packages' tag lists, and
   the tests after it hold the shape that makes it worth having: it `needs` the build job, it checks every
   name the matrix publishes, it asks the registry rather than the action, it duplicates the family table

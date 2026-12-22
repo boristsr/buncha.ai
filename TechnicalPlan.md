@@ -426,12 +426,12 @@ Full CRUD for users, client keys, servers (incl. command generation), virtual pr
 2. **Tunnel mode**: router creates the `Server` row + tunnel token and renders the copy-paste command:
 
    ```bash
-   docker run -d --name buncha-ai-agent --restart unless-stopped \
+   docker run -d --name buncha-ai-tunnel --restart unless-stopped \
      --network host \
      -e ROUTER_URL="wss://router.example.com/tunnel" \
      -e TUNNEL_TOKEN="tun-…" \
      -e ENGINE_URL="http://127.0.0.1:8000" \
-     <registry>/buncha-ai-agent:latest
+     <registry>/buncha-ai-tunnel:latest
    ```
 
    (`--network host` lets the agent reach the engine however it is hosted on that machine; attaching to the engine's Docker network is the alternative.)
@@ -487,14 +487,14 @@ buncha_ai/
 │   │       ├── monitor/         # health checks, EWMA metrics, log writer, cleanup
 │   │       ├── templates/       # Jinja2
 │   │       └── static/          # CSS, Chart.js
-│   └── agent/                   # inference-server agent
-│       └── src/buncha_ai_agent/
+│   └── tunnel/                  # inference-server agent (the client; the router's own WS side is buncha_ai/tunnel/)
+│       └── src/buncha_ai_tunnel/
 │           ├── main.py          # CLI (typer), env config
 │           ├── client.py        # WS connect, backoff, heartbeat, reconnect
 │           └── proxy.py         # req/res handling → httpx to local engine
 ├── tests/                       # unit + integration (mock engine)
 ├── Dockerfile.router
-├── Dockerfile.agent
+├── Dockerfile.tunnel
 ├── docker-compose.yml           # router (+ optional "tls" profile: nginx + certbot)
 └── docs/
 ```
@@ -565,7 +565,7 @@ buncha_ai/
 
 - Default queue wait timeout (60 s) and caps (10× per server / 256 global) — validate against real client SDK timeout behavior.
 - JSON/base64 tunnel framing is fine for LLM-scale text, but base64 inflates multimodal **image** payloads ~33%. Chunked `req_data` frames (§4) have settled the *size* half of this — a request body is no longer bounded by the 16 MB message cap — leaving only throughput: confirm whether binary framing is worth the protocol-version bump if image traffic becomes heavy.
-- Agent image registry/org name (e.g. `ghcr.io/<org>/buncha-ai-agent`).
+- Agent image registry/org name (e.g. `ghcr.io/<org>/buncha-ai-tunnel`).
 - Whether low-priority requests should ever be *rejected* when fast nodes are busy but slow nodes are free (v1: no — scoring deprioritizes them instead).
 - Model load-state reporting differs per engine (Strata/llama.cpp report `unloaded`; Ollama/vLLM largely do not) — the router normalizes best-effort; confirm the exact `/v1/models` fields to parse per supported engine.
 - On router restart, in-flight queued requests are dropped (queue is in-memory by design) — confirm the agent's reconnect + in-flight-abandon behavior is acceptable, and whether `ResponseState` should persist across restarts (so a Responses conversation survives a deploy) or stay in-memory.

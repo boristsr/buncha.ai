@@ -523,7 +523,7 @@ def serve() -> None:
         # MAX_MESSAGE_BYTES today: a deployment started with `--ws-max-size 64MB`, or by any harness
         # that sets it, silently removed the documented cap, and the only thing left refusing an
         # oversized frame was the *peer's* own limit — the agent's `max_size` in
-        # `buncha_ai_agent/client.py:118`, which is not a boundary because a hand-written agent chooses its
+        # `buncha_ai_tunnel/client.py:118`, which is not a boundary because a hand-written agent chooses its
         # own framing. Naming the constant here makes the protocol the single source of the limit.
         ws_max_size=MAX_MESSAGE_BYTES,
         # #281: no `server: uvicorn` banner on any response. It is only a software-and-release

@@ -51,7 +51,7 @@ ADMIN_USER = "admin"  # conftest's deterministic bootstrap admin
 REPO = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO / ".github" / "workflows" / "images.yml"
 ROUTER_DOCKERFILE = REPO / "Dockerfile.router"
-AGENT_DOCKERFILE = REPO / "Dockerfile.agent"
+AGENT_DOCKERFILE = REPO / "Dockerfile.tunnel"
 DEPLOYMENT = REPO / "docs" / "deployment.md"
 ADMIN_GUIDE = REPO / "docs" / "admin-api.md"
 

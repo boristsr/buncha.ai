@@ -26,8 +26,8 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Fresh env/default values (env_file is disabled in conftest, so these are the code defaults).
-DEFAULT_IMAGE = Settings().agent_image
-DEFAULT_NAME = Settings().agent_container_name
+DEFAULT_IMAGE = Settings().tunnel_image
+DEFAULT_NAME = Settings().tunnel_container_name
 
 
 def _ensure_admin() -> None:
@@ -69,7 +69,7 @@ def test_settings_page_surfaces_deployment_fields():
         page = c.get("/settings")
     assert page.status_code == 200
     assert "Tunnel command" in page.text
-    for key in ("agent_container_name", "agent_image", "public_url"):
+    for key in ("tunnel_container_name", "tunnel_image", "public_url"):
         assert key in page.text
     # #279: the SSRF toggle left this card — it is posture, so it shares the Security posture card
     # with the other two keys, on the same page.
@@ -189,8 +189,8 @@ def test_agent_command_settings_editable_and_reset():
                 "/settings",
                 data={
                     "csrf_token": _csrf(c),
-                    "agent_container_name": "my-agent",
-                    "agent_image": "registry.local/my-agent:2",
+                    "tunnel_container_name": "my-agent",
+                    "tunnel_image": "registry.local/my-agent:2",
                     "public_url": "https://router.example.com",
                 },
                 follow_redirects=False,
@@ -198,8 +198,8 @@ def test_agent_command_settings_editable_and_reset():
             assert saved.status_code == 303
 
             # The cached Settings instance is mutated live (no restart).
-            assert get_settings().agent_container_name == "my-agent"
-            assert get_settings().agent_image == "registry.local/my-agent:2"
+            assert get_settings().tunnel_container_name == "my-agent"
+            assert get_settings().tunnel_image == "registry.local/my-agent:2"
             assert get_settings().public_url == "https://router.example.com"
 
             # The generated docker command reflects the overrides.
@@ -210,24 +210,24 @@ def test_agent_command_settings_editable_and_reset():
 
             # All three are recorded as overrides.
             overrides = c.get("/admin/api/v1/settings").json()["overrides"]
-            assert overrides["agent_container_name"] == "my-agent"
-            assert overrides["agent_image"] == "registry.local/my-agent:2"
+            assert overrides["tunnel_container_name"] == "my-agent"
+            assert overrides["tunnel_image"] == "registry.local/my-agent:2"
             assert overrides["public_url"] == "https://router.example.com"
 
-            # Per-field reset clears only agent_image; the others stay overridden.
-            r = c.post("/settings/reset/agent_image", data={"csrf_token": _csrf(c)},
+            # Per-field reset clears only tunnel_image; the others stay overridden.
+            r = c.post("/settings/reset/tunnel_image", data={"csrf_token": _csrf(c)},
                        follow_redirects=False)
             assert r.status_code == 303
-            assert get_settings().agent_image == DEFAULT_IMAGE
-            assert get_settings().agent_container_name == "my-agent"
+            assert get_settings().tunnel_image == DEFAULT_IMAGE
+            assert get_settings().tunnel_container_name == "my-agent"
             overrides = c.get("/admin/api/v1/settings").json()["overrides"]
-            assert "agent_image" not in overrides
-            assert overrides["agent_container_name"] == "my-agent"
+            assert "tunnel_image" not in overrides
+            assert overrides["tunnel_container_name"] == "my-agent"
 
             # Global reset restores every field to its env default.
             r = c.post("/settings/reset", data={"csrf_token": _csrf(c)}, follow_redirects=False)
             assert r.status_code == 303
-            assert get_settings().agent_container_name == DEFAULT_NAME
+            assert get_settings().tunnel_container_name == DEFAULT_NAME
             assert get_settings().public_url is None
             assert c.get("/admin/api/v1/settings").json()["overrides"] == {}
     finally:
@@ -242,13 +242,13 @@ def test_saving_a_default_value_leaves_no_override():
             _login(c)
             saved = c.post(
                 "/settings",
-                data={"csrf_token": _csrf(c), "agent_container_name": DEFAULT_NAME},
+                data={"csrf_token": _csrf(c), "tunnel_container_name": DEFAULT_NAME},
                 follow_redirects=False,
             )
             assert saved.status_code == 303
             overrides = c.get("/admin/api/v1/settings").json()["overrides"]
-            assert "agent_container_name" not in overrides
-            assert get_settings().agent_container_name == DEFAULT_NAME
+            assert "tunnel_container_name" not in overrides
+            assert get_settings().tunnel_container_name == DEFAULT_NAME
     finally:
         asyncio.run(reset_runtime_settings())
 
@@ -297,17 +297,17 @@ def test_allow_private_engine_urls_toggle():
 def test_container_name_appends_sanitized_name_and_unique_id():
     """The generated --name is <base>-<sanitized friendly name>-<id>, so reused friendly
     names still produce distinct, docker-legal container names."""
-    s = Settings()  # default base "buncha-ai-agent"
+    s = Settings()  # default base "buncha-ai-tunnel"
 
     # Friendly name is sanitized (spaces / '#' collapse to dashes) and the id is appended.
-    assert container_name(s, "My VLLM #1", 42) == "buncha-ai-agent-My-VLLM-1-42"
+    assert container_name(s, "My VLLM #1", 42) == "buncha-ai-tunnel-My-VLLM-1-42"
 
     # Two servers that reuse a friendly name still differ, by their unique id.
     assert container_name(s, "prod", 7) != container_name(s, "prod", 8)
 
     # No server context → the base name is unchanged (bare preview).
-    assert container_name(s, None, None) == "buncha-ai-agent"
+    assert container_name(s, None, None) == "buncha-ai-tunnel"
 
     # The full command carries the composed name.
     cmd = generate_docker_command(s, "tun-abc", "http://127.0.0.1:9", None, "my vllm", 5)
-    assert "--name buncha-ai-agent-my-vllm-5" in cmd
+    assert "--name buncha-ai-tunnel-my-vllm-5" in cmd

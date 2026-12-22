@@ -955,7 +955,7 @@ def test_the_http_constructions_that_remain_are_named():
 
     This scan is package-scoped, unlike the one above. `scripts/loadtest` and `scripts/queue_guard.py`
     dial engines with their own clients by design — they are inference *clients*, and #529's rule is about
-    the router proxying to engines it routes to — and `packages/agent/src` is a separate deployed package
+    the router proxying to engines it routes to — and `packages/tunnel/src` is a separate deployed package
     whose one outbound WebSocket is its whole design. Constraining those would assert the wrong rule.
     """
     root = Path(upstream_clients.__file__).parent.parent

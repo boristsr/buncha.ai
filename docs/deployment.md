@@ -26,7 +26,7 @@ Both images are built from the repo root with the same uv workspace.
 docker build -f Dockerfile.router -t buncha-ai:latest .
 
 # Agent (one per tunneled inference server)
-docker build -f Dockerfile.agent  -t buncha-ai-agent:latest .
+docker build -f Dockerfile.tunnel -t buncha-ai-tunnel:latest .
 ```
 
 The router image is multi-stage: a builder resolves the locked dependency set with
@@ -134,7 +134,7 @@ Key variables:
 | `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
 | `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
 | `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
-| `BUNCHA_AI_AGENT_IMAGE` | `ghcr.io/boristsr/buncha-ai-agent:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
+| `BUNCHA_AI_TUNNEL_IMAGE` | `ghcr.io/boristsr/buncha-ai-tunnel:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
 | `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `BUNCHA_AI_APP_NAME` | `buncha-ai` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
@@ -156,6 +156,31 @@ Key variables:
 | `BUNCHA_AI_SIGNUP_IP_LIMIT_PER_MIN` | `6` | Sign-up submissions accepted per minute from one source address (#290), runtime-editable. Sign-up needs no credential and can create account rows or approval requests, so the bound is per address: no identity exists yet to count against. Charged before the form is validated, because that validation — a mail-server lookup, two uniqueness queries, a password hash — is the work being bounded; a submission that succeeds gets its token back, so several applicants behind one office exit are not punished. Over the cap the form answers `429` with `Retry-After`. `0` turns it off, which also stops the `signup_storm` event. Details in `docs/security.md` §4. |
 | `BUNCHA_AI_SIGNUP_GLOBAL_LIMIT_PER_MIN` | `30` | Sign-up submissions accepted per minute **across the whole router**, whichever address they arrive from (#452), runtime-editable. The per-address figure above is the first line of the sign-up throttle; this is the second, and the one a run cannot move by changing source address, because nothing about it is keyed on an address. Past it every submission is refused with `429`, and the `Retry-After` it is told **doubles** per refused attempt up to the cap below, so a name-harvesting run pays the ceiling every time. `0` turns this half off and leaves the per-address cap in place. Details in `docs/security.md` §4. |
 | `BUNCHA_AI_SIGNUP_BACKOFF_MAX_S` | `60` | The ceiling on that doubling wait (#452), runtime-editable. `0` keeps the refusals and stops them growing: over-budget attempts are still refused, with the wait a full budget already implies. |
+
+### A renamed setting keeps its old row, and nothing reads it (#941)
+
+`agent_image` and `agent_container_name` are `tunnel_image` and `tunnel_container_name` as of #941, and the
+rename is a **hard cutover**: no fold, no alias, no boot-time migration. The maintainer ruled it that way
+because the software is not launched and one instance exists, so a shim would be debt bought for a single
+`docker run`.
+
+What that means on a box that had saved a value under the old names is bounded, and worth stating because
+the alternative is the thing people fear. `_read_rows()` applies a stored row only when its key is a live
+runtime setting or a named retirement, so a row left under `agent_image` is **inert, not fatal**: the router
+boots, both tunnel settings show their new defaults, `PUT /settings` refuses the old name as an unknown
+setting, and the Settings page never lists it. The same is true of `BUNCHA_AI_AGENT_IMAGE` in an `.env` —
+Pydantic ignores an unpaired variable, so it configures nothing. The one real cost is that a pin someone had
+chosen is gone without being re-chosen, so read your value off the old panel before the upgrade, or clear the
+rows and re-save on the new one:
+
+```sql
+-- sqlite3 data/buncha_ai.db  (stop the router first; back up per §8)
+DELETE FROM setting WHERE key IN ('agent_image', 'agent_container_name');
+```
+
+The key is the row's primary key and its value is JSON in `value_json`. Delete the rows before starting the
+upgraded image if you want the Settings page to be the only account of what is set; leave them and they
+simply never answer a read again.
 
 ### Which families the listener answers on (#349)
 
@@ -386,8 +411,8 @@ by the app but has no page control and no runtime door (#685):
   below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
   for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
   setting: nothing about routing changes with it, and the Settings page does not show it.
-- `BUNCHA_AI_AGENT_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
-  `Dockerfile.agent` bakes it at the same default path and `buncha_ai_agent/buildinfo.py` reads it; nothing
+- `BUNCHA_AI_TUNNEL_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
+  `Dockerfile.tunnel` bakes it at the same default path and `buncha_ai_tunnel/buildinfo.py` reads it; nothing
   on the router consults this name, and the router's name above does not point at the agent's file. It is
   likewise a path, and it changes nothing about routing.
 - `BUNCHA_AI_OTEL_LOG_LEVEL` — the floor the OpenTelemetry **log** export applies to the router's own
@@ -767,8 +792,8 @@ the workflow's family table — `devnext` publishes `dev` (#420), `dev-prevstabl
 hand; cutting the tag, or pushing the branch, is the release:
 
 ```bash
-# Builds Dockerfile.router and Dockerfile.agent for linux/amd64 and linux/arm64, and pushes
-# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-agent at vX.Y.Z, vX.Y and latest.
+# Builds Dockerfile.router and Dockerfile.tunnel for linux/amd64 and linux/arm64, and pushes
+# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-tunnel at vX.Y.Z, vX.Y and latest.
 git tag vX.Y.Z && git push github vX.Y.Z
 ```
 
@@ -847,23 +872,29 @@ refused, the fallback the maintainer approved in advance is a `read:packages` **
 repository secret `PACKAGE_READ_TOKEN`, which the step prefers and works without. So the repository still
 ships with no registry secret configured, and the guard does not depend on one existing.
 
-The packages carry the product's name, and the rename **created new packages rather than moving the old
-ones** (#582) — GHCR has no rename operation. Two things a puller needs to know about that. `ghcr.io/OWNER/llm-router`
-and `ghcr.io/OWNER/llm-router-agent` still exist and still pull, but nothing publishes to them any more, so a
-host left pointed at them does not fail: it quietly stops receiving builds, which is worse than an error. And
-the renamed packages started empty, so the tags they have are the ones this workflow has written since — naming
-a tag from the old package's history is how `manifest unknown` comes back. The command above is how you avoid
+The packages carry the product's name, and every rename here **created a new package rather than moving the
+old one** — GHCR has no rename operation. Two have happened: #582 moved the product name onto `buncha-ai`,
+and #941 renamed the tunnel image from `buncha-ai-agent` to `buncha-ai-tunnel`, because `agent` names too
+many things to name a container. Things a puller needs to know about that. `ghcr.io/OWNER/llm-router`
+and `ghcr.io/OWNER/llm-router-agent` still exist and still pull, as does the intermediate
+`ghcr.io/OWNER/buncha-ai-agent`, but nothing publishes to them any more, so a host left pointed at one does
+not fail: it quietly stops receiving builds, which is worse than an error. And every renamed package started
+empty, so the tags it has are the ones this workflow has written since — naming a tag from an older package's
+history is how `manifest unknown` comes back. Sharing is per package too, so the *Manage access* grant
+`tunnel-agent.md` §2 describes was given on the package you pulled: a new name means asking for the new
+package to be shared as well. The command above is how you avoid
 both, and it is the only check that answers, for the same reason #423 gives.
 
 The shipped default names this project's published repository, so a default install generates the command
 below. Whether it *pulls* is a separate question, and today the answer is not yet:
 
 ```
-ghcr.io/boristsr/buncha-ai-agent:latest
+ghcr.io/boristsr/buncha-ai-tunnel:latest
 ```
 
 `latest` is published only by the release half of this workflow, from a `v*` tag (#525), and the renamed
-packages started empty (#582) — so until the first release under this name they carry `dev` and `dev-<sha>`
+packages started empty (#582, and again for this image under #941) — so until the first release under this
+name they carry `dev` and `dev-<sha>`
 alone, and the shipped default resolves to `manifest unknown` after a successful login. The tag safe to put
 in *Settings → Tunnel command & deployment* before that release is `:dev`; the default becomes truthful on
 its own when #585 cuts `v0.2.0` (#594).
@@ -875,7 +906,7 @@ cost is symmetrical and belongs in the open: with `latest`, the agent can be new
 minted the command, so the tunnel protocol has to stay compatible across that gap, and "which build is
 that GPU box running" is no longer answerable from the command alone.
 
-Both are fixable without a redeploy, because `agent_image` is runtime-editable on the Settings page
+Both are fixable without a redeploy, because `tunnel_image` is runtime-editable on the Settings page
 (*Tunnel command & deployment*): pin it there for an operator who wants the answerability, and a deployment
 on its own registry points it at that registry. The default is this project's published repository, not a
 mirror of yours — and it has to name a host, because a reference without one is Docker Hub. It used to be
@@ -886,19 +917,19 @@ failed its pull and looked like the inference host's fault (#418).
 The router prints a copy-paste command like:
 
 ```bash
-docker run -d --name buncha-ai-agent --restart unless-stopped \
+docker run -d --name buncha-ai-tunnel --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/buncha-ai-agent:latest
+  ghcr.io/OWNER/buncha-ai-tunnel:latest
 ```
 
 Run that on the inference host. `--network host` lets the agent reach the local engine at
 `ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
 registry, log in first (`docker login ghcr.io` — username is the GitHub account that owns the package,
 password is a **classic** personal access token carrying `read:packages`) or build the image locally with
-`Dockerfile.agent`. A **fine-grained** token does not work here: its permission list has no packages
+`Dockerfile.tunnel`. A **fine-grained** token does not work here: its permission list has no packages
 entry that can authorise a GHCR pull, which is the one thing that surprises people who were told
 fine-grained is the safer default.
 **Because the package is private, that login is not optional, and it cannot be arranged for them from the
@@ -1233,7 +1264,7 @@ The identity is written **at build time**, which is what makes it a fact rather 
 - The publish job passes its own checkout SHA, the tag it is publishing, the run URL, and the build clock to
   the image build (`GIT_COMMIT`, `GIT_BRANCH`, `IMAGE_VERSION`, `IMAGE_REF`, `BUILD_URL`, `BUILD_TIME`,
   `GIT_DIRTY`).
-- `Dockerfile.router` bakes them into `/app/build-info.json`, and `Dockerfile.agent` bakes the same values
+- `Dockerfile.router` bakes them into `/app/build-info.json`, and `Dockerfile.tunnel` bakes the same values
   at the same path in its own image (#626 — each container has its own `/app`, so one name is not an
   ambiguity). A build that was given no `GIT_COMMIT` — a plain local `docker build .` — bakes **nothing**,
   so neither process reports an identity with an empty commit in it.
@@ -1271,7 +1302,7 @@ serving. `image_digest` is `null` on a published image — a digest exists only 
 written during the build — so compare the digest in your platform against `image_ref` when the question is
 "same tag, different bytes".
 
-**The tunnel agent's build is a different kind of fact (#626).** `Dockerfile.agent` bakes the same stamp,
+**The tunnel agent's build is a different kind of fact (#626).** `Dockerfile.tunnel` bakes the same stamp,
 and the agent reads it at start and puts it in its `hello` frame, so the router's server card shows
 **`agent <build>`** for a connected server — the read that tells an operator which of their hosts restarted
 onto the new image and which has been running the same container for a week. That value is **telemetry, not

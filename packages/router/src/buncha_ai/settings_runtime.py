@@ -320,11 +320,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # only misses cost. 0 turns it off.
     "key_identify_limit_per_min": (int, 0, 100_000),
     "signup_backoff_max_s": (int, 0, 3600),
-    # Agent-command knobs: these only shape the generated docker command, so editing them
+    # Tunnel-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.
     "public_url": (str, None, None),
-    "agent_image": (str, None, None),
-    "agent_container_name": (str, None, None),
+    "tunnel_image": (str, None, None),
+    "tunnel_container_name": (str, None, None),
     # Direct-mode SSRF guard (§11): read per request, so toggling it live takes effect at once.
     "allow_private_engine_urls": (bool, None, None),
     # Account signup gate (§10.4): read per signup request, so toggling it live takes effect at once.
@@ -909,7 +909,7 @@ def _coerce(key: str, value: Any) -> Any:
             # and until now any string stored, producing `ws:///tunnel` far from the typo.
             s = validate_public_url(value)
             return s or None  # blank means "derive the tunnel URL from the request"
-        if key in ("agent_image", "agent_container_name"):
+        if key in ("tunnel_image", "tunnel_container_name"):
             s = str(value).strip()
             if not s:
                 raise ValueError(f"{key} must not be empty")

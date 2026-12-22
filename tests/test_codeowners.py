@@ -132,7 +132,7 @@ def test_every_rule_owns_at_least_one_tracked_file() -> None:
     ".github/dependabot.yml",
     # Both images.
     "Dockerfile.router",
-    "Dockerfile.agent",
+    "Dockerfile.tunnel",
     "docker-compose.yml",
     "deploy/compose.ghcr.yml",
     # The gate entry points (`checks.yml` runs `make ...`), the toolchain pin, and what gets installed.

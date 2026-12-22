@@ -91,7 +91,7 @@ and reviewing it again should not re-file the ticket. Three reasons:
   with no agent restart. Giving the agent its own `ENGINE_API_KEY` would move rotation to a restart on
   every inference host and split one credential's authority across two places.
 
-The agent does not persist or log it: `buncha_ai_agent/client.py` drops hop-by-hop headers and the only log
+The agent does not persist or log it: `buncha_ai_tunnel/client.py` drops hop-by-hop headers and the only log
 on that path, `proxy_error`, records the exception text rather than the headers. What this design does
 *not* cover is a tunnel whose own link is plaintext — see `BUNCHA_AI_PUBLIC_URL` in
 `docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about

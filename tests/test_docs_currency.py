@@ -895,7 +895,7 @@ def test_the_mcp_guard_fails_on_a_doctored_table() -> None:
 def console_scripts() -> dict[str, tuple[str, str]]:
     """Every packaged command as `name -> (module, attribute)`, read from each pyproject."""
     out: dict[str, tuple[str, str]] = {}
-    for package in ("router", "agent", "mcp"):
+    for package in ("router", "tunnel", "mcp"):
         pyproject = REPO / "packages" / package / "pyproject.toml"
         scripts = tomllib.load(pyproject.open("rb"))["project"].get("scripts", {})
         for name, target in scripts.items():
@@ -913,7 +913,7 @@ def documented_subcommands() -> set[str]:
     """`buncha-ai <subcommand>` spellings the docs use, backticks only.
 
     Backticks only, because prose writes the bare command beside ordinary words and hyphenated names
-    are different commands: `buncha-ai-mcp` and `buncha-ai-agent` are console scripts of their own, and
+    are different commands: `buncha-ai-mcp` and `buncha-ai-tunnel` are console scripts of their own, and
     neither is a subcommand.
     """
     return {match.group(1) for path in guide_files()
@@ -980,7 +980,7 @@ def test_the_version_is_one_number_everywhere_it_is_stated() -> None:
     """
     versions = {path.name: tomllib.load(path.open("rb"))["project"]["version"]
                 for path in (REPO / "packages/router/pyproject.toml",
-                             REPO / "packages/agent/pyproject.toml",
+                             REPO / "packages/tunnel/pyproject.toml",
                              REPO / "packages/mcp/pyproject.toml")}
     versions["buncha_ai.__init__"] = __version__
     versions["openapi"] = app.openapi()["info"]["version"]

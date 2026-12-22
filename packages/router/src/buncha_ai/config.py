@@ -122,10 +122,10 @@ class Settings(BaseSettings):
     # wildcard rather than a typo. Measured table: `docs/deployment.md` §2.
     host: str = ""
     port: int = 8000
-    # Public base URL used to build the generated agent command (wss://…/tunnel).
+    # Public base URL used to build the generated tunnel command (wss://…/tunnel).
     # e.g. https://router.example.com  →  wss://router.example.com/tunnel
     public_url: str | None = None
-    # Image reference baked into the generated agent `docker run` command.
+    # Image reference baked into the generated tunnel `docker run` command.
     #
     # It has to name a registry this project publishes to. The previous default,
     # `boristsr/llm-router-agent:latest`, was a **Docker Hub** reference — a reference with no host is
@@ -141,16 +141,24 @@ class Settings(BaseSettings):
     # has to stay backward-compatible across that gap, and "which build is that GPU box running" is no
     # longer answerable from the command alone. Both are recoverable by setting this setting — it is
     # runtime-editable, so pinning one deployment needs no redeploy.
-    agent_image: str = "ghcr.io/boristsr/buncha-ai-agent:latest"
-    # Container name used in the generated agent command (docker run --name …).
+    tunnel_image: str = "ghcr.io/boristsr/buncha-ai-tunnel:latest"
+    # Container name used in the generated tunnel command (docker run --name …).
     #
     # Both of these defaults carry the product name (#582). What that does *not* touch is worth saying,
     # because it is the question an operator asks first: the name is only ever written into the command
-    # somebody pastes, so an agent container started from the previous spelling keeps running with its
-    # tunnel and its token intact — nothing on the router's side looks a container name up. Re-creating
-    # that server from the panel is what moves it onto the new one, and the command it shows you is the
-    # new spelling from the moment this default changes.
-    agent_container_name: str = "buncha-ai-agent"
+    # somebody pastes, so a container started from the previous spelling keeps running with its tunnel
+    # and its token intact — nothing on the router's side looks a container name up. Re-creating that
+    # server from the panel is what moves it onto the new one, and the command it shows you is the new
+    # spelling from the moment this default changes.
+    #
+    # #941 renamed the two keys (`agent_image`, `agent_container_name`) as well as their values, and
+    # ruled the rename a hard cutover rather than a fold: the software is not launched and one instance
+    # exists. So the startup fold #478 and #668 established for a renamed key is deliberately absent —
+    # and the consequence is bounded by `_read_rows()`, which reads a stored row only when its key is a
+    # live runtime setting or a named retirement. A row left under the old name is therefore inert rather
+    # than fatal: the box boots on the default below, `PUT /settings` refuses the old name as an unknown
+    # setting, and the stale row is deleted with the one line in `docs/deployment.md` §2.
+    tunnel_container_name: str = "buncha-ai-tunnel"
 
     # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
     # displayed before the project name so an operator can brand the instance as their own;

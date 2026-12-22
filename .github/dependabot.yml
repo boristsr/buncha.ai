@@ -15,7 +15,7 @@
 #   is also when GitHub becomes the sole repository (#653's topology ruling), so it is written now rather
 #   than added in a hurry then.
 # * `uv` workspaces resolve through the one lockfile at the root, so there is one entry for the workspace
-#   and none for `packages/router`, `packages/agent` and `packages/mcp`. `tests/test_codeowners.py` checks
+#   and none for `packages/router`, `packages/tunnel` and `packages/mcp`. `tests/test_codeowners.py` checks
 #   each entry's directory really holds the manifest that ecosystem reads, so if uv support changes shape
 #   here the entry goes red rather than quietly doing nothing.
 

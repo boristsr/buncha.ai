@@ -76,7 +76,7 @@ from buncha_ai.proxy.eligibility import authorized_servers
 from buncha_ai.routing.cut import take_out_of_service
 from buncha_ai.routing.scheduler import acquire_slot, scheduler_registry
 from buncha_ai.tunnel.registry import registry
-from buncha_ai_agent.client import connect_and_run
+from buncha_ai_tunnel.client import connect_and_run
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]

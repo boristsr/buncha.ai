@@ -20,7 +20,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 COPY packages ./packages
 
-RUN uv sync --frozen --no-dev --no-editable --package buncha-ai-agent
+RUN uv sync --frozen --no-dev --no-editable --package buncha-ai-tunnel
 
 FROM python:3.14-slim AS runtime
 
@@ -38,7 +38,7 @@ COPY --from=builder /app/.venv /app/.venv
 # --- Build identity (#626) -------------------------------------------------------------------
 # The same stamp `Dockerfile.router` bakes, from the same build args the publish job already passes to
 # both image legs, at the same path — each image has its own `/app`, so one name is not an ambiguity.
-# `buncha_ai_agent/buildinfo.py` reads it and the agent reports it in its `hello`, which is how an
+# `buncha_ai_tunnel/buildinfo.py` reads it and the agent reports it in its `hello`, which is how an
 # operator with twelve tunnel hosts and no shell on any of them finds out which of them restarted onto
 # the new image (#626).
 #
@@ -84,4 +84,4 @@ USER agent
 
 # `run` is the single CLI subcommand; it reads ROUTER_URL / TUNNEL_TOKEN / ENGINE_URL
 # from the environment, so the generated `docker run` command needs no arguments.
-CMD ["buncha-ai-agent", "run"]
+CMD ["buncha-ai-tunnel", "run"]

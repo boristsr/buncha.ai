@@ -42,7 +42,7 @@ def container_name(settings: Settings, server_name: str | None, server_id: int |
     docker-legal ``--name`` values. With no server context (e.g. a bare command preview) the
     base name is used unchanged.
     """
-    base = settings.agent_container_name
+    base = settings.tunnel_container_name
     if server_name is None and server_id is None:
         return base
     parts = [base]
@@ -71,5 +71,5 @@ def generate_docker_command(
         f'  -e ROUTER_URL="{router_url}" \\\n'
         f'  -e TUNNEL_TOKEN="{tunnel_token}" \\\n'
         f'  -e ENGINE_URL="{engine_url}" \\\n'
-        f"  {settings.agent_image}"
+        f"  {settings.tunnel_image}"
     )
