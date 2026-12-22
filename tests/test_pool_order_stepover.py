@@ -65,11 +65,13 @@ async def _fleet(uid: str, *, members: list[str]):
     engine, "B" the second, which is what `served_by` and `hits` report.
     """
     model = f"sm-{uid}"
-    port_a, port_b, router_port = sta._free_port(), sta._free_port(), sta._free_port()
     hits: list[str] = []
-    engine_a = await sta._start(_counting_engine(model, "A", hits), port_a)
-    engine_b = await sta._start(_counting_engine(model, "B", hits), port_b)
-    router = await sta._start(sta.router_app, router_port)
+    engine_a = await sta._start(_counting_engine(model, "A", hits))
+    port_a = engine_a.port
+    engine_b = await sta._start(_counting_engine(model, "B", hits))
+    port_b = engine_b.port
+    router = await sta._start(sta.router_app)
+    router_port = router.port
     client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
     admin_id = await sta._admin_id()
     key = await sta._create_key(admin_id, f"po-{uid}")

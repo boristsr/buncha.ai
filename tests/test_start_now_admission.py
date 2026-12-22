@@ -22,16 +22,15 @@ import asyncio
 import contextlib
 import json
 import os
-import socket
 import time
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
@@ -75,34 +74,10 @@ def _settings(**overrides):
             setattr(s, k, v)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Started by the helper that reads the port back from the socket uvicorn bound (#939). Aliased so the
+# two modules that build a fleet out of this one keep calling `_start`/`_shutdown` unchanged.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -202,10 +177,12 @@ async def _set_status(server_id: int, model_id: str, status: ModelStatus) -> Non
 async def _fleet(uid: str, *, slow_a: float, slow_b: float):
     """Two engines advertising different models, behind one `custom` pool ordered A then B."""
     model_a, model_b = f"sa-{uid}", f"sb-{uid}"
-    port_a, port_b, router_port = _free_port(), _free_port(), _free_port()
-    engine_a = await _start(_engine(model_a, "A", slow_a), port_a)
-    engine_b = await _start(_engine(model_b, "B", slow_b), port_b)
-    router = await _start(router_app, router_port)
+    engine_a = await _start(_engine(model_a, "A", slow_a))
+    port_a = engine_a.port
+    engine_b = await _start(_engine(model_b, "B", slow_b))
+    port_b = engine_b.port
+    router = await _start(router_app)
+    router_port = router.port
     client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}", timeout=30)
     admin_id = await _admin_id()
     key = await _create_key(admin_id, f"sta-{uid}")
