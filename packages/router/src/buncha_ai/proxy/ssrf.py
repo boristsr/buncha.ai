@@ -302,11 +302,13 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> EngineUrlVer
     return EngineUrlVerdict(scheme=parsed.scheme, host=host, public=public)
 
 
-# What a tunnel server's `ENGINE_URL` may not contain (#951): whitespace, the quoting and expansion
-# characters a shell acts on, and the control bytes a terminal obeys rather than displays. These are the
-# characters that end a quoted argument or begin a new flag, and this value is written into a command an
-# operator pastes.
-_URL_SHELL_UNSAFE = re.compile(r"[\s\"'`$\\;|&<>()\x00-\x1f\x7f]")
+# What a string destined for a pasted command may not contain (#951): whitespace, the quoting and
+# expansion characters a shell acts on, and the control bytes a terminal obeys rather than displays.
+# These are the characters that end a quoted argument or begin a new flag. Named rather than inlined
+# because two artifacts are built this way and must agree on the set: the tunnel agent's `docker run`
+# (`validate_tunnel_engine_url` below), and the client-config snippets, whose Claude Code card prints
+# `export ANTHROPIC_BASE_URL=<base>` with no quotes around it (#952).
+URL_SHELL_UNSAFE = re.compile(r"[\s\"'`$\\;|&<>()\x00-\x1f\x7f]")
 
 
 def validate_tunnel_engine_url(url: str) -> None:
@@ -338,7 +340,7 @@ def validate_tunnel_engine_url(url: str) -> None:
         )
     if not parsed.hostname:
         raise ValueError("engine_url must include a host")
-    if _URL_SHELL_UNSAFE.search(url):
+    if URL_SHELL_UNSAFE.search(url):
         raise ValueError(
             "engine_url must not contain whitespace, quotes or shell metacharacters: this value is "
             "written into the agent command an operator copies off the page and pastes into a shell"

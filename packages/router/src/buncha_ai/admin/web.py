@@ -229,6 +229,7 @@ from .snippets import (
     pinned_params,
     render_snippets,
     validated_base_override,
+    validated_model_override,
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -4772,9 +4773,13 @@ async def keys_config(
     ``$BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here.
     ``?base_url=`` overrides the public base the snippets print, within the limit #450 puts on it: the
     host has to be the one this router would print anyway, and a refused value is named on the page
-    rather than quietly dropped.
+    rather than quietly dropped. Its path is held to the characters a shell acts on (#952), because
+    Claude Code prints that base as an unquoted argument.
     ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
     ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
+    an id outside the catalog is still baked and the page says it is unknown (#123), but text that is
+    not an id at all — a quote, a backtick, `$`, `;` or a pipe — is refused on the page, since the card
+    holds the model inside a double-quoted line the reader pastes into a shell (#952).
     ``?include_models=1`` writes those ids into OpenCode's ``models`` block, which is the only way
     its picker has anything to offer. Both flags are read by the handler (#771): a value that is
     neither yes nor no is off, and the page names the value it refused rather than answering the
@@ -4790,26 +4795,47 @@ async def keys_config(
     if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     own_base = client_base_url(get_settings(), request)
-    base_refusal: str | None = None
+    refusal_parts: list[str] = []
     override: str | None = None
+    wanted: str | None = None
     try:
         override = validated_base_override(base_url, allowed_netloc=base_netloc(own_base))
     except ValueError as exc:
         # Refused, and said: silently falling back left the operator reading snippets they believed
         # were built from the host they typed (#450). The page keeps its other query params live by
         # re-rendering here instead of redirecting.
-        override, base_refusal = None, str(exc)
+        override = None
+        refusal_parts.append(str(exc))
+    try:
+        # The same argument one line further down the template: this value is baked into
+        # `export ANTHROPIC_MODEL="…"`, so a quote in it ends the quoting and the reader pastes a second
+        # command. Nothing of it is echoed back — the refusal names the rule, not the payload (#952).
+        wanted = validated_model_override(model)
+    except ValueError as exc:
+        refusal_parts.append(str(exc))
     base = override or own_base
     # The catalog is the key's, not the viewer's: these snippets are for a credential, and the ids
     # it can route are what eligibility resolves for it (#350).
     principal, catalog = await key_config_view(db, record)
     ids = [m.public_id for m in catalog]
-    wanted = (model or "").strip()
     chosen = wanted or (ids[0] if ids else None)
     # An id outside the catalog is still printed rather than dropped (#123's REST contract): the
     # page says so, because a snippet that names an unroutable id is a 404 waiting for the operator.
     known = chosen is not None and chosen in ids
     params = await pinned_params(db, principal, chosen) if include_params else None
+    tools: list[dict[str, str]] = []
+    try:
+        tools = render_snippets(base, chosen, params, catalog if include_models else None,
+                                # Same figure the dropdown prints beside each id (#391), now also in the
+                                # configs themselves: an operator reads the window in the file they paste
+                                # rather than in the control they copied the file from (#709).
+                                context=model_context(catalog, chosen))
+    except ValueError as exc:
+        # The renderer's grammar caught the base this page derived — a `public_url` set to something a
+        # shell acts on (#952). Printing the cards would hand every key owner that payload, so the page
+        # says what is wrong with the setting instead of printing nothing at all.
+        tools = []
+        refusal_parts.append(str(exc))
     return render(
         request,
         "keys_config.html",
@@ -4822,13 +4848,9 @@ async def keys_config(
         include_params=include_params,
         include_models=include_models,
         params_injected=bool(params),
-        base_refusal=base_refusal,
+        snippet_refusal=_join_notes(*refusal_parts),
         note=flag_note,
-        tools=render_snippets(base, chosen, params, catalog if include_models else None,
-                              # Same figure the dropdown prints beside each id (#391), now also in the
-                              # configs themselves: an operator reads the window in the file they paste
-                              # rather than in the control they copied the file from (#709).
-                              context=model_context(catalog, chosen)),
+        tools=tools,
     )
 
 

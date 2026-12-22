@@ -1754,7 +1754,13 @@ answers `restore_skipped` — see §6a)
   only the host this router would print itself (`public_url`, else the request's host): a scheme or
   path change is accepted, a different machine is `422`, because a snippet is pasted with a key in it
   and this route does not vouch for a host it does not serve (#450) — the page equivalent shows the
-  refusal instead of falling back silently. `?include_params=1`
+  refusal instead of falling back silently. That path is also held to the characters a shell acts on
+  (#952): Claude Code prints this base as `export ANTHROPIC_BASE_URL=<base>` with no quotes, so
+  whitespace, a quote or `$(…)` in the path is a second command on paste, not a URL, and it is `422`.
+  `?model=` likewise bakes only a plain id — letters, digits and `. _ : / @ + -`, spaces allowed, up to
+  256 characters — while an id merely *unknown* to the catalog is still baked and the page says so
+  (#123): the cards hold the model inside `export ANTHROPIC_MODEL="…"`, OpenCode's JSON and Codex's
+  TOML, so a quote there ends the quoting context and the reader pastes whatever follows it (#952). `?include_params=1`
   (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
   carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
   `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break

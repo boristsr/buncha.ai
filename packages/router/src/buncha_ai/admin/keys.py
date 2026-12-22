@@ -38,6 +38,7 @@ from .snippets import (
     pinned_params,
     render_snippets,
     validated_base_override,
+    validated_model_override,
 )
 
 router = APIRouter(prefix="/admin/api/v1/keys", tags=["admin-keys"])
@@ -345,9 +346,14 @@ async def key_snippets(
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
     base_url: str | None = Query(
-        None, description="Override the public base URL the snippets call /v1 on (http/https)."
+        None, description="Override the public base URL the snippets call /v1 on (http/https). "
+                          "Must name this router's own host (#450) and carry no whitespace, quote or "
+                          "shell character (#952); anything else is 422, never used as typed.",
     ),
-    model: str | None = Query(None, description="Concrete model id to bake in; default is a placeholder."),
+    model: str | None = Query(None, description="Concrete model id to bake in; default is a placeholder. "
+                          "Letters, digits and `. _ : / @ + -` with optional spaces, at most 256 "
+                          "characters: a quote or shell character is 422, because the cards are pasted "
+                          "into a shell and a config file (#952)."),
     include_params: bool = Query(
         False,
         description="Inject the model's pinned generation params (#150) into snippets that support "
@@ -369,8 +375,14 @@ async def key_snippets(
     setting, this request's own host, or a localhost fallback. A value that is not an absolute
     http(s) URL, or that names a host other than the one this router would print, is 422 rather than
     used as typed: the snippets are copy-pasted with a key in them, so the router refuses to vouch for
-    somebody else's machine (#450). ``?model=`` bakes a concrete ``server/model`` id
-    into the snippets — with no model the config prints the ``MODEL_ID`` placeholder.
+    somebody else's machine (#450). Its **path** is held to the same rule the agent command uses (#951),
+    because Claude Code prints ``export ANTHROPIC_BASE_URL=<base>`` with no quotes around it: a path
+    carrying whitespace, a quote or an expansion character is a shell argument, not a URL.
+    ``?model=`` bakes a concrete ``server/model`` id
+    into the snippets — with no model the config prints the ``MODEL_ID`` placeholder. An id outside the
+    catalog is still printed (#123's contract), but only if it is an id at all: the cards put the model
+    inside a double-quoted assignment, a JSON string and a TOML string, so a quote or a shell character
+    there ends the quoting context and the reader pastes a second command (#952).
     ``include_params`` additionally embeds that model's pinned generation params (#150) in the three
     renderings that carry per-model options: OpenCode's ``models.<id>.options``, Codex's two keys it
     understands with the rest as a comment, and the generic curl body. That lookup needs the
@@ -395,23 +407,31 @@ async def key_snippets(
     own_base = client_base_url(get_settings(), request)
     try:
         override = validated_base_override(base_url, allowed_netloc=base_netloc(own_base))
+        chosen_model = validated_model_override(model)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     base = override or own_base
     # Resolved from the key row, not the caller: a config describes the credential it is generated
     # for, so an admin browsing someone else's key sees what *that key* can route to (#350).
     principal, catalog = await key_config_view(db, record)
-    params = await pinned_params(db, principal, model) if include_params else None
+    params = await pinned_params(db, principal, chosen_model) if include_params else None
+    try:
+        tools = render_snippets(base, chosen_model, params, catalog if include_models else None,
+                                # Read off the whole catalog, not the gated one: the window is a fact
+                                # about the model the snippet names, not part of the picker list (#709).
+                                context=model_context(catalog, chosen_model))
+    except ValueError as exc:
+        # The renderer's own grammar caught the base this route derived — a `public_url` setting that is
+        # not a printable address (#952). Answering with the rule is honest; printing a card that
+        # executes on paste is not.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return KeySnippetsOut(
         key_id=record.id,
         key_name=record.name,
         key_prefix=record.key_prefix,
         revoked=record.revoked_at is not None,
         base_url=base,
-        tools=render_snippets(base, model, params, catalog if include_models else None,
-                              # Read off the whole catalog, not the gated one: the window is a fact
-                              # about the model the snippet names, not part of the picker list (#709).
-                              context=model_context(catalog, model)),
+        tools=tools,
     )
 
 

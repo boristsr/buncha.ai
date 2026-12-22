@@ -32,13 +32,16 @@
     </div>
   {% endif %}
 
-  {% if base_refusal %}
+  {% if snippet_refusal %}
     {# #450: the override is pinned to this router's own host, and a refused one is *said*. Silently
        falling back to the derived base — what this page did before — left an operator reading
        snippets they believed carried the host they had typed, and it is the same shape as the attack
        this pin exists to stop: the page printing an address the reader did not ask for. The reason is
-       the sentence the REST route answers with, so a browser and an API call describe one refusal. #}
-    <div class="flash flash-error" role="alert">{{ base_refusal }}</div>
+       the sentence the REST route answers with, so a browser and an API call describe one refusal.
+       #952 widened this one block to the other value that lands in a pasted card, the model id: the
+       sentence is the REST route's 422 detail, and it names the rule rather than the rejected text,
+       so a link sent to a key owner cannot use the page itself to display the payload. #}
+    <div class="flash flash-error" role="alert">{{ snippet_refusal }}</div>
   {% endif %}
 
   {% if note %}
