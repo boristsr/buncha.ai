@@ -958,8 +958,25 @@ Both halves read the address through `net.client_ip`, so they follow the same tr
 `X-Forwarded-For` is read only when the connection came from an address in `trusted_proxy_cidrs`, and
 then from the right end of the chain, so a forged header buys no fresh bucket. An address the router
 cannot work out shares one bucket rather than getting a free one. State
-is process-local and bounded (LRU cap plus idle pruning), so a run across many usernames or addresses
-cannot grow the guard itself.
+is process-local and bounded, so a run across many usernames or addresses cannot grow the guard
+itself. The bound has **two axes** (#957):
+
+* **How many keys** each store holds — the LRU cap, plus idle pruning for buckets. The two
+  storm-cooldown maps now take that same cap as the stores beside them; an evicted cooldown means that
+  username or address notifies again on its next crossing, which is a duplicate event rather than an
+  open door.
+* **How long one key is.** `/login` is a public form, so its username field arrives at 64 KiB (#448)
+  with no length check of its own, and a cap on entries alone would leave the bytes per entry to
+  whoever posts the form. `admin/login_guard.py::_guard_key` caps the folded name at
+  `names.MAX_NAME_LEN` (120 — the `maxlength` every other typed-name input declares), and the capped
+  key is what the backoff, the Users page's guard table, the `login_storm` event and its log line all
+  read. A spray of oversized names therefore cannot grow the guard by the field cap times the entry
+  cap, and cannot put a 64 KiB string into a log line or onto the notification bus.
+
+The cap is on what the guard **holds**, not on what the database accepts: a stored name longer than
+120 characters is not refused anywhere, and signing in with it still works, because the credential
+comparison runs on the submitted name while only the guard's key is shortened. Two hypothetical names
+sharing a 120-character prefix would share one backoff — the cost worth paying for a bound that holds.
 
 **Single process is part of the guarantee.** Guard state, and the `/v1` rate limiter too, are
 per-process dictionaries: N workers multiply the attempts an attacker gets by N, and the same applies
