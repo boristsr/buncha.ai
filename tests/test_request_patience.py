@@ -40,18 +40,17 @@ import asyncio
 import contextlib
 import itertools
 import os
-import socket
 import time
 import uuid
 from collections.abc import AsyncIterator
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
+import live_uvicorn
 import test_refusal_log as rl
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
@@ -229,32 +228,10 @@ async def test_a_residency_hold_counts_towards_the_ceiling_but_is_never_cut_by_i
 
 
 # --------------------------------------------------------------------------- B: the whole life
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(task, timeout=5)
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers that nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 def _stub_engine(model: str, hits: list[float], *, first_byte_s: float = 0.0,
@@ -321,10 +298,10 @@ class _Fleet:
     async def boot(self) -> None:
         port_counts: dict[str, int] = {}
         for name, spec in self.boxes:
-            port = _free_port()
-            self._pairs.append(await _start(_stub_engine(self.model, self.hits[name], **spec), port))
-            port_counts[name] = port
-        self.router = await _start(router_app, _free_port())
+            live = await _start(_stub_engine(self.model, self.hits[name], **spec))
+            self._pairs.append(live)
+            port_counts[name] = live.port
+        self.router = await _start(router_app)
         admin = await _admin_id()
         self.key = await _create_key(admin)
         for name, _spec in self.boxes:
@@ -333,7 +310,7 @@ class _Fleet:
             assert await _wait_models(server_id), f"{name}: no models discovered"
             self.server_ids[name] = server_id
         self.client = httpx.AsyncClient(
-            base_url=f"http://127.0.0.1:{self.router[0].config.port}", timeout=30.0)
+            base_url=f"http://127.0.0.1:{self.router.port}", timeout=30.0)
 
     async def teardown(self) -> None:
         await self.client.aclose()

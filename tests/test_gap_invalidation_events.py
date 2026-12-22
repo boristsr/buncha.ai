@@ -19,15 +19,13 @@ The model list advertises one id either way, because a gap belongs to a route, n
 """
 from __future__ import annotations
 
-import asyncio
 import os
-import socket
 import uuid
 
-import uvicorn
 from fastapi import FastAPI
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.db import get_session_factory
 from buncha_ai.models import ConnectMode, Server, ServerStatus, ShareScope, User
 from buncha_ai.proxy.discovery import discover_server
@@ -44,33 +42,17 @@ MODEL = f"gap-cycle-{uuid.uuid4().hex[:6]}"
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = int(s.getsockname()[1])
-    s.close()
-    return port
+async def _start(app: FastAPI) -> tuple[str, live_uvicorn.Live]:
+    """A mock engine on a port the kernel chose and uvicorn bound, with the URL a server row points at.
+
+    The port used to be picked and handed over, which is the race #935 is about: anything on the box could
+    take the number between the pick and the bind. The helper starts first and reports what it got.
+    """
+    live = await live_uvicorn.start(app)
+    return f"http://127.0.0.1:{live.port}", live
 
 
-async def _start(app: FastAPI):
-    """A mock engine on a free port, returned with its shutdown handle."""
-    config = uvicorn.Config(app, host="127.0.0.1", port=_free_port(),
-                            log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return f"http://127.0.0.1:{config.port}", server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"engine on port {config.port} failed to start")
-
-
-async def _stop(server: uvicorn.Server, task: asyncio.Task) -> None:
-    server.should_exit = True
-    try:
-        await asyncio.wait_for(task, timeout=5)
-    except (TimeoutError, asyncio.CancelledError, Exception):
-        pass
+_stop = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -132,13 +114,13 @@ async def _live_server_with_a_gap(version: dict):
     *later* cycle does to the memory, not what the first cycle did to an empty table. The gap is written
     directly — #233's walk tests cover what writes it from traffic, and this file is about clearing it.
     """
-    url, engine, task = await _start(_engine_app(version))
+    url, engine = await _start(_engine_app(version))
     server_id = await _create_server(await _admin_id(), url)
     assert await discover_server(server_id) is True
     assert await _status(server_id) == ServerStatus.online.value
     route_gaps.note(server_id, PATH)
     assert route_gaps.paths(server_id) == [PATH]
-    return server_id, engine, task
+    return server_id, engine
 
 
 # --------------------------------------------------------------------------- the events
@@ -149,14 +131,14 @@ async def test_an_ordinary_health_cycle_leaves_the_memory_alone():
     quiet period and the next speech request would pay for the same 404 again — the thrash #233 exists to
     stop.
     """
-    server_id, engine, task = await _live_server_with_a_gap({"v": "b1800"})
+    server_id, engine = await _live_server_with_a_gap({"v": "b1800"})
     try:
         assert await discover_server(server_id) is True   # an ordinary cycle, nobody pressed anything
         assert route_gaps.paths(server_id) == [PATH]
         assert route_gaps.forgotten_paths(server_id) == {}
         assert route_gaps.why_unknown(server_id, PATH) == GAP_KNOWN
     finally:
-        await _stop(engine, task)
+        await _stop(engine)
 
 
 async def test_a_forced_refresh_clears_it_even_when_the_engine_is_the_same():
@@ -165,21 +147,21 @@ async def test_a_forced_refresh_clears_it_even_when_the_engine_is_the_same():
     The memory goes because it was asked to, and the ledger reason says so rather than implying an
     upgrade nobody saw: `forgotten_refresh`, not `forgotten_version`.
     """
-    server_id, engine, task = await _live_server_with_a_gap({"v": "b1800"})
+    server_id, engine = await _live_server_with_a_gap({"v": "b1800"})
     try:
         assert await discover_server(server_id, force_reprobe=True) is True
         assert await _stored_version(server_id) == "b1800"                 # the engine read back the same
         assert route_gaps.paths(server_id) == []                            # eligible again next request
         assert route_gaps.forgotten_paths(server_id) == {PATH: GAP_FORGOT_REFRESH}
     finally:
-        await _stop(engine, task)
+        await _stop(engine)
 
 
 async def test_a_refresh_that_finds_a_newer_version_names_the_engine_reason():
     """The engine's build moved, so its route table may have moved with it: a different fact, a different
     reason, and one that makes the next attempt read as a deliberate re-check."""
     version = {"v": "b1800"}
-    server_id, engine, task = await _live_server_with_a_gap(version)
+    server_id, engine = await _live_server_with_a_gap(version)
     try:
         version["v"] = "b1900"
         assert await discover_server(server_id, force_reprobe=True) is True
@@ -187,7 +169,7 @@ async def test_a_refresh_that_finds_a_newer_version_names_the_engine_reason():
         assert route_gaps.paths(server_id) == []
         assert route_gaps.forgotten_paths(server_id) == {PATH: GAP_FORGOT_VERSION}
     finally:
-        await _stop(engine, task)
+        await _stop(engine)
 
 
 async def test_the_first_probe_reports_an_engine_reason_from_nothing():
@@ -196,7 +178,7 @@ async def test_the_first_probe_reports_an_engine_reason_from_nothing():
     Forced first discovery with a gap already noted — a tunnel agent connecting before the router has ever
     fingerprinted this engine — must not claim an operator pressed a button.
     """
-    url, engine, task = await _start(_engine_app({"v": "b1800"}))
+    url, engine = await _start(_engine_app({"v": "b1800"}))
     server_id = await _create_server(await _admin_id(), url)
     route_gaps.note(server_id, PATH)
     try:
@@ -204,12 +186,12 @@ async def test_the_first_probe_reports_an_engine_reason_from_nothing():
         assert await _stored_version(server_id) == "b1800"
         assert route_gaps.forgotten_paths(server_id) == {PATH: GAP_FORGOT_VERSION}
     finally:
-        await _stop(engine, task)
+        await _stop(engine)
 
 
 async def test_a_relearned_gap_survives_until_the_next_event():
     """The refresh clears, the engine answers the gap again, and the new answer stands just as long."""
-    server_id, engine, task = await _live_server_with_a_gap({"v": "b1800"})
+    server_id, engine = await _live_server_with_a_gap({"v": "b1800"})
     try:
         assert await discover_server(server_id, force_reprobe=True) is True
         route_gaps.note(server_id, PATH)                    # the engine 404'd again after the refresh
@@ -218,4 +200,4 @@ async def test_a_relearned_gap_survives_until_the_next_event():
         assert route_gaps.paths(server_id) == [PATH]
         assert route_gaps.why_unknown(server_id, PATH) == GAP_KNOWN
     finally:
-        await _stop(engine, task)
+        await _stop(engine)

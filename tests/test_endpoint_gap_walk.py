@@ -28,18 +28,16 @@ is the guard on the agreeing pair, where the durable verdict excludes the host i
 """
 from __future__ import annotations
 
-import asyncio
 import os
-import socket
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
@@ -155,34 +153,10 @@ def _flip_app(state: dict) -> FastAPI:
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers that nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -250,10 +224,10 @@ async def test_two_gap_answers_do_not_use_up_the_search():
     """The bug: two chat-only hosts 404 on the route, the capable host ranks third, and the client was
     told nobody implements it. A route-absent answer now spends no fault attempt, so the walk reaches the
     third server and the client gets its audio."""
-    gap_a_port, gap_b_port, good_port, router_port = (_free_port() for _ in range(4))
-    engines = [await _start(chat_only_app, gap_a_port), await _start(chat_only_app, gap_b_port),
-               await _start(tts_app, good_port)]
-    router = await _start(router_app, router_port)
+    engines = [await _start(chat_only_app), await _start(chat_only_app), await _start(tts_app)]
+    gap_a_port, gap_b_port, good_port = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     model = _model("walk")
     route_gaps.clear()
     try:
@@ -287,10 +261,10 @@ async def test_a_fault_still_costs_first_candidate_plus_one_failover():
     """The other half of the split: two hosts that fail on the route are expensive, so the walk stops
     after first candidate + one failover and relays that engine's answer. The capable third server is
     never contacted — widening the walk for gaps must not widen it for faults."""
-    bad_a_port, bad_b_port, good_port, router_port = (_free_port() for _ in range(4))
-    engines = [await _start(faulty_app, bad_a_port), await _start(faulty_app, bad_b_port),
-               await _start(tts_app, good_port)]
-    router = await _start(router_app, router_port)
+    engines = [await _start(faulty_app), await _start(faulty_app), await _start(tts_app)]
+    bad_a_port, bad_b_port, good_port = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     model = _model("fault")
     route_gaps.clear()
     try:
@@ -322,9 +296,10 @@ async def test_a_known_gap_is_skipped_for_every_client_until_the_engine_is_re_pr
     the incapable host, so no slot, no round trip and no attempt row are spent. Forgetting it is the
     forced re-probe — what an operator presses after an upgrade (#233 dropped the timeout, so nothing
     else clears it) — and a re-probed server is asked again."""
-    gap_port, good_port, router_port = (_free_port() for _ in range(3))
-    engines = [await _start(chat_only_app, gap_port), await _start(tts_app, good_port)]
-    router = await _start(router_app, router_port)
+    engines = [await _start(chat_only_app), await _start(tts_app)]
+    gap_port, good_port = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     model = _model("memory")
     route_gaps.clear()
     try:
@@ -374,10 +349,11 @@ async def test_a_route_that_came_and_went_blames_the_engine_not_the_memory():
     Without that positive marker the row would repeat the older expiry reason and send an operator looking
     for a memory that went stale instead of an engine that changed.
     """
-    flip_port, router_port = _free_port(), _free_port()
     state = {"mounted": False}
-    engines = [await _start(_flip_app(state), flip_port)]
-    router = await _start(router_app, router_port)
+    engines = [await _start(_flip_app(state))]
+    flip_port = engines[0].port
+    router = await _start(router_app)
+    router_port = router.port
     model = _model("flip")
     route_gaps.clear()
     try:
@@ -417,9 +393,10 @@ async def test_a_route_that_came_and_went_blames_the_engine_not_the_memory():
 async def test_a_fleet_with_the_route_nowhere_still_says_so():
     """With every candidate's gap remembered, nobody is contacted at all — and the client is still told
     `endpoint_not_supported` naming the route and the model, rather than a fault that never happened."""
-    gap_port, router_port = _free_port(), _free_port()
-    engine = await _start(chat_only_app, gap_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(chat_only_app)
+    gap_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     model = _model("nowhere")
     route_gaps.clear()
     try:

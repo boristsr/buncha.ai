@@ -50,19 +50,17 @@ outranks a shipped claim as it outranks a probe's, and a fleet holding both kind
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import socket
 import uuid
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.engine_keys import encrypt_engine_key
@@ -312,34 +310,10 @@ def _omlx_origin(tag: str, model: str, *, version: str = "0.7.2",
 
 
 # --------------------------------------------------------------------------- harness
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
+# needs are still started by the test, it just stops picking numbers that nothing held afterwards.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -456,10 +430,12 @@ async def _post(router_port: int, key: str, path: str, model: str) -> httpx.Resp
 async def test_a_proven_absent_route_costs_the_engine_nothing():
     """The acceptance, measured on the engine: the answer arrives with no warm-up probe and no model load,
     and the refusal says which servers the verdict had already ruled out."""
-    tag, port, router_port = "absent-alone", _free_port(), _free_port()
+    tag = "absent-alone"
     model = f"matrix-cold-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -494,14 +470,15 @@ async def test_a_proven_absent_route_costs_the_engine_nothing():
 async def test_the_walk_still_reaches_the_server_that_mounts_the_route():
     """A ruled-out candidate must not end the search: it costs no attempt, so the host that serves the
     route is still contacted and the client gets its answer."""
-    cold, good, router_port = "ruled-out", "serves-it", _free_port()
-    cold_port, good_port = _free_port(), _free_port()
+    cold, good = "ruled-out", "serves-it"
     model = f"matrix-walk-{uuid.uuid4().hex[:6]}"
     engines = [
-        await _start(_origin(cold, model, mounts=False, control_agrees=True), cold_port),
-        await _start(_origin(good, model, mounts=True, control_agrees=False), good_port),
+        await _start(_origin(cold, model, mounts=False, control_agrees=True)),
+        await _start(_origin(good, model, mounts=True, control_agrees=False)),
     ]
-    router = await _start(router_app, router_port)
+    cold_port, good_port = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -531,10 +508,12 @@ async def test_a_matrix_recorded_without_the_engine_key_skips_too():
     that could be added. A battery with no stored key asked the engine exactly what routing would later
     ask it, so its agreeing `404` pair is a true statement about the surface in use — the same skip a keyed
     battery gets, and the same honest refusal naming the server it ruled out."""
-    tag, port, router_port = "unkeyed", _free_port(), _free_port()
+    tag = "unkeyed"
     model = f"matrix-no-key-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -561,10 +540,12 @@ async def test_an_unmeasured_verdict_reproduces_todays_behaviour_exactly():
     """The same `404` from an origin whose control path disagrees with it is a maybe, not a refusal
     (#197). Flipping the verdict from `unsupported` to `unmeasured` must change nothing a client sees —
     same status, same message, same traffic to the engine."""
-    tag, port, router_port = "unmeasured", _free_port(), _free_port()
+    tag = "unmeasured"
     model = f"matrix-unmeasured-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=False), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=False))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -593,10 +574,12 @@ async def test_a_resident_model_on_a_host_with_no_such_route_is_excluded_too():
     #311 kept it on the reasoning that its own `404` is one cheap round trip and feeds #233's memory;
     under the maintainer's rule the request belongs on a host that mounts the route, and when none does
     the answer is the named 404 rather than a machine's own refusal."""
-    tag, port, router_port = "resident", _free_port(), _free_port()
+    tag = "resident"
     model = f"matrix-warm-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, resident=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, resident=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -622,10 +605,12 @@ async def test_a_request_that_names_the_machine_is_still_sent_to_it():
     machine that supports the surface, so the verdict does not veto it. The engine gets the request and
     answers the client itself — the same exchange as before the route axis existed, refusal message
     included, because #327 must not change what a caller who named a host sees."""
-    tag, port, router_port = "named-host", _free_port(), _free_port()
+    tag = "named-host"
     model = f"matrix-named-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -647,11 +632,13 @@ async def test_a_profile_pool_pinned_to_a_route_absent_host_is_still_excluded():
     """A pool member written as `server/model` is the profile's *owner* pinning a machine; the client in
     front of this request asked for the alias and named nothing, so #327's exception does not apply and
     the pool's only host is excluded like any other."""
-    tag, port, router_port = "pool-pin", _free_port(), _free_port()
+    tag = "pool-pin"
     model = f"matrix-pool-{uuid.uuid4().hex[:6]}"
     alias = f"pool-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -683,10 +670,12 @@ async def test_the_count_tokens_estimate_survives_the_exclusion():
     context-budget UI still gets the router's own number marked as estimated, not the exclusion's 404.
     #311 kept that by accident — it passed such candidates over inside the walk, where the estimate is
     written — so this is the case that proves the exclusion did not quietly replace an answer."""
-    tag, port, router_port = "count-absent", _free_port(), _free_port()
+    tag = "count-absent"
     model = f"matrix-count-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, count_absent=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True, count_absent=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -713,14 +702,15 @@ async def test_the_count_tokens_estimate_survives_the_exclusion():
 async def test_two_ruled_out_servers_are_both_named_and_neither_is_asked():
     """The refusal lists every candidate the verdict excluded, so the operator sees the whole picture and
     knows which rows to refresh — and neither host pays for a probe."""
-    a, b, router_port = "ruled-a", "ruled-b", _free_port()
-    port_a, port_b = _free_port(), _free_port()
+    a, b = "ruled-a", "ruled-b"
     model = f"matrix-two-{uuid.uuid4().hex[:6]}"
     engines = [
-        await _start(_origin(a, model, mounts=False, control_agrees=True), port_a),
-        await _start(_origin(b, model, mounts=False, control_agrees=True), port_b),
+        await _start(_origin(a, model, mounts=False, control_agrees=True)),
+        await _start(_origin(b, model, mounts=False, control_agrees=True)),
     ]
-    router = await _start(router_app, router_port)
+    port_a, port_b = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -744,10 +734,12 @@ async def test_a_route_that_answered_on_a_real_request_outranks_the_verdict():
     """#305's rule — a route verdict must not remove a machine on its own — enforced against #233's
     memory: once this engine has answered the route on a live request, the stored `unsupported` decides
     nothing."""
-    tag, port, router_port = "outranked", _free_port(), _free_port()
+    tag = "outranked"
     model = f"matrix-outrank-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_origin(tag, model, mounts=False, control_agrees=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -778,10 +770,12 @@ async def test_a_shipped_verdict_excludes_a_host_the_battery_never_asked():
     therefore rules its host out beside an engine's own refusal. The premise is the whole point of the
     case: this origin was asked **nothing** about `/v1/images/generations`, so the only thing excluding it
     is this router's knowledge of oMLX 0.7.2 — measured on `box-anon`, never on this mock."""
-    tag, port, router_port = "shipped-images", _free_port(), _free_port()
+    tag = "shipped-images"
     model = f"matrix-shipped-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_omlx_origin(tag, model), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_omlx_origin(tag, model))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -816,10 +810,12 @@ async def test_a_shipped_verdict_does_not_veto_a_caller_that_names_the_machine()
     """#327's exemption is unchanged by #330 — it is about who the caller asked for, not about who decided
     the verdict — so `server/model` reaches the engine and gets *its* `404`, with no trace of the router's
     exclusion in the message."""
-    tag, port, router_port = "shipped-named", _free_port(), _free_port()
+    tag = "shipped-named"
     model = f"matrix-shipped-named-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_omlx_origin(tag, model), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_omlx_origin(tag, model))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -841,10 +837,12 @@ async def test_a_build_the_table_has_not_measured_is_still_asked_and_still_serve
     """#329's fail-open scope is what makes #330's authority safe: `0.7.3` matches no band, so the battery
     dials all nine, the verdict is this origin's own word, and a host that really mounts the route keeps
     its traffic. A band scoped past its measurement is the one thing that would make this test fail."""
-    tag, port, router_port = "omlx-unmeasured", _free_port(), _free_port()
+    tag = "omlx-unmeasured"
     model = f"matrix-unmeasured-build-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_omlx_origin(tag, model, version="0.7.3", mounts_images=True), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_omlx_origin(tag, model, version="0.7.3", mounts_images=True))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -869,10 +867,12 @@ async def test_a_real_answer_outranks_a_shipped_verdict_too():
     route on a live request, the shipped row decides nothing. That is what bounds the damage of a wrong
     band — one answered request, not a refresh somebody has to notice — and it is the rule #330 was
     allowed to land with."""
-    tag, port, router_port = "shipped-outranked", _free_port(), _free_port()
+    tag = "shipped-outranked"
     model = f"matrix-shipped-outrank-{uuid.uuid4().hex[:6]}"
-    engine = await _start(_omlx_origin(tag, model), port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_omlx_origin(tag, model))
+    port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
@@ -899,15 +899,15 @@ async def test_a_fleet_with_both_kinds_of_verdict_names_both():
     """The two exclusions share a remedy and describe different facts, so a fleet that has both says both
     (#330's scope 7): the operator learns one engine refused and one engine was never asked, and presses
     *Refresh models* on both."""
-    probed, shipped, router_port = "probe-ruled", "table-ruled", _free_port()
-    probed_port, shipped_port = _free_port(), _free_port()
+    probed, shipped = "probe-ruled", "table-ruled"
     model = f"matrix-mixed-{uuid.uuid4().hex[:6]}"
     engines = [
-        await _start(_origin(probed, model, mounts=False, control_agrees=True, images_absent=True),
-                     probed_port),
-        await _start(_omlx_origin(shipped, model), shipped_port),
+        await _start(_origin(probed, model, mounts=False, control_agrees=True, images_absent=True)),
+        await _start(_omlx_origin(shipped, model)),
     ]
-    router = await _start(router_app, router_port)
+    probed_port, shipped_port = (e.port for e in engines)
+    router = await _start(router_app)
+    router_port = router.port
     route_gaps.clear()
     try:
         admin_id = await _admin_id()
