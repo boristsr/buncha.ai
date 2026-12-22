@@ -25,7 +25,6 @@ from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.account_state import account_may_route
-from ..auth.keys import evict_user_keys
 from ..models import (
     ClientKey,
     ConnectionPin,
@@ -158,13 +157,17 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     for key in keys:
         key.revoked_at = now
         db.add(key)
-    if keys:
-        evict_user_keys(user_id)
-    # #395: the parked-owner flush is deliberately *not* here. This function does not commit — its
-    # caller does (`account_lifecycle.delete_account`), so a flush here would land while the tombstone
-    # is still uncommitted and a concurrent reader could repopulate the cache with the pre-deletion
-    # state for the whole window. `clear_owner_gate_cache` is called after that commit instead, beside
-    # the #292 fact it protects: an account that is gone parks its servers (#292).
+    # Neither cache is flushed here, for one reason (#395, #959): this function does not commit — its
+    # caller does (`account_lifecycle.delete_account`) — and a flush inside an open transaction lands
+    # while the tombstone is still invisible to the next reader. The key cache was the half #395's
+    # comment noticed without fixing: evicting here dropped the account's cached principals, then the
+    # work still to come (an argon2 hash for the tombstone's unusable password, ~49 ms on a worker
+    # thread #398, then every server and pool tombstoned and the grant rows deleted, each an await)
+    # left a window in which a `/v1` request resolved the still-unrevoked key and cached it again for
+    # the full 60 s TTL — an erased account still routing after its erasure committed. Both flushes
+    # belong after that commit: `evict_user_keys` beside the #292 rule it protects (a tombstone makes
+    # keys, tokens and sessions inert), and `clear_owner_gate_cache` beside the #292 fact that an
+    # account which is gone parks its servers.
 
     # Tombstone (do not delete) their servers so ServerMetrics + request history survive.
     for server in (

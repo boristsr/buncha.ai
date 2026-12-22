@@ -364,10 +364,16 @@ socket, and "deleted" would come to mean two things. What that cascade does:
 - **Client keys are revoked, not deleted**, and **servers and virtual profiles are tombstoned, not
   removed**, so `ServerMetrics` and `RequestLog` keep their attribution and the §9 foreign keys are never
   orphaned. Grant rows (`ServerUser`, `ProfileUser`) go, and the live tunnel sockets close (#168 gap 1) —
-  an erased account's agent cannot reconnect, unlike a suspended one. The cascade drops that account's
-  entries from the process-local key cache (`evict_user_keys`), so the keys stop on the worker that
-  performed the erasure at once without discarding any other account's cached principal (#449); other
-  workers of a multi-worker deployment stay bounded by the ≤60 s lookup TTL below.
+  an erased account's agent cannot reconnect, unlike a suspended one. The erasure drops that account's
+  entries from the process-local key cache (`evict_user_keys`) **after the cascade commits**, beside the
+  parked-owner flush #395 already puts there, so the keys stop on the worker that performed the erasure
+  at once without discarding any other account's cached principal (#449); other workers of a
+  multi-worker deployment stay bounded by the ≤60 s lookup TTL below. Evicting *inside* the cascade was
+  #959: that function never commits, and the work between its eviction and its caller's commit — the
+  argon2 hash for the tombstone's unusable password, then every server and pool tombstoned and the grant
+  rows deleted, each an await — was a window wide enough for a concurrent `/v1` request to read the
+  still-unrevoked key and cache the principal again for the full TTL. A cache flush that lands before
+  the fact it protects is visible is not a flush; it is a miss with extra steps.
 - **What happens to work in progress is the tombstone's semantics, and they are harsher than the
   switch's.** Tombstoning is a *disappearance* event: a tunnel server's running **and** queued requests
   end with its socket, because the endpoint fails them on disconnect (`fail_all`, then `fail_server`) —
