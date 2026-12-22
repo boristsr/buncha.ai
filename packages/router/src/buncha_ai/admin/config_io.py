@@ -1507,7 +1507,16 @@ async def _apply_servers(
             url_verdict: EngineUrlVerdict | None = None  # #284: badged after the entry actually lands
 
             if allowed.engine_url is not None and allowed.engine_url != existing.engine_url:
-                if connect_mode == ConnectMode.direct:
+                # The row's mode decides whether the SSRF guard runs, not the entry's (#945). The entry's
+                # `connect_mode` defaults to `tunnel` above when the document says nothing, and an update
+                # never changes this row's mode, so reading the entry's value meant a partial entry —
+                # `{"name": ..., "engine_url": ...}`, which is exactly what re-pointing one machine looks
+                # like — skipped the guard entirely. What that stored was everything `validate_engine_url`
+                # refuses: the always-blocked metadata set, a private address under #277's hardened
+                # posture, and credentials in the URL (#275), then dialled by discovery, health and the
+                # proxy. Reachable from both doors, because `split_import_changes` is a no-op for a row the
+                # actor owns and #336 opened the scoped route to ordinary accounts.
+                if existing.connect_mode == ConnectMode.direct:
                     try:
                         verdict = validate_engine_url(allowed.engine_url, allow_private=allow_private)
                     except ValueError as exc:  # SSRF guard (§11): skip the unsafe update

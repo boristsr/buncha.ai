@@ -1312,6 +1312,16 @@ invite-codes — so loosening it is an admin action, recorded like any other set
 something a server owner can do. A rejected URL returns `422` on the REST API, flashes an error on
 the SSR page, and is skipped (with a warning) during config import.
 
+**An import update is guarded by the stored row's mode, not the entry's (#945).** A config document is
+additive and partial, so an entry that only re-points one machine says nothing about how that machine is
+connected — and the importer's `connect_mode` defaults to `tunnel` when the entry omits it. Reading that
+default meant such an entry skipped the guard on a row that is really `direct`, and stored the metadata
+address, a private address while `allow_private_engine_urls` is off (#277), or a URL carrying
+credentials (#275), which discovery and the proxy then dialled. The row's mode decides, because an import
+never changes it; a `tunnel` row's URL is still not validated, since the router dials nothing there
+(#283). Both doors are covered — `POST /config` and the #336 route an ordinary account holds for its own
+rows.
+
 ### What the `true` default assumes: who may register (#451, ruled 2026-12-13)
 
 The switch is on by default and stays on, for the deployment this product is written for: a home-lab box
