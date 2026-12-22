@@ -33,7 +33,6 @@ import asyncio
 import contextlib
 import itertools
 import os
-import socket
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -41,11 +40,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import httpx
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlmodel import select
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
@@ -79,14 +78,6 @@ CTX_WINDOW = 128_000
 
 
 # --------------------------------------------------------------------------- plumbing
-def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
 @contextlib.contextmanager
 def patched_settings(**overrides) -> Any:
     """Override live settings on the cached instance, restored afterwards.
@@ -114,26 +105,6 @@ def patched_settings(**overrides) -> Any:
         for k, v in prev.items():
             setattr(s, k, v)
         retire_built_clients(*overrides)
-
-
-async def start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
-                await asyncio.wait_for(task, timeout=5)
 
 
 async def wait_until(check: Callable[[], bool], *, timeout: float = 10.0,  # noqa: ASYNC109
@@ -634,7 +605,7 @@ class SimFleet:
 
     def __init__(self, *, uid: str, port: int, keys: dict[str, str], users: dict[str, int],
                  admin_id: int, engines: dict[str, FakeEngine], server_ids: dict[str, int],
-                 server_engine: dict[str, str], engine_pairs: dict[str, tuple]) -> None:
+                 server_engine: dict[str, str], engine_lives: dict[str, live_uvicorn.Live]) -> None:
         self.uid = uid
         self.port = port
         self.base = f"http://127.0.0.1:{port}"
@@ -644,7 +615,7 @@ class SimFleet:
         self.engines = engines
         self.server_ids = server_ids
         self.server_engine = server_engine
-        self._engine_pairs = engine_pairs
+        self._engine_lives = engine_lives
 
     def model(self, short: str) -> str:
         """The ledger-visible name of a fleet model: `uid`-namespaced so `rows()` is exact."""
@@ -800,7 +771,7 @@ class SimFleet:
         the question is whether the pin is a route or a hint. Name the engines and servers alike in
         a test that uses this, so the `served_by` an engine echoes is the name you take down.
         """
-        await shutdown(self._engine_pairs[engine_name])
+        await live_uvicorn.stop(self._engine_lives[engine_name])
 
     async def mark_unlive(self, server_name: str) -> None:
         """Record one machine as degraded: what the router believes about it, not what it answers with.
@@ -860,10 +831,9 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
     the router answers a request, so a test body never races model discovery.
     """
     uid = uuid.uuid4().hex[:8]
-    router_port = free_port()
     overrides = dict(settings or {})
-    engine_pairs: dict[str, tuple] = {}
-    router: tuple | None = None
+    engine_lives: dict[str, live_uvicorn.Live] = {}
+    router: live_uvicorn.Live | None = None
     patch = patched_settings(**overrides) if overrides else contextlib.nullcontext()
     patch.__enter__()
     try:
@@ -876,17 +846,18 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
         engine_handles: dict[str, FakeEngine] = {}
         engine_ports: dict[str, int] = {}
         for spec in engines:
-            port = free_port()
             engine = FakeEngine(spec, model_names=[f"{uid}-{m}" for m in spec.models], uid=uid)
-            # Stamped after the boot so a test can ask a box something the *router* never asks it.
-            # `SPEC-E4` needs this: proving "the engine said loaded" means reading the engine's own
-            # native surface, and a rig that only asserted it from `EngineSpec` would be testing its
-            # own claim rather than the router's reading of a real answer.
-            engine.port, engine.base = port, f"http://127.0.0.1:{port}"
-            pair = await start(engine.app, port)
-            engine_pairs[spec.name] = pair
+            # The port exists only after the bind (#939), which is why the handle is stamped from the
+            # boot rather than from a number picked beforehand. Stamping it at all is what lets a test
+            # ask a box something the *router* never asks it: `SPEC-E4` needs this, because proving
+            # "the engine said loaded" means reading the engine's own native surface, and a rig that
+            # only asserted it from `EngineSpec` would be testing its own claim rather than the
+            # router's reading of a real answer.
+            live = await live_uvicorn.start(engine.app)
+            engine.port, engine.base = live.port, f"http://127.0.0.1:{live.port}"
+            engine_lives[spec.name] = live
             engine_handles[spec.name] = engine
-            engine_ports[spec.name] = port
+            engine_ports[spec.name] = live.port
 
         server_ids: dict[str, int] = {}
         server_engine: dict[str, str] = {}
@@ -901,16 +872,15 @@ async def sim_fleet(*, engines: Sequence[EngineSpec], servers: Sequence[ServerSp
             server_engine[spec.name] = spec.engine
             assert await _wait_models(server_ids[spec.name]), f"{spec.name}: no models discovered"
 
-        router = await start(router_app, router_port)
+        router = await live_uvicorn.start(router_app)
         key_strings = {spec.label: await _create_key(users[spec.user], spec.priority, spec.label,
                                                      spec.privacy_mode)
                        for spec in keys}
-        yield SimFleet(uid=uid, port=router_port, keys=key_strings, users=users,
+        yield SimFleet(uid=uid, port=router.port, keys=key_strings, users=users,
                        admin_id=users["admin"], engines=engine_handles, server_ids=server_ids,
-                       server_engine=server_engine, engine_pairs=engine_pairs)
+                       server_engine=server_engine, engine_lives=engine_lives)
     finally:
-        await shutdown(router)
-        await shutdown(*engine_pairs.values())
+        await live_uvicorn.stop(router, *engine_lives.values())
         patch.__exit__(None, None, None)
 
 
