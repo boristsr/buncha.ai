@@ -153,8 +153,22 @@ body {
   position: sticky; top: 0; z-index: 20;
   background: var(--bg);
 }
-.brand { font-weight: 700; letter-spacing: 0.02em; color: var(--fg); text-decoration: none; }
+/* Header brand (#936): the public website's stylisation
+   (github.com/boristsr/buncha.ai-website, .logo) — lower-case "buncha" in the text colour, ".ai" in
+   a warm amber gradient, Allo's roundness axis at 60 and weight 700. The two amber hexes are the
+   website's, not the app's blue --accent, and stay hard-coded so the brand reads the same in both
+   themes; the app's own sizing is kept (the website's 21 px logo size is not copied). */
+.brand {
+  font-weight: 700; letter-spacing: -0.02em; color: var(--fg); text-decoration: none;
+  font-variation-settings: "wght" 700, "ROND" 60;
+}
 .brand:hover { color: var(--accent); }
+.brand-tld {
+  background: linear-gradient(120deg, #f0883e, #ffb86c);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
 
 /* Theme control in the top bar (#153): hidden unless the head bootstrap script ran and marked
    the document html.js — with JS off no dead control is offered and the auto-detect media

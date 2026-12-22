@@ -145,8 +145,9 @@ SHAPE_PATTERNS: dict[str, re.Pattern[str]] = {
         r"|(?:\x00|%\([A-Za-z_0-9]+\)s|\{\{[^{}]*\}\})\s?[A-Za-z]{1,3}(?![A-Za-z])"
     ),
 }
-# Implemented structurally rather than on text: see `LITERAL_TAGS`.
-STRUCTURAL_SHAPES = frozenset({"code element"})
+# Implemented structurally rather than on text: `code element` on `LITERAL_TAGS`, and `product wordmark`
+# on the brand's classes — see `WORDMARK_CLASSES`.
+STRUCTURAL_SHAPES = frozenset({"code element", "product wordmark"})
 # Implemented from the product's own data, because no pattern on a word can tell a ledger enum value away
 # from an ordinary English word: `medium` is a priority in a table cell and an adjective in a tooltip. The
 # values come from `buncha_ai.models`' enums plus `buncha_ai.locale_gaps.PRINTED_VALUES`; the language
@@ -164,6 +165,11 @@ GATED_SHAPES = frozenset(CALLER_SHAPES)
 # definition list, an option's label, a badge, a muted substate.
 VALUE_TAGS = frozenset({"td", "th", "dt", "dd", "option", "optgroup", "output", "datalist", "samp", "data"})
 VALUE_CLASSES = frozenset({"tag", "substate", "muted", "value", "locale-current", "chip", "badge"})
+# The header wordmark (#936): `a.brand` is the topbar's link to `/` carrying the product name, and
+# `span.brand-tld` the stylised ".ai" inside it. The classes are the shape — the split is presentational,
+# the reader is shown one word the *Kept Latin* table already rules — and the anchor is chrome: a single
+# link, never a sentence, so the exemption cannot swallow prose the way an ungated value region could.
+WORDMARK_CLASSES = frozenset({"brand", "brand-tld"})
 
 ALL_SHAPES = frozenset(SHAPE_PATTERNS) | STRUCTURAL_SHAPES | CALLER_SHAPES
 
@@ -248,6 +254,17 @@ def _context(tag: str, attrs: dict[str, str | None], attr: str | None) -> str:
     return label + (f"[{attr}]" if attr else "")
 
 
+def _structural_shape(literal: bool, wordmark: bool) -> str | None:
+    """The structural shape a region's text belongs to, if any (#936): `code element` for the `<code>`-like
+    tags, `product wordmark` for the brand's classes. A region inside both is a code element — the brand
+    never carries code, so the order only settles markup that does not exist."""
+    if literal:
+        return "code element"
+    if wordmark:
+        return "product wordmark"
+    return None
+
+
 def _keep_pattern(keeps: frozenset[str]) -> re.Pattern[str] | None:
     """A pattern for the guide's kept words, longest first so `buncha.ai` is one token.
 
@@ -264,10 +281,10 @@ def _keep_pattern(keeps: frozenset[str]) -> re.Pattern[str] | None:
 class _Scanner(HTMLParser):
     """Walk served markup and emit the words a reader can see, tagged by what permits them.
 
-    Context = the innermost open element. Shape = inside a `code`/`pre`/`kbd` element, a span a *Kept
-    shapes* pattern matches, or a word the caller says is one of the product's own values. One stack drives
-    both, closed by tag name: a template that forgets to close a `div` must not make every following
-    element inherit that context.
+    Context = the innermost open element. Shape = inside a `code`/`pre`/`kbd` element or the brand
+    wordmark (#936), a span a *Kept shapes* pattern matches, or a word the caller says is one of the
+    product's own values. One stack drives both, closed by tag name: a template that forgets to close a
+    `div` must not make every following element inherit that context.
     """
 
     def __init__(self, keeps: frozenset[str], values: dict[str, str], phrases: dict[str, str],
@@ -283,8 +300,8 @@ class _Scanner(HTMLParser):
         self._phrases = {one: rule for one, rule in phrases.items() if len(one.split()) > 1}
         self._data = data
 
-    def _states(self) -> tuple[str, bool, bool, bool]:
-        context, literal, skip, value_holder = "body", False, False, False
+    def _states(self) -> tuple[str, bool, bool, bool, bool]:
+        context, literal, skip, value_holder, wordmark = "body", False, False, False, False
         for tag, attrs in self._stack:
             classes = set((attrs.get("class") or "").split())
             context = _context(tag, attrs, None)
@@ -295,7 +312,10 @@ class _Scanner(HTMLParser):
             # would depend on whether a template wrapped the word in a span. The gate still refuses a cell
             # that holds a sentence, because `rule_for` asks whether the region's *words* are values.
             value_holder = value_holder or tag in VALUE_TAGS or bool(classes & VALUE_CLASSES)
-        return context, literal, skip, value_holder
+            # The wordmark holds its descendants the same way (#936): the stylised ".ai" is a span inside
+            # the brand anchor, and both halves are the one word the reader is shown.
+            wordmark = wordmark or bool(classes & WORDMARK_CLASSES)
+        return context, literal, skip, value_holder, wordmark
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         named = dict(attrs)
@@ -313,13 +333,13 @@ class _Scanner(HTMLParser):
                 break
 
     def handle_data(self, data: str) -> None:
-        context, literal, skip, holder = self._states()
+        context, literal, skip, holder, wordmark = self._states()
         if skip or not data.strip():
             return
-        self._words(data, context, "code element" if literal else None, holder)
+        self._words(data, context, _structural_shape(literal, wordmark), holder)
 
     def _attributes(self, tag: str, attrs: dict[str, str | None]) -> None:
-        _, _, skip, holder = self._states()
+        _, _, skip, holder, wordmark = self._states()
         if skip:
             return
         classes = set((attrs.get("class") or "").split())
@@ -328,7 +348,7 @@ class _Scanner(HTMLParser):
             value = attrs.get(attr)
             if value and value.strip():
                 self._words(value, _context(tag, attrs, attr),
-                            "code element" if tag in LITERAL_TAGS else None, holder)
+                            _structural_shape(tag in LITERAL_TAGS, wordmark), holder)
 
     def _words(self, text: str, context: str, shape: str | None, holder: bool) -> None:
         permitted: list[tuple[int, int, str]] = []
@@ -356,7 +376,7 @@ class _Scanner(HTMLParser):
             if named is not None and holder:
                 return "shape", named  # the product quoting a value it printed
             if shape is not None:
-                return "shape", shape  # inside a `code`/`pre`/`kbd` element
+                return "shape", shape  # inside a region a structural shape rules: code or wordmark
             return None, None
 
         # `name the operator typed`: a region whose own text is nothing but one of the caller's names — a

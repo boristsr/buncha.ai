@@ -526,9 +526,11 @@ def _unkept(text: str, terms: frozenset[str]) -> str:
 
 
 # A Latin word in an answer needs one of these to be allowed, and the list is the guide's own: *Kept Latin*,
-# a *Kept shapes* rule, a *Ruled entries* row this line names the figure of, `name_ids`. Four of the eight
+# a *Kept shapes* rule, a *Ruled entries* row this line names the figure of, `name_ids`. Four of the nine
 # *Kept shapes* are patterns on the text here. `code element` needs no pattern, because :func:`_prose_only`
-# has already lifted those spans out of what this reads; `language tag or language name` is measured from the
+# has already lifted those spans out of what this reads; `product wordmark` needs none either, because the
+# wordmark is the template's own chrome — an answer holds copy, and the name an id carries is *Kept
+# Latin*'s `buncha.ai`, not a shape; `language tag or language name` is measured from the
 # picker's own data rather than from a pattern, since no pattern knows which hyphenated string is a tag; and
 # two are deliberately **absent** — `value the router or the API prints`, because #533 decision 4a rules a
 # status *word* translates (a card says 在线, not `online`), and `name the operator typed`, because an answer

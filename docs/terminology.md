@@ -245,7 +245,7 @@ translate a backquoted literal, a refusal code, a model id or a credential — a
 where a program can read it. `scripts/locale/page_gaps.py` implements each name and
 `tests/test_terminology.py` refuses a name here with no implementation, or an implementation for a name this
 table does not rule. A shape is the structural half of the keep rule: it keys on form, so it applies to
-`zh-Hans`, `zh-Hant`, Japanese or Cyrillic identically and no vocabulary list is involved. The last three
+`zh-Hans`, `zh-Hant`, Japanese or Cyrillic identically and no vocabulary list is involved. Three
 names are implemented from the product's own data rather than from a pattern on text — no pattern on a word
 can tell a priority value away from the adjective in a tooltip, or a server somebody named away from an
 English adjective — so their implementation reads the enums in `buncha_ai.models` and the ledger columns in
@@ -265,6 +265,7 @@ fields as gaps without adding one translated word.
 | `value the router or the API prints` | A value the product defines and its APIs return — `ready`, `created`, `medium`, `direct`, `owner`, `blocklist`: the reader meets the same word in a JSON response and in `docs/routing.md`, so a translated cell would not match what they search for or paste back. This is not the UI's status *word*: a card says 在线 rather than `online`, because a status word is product copy and translates (#533 decision 4a). Only a value the product actually defines is exempt — the list is read from the enums in `buncha_ai.models` and the ledger's documented columns, and a named value the product no longer defines is refused. |
 | `language tag or language name` | A BCP 47 tag (`zh-Hans`, the value a `?lang=` carries, #540) and a language's own name in the picker: a language's name is written in that language, which is why the control offers `English` beside 简体中文 instead of translating one into the other. |
 | `name the operator typed` | A server name, a key label, a username, a model id somebody invented: the operator's data rather than the product's copy, and a translation of it would mislabel the thing they named. Exempt only where a region's whole text is such a name — a table cell, a card heading, the topbar's link to the signed-in account — because the same letters inside a sentence are the page speaking, and #546 refuses that. |
+| `product wordmark` | The header brand is the product's name itself, and #936's stylisation splits it across spans so the ".ai" can carry its own colour: the reader is shown one word — `buncha.ai`, which *Kept Latin* already rules — so the halves are not two words to translate. Keyed on the brand's classes (`a.brand`, `span.brand-tld`) rather than on the words, because the split is presentational, and the anchor is chrome: the topbar's single link to `/`, never a sentence. |
 
 ### How a figure or instant is written
 

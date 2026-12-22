@@ -222,7 +222,8 @@ def test_default_brand_is_just_the_project_name():
     with TestClient(app) as c:
         r = c.get("/")
     brand = _brand(r.text)
-    assert "buncha.ai" in brand
+    assert "buncha" in brand
+    assert 'class="brand-tld"' in brand   # the website's stylisation (#936): gradient ".ai"
     assert "brand-sep" not in brand       # no separator when no instance name is set
 
 
@@ -239,8 +240,8 @@ def test_server_name_shows_before_the_project_name():
             r = c.get("/")
         brand = _brand(r.text)
         assert "Acme Inference" in brand
-        assert "buncha.ai" in brand
-        assert brand.index("Acme Inference") < brand.index("buncha.ai")
+        assert "buncha" in brand
+        assert brand.index("Acme Inference") < brand.index("buncha")
         assert "brand-sep" in brand
         # The landing hero uses the instance name as its title.
         assert "Acme Inference" in r.text

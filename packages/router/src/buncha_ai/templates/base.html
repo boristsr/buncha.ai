@@ -27,7 +27,9 @@
       <span class="nav-burger-bar"></span>
       <span class="nav-burger-bar"></span>
     </label>
-    <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>buncha.ai{% else %}buncha.ai{% endif %}</a>
+    {# The website's stylisation (#936): lower-case "buncha" plus an amber-gradient ".ai" via .brand-tld,
+       matching github.com/boristsr/buncha.ai-website's header logo. #}
+    <a class="brand" href="/">{% if server_name %}{{ server_name }}<span class="brand-sep"> · </span>buncha<span class="brand-tld">.ai</span>{% else %}buncha<span class="brand-tld">.ai</span>{% endif %}</a>
     {# The theme control's label is written by `static/base.js` (#153), which cycles Auto → Light →
        Dark. #353 translates catalogs that extraction can find, and a string only a script ever
        prints is not in any template — so this stays English until the scripts get their own catalog. #}
