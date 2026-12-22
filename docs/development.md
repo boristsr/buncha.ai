@@ -416,10 +416,10 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   as test modules (`tests/sim_fleet.py` was #939's last offender), and `tests/test_live_server_ports.py`
   checks the sequence rather than a helper's name: a socket bound to `0` and then closed, in a module that
   builds a uvicorn server.
-  `tests/test_live_server_ports.py` is the fence: no module pre-picks today, and one that starts again fails
-  with its own name. Converting a borrowed helper means converting the modules that call
-  its `_free_port`/`_start`/`_shutdown` from outside — they are guarded too, and the host alone breaks
-  them.
+  `tests/test_live_server_ports.py` is the fence: nothing pre-picks on `devnext`, and a module that starts
+  again fails with its own name. Where a harness module owns the picking for others, its borrowers are
+  guarded with it — #939's first conversion of `test_engine_adapters.py` broke nine tests in
+  `test_audio_engines.py`, which had been calling the host's helpers from outside.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test
   does not need the HTTP surface.
 

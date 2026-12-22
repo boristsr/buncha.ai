@@ -266,8 +266,9 @@ def _borrows_the_helper(tree: ast.AST) -> bool:
 
     A borrower executes the same defective sequence the definer wrote, so it is the same offender. This is
     not a hypothetical: converting `test_engine_adapters.py` removed its `def _free_port`, and
-    `test_audio_engines.py`, which had been calling it from outside, failed nine tests. Seven modules borrow
-    the trio today, and converting a host without its borrowers breaks the suite.
+    `test_audio_engines.py`, which had been calling it from outside, failed nine tests. Seven modules borrowed
+    the trio at filing and #939 converted each host with its borrowers in one commit; the rule stays because a
+    new harness will borrow again, and converting a host without its borrowers still breaks a third file.
     """
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr == "_free_port":
