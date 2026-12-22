@@ -40,7 +40,7 @@ from pydantic import ValidationError
 from buncha_ai.models import ConnectMode, NodeType, Server, ShareScope
 from buncha_ai.routing import scoring, virtual
 from buncha_ai.routing.scheduler import QueueEntry, SchedulerRegistry, ServerScheduler
-from buncha_ai.schemas.admin import ServerCreate, ServerUpdate
+from buncha_ai.schemas.admin import MAX_CONCURRENT_CEILING, ServerCreate, ServerUpdate
 
 MODEL = "test-model"
 
@@ -61,21 +61,28 @@ def _waiter(loop: asyncio.AbstractEventLoop, seq: int, *, model: str = MODEL,
 
 
 # --------------------------------------------------------------------------- the doors
-@pytest.mark.parametrize("cap", [0, 1, 64])
+@pytest.mark.parametrize("cap", [0, 1, 64, MAX_CONCURRENT_CEILING])
 def test_the_doors_accept_every_cap_in_the_range(cap: int):
-    """`0` was the value this surface refused with `Input should be greater than or equal to 1`."""
+    """`0` was the value this surface refused with `Input should be greater than or equal to 1`.
+
+    The top is the constant, not 64: #995 raised the ceiling so a metered cloud provider could be capped
+    at the concurrency it publishes, and the value that used to be the ceiling is now just a number in the
+    middle of the range.
+    """
     assert ServerCreate(name="box", connect_mode=ConnectMode.direct,
                         engine_url="http://127.0.0.1:59997", max_concurrent=cap).max_concurrent == cap
     assert ServerUpdate(owned_by_caller=True, max_concurrent=cap).max_concurrent == cap
 
 
-@pytest.mark.parametrize("cap", [-1, -5, 65])
+@pytest.mark.parametrize("cap", [-1, -5, MAX_CONCURRENT_CEILING + 1])
 def test_the_doors_still_refuse_what_is_outside_the_range(cap: int):
     """The floor moved to 0; it did not disappear.
 
     It matters more now than it did: the scheduler no longer clamps a non-positive value to 1, so a
     stored `-5` is *no ceiling* — the widest thing the field can say. Refusing it at the door is the
-    only place left where that can be caught.
+    only place left where that can be caught. The top is read from the constant for the same reason the
+    accept list is: #995 moved it, and a literal one row below the value that moved is a test that keeps
+    passing while proving nothing.
     """
     with pytest.raises(ValidationError):
         ServerCreate(name="box", connect_mode=ConnectMode.direct,

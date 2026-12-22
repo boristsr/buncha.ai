@@ -355,7 +355,7 @@ class _WholeNumberRange:
         """The sentence that says what a parsed-but-out-of-range number wanted.
 
         It names 0's meaning because that is the value a reader of this refusal is most likely to be
-        reaching for: `max_concurrent: -1` is a typo for 1, and `max_concurrent: 200` is someone who
+        reaching for: `max_concurrent: -1` is a typo for 1, and `max_concurrent: 9000` is someone who
         wants no ceiling and should write 0 (#697).
         """
         bounds = f"between {self.ge} and {self.le}"

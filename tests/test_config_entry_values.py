@@ -47,6 +47,7 @@ from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, Server, ServerModel, User, VirtualProfile
+from buncha_ai.schemas.admin import MAX_CONCURRENT_CEILING
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -334,19 +335,19 @@ def test_valid_values_still_import_after_the_check_landed():
         assert server is not None and server.max_concurrent == 8
 
 
-@pytest.mark.parametrize(("value", "expect"), [
-    (-5, "between 0 and 64, where 0 means unlimited"),
-    (65, "between 0 and 64, where 0 means unlimited"),
-])
-def test_a_cap_the_typed_door_refuses_is_named_by_this_door_too(value: int, expect: str):
+@pytest.mark.parametrize("value", [-5, MAX_CONCURRENT_CEILING + 1])
+def test_a_cap_the_typed_door_refuses_is_named_by_this_door_too(value: int):
     """#697 turned an out-of-range cap from merely wrong into dangerous, and this door had nothing to catch it.
 
     `int("-5")` parses, the applier stores it, and a cap that is not positive now means **no ceiling**
     rather than the 1 the scheduler used to clamp it to — so the minus someone typed into
     `data/config.yaml` would open a machine its owner capped, while `POST /admin/api/v1/servers` refuses
     that same field. The bounds are read off `ServerCreate` rather than repeated here, which is the
-    #745/#788 rule one type over: the importer honours the bound the other door already has.
+    #745/#788 rule one type over: the importer honours the bound the other door already has. The ceiling
+    is the constant, not a literal (#995 moved it from 64 to 4096, and a number repeated in a parametrize
+    list is a number that quietly stops being true).
     """
+    expect = f"between 0 and {MAX_CONCURRENT_CEILING}, where 0 means unlimited"
     assert entry_value_problems("servers", {"name": "a", "max_concurrent": value}) == [
         ("max_concurrent", repr(value), expect)]
 

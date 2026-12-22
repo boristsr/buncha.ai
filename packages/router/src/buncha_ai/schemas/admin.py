@@ -44,6 +44,31 @@ from ..storage_range import SQLITE_INT_MAX, SQLITE_INT_MIN
 RowIdBody = Annotated[int, Field(ge=SQLITE_INT_MIN, le=SQLITE_INT_MAX)]
 
 
+#: The highest `max_concurrent` a server row may name (#995).
+#:
+#: The bound was 64, chosen when every engine this router met was a self-hosted GPU box, and it turned
+#: out to be a wall for the one deployment shape that wants a *real* number: a metered cloud provider.
+#: DeepSeek answers ~2500 at once, an OpenAI or Azure tier reaches the same order, and an operator who
+#: types the provider's published concurrency wants the router to stop at it rather than collect the
+#: 429s above it. Under the old bound their only options were 64 — a quarter of the machine — and 0,
+#: which #697 ruled means "no ceiling at all, the provider's limit is the engine's business". Both are
+#: wrong for that operator, and the second is the router refusing to count when the operator asked it to.
+#:
+#: 4096, then: above the providers named above with room for a tier bump, and still a number a human
+#: can sanity-check in a config file. It is a *bound*, not a target, and what it protects is file
+#: descriptors rather than memory. `proxy/transport.py::upstream_limits` derives the outbound pool from
+#: this field (`max_concurrent + PROBE_HEADROOM`), so a server at 2500 wants ~2508 outbound sockets plus
+#: one inbound socket per request in flight — a router at that scale needs its `LimitNOFILE` raised well
+#: past the common 1024 default, and `docs/admin-api.md` says so beside the number. Nothing
+#: pre-allocates by this value: no queue depth, semaphore, or array is sized from it (the per-machine
+#: waiting cap #409 removed was the last thing that multiplied it), so raising it costs nothing until the
+#: traffic arrives.
+#:
+#: `0` stays a legal value and stays unlimited (#697). Someone who genuinely wants no ceiling still has
+#: that answer; what 4096 adds is the middle.
+MAX_CONCURRENT_CEILING = 4096
+
+
 def _slug_field(v: str) -> str:
     """Strip and enforce the namespace slug charset (server name / username / profile name).
 
@@ -214,7 +239,7 @@ class ServerCreate(BaseModel):
     # requests as it answers for. Most providers have their own limit (deepseek answers 2500 at
     # once); that limit is the engine's fact and the router leaves it to the engine rather than
     # emulating it. The default stays 1 (#145), because a self-hosted engine usually wants one.
-    max_concurrent: int = Field(default=1, ge=0, le=64)
+    max_concurrent: int = Field(default=1, ge=0, le=MAX_CONCURRENT_CEILING)
     node_type: NodeType = NodeType.auto
     share_scope: ShareScope = ShareScope.owner
     # #693: WHEN the scope is in force. Absent or `[]` is "no schedule" — shared whenever `share_scope`
@@ -444,7 +469,7 @@ class ServerUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     engine_url: str | None = None
     # `0` is accepted and means unlimited (see ServerCreate, #697); `None` leaves the row alone.
-    max_concurrent: int | None = Field(default=None, ge=0, le=64)
+    max_concurrent: int | None = Field(default=None, ge=0, le=MAX_CONCURRENT_CEILING)
     node_type: NodeType | None = None
     share_scope: ShareScope | None = None
     # Manual enable/disable toggle (#33): None leaves it unchanged, True/False sets it.

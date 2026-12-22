@@ -483,6 +483,38 @@ volumes:
   - buncha-ai-data:/data
 ```
 
+### A server capped in the thousands wants more file descriptors (#995)
+
+A server's `max_concurrent` may be up to **4096** — the ceiling was raised from 64 so a metered cloud
+provider can be capped at the concurrency it publishes (DeepSeek answers ~2500 at once) instead of being
+either quarter-used or uncapped with `0`. Nothing is pre-allocated by the number: no queue depth, semaphore,
+or array is sized from it, so naming 2500 costs nothing until 2500 requests are actually in flight.
+
+What it does cost is **file descriptors**, and that is the one thing an operator has to set. The outbound
+pool for one server is `max_concurrent + 8` connections (`proxy/transport.py::upstream_limits`; the 8 are
+for health, warm, and benchmark probes that dial an engine outside the admission count), and each request in
+flight also holds one inbound socket. A router with a 2500-slot server therefore wants roughly 5008 sockets
+before anything else the process holds, against the common default soft limit of **1024**. Under that limit
+the symptom is not a refusal, it is the router failing to open a connection — engine errors at exactly the
+moment the machine is busy. Raise it for the container:
+
+```yaml
+# docker compose
+services:
+  buncha-ai:
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+```
+
+```text
+# systemd
+LimitNOFILE=65536
+```
+
+A router whose servers are all capped in the tens needs none of this; `0` (unlimited, #697) is still the
+answer for "the provider's own limit is the engine's business", and it has the same descriptor consequence
+without the router counting anything.
+
 ---
 
 ## 3. Docker Compose (recommended)

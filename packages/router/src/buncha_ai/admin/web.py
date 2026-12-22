@@ -127,6 +127,7 @@ from ..routing import benchmark
 from ..routing.conversation import conversation_registry
 from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
+    MAX_CONCURRENT_CEILING,
     InviteCreate,
     KeyCreate,
     KeyUpdate,
@@ -593,6 +594,11 @@ templates.env.filters["money"] = _money
 # rule instead of text kept in sync by hand.
 templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
 templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
+# #995: same pattern for the server card's `max_concurrent` ceiling, so the number box refuses exactly
+# what the schema refuses instead of a number someone remembered. The bound moved from 64 to 4096
+# because a metered cloud provider publishes a concurrency in the thousands; the rationale lives with
+# the constant.
+templates.env.globals["MAX_CONCURRENT_CEILING"] = MAX_CONCURRENT_CEILING
 
 router = APIRouter()
 
