@@ -31,6 +31,7 @@ import json
 
 import httpx
 
+from .body_limit import read_bounded
 from .engines import ProbeCache
 
 # Protocol names the wire layer understands. ``Server.protocols_json`` and the eligibility filter
@@ -210,12 +211,13 @@ async def probe_door_capabilities(
 
 async def _empty_post(client: httpx.AsyncClient, path: str) -> tuple[int | None, str]:
     """POST an empty JSON body and report ``(status, raw text)``; status None when the transport
-    failed. Raw text rather than parsed JSON: a reply that blames a model need not be JSON, and the
-    negative this probe records must not rest on a body the probe happened to parse.
+    failed, or when the answer is over #266's cap (#949) — a route gate that replies 400 MB has not
+    answered the question. Raw text rather than parsed JSON: a reply that blames a model need not be
+    JSON, and the negative this probe records must not rest on a body the probe happened to parse.
     """
     try:
-        resp = await client.post(path, json={})
-    except Exception:  # transport offline / engine unreachable / tunnel closed
+        resp = await read_bounded(client, "POST", path, json={})
+    except Exception:  # transport offline / engine unreachable / tunnel closed / answer too large
         return None, ""
     return resp.status_code, resp.text
 

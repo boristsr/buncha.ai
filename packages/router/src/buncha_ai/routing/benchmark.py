@@ -71,6 +71,7 @@ from sqlmodel import select
 
 from ..config import get_settings
 from ..models import ModelBenchmark, Server, ServerModel, utcnow
+from ..proxy.body_limit import read_bounded
 from ..proxy.upstream_clients import shared_client
 from .scheduler import scheduler_registry
 from .startability import START_RESIDENT
@@ -156,10 +157,11 @@ async def _ask(client: httpx.AsyncClient, model: str, prompt: str, max_tokens: i
     )
     start = time.perf_counter()
     try:
-        resp = await client.post(CHAT_PATH, json=body, timeout=timeout)
+        resp = await read_bounded(client, "POST", CHAT_PATH, json=body, timeout=timeout)
     except httpx.HTTPError:
-        # Transport failure, connect failure, read timeout: the engine was not answered. Measured time
-        # is kept on the row's caller side for the note, but no duration column is filled from it.
+        # Transport failure, connect failure, read timeout, or an answer over #266's cap (#949): the
+        # engine was not answered. Measured time is kept on the row's caller side for the note, but no
+        # duration column is filled from it — a host that replies 400 MB to a press is not a rate.
         return _Attempt(ms=None, status=None, prompt_tokens=None, completion_tokens=None,
                         reached_engine=False)
     ms = int((time.perf_counter() - start) * 1000)

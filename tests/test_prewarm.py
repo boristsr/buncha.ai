@@ -110,6 +110,13 @@ class _StubClient:
         await asyncio.sleep(0)
         return _StubResponse(self.status)
 
+    # #949: the warm probe reads its answer through the bounded reader, which asks the client for a
+    # streamed response. One chunk of the same answer is enough — the probe's verdict is the status code,
+    # and the stub still has to speak the surface the real client speaks.
+    @contextlib.asynccontextmanager
+    async def stream(self, method, path, *, json=None, **kwargs):
+        yield await self.post(path, json=json or {}, **kwargs)
+
     async def aclose(self) -> None:
         pass
 
@@ -117,6 +124,13 @@ class _StubClient:
 class _StubResponse:
     def __init__(self, status: int) -> None:
         self.status_code = status
+        # What `read_bounded` (#949) reads before and while taking the body: an honest head for a body of
+        # two bytes, so the cap is never what makes a probe here answer or not.
+        self._body = b"{}"
+        self.headers = {"content-type": "application/json", "content-length": str(len(self._body))}
+
+    async def aiter_bytes(self):
+        yield self._body
 
 
 @contextlib.contextmanager

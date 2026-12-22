@@ -51,6 +51,7 @@ from ..reasoning import SOURCE_DECLARED, levels_from_template_caps, levels_json,
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
+from .body_limit import read_bounded
 from .engine_enrich import enrich_models
 from .engine_fingerprint import fingerprint_engine
 from .engine_models import infer_advertised_models
@@ -74,6 +75,13 @@ from .upstream_clients import client_for
 _READY = {"ready", "loaded", "running", "online"}
 _LOADING = {"loading", "warming", "starting", "partial"}
 _UNLOADED = {"unloaded", "evicted", "not loaded", "not-loaded", "cold", "offloaded"}
+
+# How many models one engine may make this router store (#949). The read is capped in bytes; this is the
+# cap on the rows a catalog becomes, because the cost of a model is per model: the write below, the
+# enrichment fan-out on families that ask `/api/show` once per id, and every routing table that reads them.
+# Real hosts are dozens of models; the number is a guard against a host inventing one hundred thousand,
+# not a limit anyone legitimate reaches.
+MAX_ADVERTISED_MODELS = 1000
 
 
 def _raw_load_state(entry: dict) -> str | None:
@@ -556,10 +564,24 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # (or the native read could not answer), which is what leaves stored statuses alone below.
     load_states: dict[str, str] | None = None
     try:
-        resp = await client.get("/v1/models")
+        resp = await read_bounded(client, "GET", "/v1/models")
         body_ok = resp.status_code == 200
         if body_ok:
             entries = resp.json().get("data", [])
+        # A model row is a claim this router then routes against, and one host can name as many ids as
+        # it likes (#949). The body cap above bounds the bytes; this bounds the rows, because the work a
+        # catalog triggers is per model — the write below, and Ollama's `/api/show` fan-out in the
+        # enrichment step, one POST per new id. Truncating is the same honest failure
+        # `engine_models.MAX_INFERRED_MODELS` chose: the ids the engine really listed stay, the log says
+        # how many did not, and the operator can see the count rather than a silently short catalog.
+        if len(entries) > MAX_ADVERTISED_MODELS:
+            log.warning(
+                "discovery_model_list_truncated", server_id=server_id,
+                total=len(entries), kept=MAX_ADVERTISED_MODELS,
+                hint="this engine advertises more models than the router will store; the rest are not "
+                     "routed and a later cycle tombstones them",
+            )
+            entries = entries[:MAX_ADVERTISED_MODELS]
         # The ids this origin advertised on this cycle, computed once: the fingerprint block below
         # needs them to choose a probe model (#310) and the enrichment step needs the same set.
         advertised_ids = [str(e["id"]) for e in entries if isinstance(e, dict) and e.get("id")]

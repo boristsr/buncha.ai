@@ -1841,6 +1841,28 @@ no other module can test.
   long the generation is. `docs/api.md` §3 explains why streamed generations are deliberately outside
   the cap, and #106's load pass is what measured the cost of having no such bound (+50 MB RSS for a
   48 MB answer).
+* **The router's own reads of an engine are bounded as well, at a ceiling of their own (#949).** The
+  bullet above is the caller's door. The router also asks engines things for itself — `GET /v1/models`,
+  the fingerprint battery's GETs and POSTs, the `OPTIONS` control, a warm probe, a benchmark press — and
+  those went through plain `client.get` / `client.post`, which put the whole answer in RAM before the
+  caller saw a status line. Naming an engine URL is the whole feature, so any active account could point
+  a server at a host that answers a health probe with a multi-gigabyte chunked body, and that read runs on
+  tunnel connect, on direct create, and every `health_check_interval_s` afterwards, in the one process
+  serving everyone else. The tunnel registry's unread-bytes bound never fired there because `client.get`
+  drains frames as they arrive, so nothing ever accumulated *unread*. `proxy/body_limit.py:read_bounded`
+  is the ceiling for that traffic — the same two checks as the caller's cap (an announced
+  `Content-Length` is refused before a byte is consumed; a running total catches a chunked answer or a
+  header that understates) — at **4 MiB** rather than 64: a model list, a native state document and a
+  validation reply are kilobytes, so the caller's ceiling times the number of servers on a box was still
+  an out-of-memory router. Lowering `max_response_body_bytes` lowers this too; raising it does not. An
+  engine over the cap is read as "no answer", which is what every one of those paths already means by a
+  transport failure, and the refusal is logged naming the method and path rather than leaving the server
+  looking merely offline. A catalog is bounded on the other axis too: at most **1000** advertised models
+  per cycle (`discovery.MAX_ADVERTISED_MODELS`), because a model's cost is per model — the row, the
+  enrichment fan-out on families that read `/api/show` per id, and every routing table that lists what a
+  server hosts — and the truncation is logged with the count that was dropped.
+  `tests/test_probe_response_bounds.py` pins both, including that a *valid* multi-megabyte model list is
+  refused rather than parsed into rows nobody loaded.
 
 ---
 
