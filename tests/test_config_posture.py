@@ -557,14 +557,15 @@ def test_the_page_groups_the_three_keys_and_states_the_rule_once():
     assert "allow_private_engine_urls" not in settings_catalog.ROUTING_HELP
     assert "cookie_secure" not in settings_catalog.ROUTING_HELP
     # The sign-in/sign-up guards keep their own card, and the posture keys are not in it. The card is
-    # the guards' home, so #793's identify-door bound sits on it too — the cap's paragraph under the
-    # card says so, and the title stays the two guards it was written for.
+    # the guards' home, so #793's identify-door bound and #954's password re-verification bound sit
+    # on it too — the cap's paragraph under the card says so, and the title stays the two guards it
+    # was written for.
     guards = settings_catalog.ROUTING_GROUPS[-1]
     assert guards[1] == "Sign-in & sign-up guards"
     assert set(guards[3]) == {"login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
                               "login_ip_limit_per_min", "signup_ip_limit_per_min",
                               "signup_global_limit_per_min", "signup_backoff_max_s",
-                              "key_identify_limit_per_min"}
+                              "key_identify_limit_per_min", "password_verify_limit_per_min"}
 
 
 def test_a_key_running_without_its_protection_is_tagged_and_a_hardened_one_is_not():

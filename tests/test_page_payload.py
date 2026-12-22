@@ -195,7 +195,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 290 * KB,  # #923 raised this 288 → 290 KB. Measured 295,633 bytes on this fixture
+    "/settings": 293 * KB,  # #954 raised this 290 → 293 KB. Measured 298,825 bytes on this fixture
+    # against the 295,633 #923 recorded (+3,192): one new runtime field on the guards card, and its
+    # help is long for the reason #381's entry above states — an operator deciding whether to tighten
+    # it during an incident has to read from the tooltip that the charge lands before the password
+    # comparison, that a match pays the token back, and that a refused attempt never checks the
+    # password at all. Rendered twice per #543. Nothing was shortened to fit. 293 KB = 300,032 leaves
+    # ~1.2 KB, the same headroom #923 left, so this stays the tightest budget on the page.
+    #
+    # #923 raised this 288 → 290 KB. Measured 295,633 bytes on this fixture
     # against the 292,789 #381 recorded (+2,844), and no one ticket owns the growth: it is what shipped
     # between those two lines, #908's build-identity block among them (the commit, the image tag, the
     # build time, the dirty flag and the schema revision, each with the tooltip that says what a dash

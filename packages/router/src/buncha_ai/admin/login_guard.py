@@ -6,8 +6,9 @@ browser surface — the router's only limiter was the per-client-key bucket on `
 unreachable before a key is valid. Sign-up is the panel's other door that needs no credential, and
 unlike sign-in it is a *write* path: it can create account rows or approval requests (#290).
 
-Three per-address controls, one budget for the deployment as a whole, and one per-account bound on
-the identify door (#793) — all on by default (a guard that ships `off` protects nobody):
+Three per-address controls, one budget for the deployment as a whole, and two per-account bounds —
+on the identify door (#793) and on the password re-verification doors (#954) — all on by default (a
+guard that ships `off` protects nobody):
 
 1. **Per-username backoff** — the primary sign-in control. After `login_fail_threshold` failures
    against one username inside `login_fail_window_s`, each further attempt is answered only after a
@@ -47,6 +48,18 @@ the identify door (#793) — all on by default (a guard that ships `off` protect
    answers the same "No such key." whether the value was never a key or belongs to another account,
    so the bound cannot become a way to tell the two apart. Excess is answered `429` with
    `Retry-After`. 0 turns it off.
+6. **Per-account cap on confirming the password again** (#954) — `password_verify_limit_per_min`
+   re-verifications accepted per minute from one signed-in account, across all three doors that ask
+   for the current password: change it on the Profile page, erase the account there, and
+   `POST /admin/api/v1/users/me/delete`. Those doors call `verify_password_async` directly, so before
+   this ticket nothing stood in front of them — the sign-in cap and the username backoff are
+   `/login`'s — and a stolen session cookie or admin token could guess the current password at Argon2
+   speed: one verify is about 44 ms and at most three run at once (#398), roughly sixty a second. A
+   match there is not only a sign-in — it sets a password the attacker chose, or erases the account
+   permanently. Same shape as the bound above: keyed on the account, charged before the comparison
+   because the comparison is the work, refunded on a match so only failures cost. Excess is answered
+   `429` with `Retry-After` over REST and the same sentence as a flash on the page, and the password
+   is not compared at all on a refused attempt. 0 turns it off.
 
 Both address-keyed caps read the client address through `net.client_ip`, so both follow the same trust
 rule (#443): `X-Forwarded-For` is read only when the connection came from an address the operator listed
@@ -175,6 +188,12 @@ _address_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 # #793: account -> identify bucket. The identify door is authenticated, so its bound is keyed on the
 # account rather than the address; same bucket shape, same charge-first/refund-on-match semantics.
 _identify_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
+# #954: account -> password re-verification bucket. Three doors ask an already-signed-in account for
+# its current password again, and none of them was bounded: the sign-in cap and the username backoff
+# are `/login`'s. Keyed on the account, not the address, for the same reason as the bucket above —
+# the caller has already identified itself, and an address-keyed figure would let one stolen session
+# guess faster by changing where it arrives from.
+_verify_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 # username -> when its last login_storm was emitted (cooldown).
 _storm_emitted: dict[str, float] = {}
 # #290: address -> sign-up buckets, and the refusals that address has caused. Sign-up is bounded on
@@ -204,6 +223,7 @@ def reset_login_guard() -> None:
     _signup_over_budget.clear()
     _signup_global_storm_emitted = None
     _identify_buckets.clear()
+    _verify_buckets.clear()
 
 
 def _limits() -> tuple[int, int, float, int]:
@@ -338,6 +358,46 @@ def refund_key_identify(user_id: int) -> None:
     if limit <= 0:
         return
     _refund_address_token(_identify_buckets, f"user:{user_id}", limit)
+
+
+def password_verify_refusal(retry_after: int) -> str:
+    """The one sentence both doors answer when the account's re-verification budget is empty (#954).
+
+    Shared rather than written twice because the page and the REST route describe one flag, and #60's
+    rule is that they say it in the same words. It names the wait, not the password: the attempt that
+    reads this has not been compared, so nothing here can hint at whether the guess was close.
+    """
+    return f"Too many attempts to confirm your password. Try again in {retry_after} seconds."
+
+
+def charge_password_verify(user_id: int) -> int | None:
+    """Consume one password re-verification token for the account; `Retry-After` seconds when out.
+
+    #954's bound on the three doors that ask a signed-in account for its current password again, and
+    it follows this module's pattern rather than inventing a second one: the charge lands **before**
+    `verify_password_async`, because that Argon2 comparison is the work an attacker is spending the
+    router's CPU on, and `refund_password_verify` gives it back when the password matches, so an
+    operator who mistypes once and then gets it right is not punished while a guessing run is — a run
+    of misses is exactly what that attack produces. Keyed on the account, like #793's identify bucket:
+    the door is authenticated, and a per-address figure would let one stolen session guess faster by
+    arriving from elsewhere. `password_verify_limit_per_min = 0` disables the cap.
+    """
+    limit = get_settings().password_verify_limit_per_min
+    if limit <= 0:
+        return None
+    retry_after = _take_address_token(_verify_buckets, f"user:{user_id}", limit, time.monotonic())
+    if retry_after is not None:
+        _log().warning("password_verify_capped", user_id=user_id, limit=limit,
+                       retry_after=retry_after)
+    return retry_after
+
+
+def refund_password_verify(user_id: int) -> None:
+    """Return the token a re-verification paid when the password matched (#954)."""
+    limit = get_settings().password_verify_limit_per_min
+    if limit <= 0:
+        return
+    _refund_address_token(_verify_buckets, f"user:{user_id}", limit)
 
 
 def charge_signup_address(ip: str | None) -> int | None:

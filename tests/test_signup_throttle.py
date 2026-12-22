@@ -571,7 +571,11 @@ def test_the_documented_rules_match_the_code():
     # candidate the rotation cooldown would have passed over — runtime because the ruling is that a
     # deployment decides that, per deployment, and a knob only worth that name is one you can put
     # back from the page.
-    assert "Of the 147 settings fields, 122 are runtime-editable" in deployment
+    # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on the
+    # three doors that ask a signed-in account for its password again. Runtime because an operator
+    # has to be able to tighten it during an incident and put it back without a restart, the same
+    # reason the four figures above are runtime.
+    assert "Of the 148 settings fields, 123 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

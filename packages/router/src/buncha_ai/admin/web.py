@@ -184,13 +184,16 @@ from .keys import identify_own_key, last_used_by_key, owner_names_by_key
 from .login_guard import (
     charge_key_identify,
     charge_login_address,
+    charge_password_verify,
     charge_signup_address,
     charge_signup_global,
     clear_sign_in_failures,
+    password_verify_refusal,
     record_sign_in_failure,
     record_sign_in_success,
     refund_key_identify,
     refund_login_address,
+    refund_password_verify,
     refund_signup_address,
     sign_in_failure_total,
     sign_in_guard_rows,
@@ -1330,8 +1333,20 @@ async def profile_password(
     errors: list[str] = []
     current_raw = current_password or ""
     new_raw = new_password or ""
+    # #954: this door and the two erase doors are the only places a signed-in account re-enters its
+    # password, and none of them had the sign-in guard in front of it — `login_ip_limit_per_min` and
+    # the username backoff are `/login`'s. A stolen cookie or admin token could therefore guess the
+    # current password here at Argon2 speed, and a match is not merely a sign-in: it installs a new
+    # password the attacker chose and revokes every other session (#276). The charge lands before the
+    # comparison because the comparison is the work, and a refused attempt never runs it.
+    retry_after = charge_password_verify(user.id)
+    if retry_after is not None:
+        return await _redirect(request, "/profile", category="error",
+                               message=password_verify_refusal(retry_after))
     if not await verify_password_async(user.password_hash, current_raw):
         errors.append("Current password is incorrect.")
+    else:
+        refund_password_verify(user.id)  # a correct password costs nothing (#793's pattern)
     if len(new_raw) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
     elif (too_long := _form_length(UserUpdate, "password", new_raw)) is not None:
@@ -1434,7 +1449,9 @@ async def profile_delete(
     and an administrator deleting it cannot drift into two different meanings of "deleted".
 
     The password is re-checked before anything runs, and a wrong or missing one writes nothing. The
-    cookie alone is not proof: it is the account's *access*, and this act has no undo. On success the
+    cookie alone is not proof: it is the account's *access*, and this act has no undo — which is why
+    #954's `password_verify_limit_per_min` bounds this door and the other two that re-verify a
+    password, and why a capped attempt is refused before the comparison rather than after it. On success the
     caller's own session is cleared on the response — the cascade makes the account inert, but a
     response that left a live cookie in the browser would keep sending a credential that now fails on
     every request, which is #288's reason for clearing it after a password change and the same fact
@@ -1452,8 +1469,15 @@ async def profile_delete(
             request, "/profile", category="error",
             message="Tick the confirmation: deleting an account cannot be undone.",
         )
+    # #954: bounded like the other two doors, for the sharpest reason of the three — a match here is
+    # irreversible. The charge precedes the comparison and a refusal never performs it.
+    retry_after = charge_password_verify(user.id)
+    if retry_after is not None:
+        return await _redirect(request, "/profile", category="error",
+                               message=password_verify_refusal(retry_after))
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
+    refund_password_verify(user.id)
     if await _has_other_admin(db, user):
         facts = await delete_account(db, user, user)
         response = await _redirect(request, "/login", category="success", message=facts.message())

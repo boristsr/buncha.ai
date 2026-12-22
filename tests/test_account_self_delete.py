@@ -755,7 +755,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # (`test_docs_currency.py` recomputes both counts; `test_signup_throttle.py` hardcodes the current
     # pair), which is why the docs moved and both slow copies did not — #879 is the `decision` ticket about
     # whether the quick set should police these.
-    assert (fields, runtime) == (147, 122)
+    # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on the
+    # three doors that ask a signed-in account for its password again — one of which is this route.
+    assert (fields, runtime) == (148, 123)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

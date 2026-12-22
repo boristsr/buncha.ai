@@ -1257,7 +1257,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # did not — the guard is not weak, it is duplicated, and the duplicate lives in the set nobody
     # runs per change (#878, which also floats a cheap quick-set check that this pair equals the
     # live counts). The numbers are current again here so the long set's copy stays worth reading.
-    assert (fields, runtime) == (147, 122)
+    # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on
+    # the three doors that ask a signed-in account for its password again — keyed per account like
+    # #793's, because those doors are already authenticated.
+    assert (fields, runtime) == (148, 123)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

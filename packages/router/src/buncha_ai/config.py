@@ -389,6 +389,21 @@ class Settings(BaseSettings):
     # a lockout. 0 turns it off. Process-local like the rest of the guard.
     key_identify_limit_per_min: int = 10
 
+    # The password re-verification doors' bound (#954). Three routes ask a signed-in account for its
+    # current password again — change it, erase the account, and the same erase over REST — and until
+    # this ticket none of them was bounded: `login_ip_limit_per_min` and the username backoff live on
+    # `/login` only, so a stolen session cookie or admin token could loop password guesses at Argon2
+    # speed — one verify is about 44 ms and at most three run at once (#398), roughly sixty a second.
+    # A success buys access to nothing new (the caller is already authenticated), but a match on
+    # `/profile/password` sets a *new* password the attacker chose, and a match on either delete door
+    # erases the account for good, so the work in front of them is bounded like the others. Same shape
+    # as #793's identify cap: keyed per account rather than per address because the door is
+    # authenticated, charged before the hash comparison because that comparison is the cost, refunded
+    # on a match so only failures spend — which is what a guessing run produces. Excess is refused,
+    # not delayed: 429 + `Retry-After` over REST, the same sentence as a flash on the page. 0 turns it
+    # off. Process-local like the rest of the guard.
+    password_verify_limit_per_min: int = 5
+
     # Routing defaults (configurable at runtime via Settings table — §6.2)
     queue_global_depth: int = 256
     # SPEC-R1 (ruled 2026-11-27, #393 comment 14939) retired `queue_per_server_factor`: the

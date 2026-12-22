@@ -1010,9 +1010,41 @@ default, per #451 — a stranger cannot reach "active account" with it, and wher
 is a name-existence oracle and nothing more. What the ticket changed is the **reach** of that oracle:
 the throttle in front of it is the control, and the deployment-wide budget in the section below is the
 half of it a run cannot move by changing source address.
-The admin REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. `/profile/password`
-verifies the current password, but only for a request that already holds a session, so it is not an
-unauthenticated guessing surface.
+The admin REST surface needs no throttle — `lr-admin-…` tokens are 256-bit random. What it does need
+bounding is the door that asks for the **password** again: a request holding somebody's session cookie
+or admin token is authenticated, and on the three routes that re-verify the current password that
+credential buys a new password, or an erasure — which is #954's section below.
+
+### Confirming the password again is bounded too (#954)
+
+`/login` is not the only door that asks for a password. Three authenticated routes re-verify the
+caller's **current** password, and each of them called `verify_password_async` directly, with the
+sign-in guard sitting on `/login` alone:
+
+| Door | What a match does |
+| --- | --- |
+| `POST /profile/password` | sets a new password and signs out every other browser of that account (#276) |
+| `POST /profile/delete` | erases the account, beyond any undo (#294) |
+| `POST /admin/api/v1/users/me/delete` | the same erasure over REST |
+
+So a session cookie or an admin token somebody else holds could loop guesses for the current password
+at Argon2 speed: one verify is about 44 ms paid off the event loop (#398) and at most three run at
+once, so roughly sixty guesses a second. A match on these doors is worse than a match on
+sign-in — it installs a password the attacker chose, or deletes an account that cannot be restored.
+
+`password_verify_limit_per_min` (default `5`) is a token bucket keyed on the **account**, the same
+shape and the same reasoning as #793's `key_identify_limit_per_min`: the door is authenticated, so a
+per-address figure would let one stolen session guess faster by arriving from elsewhere. The charge
+lands **before** the comparison, because that comparison is the work being bounded, and a refused
+attempt never runs it. A match refunds the token, so mistyping once costs nothing and only failures
+spend — which is exactly what a guessing run produces. Excess is answered `429` with `Retry-After` over
+REST, and the same sentence as a flash on the page. `0` turns it off, and the state is process-local
+like every other bucket in this section, so N workers multiply the rate by N.
+
+What it buys is a rate, not a stop: five confirmations a minute against a door that would otherwise
+answer sixty a second is a hundred and twenty-fold slowdown an attacker can still maintain, and whoever holds a valid session is already inside that account's authority. The point is
+that the router's CPU is spent on guessing only at the rate an operator chose, and that the run leaves
+a trace — a `password_verify_capped` line naming the account and the wait, never the password.
 
 ### Sign-up submissions are throttled twice (#290, #452)
 
@@ -2122,6 +2154,7 @@ setting therefore cannot be added to the code and quietly missed here, or left h
 | `login_backoff_max_s` | `60` | live | The longest one sign-in attempt is held. `0` turns the delay off; the address cap below still applies. | §4 |
 | `login_ip_limit_per_min` | `60` | live | Sign-in attempts per minute from one address, charged before the password is checked. `0` turns it off. | §4 |
 | `key_identify_limit_per_min` | `10` | live | Key lookups per minute from one signed-in account, on either door of the paste-a-key identify form — charged before the lookup, refunded when the value matches one of the account's own keys, so only misses cost. `0` turns it off. | §2 |
+| `password_verify_limit_per_min` | `5` | live | Password confirmations per minute from one signed-in account, across the three doors that ask for the current password again: change it, erase the account on the Profile page, and that erase over REST. Charged before the password comparison, refunded when it matches, so only failures cost — and a refused attempt never compares. `0` turns it off. |
 | `allow_anonymous_access` | `false` | live | Whether `/v1` answers at all without a client key. Refused while the keyless address cap below is `0`, in both directions. | §7 |
 | `anonymous_max_request_body_bytes` | `1048576` | live | The body ceiling for a keyless request, enforced before routing; only ever tighter than the general request cap. | §7 |
 | `rate_limit_per_key_per_min` | `0` | live | Requests per minute per client key. `0` means uncapped, which is the shipped default — a key is a bearer token, so this is the cap that bounds what one leaked key can spend. | §7 |

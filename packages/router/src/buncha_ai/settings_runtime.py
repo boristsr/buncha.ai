@@ -319,6 +319,11 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     # authenticated. Same bucket shape as the login cap, read per request, refunded on a match so
     # only misses cost. 0 turns it off.
     "key_identify_limit_per_min": (int, 0, 100_000),
+    # #954: the three password re-verification doors — change password, erase the account, and that
+    # erase over REST. Bound per account like #793's rather than per address, charged before the
+    # Argon2 comparison because that comparison is the cost an attacker is spending the router's CPU
+    # on, refunded on a match so only failures cost. 0 turns it off.
+    "password_verify_limit_per_min": (int, 0, 100_000),
     "signup_backoff_max_s": (int, 0, 3600),
     # Tunnel-command knobs: these only shape the generated docker command, so editing them
     # live is safe (they take effect on the next command generated). public_url empty → None.

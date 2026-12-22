@@ -2322,7 +2322,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   was not deleted. …"`), and a refusal writes nothing — no cascade, no audit row, no sign-out. The check
   runs against the caller's own row, so the route reveals nothing about any other account (#261's
   constant-cost rule). Refused otherwise: `401` with no credential, `409` for the only active admin
-  (§10.4 lockout — the router would be left with nobody who can administer it), `410` if already deleted.
+  (§10.4 lockout — the router would be left with nobody who can administer it), `410` if already deleted,
+  and `429` + `Retry-After` once this account has spent its `password_verify_limit_per_min`
+  re-verification tokens for the minute (#954 — this door and the two Profile ones are the only places a
+  password is re-verified, and none of them had the sign-in guard in front of it). A capped attempt
+  never compares the password, so the wait is the whole answer.
   On success it answers `self_service`, `keys_revoked`, `servers_tombstoned`, `profiles_tombstoned` and
   `shared_servers`, and carries **no username**: the cascade has just replaced it with a tombstone
   marker, and echoing it back would hand the caller a copy of the identity the request asked to remove.
@@ -2438,9 +2442,9 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 122 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 123 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **122 of the 147 settings fields**, and
+  **123 of the 148 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

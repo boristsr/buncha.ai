@@ -192,6 +192,7 @@ SETTING_LABELS: dict[str, str] = {
     "signup_global_limit_per_min": "Sign-up attempts for the router",
     "signup_backoff_max_s": "Sign-up delay cap",
     "key_identify_limit_per_min": "Key lookups per account",
+    "password_verify_limit_per_min": "Password confirmations per account",
     "public_url": "Public URL",
     "tunnel_image": "Tunnel image",
     "tunnel_container_name": "Tunnel container name",
@@ -429,6 +430,7 @@ ROUTING_HELP: dict[str, str] = {
     "signup_backoff_max_s": "The longest wait a refused sign-up submission is told to wait for. Past the router's per-minute budget the wait starts at a second and doubles per refused attempt up to this cap, and it ages out as the budget refills. 0 keeps the refusals and leaves the wait at the one a full budget already implies, so nothing grows.",
     "signup_ip_limit_per_min": "Sign-up submissions accepted per minute from one source address. Sign-up needs no credential and can create account rows or approval requests, so it is bounded per address rather than per username — no identity exists yet. Charged before the form is validated, because what a submission costs is a mail-server lookup, a uniqueness query and a password hash. A successful sign-up gets its token back, so several applicants behind one office exit are not punished; only refusals cost. Excess is answered 429 with Retry-After — a wait, not a lockout. 0 turns it off, and the address is the TCP peer unless that peer is one of the proxies in `trusted_proxy_cidrs`, like the sign-in cap.",
     "key_identify_limit_per_min": "Key lookups accepted per minute from one signed-in account, on either door of the identify form. The lookup answers a key's name from a value the caller already holds, and it is a hash plus an indexed read of that account's own keys, so the charge lands before it — that is the work being bounded. A match gets its token back, so working through one's own keys costs nothing; only misses do, which is also what a fishing run produces, and the cap is for that. Every miss answers the same sentence whether the value was never a key or belongs to another account, so the bound cannot be turned into a way to tell the two apart. Excess is answered 429 with Retry-After. 0 turns it off.",
+    "password_verify_limit_per_min": "Password confirmations accepted per minute from one signed-in account, across the three doors that ask for the current password again: change it on the Profile page, erase the account there, and the same erase over REST. Those three verify the password themselves and the sign-in guard sits only on `/login`, so before this key existed a stolen session cookie or admin token could guess the current password at Argon2 speed, and a match is not just a sign-in — it installs a password the attacker chose, or deletes the account beyond any undo. Charged before the comparison, because the comparison is the work being bounded, and refunded on a match, so mistyping once costs nothing and only failures spend. A refused attempt never compares the password: it answers 429 with Retry-After over REST and the same sentence as a flash on the page. 0 turns it off.",
 }
 
 # Notification framework (#110): bus semantics and the traffic-spike heuristic.
@@ -717,13 +719,14 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         "What guessing a password or flooding the sign-up form costs: how many failures "
         "start slowing an account down, how long the delay runs, what one source address may do "
         "a minute, what the whole router will accept for the sign-up form before it starts "
-        "refusing, and what one account may ask the key-identify door per minute. The cookie "
+        "refusing, what one account may ask the key-identify door per minute, and what it may "
+        "confirm that password per minute on the doors that ask again. The cookie "
         "flag and the client-address rule are on the Security posture card above — those three "
         "are posture, not throttling.",
         ("login_fail_threshold", "login_fail_window_s", "login_backoff_max_s",
          "login_ip_limit_per_min", "signup_ip_limit_per_min",
          "signup_global_limit_per_min", "signup_backoff_max_s",
-         "key_identify_limit_per_min"),
+         "key_identify_limit_per_min", "password_verify_limit_per_min"),
     ),
 )
 
