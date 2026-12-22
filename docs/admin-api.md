@@ -375,7 +375,12 @@ raised keeps its short name until someone edits it, and no compatibility path ex
 The two prefix namespaces are one namespace: a public model id is `<server-name>/<model>` and a
 virtual profile is
 `<username>/<profile>`, both split on the first slash, so a server name is also unavailable
-when a live **account** owns it (#207). A server registered without a name gets a generated
+when a live **account** owns it (#207), and since #958 an account name is unavailable when a live
+**server** owns it. That second direction is checked on all five doors that create or approve an
+account — sign-up, `POST /users` here, the Users page's create form, and both approve routes — through
+`name_checks.account_name_taken()`, which returns which half collided (`409` on the REST surface, the
+same sentence as a form error or flash on the pages) and, on an approval, leaves the pending request in
+place. A server registered without a name gets a generated
 `<Verb>-<Creature>` slug instead — see §4.1.
 
 ---

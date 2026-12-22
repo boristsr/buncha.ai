@@ -39,7 +39,7 @@ from ..security import hash_password_async, verify_password_async
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .credential_revocation import invalidate_credentials, revocation_history
 from .login_guard import charge_password_verify, password_verify_refusal, refund_password_verify
-from .name_checks import email_taken, username_taken
+from .name_checks import account_name_taken, email_taken
 from .pii_vault import VaultUnreadable, clear_hold, get_row, read_identity, set_hold
 from .pii_vault import status as vault_status
 from .row_id import RowId
@@ -107,8 +107,9 @@ async def approve_pending(
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         raise HTTPException(status_code=404, detail="Pending request not found")
-    if await username_taken(db, pending.username):
-        raise HTTPException(status_code=409, detail="That username is already taken")
+    refusal = await account_name_taken(db, pending.username)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     user = User(
         username=pending.username, email=pending.email,
         password_hash=pending.password_hash, is_admin=False,
@@ -187,8 +188,9 @@ async def create_user(
     is hashed and never returned.
     """
     username = payload.username.strip()
-    if await username_taken(db, username):
-        raise HTTPException(status_code=409, detail="Username already exists")
+    refusal = await account_name_taken(db, username)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     if payload.email and await email_taken(db, payload.email):
         raise HTTPException(status_code=409, detail="That email is already registered")
     user = User(

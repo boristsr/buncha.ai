@@ -149,6 +149,37 @@ async def username_taken(
     return (await db.exec(stmt)).first() is not None
 
 
+# The two refusals an account name can earn, in one place so the page and the REST API tell the
+# same story (#60). They carry no trailing punctuation: a page adds its own period, an API detail does
+# not, and the words — which are the part that has to match — cannot drift between them.
+NAME_TAKEN_ACCOUNT = "That username is already taken"
+NAME_TAKEN_SERVER = (
+    "That name belongs to a server. <username>/<profile> and <server>/<model> share one namespace "
+    "(#207), so an account cannot take it"
+)
+
+
+async def account_name_taken(db: AsyncSession, username: str) -> str | None:
+    """Why ``username`` cannot be a new account's name, or None when it is free (#958).
+
+    The mirror of :func:`server_name_taken`, which has asked both halves of the prefix namespace on
+    every server create and rename since #207. The account paths asked only the user table, so a
+    public signup could take a live server's name and the collision was settled at routing time —
+    `proxy/eligibility.py` resolves a public-id prefix as a server first — rather than at the door
+    that created it. Both directions are now checked on both sides of the namespace.
+
+    The two causes are returned as different sentences because they need different fixes: an
+    applicant whose name is another account's picks another name, and an applicant whose name is a
+    machine's has to understand the id format before they can. #452 ruled that sign-up names the field
+    that collided, so a flat "taken" is not the answer either surface should give.
+    """
+    if await username_taken(db, username):
+        return NAME_TAKEN_ACCOUNT
+    if await active_server_name_taken(db, username):
+        return NAME_TAKEN_SERVER
+    return None
+
+
 async def active_profile_by_name(
     db: AsyncSession, owner_id: int, name: str
 ) -> VirtualProfile | None:

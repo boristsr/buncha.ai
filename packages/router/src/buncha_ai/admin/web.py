@@ -200,12 +200,12 @@ from .login_guard import (
     sign_in_penalty,
 )
 from .name_checks import (
+    account_name_taken,
     email_taken,
     fold_name,
     free_server_name,
     profile_name_taken,
     server_name_taken,
-    username_taken,
 )
 from .row_id import RowId
 from .server_authority import (
@@ -1113,8 +1113,10 @@ async def signup_submit(
         if verdict == email_validation.UNDELIVERABLE:
             field_errors["email"] = email_validation.UNDELIVERABLE_HINT
 
-    if "username" not in field_errors and await username_taken(db, username):
-        field_errors["username"] = "That username is already taken."
+    if "username" not in field_errors:
+        refusal = await account_name_taken(db, username)
+        if refusal is not None:
+            field_errors["username"] = f"{refusal}."
     if "email" not in field_errors and await email_taken(db, email):
         field_errors["email"] = "That email address is already registered."
 
@@ -5226,8 +5228,9 @@ async def users_create(
     email = email_validation.normalize_email(email_raw) if email_raw else None
     if email_raw and email is None:
         return await _redirect(request, "/users", category="error", message=email_validation.EMAIL_HINT)
-    if await username_taken(db, username):
-        return await _redirect(request, "/users", category="error", message="Username already exists.")
+    refusal = await account_name_taken(db, username)
+    if refusal is not None:
+        return await _redirect(request, "/users", category="error", message=f"{refusal}.")
     if email and await email_taken(db, email):
         return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
@@ -5369,8 +5372,9 @@ async def users_approve(
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         return await _redirect(request, "/users", category="error", message="Request not found.")
-    if await username_taken(db, pending.username):
-        return await _redirect(request, "/users", category="error", message="Username already taken.")
+    refusal = await account_name_taken(db, pending.username)
+    if refusal is not None:
+        return await _redirect(request, "/users", category="error", message=f"{refusal}.")
     db.add(User(username=pending.username, email=pending.email,
                 password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)

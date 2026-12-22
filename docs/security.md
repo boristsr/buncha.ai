@@ -1187,6 +1187,34 @@ refused. `tests/test_invite_single_use_race.py` pins four simultaneous arrivals 
 against three, an expired code that spends nothing, and one ordinary sign-up whose account can still sign
 in.
 
+### A new account cannot take a machine's name (#958)
+
+A public model id is split on its first slash, so `<server-name>/<model>` and
+`<username>/<profile>` are **one** namespace, and `proxy/eligibility.py` resolves a prefix as a server
+first. #207 therefore put both tables behind every server create and rename: `server_name_taken()` asks
+the server table and the user table and says which half collided. The account paths never asked the
+server table — `username_taken()` was the whole check on all five doors (`POST /signup`,
+`POST /admin/api/v1/users`, the Users page's create form, and both approve routes) — so a stranger could
+sign up as `gpu1` while a live machine was called `gpu1`. Nothing failed at the door; the two simply
+shared one prefix, that account could never address its own profiles by name, and every list showing
+both reads as one owner until somebody clicks the wrong row. That is #677's shadowing complaint arriving
+from the other side of the namespace.
+
+`account_name_taken()` is the mirror of `server_name_taken()`, on every account-creating and
+approving path on both surfaces. It names which half collided, because the two need different answers
+from the applicant: another account's name means *choose another name*, a server's name means
+*understand the id format before you can pick one* (#452 ruled sign-up says which field collided rather
+than a flat "taken"). A refused approval leaves the pending request in place, so an applicant whose name
+became a machine's is still queued rather than silently deleted.
+
+Both halves keep their existing meanings: uniqueness is **active-scoped**, so a tombstoned server
+releases its name to an account, and it is **folded**, so `Alice` cannot be signed up beside a live
+`alice` nor beside an `Alice` machine. What remains open is the storage half of the same finding — the
+check is application-level over byte-exact indexes, so two concurrent case variants can both commit and
+the later one can never sign in, because login resolves a name case-insensitively with
+`order_by(User.id)`. A folded constraint needs a ruling about case-variant rows that already exist on a
+live deployment, so it is its own ticket rather than part of this fix.
+
 <!-- copy keep 0226c #431 -->
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to
