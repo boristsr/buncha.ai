@@ -437,6 +437,21 @@
                owner still finds out without asking an administrator (#243 D). #}
             <a href="/servers/{{ s.id }}/edits"{% if mine %} title="{{ _('You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token.') }}"{% endif %}>{% trans %}Full edit history{% endtrans %}</a>.
           </p>
+          {% if mine %}
+            {# #978: the line used to be permanent — one administrator change to a machine nobody
+               touched again sat on its owner's card forever. Dismissal stamps a cutoff, so it clears
+               without deleting anything: the trail page, the REST door, and the trail after a
+               tombstone (#168) all still list every row, and the next foreign edit is later than the
+               stamp, so the notice returns by itself. It is not a mute, and the tooltip says so
+               because "Dismiss" on an audit notice reads like delete otherwise. #}
+            <form method="post" action="/servers/{{ s.id }}/edits/dismiss" class="inline admin-edit-dismiss">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn-secondary"
+                      title="{{ _('Hide this line. Nothing is deleted: every change stays on the full edit history page and over the API, and a new change to this server shows this line again.') }}">
+                {% trans %}Dismiss{% endtrans %}
+              </button>
+            </form>
+          {% endif %}
         {% endif %}
         <details class="server-settings">
           {# #102: a plain & in the Jinja string — autoescape emits the single entity. The old

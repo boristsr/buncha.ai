@@ -887,7 +887,12 @@ settings form and the bulk config import (`admin/server_authority.py`):
   `notify_server_edit_enabled` is on. Revocation, disable, a forced model re-probe, a name roll and
   delete are recorded too — those are admin levers an owner cannot otherwise see. An owner editing
   their own server writes no row, and switching the notification off hides the notice but never the
-  record.
+  record. The card's line is **dismissable** (#978): `POST /servers/{id}/edits/dismiss` stamps
+  `server.edits_acknowledged_at` and the card stops showing an edit at or before that instant. A stamp
+  is a cutoff, not a deletion — the trail page, the REST door and the trail after a tombstone read
+  every row whatever the stamp says — and the next foreign edit is later than it, so the alert returns
+  by itself: this is acknowledgement, not a mute. Owner only, not owner-or-admin, because an
+  administrator clearing a notice addressed to someone else would hide it before that person read it.
 - **Names stay the operator's** (`name`, `display_name`), because a fleet is identified by its names —
   with the same slug and collision checks, and with the rename recorded: it changes the
   `<server>/<model>` ids clients address.

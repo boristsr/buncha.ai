@@ -320,6 +320,11 @@ SPLIT_WAIT_REVISION_FILE = "d2a6f4c8b3e1_residency_reask_wait_and_shadow_asked.p
 # envelope, which is the same reason neither is ever read back by a route.
 NOTIFY_CHANNEL_REVISION = "e7b3c9d04a12"
 NOTIFY_CHANNEL_REVISION_FILE = "e7b3c9d04a12_notify_channel_per_account_alerts.py"
+# #978's stamp that clears a server card's administrator-edit line: one nullable column on `server`,
+# not a seen-row per viewer, because the card builds that line from `s.owner_id == user.id` and there
+# is therefore exactly one viewer of it.
+EDITS_ACK_REVISION = "b6d1f3a9c2e4"
+EDITS_ACK_REVISION_FILE = "b6d1f3a9c2e4_server_edits_acknowledged_at.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -328,7 +333,7 @@ NOTIFY_CHANNEL_REVISION_FILE = "e7b3c9d04a12_notify_channel_per_account_alerts.p
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = NOTIFY_CHANNEL_REVISION
+HEAD_REVISION = EDITS_ACK_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

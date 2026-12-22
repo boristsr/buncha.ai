@@ -667,7 +667,9 @@ settings form, and a `POST /admin/api/v1/config` entry:
   did it, when, what (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and which surface wrote it
   (#285: `rest`, `web`, `config_import` — required on the write, so no row is anonymous), read back
   through `GET /servers/{id}/edits` above and printed as the newest line on the owner's server card,
-  which links to the panel's own history page for the whole trail (#285). Revocation, disable, a
+  which links to the panel's own history page for the whole trail (#285). That card line is
+  dismissable (#978) — `POST /servers/{id}/edits/dismiss`, owner only, stamps a cutoff the card reads
+  — and a dismiss changes nothing this door returns: every row is still there and still listed. Revocation, disable, a
   forced `refresh`, a name roll and delete write a row too — those are levers an owner cannot see
   any other way. The actor's username is copied into the row, so renaming or deleting that
   account later cannot rewrite history, and nothing secret is stored: no engine URL credential, no

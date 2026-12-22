@@ -5588,6 +5588,19 @@ msgstr "你可以恢复任何内容：只有所有者才能重新启用服务器
 msgid "Full edit history"
 msgstr "完整编辑历史"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr "隐藏此行。没有任何内容被删除：所有更改都会保留在完整的编辑历史页面和 API 中，且对该服务器的下一次更改会再次显示此行。"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "忽略"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"
 msgstr "设置 &amp; 模型"

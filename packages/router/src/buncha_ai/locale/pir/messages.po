@@ -6598,6 +6598,22 @@ msgstr ""
 msgid "Full edit history"
 msgstr "Full plunder history"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr ""
+"Tuck this line away. Naught be lost: every tweak stays on the full ledger "
+"o' changes and over the API, and a fresh change to this hull shows this "
+"line once more."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "Belay it"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"
 msgstr "Settings for &amp; hulls"

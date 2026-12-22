@@ -3460,7 +3460,15 @@ async def _render_servers(
     # query for the whole page, newest edit per server. Only the owner is told: rows are filtered to
     # servers they own, so a grantee never reads another account's operating history (#206's read
     # rule), and an owner's own edits write no rows, so a clean server carries no line.
-    admin_edits = await latest_edits(db, [s.id for s in servers if s.owner_id == user.id and s.id is not None])
+    owned = [s for s in servers if s.owner_id == user.id and s.id is not None]
+    admin_edits = await latest_edits(
+        db,
+        [s.id for s in owned],
+        # #978: the owner's dismiss stamp per server, so a line they have dismissed stays gone until
+        # somebody edits the machine again. Only servers they own carry a stamp, because only they can
+        # see the line.
+        {s.id: s.edits_acknowledged_at for s in owned if s.edits_acknowledged_at is not None},
+    )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
@@ -3550,6 +3558,54 @@ async def server_edit_trail(    request: Request,
         limit=_TRAIL_PAGE_LIMIT,
         mine=server.owner_id == user.id,
         deleted=server.deleted_at is not None,
+    )
+
+
+@router.post("/servers/{server_id}/edits/dismiss")
+async def server_edit_dismiss(
+    request: Request,
+    server_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """#978: stamps "I have read the administrator's changes to this machine" on the owner's server.
+
+    Owner only, not owner-or-admin. The card's line exists so an owner learns that somebody else
+    touched their machine; an administrator clearing it for them would remove the notice before the
+    person it is addressed to has read it, which is the opposite of what #243 D ruled. An administrator
+    who wants to see the trail has the trail page and the REST door, and needs no stamp.
+
+    Writes one timestamp and nothing else. The recorded rows are audit (#243 D) and stay readable
+    everywhere; a dismiss that cleared nothing says so with an `info` flash rather than claiming a
+    success the reader cannot see, the pattern `clear_sign_in_failures` uses.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db, include_deleted=True)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if server.owner_id != user.id:
+        return await _redirect(
+            request, "/servers", category="error",
+            message="Only the owner can dismiss this notice. The changes are recorded either way — "
+                    "you can read the full trail, but clearing the alert is the owner's decision.",
+        )
+    latest = await latest_edits(db, [server.id])
+    if not latest:
+        # Nothing to acknowledge: an owner's own edits write no rows, so a clean card never shows the
+        # line and reaching here means the card changed under the click.
+        return await _redirect(
+            request, "/servers", category="info",
+            message="There is nothing to dismiss on this server — no administrator has changed it.",
+        )
+    server.edits_acknowledged_at = utcnow()
+    await db.commit()
+    return await _redirect(
+        request, "/servers", category="success",
+        message=f"Hid the notice about {latest[server.id]['actor_name']}'s changes. A later change "
+                "to this server shows it again.",
     )
 
 

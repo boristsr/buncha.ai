@@ -701,6 +701,10 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
    amber rather than the muted prose of the other hints. */
 .admin-edit-note { color: var(--warn); font-size: 0.8rem; margin: 0.35rem 0 0; }
 .admin-edit-note strong { color: var(--warn); }
+/* #978: the Dismiss control under that line. Small and quiet — it clears an alert, it is not an
+   action over the machine — and pulled up to the note so the pair reads as one thing. */
+.admin-edit-dismiss { margin: 0.15rem 0 0; }
+.admin-edit-dismiss .btn-secondary { font-size: 0.75rem; padding: 0.15rem 0.5rem; }
 
 /* #102: the expanded server card groups its settings into labelled fieldsets (grid rows, so a
    phone-width card wraps cleanly) instead of one long inline dump. */

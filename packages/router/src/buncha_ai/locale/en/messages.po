@@ -6593,6 +6593,20 @@ msgid "Full edit history"
 msgstr "Full edit history"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "Dismiss"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"
 msgstr "Settings &amp; models"
 

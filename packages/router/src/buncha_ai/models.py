@@ -401,6 +401,17 @@ class Server(SQLModel, table=True):
     model_selection_json: str = Field(default="[]", sa_column=Column(Text))
     created_at: datetime = Field(default_factory=utcnow)
     last_seen_at: datetime | None = None
+    # #978: the owner's "I have seen the administrator's changes to this machine" stamp. Set by
+    # `POST /servers/{id}/edits/dismiss`, and read as a cutoff: a card shows the newest recorded edit
+    # only when that edit is later than this. A stamp deletes nothing — `serveredit` rows are audit and
+    # stay readable on the trail page, over REST, and after a tombstone (#168) — and a *new* foreign
+    # edit is later than the stamp, so the alert returns by itself. A dismiss is not a mute.
+    #
+    # One column rather than a seen-row per viewer because there is exactly one viewer: the card's line
+    # is built from `s.owner_id == user.id` (`admin/web.py::_render_servers`), so a grantee never sees
+    # it and an administrator's own card carries nothing. Same shape as `User.sessions_invalidated_at`,
+    # which is the same "everything before this instant is stale" fact.
+    edits_acknowledged_at: datetime | None = None
     # Soft-delete tombstone (§16.8): keep the row + ServerMetrics so request/metric
     # history stays attributed. Secrets (tunnel token, upstream key) and the engine URL
     # are wiped on tombstone; the friendly name is kept.

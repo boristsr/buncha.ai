@@ -14,7 +14,9 @@ Pinned here:
 * `GET /servers/{id}/edits` reports it, and the notification payload and headline say it too;
 * a value outside the vocabulary is refused at the write, so the column cannot drift into free text;
 * a row written before the column existed reports `None` and is said as "source not recorded" — the
-  router does not invent a surface for a row nobody wrote one into (#66's discipline).
+  router does not invent a surface for a row nobody wrote one into (#66's discipline);
+* and the card's line is clearable (#978): a dismiss stamps a cutoff the card reads, deletes nothing,
+  and the next foreign edit is above it, so the notice returns on its own.
 """
 from __future__ import annotations
 
@@ -660,3 +662,163 @@ def test_the_card_names_the_surface_and_links_to_the_trail(monkeypatch):
         assert "over the API" in card
         assert f'href="/servers/{sid}/edits"' in card
         assert "max concurrent 8 to 2" in card
+
+
+# --------------------------------------------------------------------------- clearing the line (#978)
+def _stamp(server_id: int):
+    """The owner's dismiss stamp, read straight from the row."""
+    async def _go():
+        async with get_session_factory()() as session:
+            srv = await session.get(Server, server_id)
+            return srv.edits_acknowledged_at
+
+    return asyncio.run(_go())
+
+
+def _dismiss(client: TestClient, server_id: int, **kwargs):
+    return client.post(f"/servers/{server_id}/edits/dismiss",
+                       data={"csrf_token": _csrf(client)}, follow_redirects=False, **kwargs)
+
+
+def test_dismissing_the_card_line_clears_it_without_touching_the_record(monkeypatch):
+    """#978: the alert used to be forever. Dismissing hides the card's line and deletes nothing —
+    the trail page and the REST door still read every row, which is the whole point of stamping a
+    cutoff instead of dropping a row an auditor owns."""
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-dism-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+        assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+        _notices(bus, cap)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        before = _card(o.get("/servers").text, sid)
+        assert "took it out of rotation" in before, "the card prints the newest row only"
+        assert f'action="/servers/{sid}/edits/dismiss"' in before, "the control is on the line"
+        assert _stamp(sid) is None
+
+        r = _dismiss(o, sid)
+        assert r.status_code == 303 and r.headers["location"] == "/servers"
+        assert _stamp(sid) is not None
+        page = o.get("/servers")
+        assert "Hid the notice" in page.text
+        card = _card(page.text, sid)
+        assert "max concurrent 8 to 2" not in card
+        assert "took it out of rotation" not in card
+        assert f'action="/servers/{sid}/edits/dismiss"' not in card, "nothing to dismiss, no button"
+
+        # The record is untouched, on both doors that read it.
+        page = o.get(f"/servers/{sid}/edits")
+        assert page.status_code == 200, page.text
+        assert "max concurrent 8 to 2" in page.text
+        assert "took it out of rotation" in page.text
+        api = o.get(f"/admin/api/v1/servers/{sid}/edits")
+        assert api.status_code == 200, api.text
+        assert len(api.json()) == 2, "the door still returns both rows: a stamp hides a line, not a record"
+
+
+def test_a_newer_foreign_edit_brings_the_notice_back_by_itself(monkeypatch):
+    """A dismiss means "I have read everything up to now", never "stop telling me".
+
+    This is the assertion that separates the two: with a mute, or with a deletion, the line would
+    stay gone and an owner would never learn about the change that came after.
+    """
+    _ensure_tables()
+    bus, cap = _fresh_bus(monkeypatch)
+    owner = f"own-ret-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        assert _dismiss(o, sid).status_code == 303
+        assert "max concurrent 8 to 2" not in _card(o.get("/servers").text, sid)
+
+    with TestClient(app) as c:
+        _login(c)
+        # A *reduction*, because #243's reduce-only gate refuses an admin raising a foreign server's
+        # `max_concurrent` — the widening here would flash a refusal instead of writing a trail row,
+        # and the test would then prove nothing about the stamp.
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 1}).status_code == 200
+        _notices(bus, cap)
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        card = _card(o.get("/servers").text, sid)
+        assert "max concurrent 2 to 1" in card, "the line returns for the change after the stamp"
+        assert "/edits/dismiss" in card, "with its own control again, because there is something to dismiss"
+
+
+def test_dismissing_a_server_nobody_changed_says_there_is_nothing_to_dismiss():
+    """An owner's own edits write no rows (#243 D), so a clean card has no line and a stamp would
+    claim a success the reader cannot see. The `info` flash is the honest answer, and it writes
+    nothing."""
+    _ensure_tables()
+    owner = f"own-cln-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        sid, _name = _seed_server(_create_user(c, owner))
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        assert "admin-edit-note" not in _card(o.get("/servers").text, sid)
+        r = _dismiss(o, sid)
+        assert r.status_code == 303
+        assert "nothing to dismiss" in o.get("/servers").text.lower()
+        assert _stamp(sid) is None
+
+
+def test_only_the_owner_can_dismiss_somebodys_notice():
+    """The line is addressed to the owner; an administrator clearing it would hide the notice
+    before the person it tells has read it. A grantee never sees the line at all (#206)."""
+    _ensure_tables()
+    owner = f"own-who-{uuid.uuid4().hex[:8]}"
+    grantee = f"grn-who-{uuid.uuid4().hex[:8]}"
+    other = f"oth-who-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid, _name = _seed_server(uid)
+        _grant(sid, _create_user(c, grantee))
+        _create_user(c, other)
+        assert c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": 2}).status_code == 200
+
+    with TestClient(app) as v:
+        _login_as(v, grantee)
+        assert _dismiss(v, sid).status_code == 303
+        assert "Server not found." in v.get("/servers").text, \
+            "a grantee gets the same not-found answer as the trail page (#206), not a message " \
+            "that says a notice exists on a machine they merely borrow"
+        assert _stamp(sid) is None
+
+    with TestClient(app) as v:
+        _login_as(v, other)
+        assert _dismiss(v, sid).status_code == 303
+        assert "Server not found." in v.get("/servers").text
+        assert _stamp(sid) is None
+
+    # An administrator reads the trail and cannot stamp it either.
+    with TestClient(app) as a:
+        _login(a)
+        assert "admin-edit-note" not in _card(a.get("/servers").text, sid), \
+            "the line is the owner's, so an admin's card of a foreign server carries nothing"
+        assert _dismiss(a, sid).status_code == 303
+        assert "Only the owner can dismiss" in a.get("/servers").text
+        assert _stamp(sid) is None
+        assert a.get(f"/servers/{sid}/edits").status_code == 200, "reading is not the same as clearing"
+
+
+def test_a_signed_out_viewer_is_sent_to_sign_in_rather_than_stamping():
+    """The route is a panel POST, so it follows the panel's sign-in rule like the trail page."""
+    _ensure_tables()
+    with TestClient(app) as anon:
+        r = anon.post("/servers/1/edits/dismiss", data={"csrf_token": "x"}, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
