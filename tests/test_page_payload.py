@@ -195,7 +195,14 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 293 * KB,  # #954 raised this 290 → 293 KB. Measured 298,825 bytes on this fixture
+    "/settings": 294 * KB,  # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
+    # against the 298,825 #954 recorded (+1,428): two help strings grew, both saying the same rule from
+    # its two ends — Gotify's URL cannot aim at the always-blocked set, and moving it to another host
+    # has to carry the app token in the same save. Each is rendered twice (#543). Nothing was shortened
+    # to fit: the sentence an operator needs before typing into either box is the one about the
+    # credential they cannot see. 294 KB = 301,056 leaves ~800 bytes.
+    #
+    # #954 raised this 290 → 293 KB. Measured 298,825 bytes on this fixture
     # against the 295,633 #923 recorded (+3,192): one new runtime field on the guards card, and its
     # help is long for the reason #381's entry above states — an operator deciding whether to tighten
     # it during an incident has to read from the tooltip that the charge lands before the password

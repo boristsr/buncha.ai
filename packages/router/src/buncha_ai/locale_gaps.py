@@ -139,7 +139,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 24_748,
+        Gap("setting help prose", ("button.tip",), 24_990,
             "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -227,7 +227,11 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
               "must be an image reference and the name a Docker-legal one, refused at the save rather "
               "than stored — because both values are printed inside the `docker run` command the page "
               "hands over to paste, and a reader who could type anything into them needs to be told the "
-              "card will not take them. Measured 24,748 after #954: the guards card gained the password "
+              "card will not take them. Measured 24,990 after #955: Gotify's URL and app token gained "
+              "the two rules that bind them — an address in the always-blocked set is refused at the "
+              "save, and a URL move to another host has to carry the token — because a reader who edits "
+              "one of those boxes has to learn the pair from the card rather than from a refusal that "
+              "names a key they did not touch. Measured 24,748 after #954: the guards card gained the password "
               "re-verification bound, and its help has to say the charge lands before the comparison and "
               "a match pays it back, and that a refused attempt never runs Argon2 at all — the two facts "
               "that make this cap a bound on the router's CPU rather than a mysterious 429 on a form an "

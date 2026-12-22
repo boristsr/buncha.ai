@@ -387,7 +387,7 @@ def policy_violation(url: str) -> str | None:
     return None
 
 
-def notification_target_verdict(url: str) -> str | None:
+def notification_target_verdict(url: str, *, refuse_unresolved: bool = True) -> str | None:
     """#683: why this account-written notification target cannot be dialled, or None when it can.
 
     The narrowest of the three questions this module answers, and the one whose **author** changed.
@@ -409,6 +409,15 @@ def notification_target_verdict(url: str) -> str | None:
     a target saved with a typo'd host delivers nothing and looks healthy, so the door that accepts the
     string says so while the person is still looking at the form. The lookup runs on a settings write,
     like the save-time engine guard, and never on the dial path.
+
+    ``refuse_unresolved`` is False for the deployment-wide Gotify URL (#955), where that same question
+    is already answered elsewhere and answered better: `notify/providers.py`'s `gotify_url_problems`
+    names a target that cannot be reached on the card and on the save that wrote it, deliberately as a
+    warning rather than a refusal, because a Gotify container whose DNS arrives late is an ordinary
+    deployment. Making it a refusal here would refuse an unrelated Save on a transient lookup failure.
+    The always-blocked tier is refused either way: the review's M5 finding was that this URL was never
+    passed through this function, so `http://169.254.169.254/` was a legal Gotify target for anyone
+    holding an admin token, and `send_gotify_message` would post the stored app token there.
     """
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
@@ -420,8 +429,12 @@ def notification_target_verdict(url: str) -> str | None:
     try:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as exc:
+        if not refuse_unresolved:
+            return None
         return f"the host {host} does not resolve ({exc.strerror or 'lookup failed'}), so nothing could be delivered to it"
     if not infos:
+        if not refuse_unresolved:
+            return None
         return f"the host {host} does not resolve, so nothing could be delivered to it"
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])

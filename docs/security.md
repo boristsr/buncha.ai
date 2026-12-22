@@ -1227,6 +1227,24 @@ already lets an account dial private addresses through its own `direct`-mode ser
 and a ruling, not a default. `proxy/ssrf.py::notification_target_verdict` is the guard, and it runs on
 the write, never on the dial path (#284's rule that a render pays no DNS).
 
+**The operator's own Gotify URL got the same two checks (#955).** #325's exemption was written for the
+shape that leaks a credential, and it left the deployment-wide `notify_gotify_url` answering no address
+question at all: `PUT /settings {"notify_gotify_url": "http://169.254.169.254/…", …}` stored, and the
+next event POSTed the stored `X-Gotify-Key` to the cloud metadata endpoint. Two rules now sit on the
+write, in `settings_runtime._pair_rule` rather than in `_coerce` — which is what keeps them off the load
+path, where a transient DNS failure would drop the stored override and boot the instance on the
+environment's value, the #390 failure mode a guard must not introduce:
+
+| Rule | What it refuses, and what it does not |
+| --- | --- |
+| Always-blocked tier | An address in that set is refused at the save, whether typed as an IP or reached through a name that resolves there (`proxy/ssrf.py::notification_target_verdict`, with the same mapped-IPv6 normalisation as §6's engine guard). A **private or loopback** Gotify is still accepted — that is #683's recorded exemption, and `allow_private_engine_urls` does not govern notification targets. A host that does not resolve is **not** refused here: `notify/providers.py`'s `gotify_url_problems` already says it on the card and on the save that wrote it, as a warning, and turning that into a refusal would refuse an unrelated Save whenever DNS is briefly down. |
+| The URL and the app token are one pair | Moving Gotify to a **different host** is refused unless `notify_gotify_token` is written in the same save. The token is never returned to a caller (#325) and an empty box on the page means *keep what is stored*, so a save naming only the URL would otherwise dial the new host with a credential nobody handed it — the door #955's finding is the other half of. A port or path change on the same host is not a host change: the token travels as a header to that host. Resetting the token first, or sending both values in one save, is the way through; the refusal names both keys and quotes neither the URL nor the token. |
+
+Both refusals are on the write doors the same way #259 made settings writes atomic: nothing else in the
+document moves when one of them fires. The residual is the one every settings write shares — whoever
+holds an admin credential can aim this router at any host the SSRF tiers permit, and env-supplied URLs
+are the operator's own configuration rather than a validated write.
+
 **Uvicorn's access log is a second stream**, and it prints the request target it was handed rather
 than anything structlog redacts. `/v1/realtime` accepts a browser's credential as `?access_token=…`,
 because a WebSocket upgrade cannot carry headers, so that query string used to print a full bearer key

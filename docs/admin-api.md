@@ -2438,7 +2438,15 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   the whole payload is validated against the state it would produce before any key is written, so a
   `422` means the settings are exactly as they were — including the pair rule, which is checked
   against that merged result and so accepts `{"allow_anonymous_access": true,
-  "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
+  "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. #955's Gotify
+  rule is the same kind of refusal: `{"notify_gotify_url": "http://new-host:8080/"}` is a `422` while a
+  stored `notify_gotify_token` is left alone — the token is never returned to a caller, so a URL move
+  that carried it unseen would post it to a host nobody handed it to — and the same body **with** the
+  token in it is accepted. A URL that aims at the always-blocked set (link-local, the cloud metadata
+  endpoints, reserved bands) is a `422` however it is spelled, by IP or by a name that resolves there;
+  a private or loopback Gotify is still accepted, and `allow_private_engine_urls` does not govern
+  notification targets. Both rules are on the write only, never on the load path, so a DNS outage
+  cannot drop a stored Gotify URL. `docs/security.md` §5 states them beside the account-channel guard. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
