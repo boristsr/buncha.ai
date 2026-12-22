@@ -1687,7 +1687,10 @@ account's erased identity, and the only one that decrypts),
 
 **Invite codes** (admin only, #244) — `GET /admin/api/v1/invite-codes`,
 `POST /admin/api/v1/invite-codes`, `POST /admin/api/v1/invite-codes/{code}/expire`. There is no
-`DELETE`: expiring keeps the redemption trail (#240).
+`DELETE`: expiring keeps the redemption trail (#240). Redemption itself happens on `/signup`, not on this
+surface, and the use is **claimed by the database** in the same transaction that creates the account, so
+N simultaneous sign-ups against one `max_uses=1` code admit one account and the rest hear that the code
+has been used (#947).
 
 **Settings, secrets and sessions** (admin only) — `GET /admin/api/v1/settings`,
 `PUT /admin/api/v1/settings`, `GET /admin/api/v1/engine-keys`,

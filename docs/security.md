@@ -1087,6 +1087,39 @@ this says *the form is being harvested from somewhere*, and the run that trips i
 spread over addresses. Neither event carries a submitted field: no username, no email, no invite code.
 Like `signup_storm` it has no per-event switch; `signup_global_limit_per_min=0` is the only off.
 
+### One invite code admits exactly as many accounts as it says (#947)
+
+Volume is bounded above; *redemption* was not. Sign-up read the code, compared `use_count` with
+`max_uses`, created the account and committed, then added 1 to a Python int and committed again. Nothing
+in that sequence is atomic, and the argon2 hash in front of it is a deliberate ~50 ms gap: concurrent
+submissions with one `max_uses=1` code all read `use_count == 0`, all created active accounts, and all
+wrote 1. Measured, four simultaneous sign-ups against a single-use code created **four** accounts and left
+the code saying it had been used once.
+
+That is a bypass of admission control rather than a bookkeeping slip, because the code is the gate: with
+`allow_public_signup` off it is the only way in, and with `signup_auto_approve` on an account becomes
+active without an administrator reading it (§10.4). One leaked code handing out N accounts, and the count
+beside each code on the Users page becoming a figure that lies.
+
+The claim is now a conditional `UPDATE` on the code's own row — `WHERE use_count < max_uses AND
+expires_at > now` — so the database decides how many arrivals fit and SQLite's single writer decides the
+order. Two details are the fix rather than style:
+
+- **the update is the transaction's first statement.** SQLite refuses a read snapshot upgraded to a write
+  (`database is locked`) outright once another writer has committed — `busy_timeout` does not retry it —
+  and sign-up has already read the code, the username and the email by this point. A fresh session whose
+  first statement writes cannot reach that state;
+- **the account insert is inside the same transaction as the claim**, so a rollback gives the use back. An
+  account that does not exist must not spend a redemption, and one that does exist is never recorded as a
+  code that was never used.
+
+An applicant who loses the race gets the same sentence a spent code already gets — *"That invite code has
+already been used"* — rather than an error: the code is gone, and another one comes from whoever issues
+them. A multi-use code is unaffected: `max_uses: 50` still admits fifty people, and the fifty-first is
+refused. `tests/test_invite_single_use_race.py` pins four simultaneous arrivals against one use, three
+against three, an expired code that spends nothing, and one ordinary sign-up whose account can still sign
+in.
+
 <!-- copy keep 0226c #431 -->
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
 `BUNCHA_AI_ADMIN_TOKEN` to the router, but nothing used to authenticate the clients connecting to

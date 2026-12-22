@@ -15,7 +15,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import case, delete, func, or_
+from sqlalchemy import case, delete, func, or_, update
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -43,7 +43,7 @@ from ..auth.tokens import (
 from ..capabilities import parse_flags, parse_overlay
 from ..command import generate_docker_command
 from ..config import REPO_URL, get_settings
-from ..db import session_scope
+from ..db import get_session_factory, session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id, encrypt_engine_key
 from ..genparams import (
@@ -937,6 +937,53 @@ async def switch_locale(
 
 
 # --------------------------------------------------------------------------- signup (gated)
+async def _redeem_invite_for_account(code: str, username: str, email: str | None,
+                                     password_hash: str) -> User | None:
+    """Claim one use of an invite code and create the account it admits, in one transaction (#947).
+
+    What this replaces was not atomic: read the code, compare `use_count` with `max_uses`, create the
+    account and commit, then add 1 to a Python int and commit again. The `await hash_password_async`
+    upstream is a deliberate ~50 ms gap, so N concurrent sign-ups with one `max_uses=1` code all read
+    `use_count == 0`, all created active accounts, and all wrote 1 — last writer wins. That matters
+    because the code *is* the admission control: with `allow_public_signup` off it is the only way in,
+    and with auto-approval off an account appears without an administrator reading it (§10.4). One
+    leaked code admitting N accounts bypasses the rule the setting exists to enforce, and the count
+    beside each code on the Users page becomes a figure that lies.
+
+    The claim is a conditional `UPDATE` — `WHERE use_count < max_uses AND expires_at > now` — so the
+    database decides how many arrivals fit, and SQLite's single writer decides the order they fit in.
+    Two details of this transaction are the fix rather than decoration:
+
+    * the `UPDATE` is the session's **first statement**. SQLite refuses a read snapshot upgraded to a
+      write (`database is locked`) outright once another writer has committed — `busy_timeout` does not
+      retry it — and sign-up has already read the code, the username and the email by this point. A
+      fresh session whose first statement writes cannot hit that;
+    * the account insert is in the **same** transaction as the claim, so a rollback gives the use back.
+      An account that does not exist must not spend a redemption, and one that does exist can never be
+      paired with a code that says it was never used.
+
+    Returns the account, or `None` when the claim matched no row — the code was spent or expired between
+    the friendly check above and here, which is precisely the window this closes.
+    """
+    async with get_session_factory()() as session:
+        claim = await session.execute(
+            update(InviteCode)
+            .where(InviteCode.code == code,
+                   InviteCode.expires_at > utcnow(),
+                   InviteCode.use_count < InviteCode.max_uses)
+            .values(use_count=InviteCode.use_count + 1)
+        )
+        if claim.rowcount != 1:
+            return None
+        user = User(username=username, email=email, password_hash=password_hash, is_admin=False)
+        session.add(user)
+        await session.flush()
+        session.add(InviteUse(code=code, user_id=user.id))
+        await session.execute(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
+        await session.commit()
+        return user
+
+
 @router.get("/signup")
 async def signup_form(request: Request, user: User | None = Depends(get_current_user)):
     if user is not None:
@@ -1109,17 +1156,26 @@ async def signup_submit(
 
     # Active account created immediately: via a valid invite code, or public signup with
     # auto-approval enabled (#39).
-    user = User(username=username, email=email, password_hash=await hash_password_async(password), is_admin=False)
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
+    password_hash = await hash_password_async(password)
 
     if invite is not None:
-        invite.use_count += 1
-        invite.used_by = user.id
-        db.add(invite)
-        db.add(InviteUse(code=invite.code, user_id=user.id))
+        # The code is claimed by the database, not by this request's copy of the row (#947).
+        user = await _redeem_invite_for_account(invite.code, username, email, password_hash)
+        if user is None:
+            # Someone else took the last use while this request was hashing the password. The applicant
+            # hears the sentence a spent code already gets, because from their side it is the same event:
+            # the code is gone, and another one has to come from whoever issues them.
+            return render(request, "signup.html",
+                          errors=["That invite code has already been used."], field_errors={},
+                          username=username, email=email, code=code,
+                          erase_consequence=SELF_DELETE_CONSEQUENCE,
+                          allow_public_signup=allow_public, signup_auto_approve=auto_approve,
+                          status_code=422)
+    else:
+        user = User(username=username, email=email, password_hash=password_hash, is_admin=False)
+        db.add(user)
         await db.commit()
+        await db.refresh(user)
 
     refund_signup_address(ip)  # the account exists, so the submission was not spam (#290)
     # No global refund beside that (#452): the router's budget pays for the work this submission did —
