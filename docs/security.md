@@ -620,6 +620,17 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   load state, context length, capabilities, cost and speed, their error log, and the degraded
   retry time (`#194`: a grantee sees that an engine is unreachable, not when its owner's next
   probe runs).
+* **A routing-blacklist entry does not name a server its viewer cannot see** (#962). Exclusions are
+  created by `server_id` over REST, and the caller's own list resolved that id's name unconditionally,
+  so walking 1, 2, 3… read back the name of any machine in the fleet — a name #206 withholds, because a
+  server name is the prefix of every public model id on it. Both readers of an entry (the REST rows and
+  the Profile page's table) now go through `analytics.server_is_visible()`, the single-row form of the
+  fleet rule the Analytics and Servers pages already use: own it, it is shared with everybody, or a
+  specific grant names this account. A withheld name is `null` on the API and `server #<id>` on the
+  page, and an entry pointing at a deleted server keeps its name for the owner and loses it for
+  everybody else. A username is still named, because #645 publishes usernames to every signed-in
+  account; whether `POST /blacklist` should answer differently for a target the caller cannot see,
+  rather than confirming that the id exists, is a ruling on #691's own wording and is its own ticket.
 * **Other tenants' identities are not shared with a server owner** (#206). A server owner's
   analytics window includes the traffic other accounts caused on their servers — that is their
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,

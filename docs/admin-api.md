@@ -1827,7 +1827,13 @@ answers `restore_skipped` — see §6a)
 ### Routing blacklist (`/blacklist`) — one's own opt-out (#691)
 - `GET /blacklist` — the caller's own exclusions, oldest first: `[{id, kind(server|owner), server_id,
   server_name, owner_id, owner_name}]`. Only these; the list is private state, and there is no route
-  that reads another account's.
+  that reads another account's. `server_name` is **`null` when the viewer cannot see that server**
+  (#962): an entry is created by `server_id`, so a name resolved unconditionally would let an account
+  walk the ids and read back machines it neither owns nor holds a grant for. The predicate is
+  `analytics.server_is_visible()` — own it, `share_scope: all`, or a specific grant — the same rule the
+  Servers and Analytics reads apply (#206), so the id is still returned (the entry has to be removable)
+  and the withheld name is `null`, never a value or a guess. `owner_name` is not withheld: #645
+  publishes usernames to every signed-in account.
 - `POST /blacklist` `{server_id}` **or** `{owner_id}` — exactly one, `422` otherwise. Adds one
   exclusion and answers `201` with the resolved entry. `owner_id` excludes that account's whole
   fleet, **present and future servers alike**: the row names the owner, not a list of machines, so a

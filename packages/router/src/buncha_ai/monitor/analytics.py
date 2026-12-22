@@ -1266,6 +1266,37 @@ async def _visible_servers(db: AsyncSession, *, user_id: int | None, is_admin: b
     return list((await db.exec(stmt)).all())
 
 
+async def server_is_visible(db: AsyncSession, server_id: int, *, user_id: int | None, is_admin: bool) -> bool:
+    """Whether this viewer may see this one server's identity at all (#206, #962).
+
+    The single-row form of :func:`_visible_servers`, for surfaces that resolve one target rather than
+    a fleet — the routing blacklist names the machine its caller excluded, and an entry can be created
+    by `server_id` over REST, so a stranger can put an id in a row and read the name back off it
+    (#962). The three ways to qualify are deliberately the fleet rule's three: the viewer owns it, it
+    is shared with everybody, or a specific grant names this account. A second, looser copy of the
+    rule is how a name gets through a door that the Servers and Analytics pages close.
+
+    A tombstoned row is judged by the same predicate: it is no longer in `_visible_servers`, and its
+    grants were removed with it, so a stranger cannot read a deleted machine's name either. The
+    caller's own tombstoned server still qualifies by ownership, which is what keeps the Profile
+    page's own entries readable and removable.
+    """
+    if is_admin:
+        return True
+    granted = (
+        select(ServerUser.server_id)
+        .where(ServerUser.server_id == Server.id, ServerUser.user_id == user_id)
+        .exists()
+    )
+    found = await db.exec(
+        select(Server.id).where(
+            Server.id == server_id,
+            or_(Server.owner_id == user_id, Server.share_scope == ShareScope.all, granted),
+        )
+    )
+    return found.first() is not None
+
+
 async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
     """Live per-server view: DB status + in-memory active/queued + EWMA metrics.
 

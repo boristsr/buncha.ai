@@ -1205,6 +1205,12 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     One read of the account's own rows, target names resolved beside them: the page shows a name,
     never a bare id, and a tombstoned target still resolves (server and user rows are tombstoned,
     not deleted, so the name survives for the entry to be read and removed by).
+
+    A server the viewer cannot see is the exception (#962). An entry can be created over REST by
+    `server_id` alone, so an account that guessed an id naming a machine it neither owns nor holds a
+    grant for would otherwise read that machine's name here — a name #206 withholds from it on every
+    other page. `analytics.server_is_visible()` is the same predicate the Analytics and Servers reads
+    use, and the row falls back to its id, which is still enough to remove the entry.
     """
     rows = (
         await db.exec(
@@ -1216,7 +1222,10 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     for row in rows:
         if row.server_id is not None:
-            server = await db.get(Server, row.server_id)
+            visible = await analytics.server_is_visible(
+                db, row.server_id, user_id=user.id, is_admin=admin_authority_holds(user)
+            )
+            server = await db.get(Server, row.server_id) if visible else None
             entries.append({
                 "id": row.id,
                 "kind": "server",
