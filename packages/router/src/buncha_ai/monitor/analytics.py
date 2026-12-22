@@ -4104,6 +4104,69 @@ _LEADERBOARD_ORDER: dict[str, ColumnElement[Any]] = {
 }
 
 
+# Which key of a board row carries each metric's figure. The board readers return `count`,
+# `completion_tokens` and `total_tokens` because those are the `RequestLog` columns they aggregate;
+# the metric names are what `?metric=` accepts. Two spellings of one fact is a cost, and it is
+# smaller than the alternative — a third name invented here that neither end of the page uses.
+LEADERBOARD_METRIC_KEYS: dict[str, str] = {
+    "total_tokens": "total_tokens",
+    "tokens_out": "completion_tokens",
+    "requests": "count",
+}
+
+# How many entries the page draws as bars (#990). Twelve is the point where a bar per row is still
+# one line each on a laptop without scrolling, because the graph is the shape of the board, not the
+# board: the table underneath it keeps every row it was given.
+LEADERS_CHART_LIMIT = 12
+
+
+def leaders_chart(
+    rows: list[dict], metric: str = DEFAULT_LEADERBOARD_METRIC,
+    limit: int = LEADERS_CHART_LIMIT,
+) -> tuple[list[dict], int]:
+    """The board's leading entries as bars, each sized against the leader. Returns ``(bars, ranked)``.
+
+    Used by the page to draw the ranking as length as well as order (#990). The bars are percentages
+    of the **leader**, so a half-length bar is half the leader's figure and the graph keeps reading
+    correctly when the board's units change from requests to tokens.
+
+    Three rules this half owns, each because a page that guessed them got one wrong somewhere:
+
+    * **Nothing is drawn when the leader is zero.** A row with a 0 in the ranked column is a real
+      entry — a board of accounts that made requests but whose engines reported no usage — and a
+      graph of twelve equal empty tracks answers no question, so the page draws the table alone.
+      Returning no bars rather than zero-width ones is what lets the template ask one question.
+    * **`ranked` is the count of rows in, not of bars out.** The caption has to say how much of the
+      board the graph leaves out, and a caller that asks for `len(bars)` to learn that gets the
+      number of bars twice.
+    * **The order is the reader's, unchanged.** The board readers already sort by the metric's SQL
+      expression, and re-sorting here by the rounded percentage would let two rows tie on a
+      percentage and lose the tie-break the query applied.
+    """
+    key = LEADERBOARD_METRIC_KEYS.get(metric, LEADERBOARD_METRIC_KEYS[DEFAULT_LEADERBOARD_METRIC])
+    total = len(rows)
+    if not rows:
+        return [], total
+    # `max`, not `rows[0]`: the readers do sort by the metric, and a bar over 100 % is impossible
+    # today — but the one thing a graph must never do is print a 3 000 % bar, and reading the scale
+    # off the largest figure costs one pass instead of trusting the caller's ordering.
+    top = max(int(row.get(key) or 0) for row in rows)
+    if top <= 0:
+        return [], total
+    bars = [
+        {
+            "label": row["label"],
+            "label_id": row.get("label_id"),
+            "value": int(row.get(key) or 0),
+            # Rounded to one decimal so a bar that is 1/3 of the leader does not read as 33.33% of
+            # anything; the fill has a 2 px floor, so a nonzero figure never disappears entirely.
+            "pct": round(int(row.get(key) or 0) / top * 100, 1),
+        }
+        for row in rows[:limit]
+    ]
+    return bars, total
+
+
 def parse_leaderboard_metric(value: str | None) -> str:
     """Resolve a `?metric=` into one of `LEADERBOARD_METRICS`, falling back to the default.
 

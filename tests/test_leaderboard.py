@@ -737,3 +737,256 @@ def test_anonymous_visitor_is_sent_to_login():
         r = client.get("/leaderboard", follow_redirects=False)
         assert r.status_code == 303
         assert r.headers["location"] == "/login"
+
+
+# --------------------------------------------------------------------------- the leaders graph (#990)
+def _board_rows() -> list[dict]:
+    """Three rows in the shape the board readers return, sized so the three metrics disagree.
+
+    Same arithmetic as `_seed`, in plain dicts: `leaders_chart` is a presentation rule over rows the
+    readers have already aggregated, so testing it against dicts keeps the assertion about the rule
+    rather than about the SQL, and lets one fixture cover all three metrics.
+    """
+    return [
+        {"label": "top", "label_id": 1, "count": 9, "completion_tokens": 90, "total_tokens": 2790},
+        {"label": "mid", "label_id": 2, "count": 3, "completion_tokens": 900, "total_tokens": 1200},
+        {"label": "low", "label_id": None, "count": 2, "completion_tokens": 500, "total_tokens": 700},
+    ]
+
+
+def test_the_graph_sizes_every_bar_against_the_leader():
+    bars, ranked = analytics.leaders_chart(_board_rows(), "total_tokens")
+    assert ranked == 3 and len(bars) == 3
+    assert [b["label"] for b in bars] == ["top", "mid", "low"], "the board's order is kept"
+    assert bars[0]["pct"] == 100.0
+    assert bars[1]["pct"] == round(1200 / 2790 * 100, 1)
+    assert bars[2]["pct"] == round(700 / 2790 * 100, 1)
+    # The figure travels beside the length: the page has to be able to print the number, because a
+    # bar that only *looks* longer is unreadable to a screen reader and in monochrome.
+    assert [b["value"] for b in bars] == [2790, 1200, 700]
+    assert bars[2]["label_id"] is None
+
+
+def test_a_bar_measures_the_metric_the_board_is_ranked_on():
+    """Switching the metric moves both the scale and the longest bar, not only the highlight.
+
+    `tokens_out` reads `completion_tokens`, so `mid` (900) leads while `top` (90) is a tenth of it —
+    the ranking the SQL applies, restated as length. `requests` reads `count`.
+    """
+    out = analytics.leaders_chart(_board_rows(), "tokens_out")[0]
+    assert [(b["label"], b["value"], b["pct"]) for b in out] == [
+        ("top", 90, round(90 / 900 * 100, 1)),
+        ("mid", 900, 100.0),
+        ("low", 500, round(500 / 900 * 100, 1)),
+    ], out
+    requests = analytics.leaders_chart(_board_rows(), "requests")[0]
+    assert [b["value"] for b in requests] == [9, 3, 2]
+
+
+def test_an_unknown_metric_falls_back_to_the_default_scale():
+    """`?metric=nonsense` is clamped by the handler before this runs, and the graph agrees with it."""
+    bars, _ = analytics.leaders_chart(_board_rows(), "nonsense")
+    assert bars[0]["pct"] == 100.0 and bars[0]["value"] == 2790
+
+
+def test_a_board_whose_leader_is_zero_draws_no_bars_and_says_how_many_it_ranked():
+    """Rows with nothing in the ranked column are real rows, and twelve empty tracks answer nothing.
+
+    This is the "no engine reported usage" case the table's own tooltip names: the entries stay on
+    the page, and the graph is the part that has no question to draw.
+    """
+    rows = [{"label": f"u{i}", "label_id": i, "count": 0,
+             "completion_tokens": 0, "total_tokens": 0} for i in range(4)]
+    bars, ranked = analytics.leaders_chart(rows, "total_tokens")
+    assert bars == [] and ranked == 4
+
+
+def test_the_graph_cuts_off_at_the_leaders_and_reports_the_whole_count():
+    """`ranked` is the rows in, not the bars out — the caption needs the difference."""
+    rows = [{"label": f"u{i}", "label_id": i, "count": 100 - i,
+             "completion_tokens": 0, "total_tokens": 0} for i in range(30)]
+    bars, ranked = analytics.leaders_chart(rows, "requests")
+    assert len(bars) == analytics.LEADERS_CHART_LIMIT
+    assert ranked == 30
+    assert bars[0]["pct"] == 100.0
+    # The twelfth bar is `rows[limit - 1]`, i.e. the entry whose count is 100 - (limit - 1).
+    assert bars[-1]["pct"] == round((100 - (analytics.LEADERS_CHART_LIMIT - 1)) / 100 * 100, 1)
+
+
+def test_no_bar_can_exceed_the_leader_however_the_rows_arrive():
+    """The scale is the largest figure, not the first row, so an unsorted page cannot print 300 %."""
+    rows = [{"label": "small", "label_id": 1, "count": 1, "completion_tokens": 0,
+             "total_tokens": 10},
+            {"label": "big", "label_id": 2, "count": 9, "completion_tokens": 0,
+             "total_tokens": 90}]
+    bars, _ = analytics.leaders_chart(rows, "total_tokens")
+    assert bars[1]["pct"] == 100.0 and bars[0]["pct"] == round(10 / 90 * 100, 1)
+
+
+def _seed_no_usage() -> dict:
+    """Two accounts whose engines reported no token usage at all — the zero-leader page."""
+    tag = uuid.uuid4().hex[:10]
+    names = {n: f"nz-{n}-{tag}" for n in ("one", "two")}
+    info: dict = {"names": names, "model": f"nz-{tag}"}
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            users = []
+            for username in names.values():
+                u = User(username=username, password_hash=hash_password("passw0rd123"),
+                         is_admin=False)
+                session.add(u)
+                users.append(u)
+            await session.commit()
+            for u in users:
+                await session.refresh(u)
+            srv = Server(owner_id=users[0].id, name=f"srv-{tag}",
+                         connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:1")
+            key = ClientKey(user_id=users[0].id, name=f"key-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-nz")
+            session.add_all([srv, key])
+            await session.commit()
+            await session.refresh(srv)
+            await session.refresh(key)
+            for u in users:
+                session.add(RequestLog(
+                    ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                    user_id=u.id, key_id=key.id, server_id=srv.id, status=200,
+                    latency_ms=50, prompt_tokens=0, completion_tokens=0,
+                ))
+            await session.commit()
+
+    asyncio.run(_go())
+    return info
+
+
+def _seed_accounts(count: int) -> str:
+    """`count` accounts, each with one served request of a distinct size, sharing one machine.
+
+    Only the users board needs this shape, and it needs it cheap: the graph cuts off at twelve rows,
+    so the caption test has to put more than twelve accounts on the board. One server and one key
+    rather than one per account, because the board ranks the *account* that owns what was served and
+    building thirty servers would cost more time than the assertion is worth. Token counts descend so
+    every bar has a different length and no tie can hide which row is twelfth.
+    """
+    tag = uuid.uuid4().hex[:10]
+
+    async def _go() -> None:
+        factory = get_session_factory()
+        # One hash reused: nobody signs in as these accounts, and a password hash each is most of
+        # what this fixture would otherwise cost.
+        pw = hash_password("passw0rd123")
+        async with factory() as session:
+            users = [User(username=f"many-{i}-{tag}", password_hash=pw, is_admin=False)
+                     for i in range(count)]
+            session.add_all(users)
+            # `flush`, not commit-then-refresh: the ids are needed to build the log rows, and a
+            # refresh per account is one round trip each for no extra guarantee.
+            await session.flush()
+            srv = Server(owner_id=users[0].id, name=f"srv-many-{tag}",
+                         connect_mode=ConnectMode.direct, engine_url="http://127.0.0.1:1")
+            key = ClientKey(user_id=users[0].id, name=f"key-many-{tag}",
+                            key_hash=hash_token(generate_client_key()), key_prefix="sk-lr-mn")
+            session.add_all([srv, key])
+            await session.flush()
+            session.add_all([
+                RequestLog(ts=utcnow(), model_requested=f"many-{tag}", model_resolved=f"many-{tag}",
+                           user_id=u.id, key_id=key.id, server_id=srv.id, status=200,
+                           latency_ms=50, prompt_tokens=(count - i) * 100, completion_tokens=10)
+                for i, u in enumerate(users)
+            ])
+            await session.commit()
+
+    asyncio.run(_go())
+    return tag
+
+
+def test_page_draws_bars_scaled_to_the_leader_and_prints_the_figure():
+    """The ranking as length: one bar per entry, scaled to the leader, with the figure beside it."""
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        # Narrowed to this fixture's model: earlier tests in this file seed further accounts into the
+        # same database, and an un-narrowed board would rank all of them, so a count of three bars
+        # would be measuring test order rather than the page.
+        r = client.get(f"/leaderboard?model={info['model']}")
+        assert r.status_code == 200, r.text
+        assert 'class="leaders"' in r.text, "the ranking is drawn as length as well as order"
+        # One row per ranked entry, each carrying its name, its track and its figure: the three parts
+        # are asserted by their own classes rather than by one regex over the whole block, so a
+        # markup change reports which part went missing.
+        assert len(re.findall(r'class="leader-row"', r.text)) == 3
+        assert len(re.findall(r'class="leader-track"', r.text)) == 3
+        assert len(re.findall(r'class="num leader-value"', r.text)) == 3
+        widths = re.findall(r'width: ([\d.]+)%', r.text)
+        assert widths[0] == "100.0", widths
+        assert float(widths[1]) < float(widths[0]) > float(widths[2]), widths
+        # The figure is text, next to its own bar: alice leads total_tokens with 2 790.
+        assert "2,790" in r.text
+        # The caption states the scale, so a reader is not left to infer what a bar means.
+        assert "half the leader" in r.text
+        assert "Total tokens" in r.text
+
+
+def test_page_bars_follow_the_metric_in_the_query():
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        total = client.get(f"/leaderboard?model={info['model']}")
+        out = client.get(f"/leaderboard?metric=tokens_out&model={info['model']}")
+        # carol leads tokens_out with 900 against alice's 90, so the bar order and the widths move.
+        assert float(re.search(r'width: ([\d.]+)%', out.text).group(1)) == 100.0
+        assert out.text.index(info["names"]["carol"]) < out.text.index(info["names"]["alice"])
+        assert re.findall(r'width: ([\d.]+)%', total.text) != re.findall(
+            r'width: ([\d.]+)%', out.text)
+        assert "Tokens out" in out.text
+
+
+def test_page_keeps_the_table_and_drops_the_graph_when_nothing_was_measured():
+    info = _seed_no_usage()
+    with TestClient(app) as client:
+        _login(client)
+        # Narrowed to the model whose engines reported no usage, so this asserts on *this* board
+        # rather than on the whole instance: other tests have seeded accounts with tokens, and an
+        # un-narrowed board would legitimately draw their leader.
+        r = client.get(f"/leaderboard?model={info['model']}")
+        assert r.status_code == 200, r.text
+        assert 'class="leaders"' not in r.text, "a board of empty tracks answers no question"
+        assert "half the leader" not in r.text
+        # The entries are still the board: a zero figure is a fact about the traffic, not a reason
+        # to hide the row.
+        assert info["names"]["one"] in r.text and info["names"]["two"] in r.text
+        assert "<tbody>" in r.text
+
+
+def test_the_graph_is_not_the_only_place_a_figure_appears():
+    """Every bar's number is in the table too, so the graph can be the shortcut and not the source."""
+    info = _seed()
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get(f"/leaderboard?model={info['model']}")
+        body = r.text
+        bars = re.findall(r'class="num leader-value">([\d,]+)</span>', body)
+        assert bars, body
+        table = body.split("<tbody>")[1]
+        for value in bars:
+            assert value in table, f"{value} is drawn as a bar and nowhere else"
+
+
+def test_a_board_longer_than_the_graph_says_what_the_graph_left_out():
+    """Fifteen accounts, twelve bars: the caption names the difference, and the table keeps the rest.
+
+    Without the sentence a reader would conclude the fleet has twelve accounts, which is a claim the
+    page cannot make — #651's rule that what is not shown is stated, not implied.
+    """
+    total = analytics.LEADERS_CHART_LIMIT + 3
+    _seed_accounts(total)
+    with TestClient(app) as client:
+        _login(client)
+        r = client.get("/leaderboard?board=users")
+        assert r.status_code == 200, r.text
+        assert len(re.findall(r'class="leader-row"', r.text)) == analytics.LEADERS_CHART_LIMIT
+        assert f"Showing {analytics.LEADERS_CHART_LIMIT} of " in r.text, r.text
+        # The board underneath is unaffected: the graph is a view, not a filter.
+        assert len(re.findall(r"<tr>", r.text.split("<tbody>")[1])) >= total

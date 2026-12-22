@@ -2385,11 +2385,18 @@ async def leaderboard_page(
     # or the first of those clicks would answer a wider question than the one they asked. Empty when the
     # board is un-narrowed, so no link carries a dangling `&model=`.
     model_query = f"&amp;model={quote(narrowed, safe='')}" if narrowed else ""
+    # The graph and the table are the same rows (#990): the bars are the leading entries of `rows`,
+    # sized against the leader. Assembled here rather than in the template because "which key of a
+    # board row holds this metric's figure" is the analytics module's knowledge — it is the same
+    # mapping `LEADERBOARD_METRICS` and `_LEADERBOARD_ORDER` encode for SQL — and a template that
+    # restated it would be a third copy to disagree when the next metric lands.
+    leaders, ranked_total = analytics.leaders_chart(rows, metric)
     return render(
         request, "leaderboard.html", user=user, window=window, metric=metric,
         metric_asked=metric_asked, metric_fell_back=bool(metric_asked) and metric_asked != metric,
         board=board_label,
         metrics=list(analytics.LEADERBOARD_METRICS),
+        leaders=leaders, ranked_total=ranked_total,
         rows=rows, period=_period_label(since, until), note=note,
         period_scope=_period_scope(since, until, window),
         view_query=_bounds_query(since, until, window),

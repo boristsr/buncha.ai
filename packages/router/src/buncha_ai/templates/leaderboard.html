@@ -115,6 +115,51 @@
     </div>
   {% endif %}
 
+  {# #990: the ranking as length, not only as order. Horizontal bars, one row per entry, because the
+     label is what a reader is scanning on this page — a username, a server name, a model id — and a
+     column chart in the analytics shape would have to rotate that label or drop it. Three rules:
+
+     - **Every bar is a percentage of the leader**, so the graph reads the same whether the metric is
+       requests or tokens, and the caption states the scale rather than leaving it to be inferred.
+       #915's overflow lesson is honoured in the other direction here: this block cannot scroll,
+       because at most `analytics.LEADERS_CHART_LIMIT` rows are drawn and each is one line.
+     - **Every figure is text as well as length.** A bar that merely *looks* longer is unavailable to
+       a screen reader and unreadable in monochrome, so the number sits at the end of its own row —
+       and the table below repeats it, which is the rule that keeps the graph from being the only
+       place a figure exists.
+     - **The graph is not the board.** Twelve bars at most, and the caption names how many entries
+       are not drawn. #651 still holds: an entry is missing from the graph because it is twelfth,
+       never because it is hidden, and nothing here says otherwise. #}
+  {% if leaders %}
+    <h2>{% trans %}Leaders{% endtrans %}</h2>
+    <div class="leaders">
+      {% for bar in leaders %}
+        <div class="leader-row">
+          {# The name is truncated by the stylesheet, so the full value goes in `title`: a board whose
+             accounts have long generated names (#207's `Galloping-Goliath`-shaped server names, a
+             model id with an org prefix) would otherwise be unreadable at exactly the entries a
+             reader came to compare. #}
+          <span class="leader-name" title="{{ bar.label }}">{{ bar.label }}{% if bar.label_id is not none %} <span class="muted">#{{ bar.label_id }}</span>{% endif %}</span>
+          <span class="leader-track">{% if bar.pct %}<span class="leader-fill" style="width: {{ bar.pct }}%"></span>{% endif %}</span>
+          <span class="num leader-value">{{ bar.value | nsep }}</span>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="muted chart-legend">
+      {# The `{%+` markers are load-bearing, as on the Analytics legend: between two `{% trans %}`
+         blocks on consecutive lines `trim_blocks` eats the newline, and the sentences butt together.
+         The metric is named in its own sentence with the noun at the end, because #915 is exactly
+         the bug this shape avoids — an interpolated noun inside a sentence arrives ungrammatical in
+         another language. #}
+      {%+ trans trimmed %}Each bar is drawn against the leader's figure, so a half-length bar is half the leader.{% endtrans %}
+      {% if leaders | length < ranked_total %}
+        {%+ trans trimmed shown=leaders | length, total=ranked_total %}Showing {{ shown }} of {{ total }} ranked; the table below lists them all.{% endtrans %}
+      {% endif %}
+      {% set metric_word = _('Total tokens') if metric == 'total_tokens' else (_('Tokens out') if metric == 'tokens_out' else _('Requests')) %}
+      {%+ trans trimmed word=metric_word %}The bars show: {{ word }}{% endtrans %}
+    </p>
+  {% endif %}
+
   {% if rows %}
     <table class="data">
       <thead><tr>

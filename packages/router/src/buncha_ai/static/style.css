@@ -572,6 +572,33 @@ a.bar-col:hover, a.bar-col:focus-visible { outline: 2px solid var(--accent); out
 /* #234: route gaps get their own band (amber, above the faults) rather than a share of the red one. */
 .bar-gap { width: 100%; background: var(--warn); border-radius: 2px 2px 0 0; }
 .chart-legend { margin-top: 0.4rem; font-size: 0.8rem; }
+/* #990: the leaderboard's ranked bars. Horizontal and one row per entry, because on this page the
+   label is the thing being compared; `.chart` above is vertical because on Analytics the *bucket* is
+   the thing and the label is a timestamp a reader skims past.
+   Three rules the layout has to keep:
+   - the name column is bounded (`minmax`/`14rem`) with an ellipsis, or one long generated server
+     name would push every bar on the page to the right and the bars would stop aligning with each
+     other, which is the only thing that makes them comparable;
+   - the track has a background and the fill a `min-width`, so a nonzero entry far below the leader
+     stays visible instead of vanishing at 0.4%, while a genuine 0 draws no fill at all and reads as
+     nothing rather than as something small;
+   - the figure is a tabular-numeral text cell, not a bar label: length is the second channel here,
+     never the first. */
+.leaders {
+  display: flex; flex-direction: column; gap: 0.35rem;
+  padding: 0.6rem 0.7rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+}
+.leader-row {
+  display: grid; grid-template-columns: minmax(6rem, 14rem) minmax(0, 1fr) auto;
+  align-items: center; gap: 0.6rem;
+}
+.leader-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.leader-track {
+  display: block; height: 0.7rem; background: var(--well);
+  border: 1px solid var(--border); border-radius: 4px; overflow: hidden;
+}
+.leader-fill { display: block; height: 100%; min-width: 2px; background: var(--accent); }
+.leader-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Admin CRUD pages (§10.1) */
 select, textarea {

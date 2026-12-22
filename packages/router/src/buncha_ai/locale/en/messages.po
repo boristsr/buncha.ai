@@ -3492,6 +3492,28 @@ msgstr ""
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Leaders"
+msgstr "Leaders"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+msgstr ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+msgstr "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "The bars show: %(word)s"
+msgstr "The bars show: %(word)s"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "#"
 msgstr "#"
 

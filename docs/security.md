@@ -653,6 +653,9 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   maintainer ruled the ranking is worth the exposure on the reading that a fleet here is colleagues on
   one deployment rather than tenants who do not trust each other, and recorded it on #645 rather than
   letting it be inferred from the code.
+  The ranked bars #990 added to the top of each board disclose nothing beyond that ruling: a bar is
+  drawn for an entry the table underneath already lists, and carries that row's name and figure as
+  text, so a viewer who cannot see a name in the table cannot see it in the graph either.
   Consent is **opt-out, not opt-in**: an account is listed until it checks *Hide me from the
   leaderboard* on its Profile page, which removes its user row, the servers it owns and the keys it
   issued from all five boards together, across every window — the boards read the request log live
