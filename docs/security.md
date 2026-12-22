@@ -320,6 +320,18 @@ stops authenticating at the next handshake), and delete — a tombstone also clo
 traffic. A suspension is not one of them either: it stops routing to a host, and leaves its agent
 connected (#292).
 
+**"Next handshake" means next admission, not next TCP connection (#948).** `/tunnel` authenticated the
+bearer token *before* `accept()`, then waited up to 10 s for the agent's `hello` frame, and registered
+whatever arrived. A revocation can land inside that wait, and the close-on-revoke path looks in the
+connection registry — where a socket that has not said `hello` has never appeared. So a peer holding a
+token that had just been revoked or rotated sent `hello` at the end of the wait, was registered, and the
+server was marked online; after a rotation it displaced the agent the new token had been minted for,
+because `register()` is one-connection-per-server and closes what it replaces. The handler therefore
+repeats the same token lookup after `hello` and registers only a row that still exists and still matches
+this socket: the credential is checked at the moment it buys something, not only at the moment the
+connection is politely accepted. `tests/test_tunnel_revoked_token_registration.py` pins both switches, the
+displacement, and the control that a current token still gets its `welcome`.
+
 ### Erasing an account, by its owner or by an administrator (#294)
 
 A suspension (§4) stops an account's work and leaves its rows. Only deletion removes the identity the

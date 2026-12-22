@@ -333,6 +333,26 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    # Re-check the credential now that this coroutine has waited (#948). The lookup above ran before
+    # `accept()`, and `revoke` / `regenerate-token` can land inside the up-to-10 s wait for `hello`: a
+    # peer that opens the socket and says nothing is not in the registry, so `_close_live` has nothing to
+    # close and the revocation it was reacting to never reaches this connection. Registering on the
+    # strength of a check that predates the revocation is what makes the kill switch fail — the revoked
+    # machine goes on taking callers' prompts and the per-request engine key, and after a rotation
+    # `register()` closes the connection it replaces, so the late arrival evicts the agent the new token
+    # was minted for instead of being refused.
+    #
+    # The same lookup answers, and the id comparison is not decoration: a cleared hash answers `None`, a
+    # rotated one answers nothing that matches this socket's bearer string, and requiring
+    # `current.id == server.id` means everything below — `_set_status`, discovery, the `welcome` frame —
+    # acts on the row this connection was accepted for rather than a stale one.
+    current = await _lookup_server(raw_token)
+    if current is None or current.id != server.id:
+        log.info("tunnel_token_revoked_before_registration", server_id=server.id)
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    server = current
+
     await registry.register(conn)
     # What the host says it is running (#626). Read after the type check, because `hello` is a frame a
     # peer writes: `parse_agent_build` tolerates anything, and nothing below this line may decide
