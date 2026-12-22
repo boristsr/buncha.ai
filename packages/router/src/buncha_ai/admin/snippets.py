@@ -53,6 +53,7 @@ from ..auth.keys import KeyPrincipal
 from ..config import Settings, get_settings
 from ..genparams import stored_params
 from ..models import ClientKey, Server, ServerModel, User
+from ..net import client_scheme
 from ..proxy.advertised import advertised_entries, advertised_view, servers_at_door
 from ..proxy.eligibility import authorized_servers
 from ..proxy.protocols import OPENAI
@@ -436,7 +437,8 @@ def client_base_url(settings: Settings, request: Request | None = None) -> str:
     """
     base = settings.public_url
     if not base and request is not None:
-        scheme = "https" if request.url.scheme in ("https", "wss") else "http"
+        # #982: `net.client_scheme`, for the reason the tunnel command now uses it too.
+        scheme = client_scheme(request, trusted_proxies=settings.trusted_proxy_cidrs)
         base = f"{scheme}://{request.url.netloc}"
     if not base:
         base = f"http://localhost:{settings.port}"

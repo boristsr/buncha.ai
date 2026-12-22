@@ -534,6 +534,17 @@ def serve() -> None:
         # `buncha_ai_tunnel/client.py:118`, which is not a boundary because a hand-written agent chooses its
         # own framing. Naming the constant here makes the protocol the single source of the limit.
         ws_max_size=MAX_MESSAGE_BYTES,
+        # #982: uvicorn's own forwarded-header middleware is off, because #443's rule is the router's.
+        # uvicorn ships `proxy_headers=True`, and its `ProxyHeadersMiddleware` rewrites `scope["client"]`
+        # from `X-Forwarded-For` whenever the TCP peer is one of `forwarded_allow_ips` — whose default is
+        # `127.0.0.1,::1`. It runs before this app sees the request, so behind a same-host proxy (the
+        # Caddy and Traefik shapes docs/deployment.md documents) a caller's header would be believed even
+        # with `trusted_proxy_cidrs` empty, and the address the IP allow list, the sign-in cap and the
+        # ledger key on would be one the caller typed. Measured on uvicorn 0.54.0 against a loopback
+        # bind with that list empty: `X-Forwarded-For: 8.8.8.8` reached `net.client_ip` as `8.8.8.8`, and
+        # `X-Forwarded-For: unknown` reached it as the string `unknown`; with this flag off both read
+        # `127.0.0.1`, which is the peer the caller cannot forge.
+        proxy_headers=False,
         # #281: no `server: uvicorn` banner on any response. It is only a software-and-release
         # advertisement, but it is also the header that tells a stranger which software to go hunting
         # for. `access_log` is deliberately left at its default — that log is the operational log and

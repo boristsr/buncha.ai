@@ -17,6 +17,9 @@ determined is rejected rather than waved through.
 ``X-Forwarded-For``, so a header is believed only when the connection came from a proxy the
 operator listed in `trusted_proxy_cidrs`, and then the chain is read from the right — the entry
 the proxy saw, not the entry the client typed. An empty list is the default and trusts nothing.
+`client_scheme` applies the same rule to ``X-Forwarded-Proto`` for the public URLs this router
+generates (#982): uvicorn's own forwarded-header middleware is off at launch, so nothing else can
+turn a caller's header into the scheme.
 """
 from __future__ import annotations
 
@@ -148,3 +151,28 @@ def client_ip(request: Request | WebSocket, *, trusted_proxies: list[str]) -> st
         if not _in_networks(addr, trusted_proxies):
             return candidate
     return peer
+
+
+#: What an `X-Forwarded-Proto` value may say, folded to the two schemes this router advertises.
+_FORWARDED_SCHEMES = {"http": "http", "https": "https", "ws": "http", "wss": "https"}
+
+
+def client_scheme(request: Request | WebSocket, *, trusted_proxies: list[str]) -> str:
+    """The scheme to advertise to a caller: a forwarded one only from a proxy the operator listed (#982).
+
+    The two places that build a public URL (`command.tunnel_ws_url`, `admin/snippets.client_base_url`)
+    read the scheme off the request, and behind a TLS proxy that was correct only because uvicorn's
+    `ProxyHeadersMiddleware` rewrote it from `X-Forwarded-Proto` for any peer in its
+    `forwarded_allow_ips` — loopback by default, and on by default. `main.serve()` turns that middleware
+    off, because the same middleware rewrites the *peer* from `X-Forwarded-For` and would defeat
+    `client_ip` above. So the scheme needs the rule that already decides the address: a listed proxy's
+    header is believed, read from the right (each proxy appends what it saw), and anything else keeps the
+    scheme of the connection itself. An unrecognized value is skipped rather than advertised.
+    """
+    peer = request.client.host if request.client is not None and request.client.host else None
+    if trusted_proxies and peer is not None and ip_in_allowlist(peer, trusted_proxies):
+        for part in reversed(request.headers.get("x-forwarded-proto", "").split(",")):
+            scheme = _FORWARDED_SCHEMES.get(part.strip())
+            if scheme is not None:
+                return scheme
+    return "https" if request.url.scheme in ("https", "wss") else "http"

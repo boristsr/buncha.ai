@@ -1826,7 +1826,12 @@ waved through.
 `trusted_proxy_cidrs` decides when a forwarded header counts as the client address at all (#443):
 
 * **empty** (default) — the direct TCP peer (`request.client`), which a client cannot forge. No
-  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here.
+  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here. uvicorn's own
+  forwarded-header middleware is what would break that claim: it ships on, and rewrites
+  `request.client` from `X-Forwarded-For` for any peer in its `forwarded_allow_ips` (default
+  `127.0.0.1,::1`), so a same-host proxy would make an empty list here believe a caller's header.
+  `main.serve()` passes `proxy_headers=False` (#982); starting the router with `--proxy-headers`
+  re-enables it and overrides this rule.
 * **a list of addresses or CIDR ranges** — a connection from one of them has its chain read from the
   **right**: the first entry that is not itself a listed proxy is the client address. Everything else
   keeps the TCP peer. Behind a proxy you list the proxy, because an entry is what makes its header
