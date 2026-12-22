@@ -1927,6 +1927,19 @@ stored one, and a read of it returns only the marker.
   forms, the `includeSubDomains` and `preload` cautions, and why `max-age=0` is an opt-out rather than a
   weak value are in [`self-host-https.md`](self-host-https.md) §7; `secprobe` reports the header as its own
   advisory verdict line so a live run can see whether it is there (#444).
+* **A cookie-authenticated admin API write must come from this origin (#964).** `SameSite=Lax` keeps a
+  browser from sending `lr_session` on a cross-site POST, and the REST surface carries no CSRF field to
+  compare — bodies there are documents an agent builds, not forms. That flag was documented as the whole
+  protection, which is more than a browser's rule delivers: Lax's POST half has a grace window for a
+  cookie set within the last two minutes in Chrome, and a non-browser client chooses its own headers. So
+  `admin/origin_guard.py` answers it on one floor above the whole `/admin/api/v1` prefix — thirteen
+  routers declare that surface, and a check added per router is #600's gap with a different name — and
+  it refuses on evidence rather than on absence: `Sec-Fetch-Site: cross-site`, or an `Origin` whose
+  authority is neither this request's `Host` nor `BUNCHA_AI_PUBLIC_URL`, or `Referer` when no `Origin`
+  was sent. A request with none of those headers is a scripted client and is allowed; a request carrying
+  a `Bearer` credential is not judged at all, because a token cannot be attached by another site's page
+  (CORS grants no credentials, `docs/api.md` §9). Reads are untouched, and the page surface keeps its
+  double-submit token, which is the stronger check where a form exists to carry it.
 * **The router's own outbound leg to a direct engine is only as private as its URL (#284).** TLS on
   the client-facing side does not encrypt `engine_url`; a `direct` row on plain `http://` to a public
   address sends prompts, answers and the engine key in the clear, and the router badges it as

@@ -66,7 +66,12 @@ Admin routes accept either of two credentials (see `auth/deps.py`):
 
 1. **Bearer admin token** — `Authorization: Bearer <token>`. Long-lived, intended for
    AI agents and scripts. This is what you should use headlessly.
-2. **Session cookie** — the signed `HttpOnly` cookie the browser panel uses.
+2. **Session cookie** — the signed `HttpOnly` cookie the browser panel uses. A `POST`, `PUT`, `PATCH`
+   or `DELETE` carrying that cookie is refused `403` when it arrives with a cross-site signal —
+   `Sec-Fetch-Site: cross-site`, or an `Origin` (or `Referer`, if there is no `Origin`) that is neither
+   this request's `Host` nor `BUNCHA_AI_PUBLIC_URL` (#964). A bearer request is not judged on its
+   origin, and a scripted client that sends none of those headers is allowed: the refusal is on
+   evidence, not on absence.
 
 How each credential is verified, how long it lives, how it is revoked, and what to do when one is
 lost is written up in [`authentication.md`](authentication.md).
