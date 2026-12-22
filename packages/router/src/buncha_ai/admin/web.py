@@ -171,7 +171,7 @@ from .api import TOKEN_MINT_REFUSAL
 from .body_guard import (
     MAX_ADMIN_BODY_BYTES,
     PublicFormTooLarge,
-    announced_body_too_large,
+    body_too_large,
     human_body_limit,
     read_public_form,
 )
@@ -6167,8 +6167,9 @@ async def model_params_update(
         return RedirectResponse("/login", status_code=303)
     # #258: Starlette buffers a form — including any file field — with no limit, and this route only
     # reads a handful of fields. Refuse an oversized submission before the form is read, the same way
-    # the proxy refuses a body (§7).
-    if announced_body_too_large(request):
+    # the proxy refuses a body (§7). #953: `body_too_large` rather than the announced-header helper,
+    # because a chunked submission announces nothing and Starlette would have buffered it whole.
+    if body_too_large(request):
         return await _redirect(
             request, "/model-params", category="error",
             message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
@@ -6755,7 +6756,10 @@ async def settings_update(
     # this handler runs, which would put the size check below the thing it exists to bound.
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
-    if announced_body_too_large(request):
+    # `body_too_large`, not the announced-header helper: this is a self-guarded path, so the floor reads
+    # the body and leaves its measurement on the scope, and a chunked submission that announced nothing
+    # is refused here with this page's own flash instead of being buffered whole (#258, #953).
+    if body_too_large(request):
         return await _redirect(
             request, "/settings", category="error",
             message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",

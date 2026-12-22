@@ -347,10 +347,18 @@ nothing that route does — the CSRF check, the session lookup, a size check —
 bytes past the ceiling are buffered. A body that announces no `Content-Length` (chunked transfer) is
 refused *during* the read rather than after it. Two things the floor deliberately does not do: it leaves
 `/v1` alone (that surface bounds itself, at a ceiling that exists because a prompt is a payload and a form
-is not), and it leaves the four public forms and the two admin forms and both config imports to the
-refusal each already writes in its own wording — the public forms are four times tighter (512 KB, 8 fields,
-no file part; `docs/self-host-https.md`) and the import names its own limit — every one of which is at or below
-this ceiling, so a route that ever lost its own guard would still be bounded here.
+is not), and it leaves the **sentence** on the four public forms and the two admin forms and both config
+imports to the refusal each already writes — the public forms are four times tighter (512 KB, 8 fields,
+no file part; `docs/self-host-https.md`) and the import names its own limit, so those wordings tell the
+caller more than a generic 413 and each ceiling is at or below this one.
+
+#953 narrowed what "leaves" means: those six paths were *skipped* by the floor, and their own checks read
+the `Content-Length` header — a header a chunked request does not send — so a body that announced nothing
+was buffered whole by `await request.form()` on `/settings` and `POST /model-params/{row_id}` and by
+`await request.body()` on both imports. The floor now reads every admin body, including those six, and puts
+what it measured on the request scope; the routes ask `body_too_large()`, which answers from that
+measurement when the floor ran and from the header when it did not. The exemption buys the better sentence,
+not an open-ended read.
 
 Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
 unique among **active** entries; a violation is a `422`/`409`. A username is also at least

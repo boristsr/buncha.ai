@@ -57,7 +57,7 @@ from ..settings_runtime import (
     mask_secret_map,
     masked_secret_keys,
 )
-from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
+from .body_guard import MAX_ADMIN_BODY_BYTES, body_too_large, human_body_limit
 from .config_io import (
     ConfigRefusal,
     apply_config,
@@ -787,13 +787,16 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
     # format decides which parser the body gets, so an unrecognised spelling has to be refused before
     # anything is parsed rather than producing a parse error blamed on the caller's document.
     fmt = _config_format(format)
-    if announced_body_too_large(request):
+    if body_too_large(request):
         raise HTTPException(
             status_code=413,
             detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
         )
     raw = await request.body()
-    if len(raw) > MAX_ADMIN_BODY_BYTES:  # chunked transfer: nothing was announced
+    if len(raw) > MAX_ADMIN_BODY_BYTES:
+        # Belt, not the working check (#953): the floor reads this route's body and refuses anything over
+        # the ceiling before the handler runs, so `raw` cannot reach here oversized — unless a deployment
+        # mounts the app without the middleware, which is why the line stays.
         raise HTTPException(
             status_code=413,
             detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
