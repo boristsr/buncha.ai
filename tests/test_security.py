@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ipaddress
 import logging
 import os
 import tempfile
@@ -26,7 +27,7 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.logging_config import REDACTED, configure_logging, redact_headers, redact_url
 from buncha_ai.main import app
 from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, Server, ShareScope, User
-from buncha_ai.proxy import ratelimit
+from buncha_ai.proxy import ratelimit, ssrf
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.proxy.errors import OpenAIAPIError
 from buncha_ai.proxy.ssrf import validate_engine_url
@@ -313,6 +314,123 @@ def test_ssrf_always_blocked_names_every_address_the_list_exists_to_catch() -> N
         for allow_private in (True, False):
             with pytest.raises(ValueError, match="blocked address"):
                 validate_engine_url(url, allow_private=allow_private)
+
+
+def test_an_ipv6_address_that_carries_an_ipv4_one_is_judged_as_that_ipv4() -> None:
+    """#946: `::ffff:a.b.c.d` is not a new public address, and `ipaddress` does not say it is.
+
+    Measured on the defective classifier: `ip_address("::ffff:100.100.100.200") == ip_address(
+    "100.100.100.200")` is False, and on that object `is_private`, `is_reserved` and `is_link_local`
+    all answer False, because Python tests the IPv6 constants and `::ffff:0:0/104` is neither
+    reserved nor link-local there. The always-blocked tier was therefore compared against IPv4 nets
+    and IPv4 objects it could never match, so the Alibaba metadata endpoint and the whole
+    `0.0.0.0/8` band read as **public** — savable even with `allow_private_engine_urls=false` — while
+    glibc dials the embedded IPv4 and the URL works as a pivot into internal space.
+
+    The equivalence is the property, asserted as pairs rather than one case per spelling: whatever the
+    plain IPv4 address is, the spelling that carries it has to be the same thing.
+    """
+    for plain, carrying in (
+        ("169.254.169.254", "::ffff:169.254.169.254"),  # IPv4 link-local, incl. cloud metadata
+        ("100.100.100.200", "::ffff:100.100.100.200"),  # Alibaba metadata, blocked by name
+        ("0.0.0.5", "::ffff:0.0.0.5"),  # "this" network
+        ("224.0.0.5", "::ffff:224.0.0.5"),  # IPv4 multicast
+        ("255.255.255.255", "::ffff:255.255.255.255"),  # broadcast
+        ("240.0.0.1", "::ffff:240.0.0.1"),  # reserved for future use
+        ("127.0.0.1", "::ffff:127.0.0.1"),  # loopback: the policy tier, not the block list
+        ("10.1.2.3", "::ffff:10.1.2.3"),  # a LAN engine
+        ("8.8.8.8", "::ffff:8.8.8.8"),  # genuinely external
+    ):
+        assert ssrf._address_tier(ipaddress.ip_address(carrying)) == ssrf._address_tier(
+            ipaddress.ip_address(plain)
+        ), f"{carrying} is judged differently from {plain}"
+
+
+def test_ssrf_blocks_the_mapped_spelling_of_every_always_blocked_address() -> None:
+    """The same battery as above, spelled `::ffff:`, refused whatever the operator sets.
+
+    `100.100.100.200` and `0.0.0.0/8` are the two the ticket measured as passing the guard. The
+    metadata address was already refused here by accident — `is_link_local` happens to answer True
+    for its mapped form — and stays asserted so a future classifier cannot lose it while fixing the
+    others.
+    """
+    for url in (
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://[::ffff:100.100.100.200]/",
+        "http://[::ffff:0.0.0.5]:8000/",
+        "http://[::ffff:224.0.0.5]/",
+        "http://[::ffff:255.255.255.255]/",
+        "http://[::ffff:240.0.0.1]/",
+    ):
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="blocked address"):
+                validate_engine_url(url, allow_private=allow_private)
+
+
+def test_a_mapped_private_address_is_still_a_policy_tier_decision() -> None:
+    """Normalising must not turn someone's LAN into the block list.
+
+    `::ffff:127.0.0.1` and `::ffff:10.1.2.3` are the private tier, exactly as their IPv4 forms are:
+    permitted by the shipped default and refused by the hardening switch. A mapped **public** address
+    also keeps #284's answer — `public is True`, so plain HTTP to it is still badged as insecure
+    rather than being waved through as internal because the spelling looked exotic.
+    """
+    for url in ("http://[::ffff:127.0.0.1]:8000", "http://[::ffff:10.1.2.3]:8000"):
+        verdict = validate_engine_url(url, allow_private=True)
+        assert verdict.public is False, url
+        with pytest.raises(ValueError, match="private/loopback"):
+            validate_engine_url(url, allow_private=False)
+    assert validate_engine_url("http://[::ffff:8.8.8.8]:8000", allow_private=False).public is True
+
+
+def test_a_6to4_address_is_judged_as_the_ipv4_it_embeds() -> None:
+    """The other form the ticket named: `2002:xxxx:xxxx::` carries an IPv4 address in bits 16..47.
+
+    Packets to a 6to4 address reach the anycast relay `192.88.99.1`, which forwards them to that
+    embedded address, so `2002:a9fe:a9fe::` is a route to `169.254.169.254` on a deployment with a
+    relay. Python reports `2002::/16` as private, which under the shipped default would have permitted
+    it — only the embedded address can be classified correctly. A 6to4 address embedding a public IPv4
+    stays public, and a relay-less, address-honest 6to4 engine is left alone.
+    """
+    for url in ("http://[2002:a9fe:a9fe::]/", "https://[2002:6464:64c8::]/"):  # 169.254.169.254, 100.100.100.200
+        for allow_private in (True, False):
+            with pytest.raises(ValueError, match="blocked address"):
+                validate_engine_url(url, allow_private=allow_private)
+    assert ssrf._address_tier(ipaddress.ip_address("2002:c0a8:1::")) == "private"  # 192.168.0.1
+    assert validate_engine_url("http://[2002:0101:0101::]:8000", allow_private=False).public is True
+
+
+def test_a_teredo_address_is_not_reclassified_as_the_ipv4_in_its_peer_field() -> None:
+    """The guard does not guess about a form whose embedded fields are not the destination.
+
+    Teredo (`2001::/32`) embeds the tunnel server's and the peer's IPv4, and the socket is opened to a
+    relay rather than to either of them, so reclassifying `2001::…` as "the private address inside it"
+    would refuse machines on an invented answer. This pins that no normalisation happens: the v6 object
+    comes back unchanged, and whatever CPython's IPv6 tiers say is what the guard says.
+    """
+    for spelled in ("2001::", "2001::ffff:7f00:1", "2001:db8::1"):
+        ip = ipaddress.ip_address(spelled)
+        assert ssrf._classification_address(ip) is ip, spelled
+
+
+def test_a_refusal_names_both_spellings_when_they_differ() -> None:
+    """An operator who typed `[::ffff:169.254.169.254]` has to be told *that* host is the problem.
+
+    A sentence about `169.254.169.254` alone reads like the guard matched the wrong address, and the
+    same sentence is what a card, an API field and a notification show (#289's verdict). Both spellings
+    appear for exactly as long as they differ, and nothing appears for a plain address.
+    """
+    with pytest.raises(ValueError) as exc:
+        validate_engine_url("http://[::ffff:100.100.100.200]/", allow_private=True)
+    detail = str(exc.value)
+    assert "100.100.100.200" in detail and "::ffff:100.100.100.200" in detail
+    with pytest.raises(ValueError) as exc:
+        validate_engine_url("http://100.100.100.200/", allow_private=True)
+    assert "embedded in" not in str(exc.value)
+    verdict = ssrf.engine_address_verdict("http://[::ffff:0.0.0.5]:8000", allow_private=True)
+    assert verdict is not None and verdict.tier == "blocked"
+    assert "0.0.0.5" in verdict.reason and "::ffff:0.0.0.5" in verdict.reason
+    assert verdict.literal == "::ffff:0.0.0.5"
 
 
 def test_ssrf_guard_rejects_aws_ipv6_metadata_url_via_api() -> None:

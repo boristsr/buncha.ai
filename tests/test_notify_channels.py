@@ -305,6 +305,25 @@ def test_a_target_that_resolves_into_the_metadata_endpoint_is_refused(dns) -> No
     assert "always-blocked" in str(exc.value)
 
 
+@pytest.mark.parametrize(
+    "url",
+    ["https://[::ffff:169.254.169.254]/", "https://[::ffff:100.100.100.200]/",
+     "https://[2002:a9fe:a9fe::]/"],
+)
+def test_a_target_that_carries_a_blocked_ipv4_inside_an_ipv6_spelling_is_refused(url: str) -> None:
+    """#946 at the door an ordinary account types into.
+
+    `notification_target_verdict` is the narrowest of the three SSRF questions and the one whose
+    author changed in #683, so the bypass was reachable without any server row: an account-written
+    Gotify target spelled `::ffff:169.254.169.254` classified as private — permitted — while glibc
+    dialed the metadata endpoint. Both spellings of the same address have to meet the same refusal,
+    and a literal needs no resolver for the check to run.
+    """
+    with pytest.raises(ValueError) as exc:
+        ch.validate_channel_target(url)
+    assert "always-blocked" in str(exc.value)
+
+
 def test_a_target_whose_host_does_not_resolve_is_refused(dns) -> None:
     """#390's lesson at the save door: a typo'd host would otherwise read as configured and silent."""
     with pytest.raises(ValueError) as exc:

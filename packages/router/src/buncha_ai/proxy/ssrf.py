@@ -9,7 +9,9 @@ cloud instance-metadata endpoint. This module validates a URL before it is store
 * the URL must be one the transport can parse — the guard asks httpx, the same library that will
   later dial the URL, so nothing that cannot be dialed is stored as if it could (#260);
 * the host must resolve (DNS-resolved IPs are checked, not just the literal string);
-* every resolved address is tested against a block-list.
+* every resolved address is tested against a block-list — and an IPv6 spelling that *carries* an IPv4
+  address is tested as that IPv4, because that is what the socket dials (`_classification_address`,
+  #946: `::ffff:169.254.169.254` and `2002:a9fe:a9fe::` used to read as public);
 
 Two tiers of addresses are distinguished:
 
@@ -75,6 +77,67 @@ _ALWAYS_BLOCK_IPS = {
 }
 
 
+def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address carried *inside* an IPv6 one, or None when it carries none.
+
+    Two forms do this, and both are dialable by a router that classifies the literal it was given:
+
+    * **IPv4-mapped** (`::ffff:a.b.c.d`). glibc routes these to the IPv4 destination, so
+      `http://[::ffff:169.254.169.254]/` really asks for the metadata endpoint while — measured —
+      `is_link_local` and `is_reserved` both answer False on the v6 form, because Python tests the
+      v6 constants and `::ffff:0:0/104` is neither link-local nor reserved there. Only the
+      `is_private` half happens to catch it, and that is the tier the default policy *permits*.
+    * **6to4** (`2002:xxxx:xxxx::`). Bits 16..47 are an IPv4 address, and packets reach it through
+      the anycast relay `192.88.99.1`, which forwards them to that embedded address — so a deployment
+      with a relay can be pivoted into `2002:a9fe:a9fe::` (= 169.254.169.254) the same way.
+
+    **Teredo (`2001::/32`) is deliberately not normalised.** Its embedded fields name the tunnel's
+    server and peer, not the destination the socket is opened to: the packet goes to a Teredo relay.
+    Calling `2001::x` "the private address inside it" would be an invented answer, and refusing it
+    would be a policy the router has not measured. Nothing in this function guesses.
+    """
+    value = int(ip)
+    if value >> 112 == 0x2002:  # 6to4: the next 32 bits are the embedded IPv4
+        return ipaddress.IPv4Address((value >> 80) & 0xFFFFFFFF)
+    return None
+
+
+def _classification_address(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """What this module's tiers should be asked about (#946).
+
+    One choke point, because `ipaddress` does not treat a v6 address that contains a v4 one as equal
+    to it: `ip_address("::ffff:100.100.100.200") == ip_address("100.100.100.200")` is False, so the
+    always-blocked-by-name set (the Alibaba metadata endpoint) and the IPv4 net list
+    (`0.0.0.0/8`, `169.254.0.0/16`) never matched the mapped form, and `_private_or_loopback` read
+    the v6 constants instead of the address the socket actually dials. Classifying the embedded
+    address makes the mapped spelling and the plain IPv4 one the same decision, which is what the
+    guard has always meant.
+    """
+    if ip.version == 6:
+        mapped = ip.ipv4_mapped
+        if mapped is not None:
+            return mapped
+        embedded = _embedded_ipv4(ip)
+        if embedded is not None:
+            return embedded
+    return ip
+
+
+def _describe(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    """The address a tier decision was made on, naming the spelling it came from when they differ.
+
+    An operator reading "blocked address (169.254.169.254)" about a URL they typed as
+    `[::ffff:169.254.169.254]` would think the guard had matched the wrong host. Both spellings are
+    in the sentence for exactly as long as they differ.
+    """
+    checked = _classification_address(ip)
+    if checked == ip:
+        return str(ip)
+    return f"{checked}, embedded in {ip}"
+
+
 def _always_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if ip in _ALWAYS_BLOCK_IPS:
         return True
@@ -103,7 +166,13 @@ def _address_tier(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
     One classifier for both entry points in this module, so the save-time refusal and #277's
     policy question ("is this stored URL violating the private-address switch?") can never
     disagree about what an address is.
+
+    The classification is asked of `_classification_address`, not of the literal: a v6 spelling that
+    carries a v4 address has to be judged as that v4 address, or `::ffff:0.0.0.5` is permitted where
+    `0.0.0.5` is refused (#946). Every caller in this module goes through here, so the normalisation
+    is one rule rather than four.
     """
+    ip = _classification_address(ip)
     if _always_blocked(ip):
         return "blocked"
     if _private_or_loopback(ip):
@@ -213,15 +282,16 @@ def validate_engine_url(url: str, *, allow_private: bool = True) -> EngineUrlVer
         raise ValueError(f"engine_url host does not resolve: {host}")
 
     for info in infos:
-        tier = _address_tier(ipaddress.ip_address(info[4][0]))
+        ip = ipaddress.ip_address(info[4][0])
+        tier = _address_tier(ip)
         if tier == "blocked":
             raise ValueError(
-                f"engine_url resolves to a blocked address ({info[4][0]}); internal or "
+                f"engine_url resolves to a blocked address ({_describe(ip)}); internal or "
                 "metadata ranges cannot be used as an engine target"
             )
         if tier == "private" and not allow_private:
             raise ValueError(
-                f"engine_url resolves to a private/loopback address ({info[4][0]}); "
+                f"engine_url resolves to a private/loopback address ({_describe(ip)}); "
                 "set BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=true to permit self-hosted engines"
             )
 
@@ -263,7 +333,7 @@ def policy_violation(url: str) -> str | None:
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         if _address_tier(ip) == "private":
-            return f"resolves to a private or loopback address ({ip})"
+            return f"resolves to a private or loopback address ({_describe(ip)})"
     return None
 
 
@@ -307,8 +377,8 @@ def notification_target_verdict(url: str) -> str | None:
         ip = ipaddress.ip_address(info[4][0])
         if _address_tier(ip) == "blocked":
             return (
-                f"{host} resolves to {ip}, which is in the always-blocked set (link-local, cloud "
-                "metadata and reserved ranges are never a notification target)"
+                f"{host} resolves to {_describe(ip)}, which is in the always-blocked set (link-local, "
+                "cloud metadata and reserved ranges are never a notification target)"
             )
     return None
 
@@ -330,12 +400,20 @@ class EngineAddressVerdict:
 
     tier: str
     address: str
+    # The spelling the resolver actually returned, when it differs from `address` (#946). A card that
+    # says "blocked address (169.254.169.254)" about a URL typed as `[::ffff:169.254.169.254]` reads
+    # like the guard matched the wrong host, so the literal is kept beside the classified answer.
+    literal: str | None = None
+
+    @property
+    def shown(self) -> str:
+        return self.address if self.literal is None else f"{self.address} (mapped from {self.literal})"
 
     @property
     def reason(self) -> str:
         if self.tier == "blocked":
-            return f"resolves to a blocked address ({self.address})"
-        return f"resolves to a private or loopback address ({self.address})"
+            return f"resolves to a blocked address ({self.shown})"
+        return f"resolves to a private or loopback address ({self.shown})"
 
 
 def engine_address_verdict(url: str, *, allow_private: bool = True) -> EngineAddressVerdict | None:
@@ -374,10 +452,12 @@ def engine_address_verdict(url: str, *, allow_private: bool = True) -> EngineAdd
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         tier = _address_tier(ip)
+        checked = _classification_address(ip)
+        literal = str(ip) if checked != ip else None
         if tier == "blocked":
-            return EngineAddressVerdict(tier="blocked", address=str(ip))
+            return EngineAddressVerdict(tier="blocked", address=str(checked), literal=literal)
         if tier == "private" and not allow_private:
-            return EngineAddressVerdict(tier="private", address=str(ip))
+            return EngineAddressVerdict(tier="private", address=str(checked), literal=literal)
     return None
 
 

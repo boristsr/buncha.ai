@@ -335,15 +335,19 @@ def test_the_predicate_names_the_private_tier_and_nothing_else():
     different reason; crediting the switch for those would tell an owner a falsehood about why their
     machine went dark.
     """
-    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN, "http://10.10.0.5:9", "http://127.0.0.1:8000"):
+    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN, "http://10.10.0.5:9", "http://127.0.0.1:8000",
+                "http://[::ffff:10.10.0.5]:9", "http://[::ffff:127.0.0.1]:8000",  # #946's spelling
+                ):
         verdict = policy_violation(url)
         assert verdict is not None, url
         assert "private or loopback" in verdict, url
-    for url in (PUBLIC, "http://8.8.4.4", "https://1.0.0.1:443"):
+    for url in (PUBLIC, "http://8.8.4.4", "https://1.0.0.1:443", "http://[::ffff:8.8.4.4]"):
         assert policy_violation(url) is None, url
 
     # Always blocked, therefore never this switch's decision (#262 included).
-    for url in (METADATA, AWS_V6, "http://100.100.100.200/", "http://[fe80::1]/"):
+    for url in (METADATA, AWS_V6, "http://100.100.100.200/", "http://[fe80::1]/",
+                "http://[::ffff:100.100.100.200]/", "http://[2002:a9fe:a9fe::]/",  # #946's spellings
+                ):
         assert policy_violation(url) is None, url
     # Refused on save for reasons the switch has no opinion about (#275, #260, a dead host).
     for url in ("http://user:secret@127.0.0.1:9/", "127.0.0.1:9", "ftp://127.0.0.1:9/",
@@ -358,7 +362,8 @@ def test_the_predicate_and_the_save_guard_never_disagree_about_what_is_private()
     pass calling it a violation are the same verdict, so a row can never be saved and then blamed on
     the switch, or stopped although the switch would let it be saved.
     """
-    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN):
+    for url in (LOOPBACK, V6_LOOPBACK, LAN, V6_LAN,
+                "http://[::ffff:127.0.0.1]:8000", "http://[::ffff:192.168.1.40]:8080"):
         with pytest.raises(ValueError, match="private/loopback"):
             validate_engine_url(url, allow_private=False)
         assert policy_violation(url) is not None, url
@@ -366,16 +371,18 @@ def test_the_predicate_and_the_save_guard_never_disagree_about_what_is_private()
 
     # Reserved but not loopback: still the always-blocked tier's, so the switch owns neither the save
     # refusal nor a stored row (#302's boundary — the carve-out is loopback, not the whole band).
-    for url in ("http://[::2]/", "http://240.0.0.1/", "http://255.255.255.255/", "http://[100::1]/"):
+    for url in ("http://[::2]/", "http://240.0.0.1/", "http://255.255.255.255/", "http://[100::1]/",
+                "http://[::ffff:240.0.0.1]/", "http://[::ffff:255.255.255.255]/"):
         with pytest.raises(ValueError, match="blocked address"):
             validate_engine_url(url, allow_private=True)
         assert policy_violation(url) is None, url
 
-    for url in (PUBLIC, PUBLIC_ALT):
+    for url in (PUBLIC, PUBLIC_ALT, "http://[::ffff:8.8.8.8]:8080"):
         validate_engine_url(url, allow_private=False)  # savable while the switch is off
         assert policy_violation(url) is None, url
 
-    for url in (METADATA, AWS_V6, "http://user:secret@127.0.0.1:9/", DEAD_HOST):
+    for url in (METADATA, AWS_V6, "http://[::ffff:169.254.169.254]/",
+                "http://user:secret@127.0.0.1:9/", DEAD_HOST):
         with pytest.raises(ValueError):
             validate_engine_url(url, allow_private=False)
         assert policy_violation(url) is None, url  # not the switch's to report

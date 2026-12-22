@@ -1209,6 +1209,31 @@ Two tiers:
 * **Private / loopback** (`127/8`, `10/8`, `172.16/12`, `192.168/16`, `::1`, `fc00::/7`) —
   permitted by default because this is a self-hosted router that dials your own engines.
 
+**An IPv6 spelling that carries an IPv4 address is judged as that IPv4 (#946).** `::ffff:169.254.169.254`
+and `169.254.169.254` are the same destination — glibc dials the embedded address — but Python does not
+say so: on `::ffff:100.100.100.200` `is_private`, `is_reserved` and `is_link_local` all answer False,
+because those test the IPv6 constants, and the always-blocked list was compared against IPv4 objects it
+could never match. Measured, the Alibaba metadata endpoint and the whole `0.0.0.0/8` band therefore read
+as **public** and were savable even with `BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=false`. The guard now
+classifies the embedded address before it asks either tier, in one place, so all four questions this
+module answers move together: the save-time refusal, #277's revocation predicate, #289's health-cycle
+re-ask, and #683's notification-target check (the last one reachable with no server row at all, because
+an ordinary account types that URL).
+
+* **IPv4-mapped** (`::ffff:a.b.c.d`) — classified as `a.b.c.d`.
+* **6to4** (`2002:xxxx:xxxx::`, bits 16..47 being an IPv4 address) — classified as the embedded address,
+  because a 6to4 packet reaches the anycast relay `192.88.99.1`, which forwards it to that address.
+* **Teredo** (`2001::/32`) — **not** reclassified. Its embedded fields name the tunnel's server and peer,
+  not the destination the socket is opened to, so refusing `2001::…` as "the private address inside it"
+  would be a policy built on a guess. Whatever Python's IPv6 tiers say is what the guard says.
+
+Normalising decides nothing new: a mapped or 6to4 address lands in whichever tier its IPv4 belongs to, so
+someone's LAN spelled `::ffff:10.1.2.3` is still permitted by the default and refused by the switch, and
+a mapped **public** address is still `public`, which keeps #284's insecure-transport badge working. When
+the two spellings differ, a refusal names both — `resolves to a blocked address (169.254.169.254,
+embedded in ::ffff:169.254.169.254)` — in the card, the `guard_reason` column and the notification, so
+the sentence matches the URL the operator typed.
+
 ```bash
 # Default: dialing your own loopback / LAN engines works out of the box.
 BUNCHA_AI_ALLOW_PRIVATE_ENGINE_URLS=true
