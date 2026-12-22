@@ -1873,7 +1873,7 @@ no other module can test.
   are bounded by a fixed 2 MiB: the config import is refused with 413 before `yaml.safe_load` sees it —
   an unbounded YAML document is an out-of-memory router — and the two large forms refuse an oversized
   submission before the form is parsed, since Starlette buffers a form (including any file field) with
-  no limit of its own. Those six self-guarded routes decide their own tighter ceiling from the **bytes the
+  no limit of its own. Those self-guarded routes decide their own tighter ceiling from the **bytes the
   guard measured**, not from `Content-Length` (#953): a chunked submission announces no length, so the
   header-only check was vacuous and the handler read the whole body anyway. The senders are accounts the
   router already trusts, so this is memory hygiene and
