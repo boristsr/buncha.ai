@@ -178,9 +178,10 @@ async def test_a_saturated_machine_hints_its_measured_drain_not_one_second() -> 
     """
     uid = uuid.uuid4().hex[:8]
     model = f"hint362-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
-    engine = await rl._start(rl._make_engine(model, slow_s=2.0), engine_port)
-    router = await rl._start(rl.router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, slow_s=2.0))
+    engine_port = engine.port
+    router = await rl._start(rl.router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)

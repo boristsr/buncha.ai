@@ -43,6 +43,7 @@ the test. The failure being removed here is the machine refusing a port nobody e
 from __future__ import annotations
 
 import asyncio
+import socket
 import threading
 import time
 from typing import NamedTuple
@@ -140,6 +141,22 @@ def start_blocking(app: FastAPI, *, lifespan: str = "on") -> Live:
                 f"a box too slow to bring a server up, not a refused bind"
             )
         time.sleep(0.05)
+
+
+def hold_unused_port() -> socket.socket:
+    """Bind a TCP port and **keep it bound**, returning the socket; the number is `sock.getsockname()[1]`.
+
+    Some tests need the absence of a server rather than a running one: a row pointing at a port where the
+    connection is refused, so a transport failure is what the router sees. Picking a number and releasing it
+    does not give that — a stranger can answer there, and the test's transport failure becomes someone else's
+    200. Holding the bind is the whole trick: the kernel cannot hand the number to anybody else while this
+    socket is open, and a client connecting to it is refused, because nothing ever called `listen`.
+
+    Call `close()` when the test is done, in the same `finally` that stops the servers.
+    """
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    return sock
 
 
 def stop_blocking(*lives: Live | tuple) -> None:

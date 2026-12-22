@@ -60,7 +60,6 @@ TESTS = Path(__file__).resolve().parent
 #: 4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked
 #:    from one generator expression, or taken from something that is not a `_free_port()` call at all.
 HANDS_A_GUESSED_PORT: tuple[str, ...] = (
-    "test_admission_note.py",
     "test_anthropic_passthrough.py",
     "test_api_surface.py",
     "test_capability_probe.py",
@@ -81,15 +80,12 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_model_params.py",
     "test_model_status_verdicts.py",
     "test_nested_router.py",
-    "test_no_message_content_logging.py",
     "test_pin_capacity.py",
     "test_pin_displacement.py",
     "test_pool_order_stepover.py",
     "test_proxy.py",
-    "test_queue_full_hint.py",
     "test_realtime.py",
     "test_reasoning_effort_authority.py",
-    "test_refusal_log.py",
     "test_request_patience.py",
     "test_residency_enforcement.py",
     "test_residency_shadow.py",
@@ -216,6 +212,25 @@ def test_a_synchronous_test_gets_a_port_that_answers_too() -> None:
     finally:
         live_uvicorn.stop_blocking(live)
     assert not live.task.is_alive(), "the engine thread outlived its stop: a leak the suite never sees"
+
+
+def test_a_held_port_refuses_a_client_rather_than_answering() -> None:
+    """The tests that want a dead engine need a port that *stays* nobody's, and a released number is not one.
+
+    Two properties, both cheap to assert and neither offered by `_free_port`: nothing can bind the number
+    while it is held, and a client that connects is refused. The second is the point — a stranger that had
+    taken a released number would have answered, and the test's transport failure would have become a 200.
+    """
+    held = live_uvicorn.hold_unused_port()
+    port = held.getsockname()[1]
+    try:
+        assert _port_taken(port), f"port {port} can be bound while its holder is open"
+        with pytest.raises(ConnectionRefusedError):
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                pass
+    finally:
+        held.close()
+    assert not _port_taken(port), "the port stayed taken after the socket closed"
 
 
 async def test_stop_points_at_the_teardown_a_thread_needs() -> None:

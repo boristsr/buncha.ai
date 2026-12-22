@@ -31,13 +31,11 @@ import asyncio
 import contextlib
 import json
 import os
-import socket
 import uuid
 from datetime import timedelta
 
 import httpx
 import pytest
-import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
@@ -46,6 +44,7 @@ from sqlmodel import select
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
+import live_uvicorn
 from buncha_ai import models
 from buncha_ai.auth.tokens import generate_client_key, hash_token
 from buncha_ai.config import get_settings
@@ -97,34 +96,11 @@ def _settings(**overrides):
             setattr(s, k, v)
 
 
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"server on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# The engine and the router are started by the helper that reads the port back from the socket uvicorn
+# bound, so a number cannot be taken between the pick and the bind (#939). Aliased rather than inlined:
+# five other modules import this harness, and `.port` is the only thing their code has to learn.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _admin_id() -> int:
@@ -308,8 +284,8 @@ async def test_model_unavailable_logs_one_null_server_row():
     case (a model the router never heard of) still logs nothing."""
     uid = uuid.uuid4().hex[:8]
     model, ghost = f"unavail-{uid}", f"noexist-{uid}"
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -342,9 +318,10 @@ async def test_model_warming_refusal_row_beside_the_probe_attempt_row():
     the row-for-row answer with no engine attempt behind it (#103 + #133)."""
     uid = uuid.uuid4().hex[:8]
     model = f"wedge133-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, always_500=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, always_500=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -373,9 +350,10 @@ async def test_queue_full_refusal_row_with_queue_wait():
     the (near-zero) wait that refusal ended; the served request keeps its normal row."""
     uid = uuid.uuid4().hex[:8]
     model = f"qfull133-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=0.8))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -427,9 +405,10 @@ async def test_a_per_key_refusal_answers_without_a_hint_and_names_its_bound():
     """
     uid = uuid.uuid4().hex[:8]
     model = f"perkey642-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=0.8))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -472,9 +451,10 @@ async def test_refusal_rows_carry_the_requests_transport():
     stream-only fault must not hide inside a blended count."""
     uid = uuid.uuid4().hex[:8]
     model = f"transport215-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=0.8, stream_sse=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=0.8, stream_sse=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -511,9 +491,10 @@ async def test_queue_timeout_refusal_row_and_queue_drains():
     a client wait before saying no) and the queue drains to zero after the cancellation."""
     uid = uuid.uuid4().hex[:8]
     model = f"qto133-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.2), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.2))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -548,9 +529,10 @@ async def test_server_offline_refusal_row_for_a_failed_waiter():
     loadtest tools count — while the request already dispatched to the engine finishes."""
     uid = uuid.uuid4().hex[:8]
     model = f"deadq133-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=0.8), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=0.8))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -582,9 +564,10 @@ async def test_sticky_target_unavailable_refusal_row():
     `model_resolved` even though no candidate was ever selected."""
     uid = uuid.uuid4().hex[:8]
     model = f"sticky133-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -628,9 +611,12 @@ async def test_a_chain_read_that_cannot_reach_its_engine_logs_a_refusal_row():
     uid = uuid.uuid4().hex[:8]
     model = f"relay670-{uid}"
     started = utcnow() - timedelta(seconds=30)  # the window the analytics read below asks about
-    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
+    dead = live_uvicorn.hold_unused_port()  # nothing can answer here: a transport failure, not a 503
+    dead_port = dead.getsockname()[1]
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key_row(admin_id)
@@ -656,6 +642,7 @@ async def test_a_chain_read_that_cannot_reach_its_engine_logs_a_refusal_row():
             assert got.status_code == 502, got.text
             assert got.json()["error"]["code"] == "upstream_error"
     finally:
+        dead.close()
         await _shutdown(engine, router)
 
     rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
@@ -693,9 +680,10 @@ async def test_a_chain_whose_machine_is_offline_logs_a_refusal_row():
     """
     uid = uuid.uuid4().hex[:8]
     model = f"offline670-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key_row(admin_id)
@@ -731,9 +719,12 @@ async def test_an_unknown_response_id_still_logs_nothing():
     """
     uid = uuid.uuid4().hex[:8]
     model = f"ghost670-{uid}"
-    engine_port, router_port, dead_port = _free_port(), _free_port(), _free_port()
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
+    dead = live_uvicorn.hold_unused_port()  # nothing can answer here: a transport failure, not a 503
+    dead_port = dead.getsockname()[1]
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key_row(admin_id)
@@ -765,6 +756,7 @@ async def test_an_unknown_response_id_still_logs_nothing():
             failed = await client.get(f"/v1/responses/{response_id}")
             assert failed.status_code == 502, failed.text
     finally:
+        dead.close()
         await _shutdown(engine, router)
 
     rows = await _relay_rows(key_id, "/v1/responses/{response_id}")
@@ -778,9 +770,10 @@ async def test_a_chain_with_an_unreadable_engine_key_logs_server_misconfigured()
     others — same class the dispatch door writes for the same fault."""
     uid = uuid.uuid4().hex[:8]
     model = f"key670-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key_row(admin_id)
@@ -838,8 +831,8 @@ async def test_an_oversized_body_logs_one_null_server_row():
     """
     uid = uuid.uuid4().hex[:8]
     model = f"oversize-{uid}"
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key, key_id = await _create_key_row(admin_id)
@@ -903,8 +896,8 @@ async def test_an_oversized_keyless_body_writes_its_row_as_keyless():
     uid = uuid.uuid4().hex[:8]
     model = f"keyless-size-{uid}"
     baseline = await _last_log_id()
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         with _settings(allow_anonymous_access=True, rate_limit_per_ip_unauth_per_min=60,
                        anonymous_max_request_body_bytes=4096):
@@ -973,8 +966,8 @@ async def test_realtime_handshake_denials_log_only_capacity_refusals():
     request would. 404 denials (unknown model) log nothing, exactly like the HTTP surface."""
     uid = uuid.uuid4().hex[:8]
     ghost, noexist = f"rt133-ghost-{uid}", f"rt133-noexist-{uid}"
-    router_port = _free_port()
-    router = await _start(router_app, router_port)
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -1001,9 +994,10 @@ async def test_realtime_turn_refusal_logs_null_server_row():
     writes. The session survives the refusal and the first turn keeps its served row."""
     uid = uuid.uuid4().hex[:8]
     model = f"rt133-slow-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
-    engine = await _start(_make_engine(model, slow_s=1.0), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, slow_s=1.0))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -1241,11 +1235,12 @@ async def test_completion_row_ts_is_stamped_at_completion_not_flush(monkeypatch)
     must carry the fixed stamp, never the real flush time."""
     uid = uuid.uuid4().hex[:8]
     model = f"stamp155-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
     stamp = utcnow() - timedelta(hours=1)  # reachable only through the request path
     monkeypatch.setattr(proxy_routes, "utcnow", lambda: stamp)
-    engine = await _start(_make_engine(model), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)
@@ -1267,11 +1262,12 @@ async def test_relayed_responses_rows_are_ts_stamped(monkeypatch):
     verbatim) must carry the fixed request-path clock, never the flush clock."""
     uid = uuid.uuid4().hex[:8]
     model = f"relay155-{uid}"
-    engine_port, router_port = _free_port(), _free_port()
     stamp = utcnow() - timedelta(hours=1)
     monkeypatch.setattr(proxy_routes, "utcnow", lambda: stamp)
-    engine = await _start(_make_engine(model, responses=True), engine_port)
-    router = await _start(router_app, router_port)
+    engine = await _start(_make_engine(model, responses=True))
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
     try:
         admin_id = await _admin_id()
         key = await _create_key(admin_id)

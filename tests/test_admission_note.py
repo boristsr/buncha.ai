@@ -335,8 +335,8 @@ async def test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_to
     now says which host was parked and why, while the caller's answer keeps its old wording."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-offline-{uid}"
-    router_port = rl._free_port()
-    router = await rl._start(router_app, router_port)
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -363,9 +363,10 @@ async def test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt():
     secret = f"PROMPT-MARKER-{uuid.uuid4().hex[:8]}"
     uid = uuid.uuid4().hex[:8]
     model = f"note341-qfull-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
-    engine = await rl._start(rl._make_engine(model, slow_s=0.8), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, slow_s=0.8))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -420,9 +421,10 @@ async def test_a_queue_timeout_note_names_the_machine_the_wait_ran_out_on():
     "one machine is at its cap", which is what decides whether the fix is more capacity or a retry."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-qto-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
-    engine = await rl._start(rl._make_engine(model, slow_s=1.2), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, slow_s=1.2))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -465,9 +467,10 @@ async def test_a_machine_that_died_mid_wait_is_named_as_server_offline():
     attempts, not admissions)."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-dead-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
-    engine = await rl._start(rl._make_engine(model, slow_s=0.8), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, slow_s=0.8))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -506,10 +509,11 @@ async def test_a_warming_refusal_names_the_machine_the_caller_should_wait_on():
     still loading. The gate skipped that candidate before its slot, so the note is the only record."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-warm-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
     # A wedged engine: the warm-up probe reaches it and fails, so the gate holds the candidate out.
-    engine = await rl._start(rl._make_engine(model, always_500=True), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, always_500=True))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -546,16 +550,17 @@ async def test_a_host_ruled_out_by_a_remembered_gap_reaches_a_note_only_via_a_re
     uid = uuid.uuid4().hex[:8]
     model = f"note341-gap-{uid}"
     only_gap_host = f"note341-gap2-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
     # A healthy engine that must never be asked: the remembered gap rules its host out at the walk.
-    gap_engine = await rl._start(rl._make_engine(model), engine_port)
-    router = await rl._start(router_app, router_port)
+    gap_engine = await rl._start(rl._make_engine(model))
+    engine_port = gap_engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
         gap_id = await rl._create_server(admin_id, engine_port, name=f"note341-gap-{uid}")
-        wedge_port = rl._free_port()
-        wedged = await rl._start(rl._make_engine(model, always_500=True), wedge_port)
+        wedged = await rl._start(rl._make_engine(model, always_500=True))
+        wedge_port = wedged.port
         warming_id = await rl._create_server(admin_id, wedge_port, name=f"note341-wedge-{uid}",
                                              single_model_mode=True)
         route_gaps.note(gap_id, "/v1/chat/completions")
@@ -600,10 +605,11 @@ async def test_a_load_the_engine_failed_is_named_on_the_refusal_that_never_asks_
     that could not bring a model up, told apart only by the reason the note carries."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-loadfail-{uid}"
-    engine_port, router_port = rl._free_port(), rl._free_port()
     # Slow enough that the probe gives up on it: on an opaque engine this probe *is* the load.
-    engine = await rl._start(rl._make_engine(model, slow_s=2.0), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(rl._make_engine(model, slow_s=2.0))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
@@ -639,8 +645,8 @@ async def test_a_denied_realtime_handshake_notes_the_parked_machine():
     own trace, and the note is rendered from that trace rather than from anything the turn would do."""
     uid = uuid.uuid4().hex[:8]
     model = f"note341-ws-{uid}"
-    router_port = rl._free_port()
-    router = await rl._start(router_app, router_port)
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)

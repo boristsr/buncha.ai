@@ -174,12 +174,12 @@ async def _run_with_engine(model: str, body, *, fail_message_fn=None) -> None:
     it too (`fail_message_fn`), and the same string has to be the one every scan looks for: a
     failure path that stores the prompt quotes the very text the caller sent.
     """
-    engine_port = rl._free_port()
-    router_port = rl._free_port()
     canary = _canary()
     fail = fail_message_fn(canary) if fail_message_fn else None
-    engine = await rl._start(_make_echo_engine(model, fail_message=fail), engine_port)
-    router = await rl._start(router_app, router_port)
+    engine = await rl._start(_make_echo_engine(model, fail_message=fail))
+    engine_port = engine.port
+    router = await rl._start(router_app)
+    router_port = router.port
     try:
         admin_id = await rl._admin_id()
         key = await rl._create_key(admin_id)
