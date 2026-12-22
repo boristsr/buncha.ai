@@ -3592,7 +3592,10 @@ async def server_edit_dismiss(
             message="Only the owner can dismiss this notice. The changes are recorded either way — "
                     "you can read the full trail, but clearing the alert is the owner's decision.",
         )
-    latest = await latest_edits(db, [server.id])
+    sid = server.id
+    if sid is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    latest = await latest_edits(db, [sid])
     if not latest:
         # Nothing to acknowledge: an owner's own edits write no rows, so a clean card never shows the
         # line and reaching here means the card changed under the click.
@@ -3604,7 +3607,7 @@ async def server_edit_dismiss(
     await db.commit()
     return await _redirect(
         request, "/servers", category="success",
-        message=f"Hid the notice about {latest[server.id]['actor_name']}'s changes. A later change "
+        message=f"Hid the notice about {latest[sid]['actor_name']}'s changes. A later change "
                 "to this server shows it again.",
     )
 
