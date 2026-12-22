@@ -1821,6 +1821,12 @@ waved through.
   keeps the TCP peer. Behind a proxy you list the proxy, because an entry is what makes its header
   worth more than the peer, and the address it yields is what this allow list and the sign-in and
   sign-up caps then key on.
+* **Every `X-Forwarded-For` header counts, not just the first (#965).** A header may repeat, and a
+  front proxy that appends a second one instead of comma-merging into the first is ordinary
+  behaviour. The order the headers arrived in is the order of the chain, so the caller's own entry
+  sits in the first header and the address the proxy saw in the last; reading only the first made
+  the caller's invention the answer while the right-to-left walk was still believed to prevent that.
+  All headers of the name are now joined into one chain before the walk starts.
 
 There is deliberately no "trust the last N hops" knob: a count is wrong the moment somebody adds a CDN,
 and it fails open. The worked Caddy example, the Docker-address detail and the two-request check are in

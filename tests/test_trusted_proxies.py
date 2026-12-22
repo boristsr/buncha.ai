@@ -17,6 +17,7 @@ import os
 
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
+from starlette.datastructures import Headers
 from structlog.testing import capture_logs
 
 from behind_proxy import behind_proxy
@@ -50,11 +51,18 @@ class _Peer:
 
 
 class _Request:
-    """The two attributes `client_ip` reads off a Request or a WebSocket handshake."""
+    """The two attributes `client_ip` reads off a Request or a WebSocket handshake.
+
+    Starlette's own `Headers` rather than a dict: a dict cannot hold two entries with the same name,
+    so a stub built from one can never express the shape #965 is about, and `getlist()` is not a
+    method a dict has.
+    """
 
     def __init__(self, peer: str | None, forwarded: str | None = None) -> None:
         self.client = _Peer(peer) if peer is not None else None
-        self.headers = {"x-forwarded-for": forwarded} if forwarded is not None else {}
+        self.headers = (
+            Headers({"x-forwarded-for": forwarded}) if forwarded is not None else Headers({})
+        )
 
 
 LOCAL = ["127.0.0.1/32"]

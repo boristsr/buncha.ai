@@ -591,7 +591,10 @@ both are needed:
   left. Walking right-to-left and returning the first address that is not itself a listed proxy is
   what makes a forged leftmost entry unreachable. This is also what `$proxy_add_x_forwarded_for`
   leaves behind: it appends the real peer to whatever the client sent, so the client's invention is
-  still there, and the only safe read is the one that starts at the end. There is deliberately no
+  still there, and the only safe read is the one that starts at the end. The same is true when the
+  proxy appends a **second header** rather than comma-merging: every `X-Forwarded-For` header is
+  joined into one chain, in the order they arrived, before that walk begins (#965), because the
+  caller's entry is the first header and the proxy's append is the last. There is deliberately no
   "trust the last N hops" knob — a count is wrong the moment somebody adds a CDN, and it fails open.
 
 Entries are one address or CIDR range per line, the same shape as the client IP allow list, and the
