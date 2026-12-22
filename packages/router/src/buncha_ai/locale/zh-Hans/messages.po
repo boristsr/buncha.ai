@@ -452,6 +452,12 @@ msgid ""
 msgstr "由 %(name)s 所有。作为管理员，你可以全面查看此服务器：其容量、加载、模型和指标都会向你展示。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
+msgid "owned by %(name)s"
+msgstr "归 %(name)s 所有"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it and see "
@@ -3250,11 +3256,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所有服务器</a>。"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "owned by %(name)s"
-msgstr "归 %(name)s 所有"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
