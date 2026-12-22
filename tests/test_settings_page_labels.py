@@ -144,7 +144,7 @@ def test_env_var_name_is_the_variable_pydantic_actually_reads():
 def test_page_renders_display_names_instead_of_raw_keys():
     html = _page()
     for label in (
-        "Server name", "Agent container name", "Public URL", "Allow private engine URLs",
+        "Server name", "Tunnel container name", "Public URL", "Allow private engine URLs",
         "Allow public signup", "Auto-approve signups", "Global queue depth",
         # SPEC-R1 retired "Per-server queue factor" (#393 comment 14939), so this list carries the two
         # queue controls that exist now: the one line every server shares, and the per-key bound on how

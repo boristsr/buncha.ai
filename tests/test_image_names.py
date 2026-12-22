@@ -104,7 +104,7 @@ def workflow_matrix() -> list[tuple[str, str]]:
 def test_the_publish_job_names_the_product_and_builds_the_right_dockerfiles():
     """A matrix entry whose name and Dockerfile are swapped publishes an agent under the router's name."""
     assert workflow_matrix() == [("buncha-ai", "Dockerfile.router"),
-                                 ("buncha-ai-agent", "Dockerfile.agent")]
+                                 ("buncha-ai-tunnel", "Dockerfile.tunnel")]
 
 
 def test_the_provenance_label_carries_the_product_name():
@@ -116,15 +116,15 @@ def test_the_provenance_label_carries_the_product_name():
 
 
 def test_the_generated_agent_command_names_a_published_package():
-    """`agent_image` and `agent_container_name` are what the panel pastes onto somebody else's host.
+    """`tunnel_image` and `tunnel_container_name` are what the panel pastes onto somebody else's host.
 
     The container base is checked *against the image name* rather than against a literal: the pair is the
-    thing a server owner reads, and a command that runs image `buncha-ai-agent` while naming the container
+    thing a server owner reads, and a command that runs image `buncha-ai-tunnel` while naming the container
     something else is the drift this guard exists to catch.
     """
     settings = Settings()
-    image_package = settings.agent_image.rsplit("/", 1)[-1].split(":")[0]
-    assert settings.agent_container_name == image_package == "buncha-ai-agent"
+    image_package = settings.tunnel_image.rsplit("/", 1)[-1].split(":")[0]
+    assert settings.tunnel_container_name == image_package == "buncha-ai-tunnel"
     assert image_package in {name for name, _ in workflow_matrix()}, (
         f"the generated command points at {image_package}, which this workflow does not build"
     )
@@ -156,6 +156,106 @@ def test_the_retired_image_name_remains_only_where_it_is_a_record():
     extra = {name: count for name, count in found.items() if name not in HISTORY}
     assert not missing, f"historical exception changed or vanished: {missing}"
     assert not extra, f"the retired image name is back in live text: {extra}"
+
+
+# -------------------------------------- the tunnel rename: the retired spellings (#941) --
+
+# #941 retired `buncha-ai-agent` as a **name** — image, distribution, module, console script,
+# `packages/agent`, `Dockerfile.agent`, the two settings keys, and the agent's build-stamp variable — while
+# keeping `agent` as the word for the process. That distinction is what this ledger enforces, because the
+# two halves fail differently. A leftover *name* is the silent half: a document that still tells a host to
+# pull `buncha-ai-agent` points at a package that has stopped receiving builds, which is #582's quiet
+# failure again. Deleting every *role* word is the wrong fix: `docs/terminology.md` rules the reading
+# (`agent` → 代理, with 客户端 ruled out precisely so a tunnel agent does not read as the caller), so the
+# prose keeps the word and only the identifiers move.
+#
+# Each shape is pinned to the files allowed to contain it, with a count, exactly as the `llm-router` ledger
+# above does. A new occurrence — in a document, a script, or a renamed-back identifier — is a red test
+# naming the file and the shape.
+TUNNEL_RENAME_SHAPES: dict[str, str] = {
+    "retired image, package and script name": "buncha-ai-agent",
+    "retired module name": "buncha_ai_agent",
+    "retired package directory": "packages/agent",
+    "retired Dockerfile": "Dockerfile.agent",
+    "retired setting key": "agent_image",
+    "retired setting key (container)": "agent_container_name",
+    "retired environment variable": "BUNCHA_AI_AGENT_",
+}
+
+#: Where each retired spelling may still appear, and how often. Every entry is a record, not an instruction:
+#: the workflow's matrix comment says which package stopped being written, `deployment.md` and
+#: `tunnel-agent.md` name the old image while explaining that pulling it now gets a frozen build, and
+#: `config.py`/`settings.md`/`deployment.md` name the old settings keys while saying nothing reads them.
+TUNNEL_RENAME_HISTORY: dict[str, dict[str, int]] = {
+    "retired image, package and script name": {
+        ".github/workflows/images.yml": 1,
+        "docs/deployment.md": 2,
+        "docs/tunnel-agent.md": 1,
+    },
+    "retired module name": {},
+    "retired package directory": {"docs/development.md": 1},
+    "retired Dockerfile": {},
+    "retired setting key": {
+        "docs/deployment.md": 3,
+        "docs/settings.md": 1,
+        "packages/router/src/buncha_ai/config.py": 1,
+    },
+    "retired setting key (container)": {
+        "docs/deployment.md": 2,
+        "docs/settings.md": 1,
+        "packages/router/src/buncha_ai/config.py": 1,
+    },
+    "retired environment variable": {
+        "docs/deployment.md": 1,
+        "docs/settings.md": 1,
+    },
+}
+
+
+def test_the_retired_tunnel_names_survive_only_as_records() -> None:
+    """Every spelling #941 retired is either gone or on the ledger above, per shape.
+
+    Checked shape by shape on the same tree walk the `llm-router` guard uses, so a red run names the shape
+    that came back rather than the whole rename.
+    """
+    texts = tracked_texts()
+    for shape, needle in TUNNEL_RENAME_SHAPES.items():
+        found: dict[str, int] = {}
+        for path, text in texts:
+            hits = sum(1 for line in text.splitlines() if needle in line)
+            if hits:
+                found[str(path.relative_to(REPO))] = hits
+        allowed = TUNNEL_RENAME_HISTORY.get(shape, {})
+        missing = {name: count for name, count in allowed.items() if found.get(name) != count}
+        extra = {name: count for name, count in found.items() if name not in allowed}
+        assert not missing, f"{shape}: recorded exception changed or vanished: {missing}"
+        assert not extra, f"{shape}: a name #941 retired is back in live text: {extra}"
+
+
+def test_the_tunnel_settings_are_renamed_without_a_shim() -> None:
+    """#941's ruling was a hard cutover, so neither old key may be read anywhere.
+
+    A fold would need a name in `RETIRED_SETTING_NAMES`; the maintainer ruled the opposite (one instance,
+    unlaunched software), and `_read_rows()` is what makes that safe rather than destructive. Asserted
+    against the code that decides it, because the doc claim and the behaviour diverge silently otherwise:
+    the old keys read as unknown settings, and an unknown stored row is skipped at boot, not applied.
+    """
+    from buncha_ai.settings_runtime import RETIRED_SETTING_NAMES, RUNTIME_SETTINGS
+
+    for retired in ("agent_image", "agent_container_name"):
+        assert retired not in RUNTIME_SETTINGS, f"{retired} is still a writable setting"
+        assert retired not in RETIRED_SETTING_NAMES, f"{retired} was folded after #941 ruled no shim"
+    live = Settings()
+    assert live.tunnel_image.endswith("buncha-ai-tunnel:latest"), live.tunnel_image
+
+    # The filter itself: a stored row is applied only for a live key or a named retirement. This is the
+    # sentence in `docs/deployment.md` §2 that promises an old row is inert rather than fatal, so it is
+    # checked rather than asserted about.
+    source = (REPO / "packages/router/src/buncha_ai/settings_runtime.py").read_text(encoding="utf-8")
+    assert "if row.key in RUNTIME_SETTINGS or row.key in RETIRED_SETTING_NAMES:" in source, (
+        "`_read_rows()` no longer filters unknown keys, so a stale `agent_image` row would reach "
+        "`_coerce` and raise KeyError at boot — the safety the hard cutover depends on"
+    )
 
 
 # ------------------------------------- the retired product name, in its brand shapes --

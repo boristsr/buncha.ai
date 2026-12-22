@@ -44,8 +44,8 @@ Three things have to exist, and none of them is on your machine:
 
 ## 2. Getting the agent image (once per person)
 
-The command in §4 pulls whatever the router's `agent_image` setting holds — the shipped default is
-`ghcr.io/OWNER/buncha-ai-agent:latest`. While the project is closed, that
+The command in §4 pulls whatever the router's `tunnel_image` setting holds — the shipped default is
+`ghcr.io/OWNER/buncha-ai-tunnel:latest`. While the project is closed, that
 package is **private** (#418), so an anonymous pull answers `unauthorized` — which looks like a broken
 image rather than what it is: the host has not proven who it is.
 
@@ -54,6 +54,11 @@ lets a package owned by a personal account be shared person-by-person: package p
 settings** → *Manage access* → invite, with the role **Read**, which means exactly "can download the
 package". That is all a pull needs, and it does not require access to the repository. Prefer this over
 being handed someone else's token: you mint your own, and removing you removes only you.
+
+The grant is on **one package**, so an image rename means asking again: this image was
+`buncha-ai-agent` until #941, and a grant made on that package does not open
+`buncha-ai-tunnel`. A pull of a package nobody shared with you answers `unauthorized`, which is the
+same message as a token that cannot authorise a pull — check which package the name is on first.
 
 Two things the owner has to know to do this, so say them when you ask:
 
@@ -74,7 +79,7 @@ Then create your own token and use it:
 
    ```bash
    docker login ghcr.io -u <your-github-username>
-   docker pull ghcr.io/OWNER/buncha-ai-agent:latest   # proves the grant works
+   docker pull ghcr.io/OWNER/buncha-ai-tunnel:latest   # proves the grant works
    ```
 
 One honest caveat while the repository is private: **package Read is the image, not the source.** You
@@ -83,7 +88,7 @@ Read on the *repository* as well and build from the tag you want:
 
 ```bash
 git clone --depth 1 --branch vX.Y.Z <repository-url> && cd <repository>
-docker build -f Dockerfile.agent -t ghcr.io/OWNER/buncha-ai-agent:vX.Y.Z .
+docker build -f Dockerfile.tunnel -t ghcr.io/OWNER/buncha-ai-tunnel:vX.Y.Z .
 ```
 
 ---
@@ -107,11 +112,12 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
   it with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` — but the token itself comes only
   from creation, or from rotating it, and rotating immediately drops the running agent.
 * **Check the image in that command before pasting it anywhere.** The router prints whatever its
-  `agent_image` setting holds at the time you ask, and an instance that has not been upgraded since that
+  `tunnel_image` setting holds at the time you ask, and an instance that has not been upgraded since that
   default changed prints a reference that cannot resolve. It should read
-  `ghcr.io/OWNER/buncha-ai-agent:<something you can pull>`. `latest` is the shipped default, and it is a
+  `ghcr.io/OWNER/buncha-ai-tunnel:<something you can pull>`. `latest` is the shipped default, and it is a
   real tag only once a release has published one: a `v*` tag is what publishes `latest`, and the renamed
-  packages started empty because GHCR has no rename (#582), so until the first release under this name
+  packages started empty because GHCR has no rename (#582, and again for this image under #941), so until
+  the first release under this name
   they carry `dev` and `dev-<sha>` only, and `latest` answers `manifest unknown` **after** a successful
   registry login — which reads as a broken image rather than as a tag that was never published (#594).
   Before that release, use `:dev`. Edit only that string; nothing else in the command changes.
@@ -121,12 +127,12 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
 ## 4. Run the agent on your inference host
 
 ```bash
-docker run -d --name buncha-ai-agent --restart unless-stopped \
+docker run -d --name buncha-ai-tunnel --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  ghcr.io/OWNER/buncha-ai-agent:latest
+  ghcr.io/OWNER/buncha-ai-tunnel:latest
 ```
 
 * `--network host` is there so the agent can reach `127.0.0.1:8000` — **your** host's loopback. On a
@@ -135,12 +141,12 @@ docker run -d --name buncha-ai-agent --restart unless-stopped \
   the engine's network or resolve the host from inside the container:
 
   ```bash
-  docker run -d --name buncha-ai-agent --restart unless-stopped \
+  docker run -d --name buncha-ai-tunnel --restart unless-stopped \
     -e ROUTER_URL="wss://router.example.com/tunnel" \
     -e TUNNEL_TOKEN="tun-…" \
     -e ENGINE_URL="http://host.docker.internal:8000" \
     --add-host=host.docker.internal:host-gateway \
-    ghcr.io/OWNER/buncha-ai-agent:latest
+    ghcr.io/OWNER/buncha-ai-tunnel:latest
   ```
 
 **On macOS and Windows, do not use the first command.** `--network host` joins the network namespace of
@@ -176,7 +182,7 @@ looks routable, and then every request to it fails on the engine hop (§6), beca
 Watch it once, immediately:
 
 ```bash
-docker logs -f buncha-ai-agent
+docker logs -f buncha-ai-tunnel
 ```
 
 What you want to see, in order: `agent_start`, then `connected`, then `welcome` carrying a
@@ -201,7 +207,7 @@ it. It is **reported, not verified**: whoever runs the container controls that s
 routing reads it, and the tag is there for you to see rather than for the router to act on. And it appears
 only while the tunnel is up: an agent that stopped connecting shows no tag, rather than the build it
 reported last. A tag reading `agent unknown` means the image carries no build stamp, which is what a plain
-`docker build -f Dockerfile.agent .` gives you — the published images always carry one (§8).
+`docker build -f Dockerfile.tunnel .` gives you — the published images always carry one (§8).
 
 To use it: mint a client key on the **Keys** page, then list what your key can see —
 

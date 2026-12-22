@@ -146,7 +146,7 @@ run's cancellation key and kills the slow set halfway through.
 
 ### Dependency refreshes
 
-`uv.lock` is what ships: both `Dockerfile.router` and `Dockerfile.agent` build with
+`uv.lock` is what ships: both `Dockerfile.router` and `Dockerfile.tunnel` build with
 `uv sync --frozen --no-dev --no-editable`, so the lock, not the constraint ranges in the `pyproject.toml`
 files, is the dependency set inside the image. Three rules that came out of measuring a full refresh:
 
@@ -220,14 +220,14 @@ asserts that no revision calls an unguarded Alembic operation.
 ## Repo layout
 
 ```
-pyproject.toml                 # uv workspace root (members: packages/router, packages/agent, packages/mcp)
+pyproject.toml                 # uv workspace root (members: packages/router, packages/tunnel, packages/mcp)
 packages/
   router/  src/buncha_ai/     # the router application (importable as buncha_ai)
     alembic/                   #   migrations (alembic.ini lives in packages/router/)
     locale/                    #   committed catalogs, one <lang>/messages.po each (#353); the
                                #   messages.pot sync writes here is a local artifact, not tracked
     templates/                 #   Jinja2 templates; the translatable corpus for extraction
-  agent/   src/buncha_ai_agent/      # the tunnel agent (importable as buncha_ai_agent)
+  tunnel/  src/buncha_ai_tunnel/ # the tunnel agent (importable as buncha_ai_tunnel)
   mcp/     src/buncha_ai_mcp/ # MCP server wrapping the admin API as agent tools
 scripts/
   locale/                      # the extract → merge → fill → coverage pipeline (#353), and the
@@ -238,6 +238,12 @@ docs/                          # api.md, admin-api.md, anthropic.md, extensibili
                              # deployment.md, settings.md, security.md, authentication.md,
                              # terminology.md, this file
 ```
+
+Two things are named `tunnel`, and they are not the same thing: `packages/tunnel/` is the **client**
+that runs on the inference host and dials out, while `packages/router/src/buncha_ai/tunnel/` is the
+router's own WebSocket endpoint and server registry that it dials. #941 renamed the client half,
+which was `packages/agent/`; the router's module was already `tunnel`, so the two never shared a
+name.
 
 ### Where each concern lives inside `buncha_ai`
 
@@ -1010,7 +1016,7 @@ Nothing in the tree builds or publishes a release: there are no pipeline files, 
 person. #316 is the ticket that turns them into a blocking check, and it is deliberately later — a
 gate that refuses a tag nobody has yet produced would be written against a version that does not exist.
 
-1. **Version bump.** `version` in `packages/router/pyproject.toml`, `packages/agent/pyproject.toml`
+1. **Version bump.** `version` in `packages/router/pyproject.toml`, `packages/tunnel/pyproject.toml`
    and `packages/mcp/pyproject.toml`, and `buncha_ai.__version__` — the three packages ship together,
    and the published `/openapi.json` reports the same number. A release that bumps some of them leaves
    the API documentation and the footer describing a build that is not the one running:
@@ -1063,7 +1069,7 @@ gate that refuses a tag nobody has yet produced would be written against a versi
    prevent, and `tests/test_docs_currency.py` checks the file's shape and its knob defaults, not whether
    its prose still reads true. That half is this step.
 6. **Tag, then build the images.** `git tag -a vX.Y.Z` on the commit that passed steps 4 and 5, push it,
-   then build and publish `Dockerfile.router` and `Dockerfile.agent` (`docs/deployment.md` §1 and §5).
+   then build and publish `Dockerfile.router` and `Dockerfile.tunnel` (`docs/deployment.md` §1 and §5).
    Images built from a different commit than the tag make the version in the footer a claim about code
    nobody shipped. The publish run does not stop at building: a job after the matrix asks GHCR whether
    **both** packages received the tag, because a two-image matrix with `fail-fast: false` reports

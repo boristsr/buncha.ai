@@ -37,7 +37,7 @@ from buncha_ai.models import (
 )
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.tunnel.registry import registry
-from buncha_ai_agent.client import connect_and_run
+from buncha_ai_tunnel.client import connect_and_run
 
 # Long set (#354): 9.9 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

@@ -5,7 +5,7 @@ description = "Priority-aware, OpenAI-compatible LLM inference router (uv worksp
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "buncha-ai",
-    "buncha-ai-agent",
+    "buncha-ai-tunnel",
     "buncha-ai-mcp",
 ]
 
@@ -21,11 +21,11 @@ dependencies = [
 exclude-newer = "3 days"
 
 [tool.uv.workspace]
-members = ["packages/router", "packages/agent", "packages/mcp"]
+members = ["packages/router", "packages/tunnel", "packages/mcp"]
 
 [tool.uv.sources]
 buncha-ai = { workspace = true }
-buncha-ai-agent = { workspace = true }
+buncha-ai-tunnel = { workspace = true }
 buncha-ai-mcp = { workspace = true }
 
 [dependency-groups]
@@ -63,7 +63,7 @@ addopts = "--strict-markers"
 line-length = 120
 target-version = "py314"
 # First-party roots so isort/known-first-party resolves workspace packages correctly.
-src = ["packages/router/src", "packages/agent/src", "packages/mcp/src", "tests"]
+src = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src", "tests"]
 
 [tool.ruff.lint]
 # Curated rule set: real-bug / correctness families, not formatting churn.
@@ -85,7 +85,7 @@ ignore = ["E501", "B008", "RUF001", "RUF002", "SIM105", "UP042"]
 [tool.mypy]
 python_version = "3.14"
 plugins = ["pydantic.mypy"]
-files = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
+files = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src"]
 # Pragmatic strictness: validate bodies of untyped defs and catch real issues,
 # without demanding a full annotation on every FastAPI/SQLModel handler up front.
 check_untyped_defs = true
@@ -118,7 +118,7 @@ disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload",
 # --- ty (Astral's Rust-based type checker) ---
 # Same check surface as mypy's `files` list, so `uv run ty check` (no args) runs the parity gate.
 [tool.ty.src]
-include = ["packages/router/src", "packages/agent/src", "packages/mcp/src"]
+include = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src"]
 
 # Baseline parity with the mypy override above: the same SQLModel noise surfaces in ty under
 # different rule names (arg-type→invalid-argument-type, union-attr/attr-defined→missing-attribute,

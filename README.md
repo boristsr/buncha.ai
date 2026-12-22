@@ -154,14 +154,14 @@ compose file, and Caddy obtains and renews its own. Coolify is the primary manag
 Register the server in the admin panel (tunnel mode) and the UI prints a copy-paste command:
 
 ```bash
-# The generated name is <agent_container_name>-<server name>-<id> (command.py:38-55),
+# The generated name is <tunnel_container_name>-<server name>-<id> (command.py:38-55),
 # so two servers reusing a friendly name still get distinct containers.
-docker run -d --name buncha-ai-agent-gpu1-7 --restart unless-stopped \
+docker run -d --name buncha-ai-tunnel-gpu1-7 --restart unless-stopped \
   --network host \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
   -e ENGINE_URL="http://127.0.0.1:8000" \
-  <registry>/buncha-ai-agent:latest
+  <registry>/buncha-ai-tunnel:latest
 ```
 
 Run it on the inference host. The agent connects outbound, the server flips online, models are
@@ -195,15 +195,15 @@ discovered automatically, and nothing on that machine is exposed to the internet
 Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
-pyproject.toml            # uv workspace root (members: packages/router, packages/agent, packages/mcp)
+pyproject.toml            # uv workspace root (members: packages/router, packages/tunnel, packages/mcp)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
-Dockerfile.agent          # tunnel agent image
+Dockerfile.tunnel         # tunnel agent image
 docker-compose.yml        # the buncha service; TLS belongs to whatever you put in front (#807)
 packages/
   router/                 # main application (importable as buncha_ai)
     src/buncha_ai/       #   config, db, models, admin, proxy, routing, tunnel, monitor, auth
     alembic/              #   migrations
-  agent/                  # inference-server agent (importable as buncha_ai_agent)
+  tunnel/                 # inference-server agent (importable as buncha_ai_tunnel)
   mcp/                    # MCP server wrapping the admin API as agent tools
     src/buncha_ai_mcp/   #   12 agent tools + a REST client for the admin API
 tests/

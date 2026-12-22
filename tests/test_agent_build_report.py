@@ -38,12 +38,12 @@ import pytest
 
 from buncha_ai.tunnel import protocol
 from buncha_ai.tunnel.registry import TunnelConnection, registry
-from buncha_ai_agent import buildinfo as agent_build
+from buncha_ai_tunnel import buildinfo as agent_build
 
 REPO = Path(__file__).resolve().parents[1]
 ROUTER_SRC = REPO / "packages" / "router" / "src" / "buncha_ai"
 ROUTER_DOCKERFILE = REPO / "Dockerfile.router"
-AGENT_DOCKERFILE = REPO / "Dockerfile.agent"
+AGENT_DOCKERFILE = REPO / "Dockerfile.tunnel"
 WORKFLOW = REPO / ".github" / "workflows" / "images.yml"
 DEPLOYMENT = REPO / "docs" / "deployment.md"
 TUNNEL_GUIDE = REPO / "docs" / "tunnel-agent.md"
@@ -137,7 +137,7 @@ def test_a_stamp_that_is_not_an_identity_is_discarded(stamp, payload: str) -> No
 
 
 def test_the_two_builders_bake_the_path_the_two_readers_read() -> None:
-    """`Dockerfile.agent` writes where `buncha_ai_agent/buildinfo.py` looks, and stops when it has no commit.
+    """`Dockerfile.tunnel` writes where `buncha_ai_tunnel/buildinfo.py` looks, and stops when it has no commit.
 
     Two constants in two languages with nothing else checking they agree. The per-file half matters:
     `tests/test_build_identity.py` compares the publish job's build args against the *union* of both
@@ -146,14 +146,14 @@ def test_the_two_builders_bake_the_path_the_two_readers_read() -> None:
     """
     dockerfile = AGENT_DOCKERFILE.read_text(encoding="utf-8")
     assert agent_build.DEFAULT_BUILD_INFO_PATH in dockerfile, (
-        f"Dockerfile.agent no longer writes {agent_build.DEFAULT_BUILD_INFO_PATH}"
+        f"Dockerfile.tunnel no longer writes {agent_build.DEFAULT_BUILD_INFO_PATH}"
     )
     assert "if not commit" in dockerfile, (
         "the bake step no longer treats a missing commit as 'bake nothing'"
     )
 
 
-def test_the_agent_image_declares_every_build_arg_the_publish_job_passes() -> None:
+def test_the_tunnel_image_declares_every_build_arg_the_publish_job_passes() -> None:
     """Both image legs get one set of `--build-arg`s, so each Dockerfile has to declare them itself.
 
     An `ARG` a Dockerfile does not declare is dropped without a word in the Actions log, and an empty

@@ -52,7 +52,7 @@ from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.routing.metrics import metrics_registry
 from buncha_ai.routing.pins import pin_table
 from buncha_ai.tunnel.registry import registry
-from buncha_ai_agent.client import connect_and_run
+from buncha_ai_tunnel.client import connect_and_run
 
 # Long set (#354): 8.9 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow

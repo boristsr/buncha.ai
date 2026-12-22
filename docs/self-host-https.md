@@ -252,7 +252,7 @@ limit, not the proxy's.
   it; separately, `stream_timeout` forcibly closes streaming requests older than the value, and
   defaults to *no timeout*. Leave `stream_timeout` alone for a router front end: a tunnel agent holds
   one WebSocket open indefinitely by design. A reload does cost every connected agent a reconnect —
-  the agent reconnects forever with capped exponential backoff (`packages/agent/.../client.py`), so a
+  the agent reconnects forever with capped exponential backoff (`packages/tunnel/.../client.py`), so a
   disconnected server flips to `offline` in the panel and comes back within the backoff window rather
   than needing a hand.
 * The front-end failure modes worth recognising are Caddy's, not the router's: a name in the Caddyfile

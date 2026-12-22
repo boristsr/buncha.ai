@@ -470,7 +470,7 @@ The response is a `ServerCreated` — the server plus two **shown-once** secrets
   "route_matrix_probed_at": null, "route_matrix_authenticated": null,
   "created_at": "2026-10-16T18:40:00Z", "last_seen_at": null,
   "tunnel_token": "tun-…",
-  "docker_command": "docker run -d --name buncha-ai-agent-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/buncha-ai-agent:latest"
+  "docker_command": "docker run -d --name buncha-ai-tunnel-gpu1-7 --restart unless-stopped \\\n  --network host \\\n  -e ROUTER_URL=\"wss://router.example.com/tunnel\" \\\n  -e TUNNEL_TOKEN=\"tun-…\" \\\n  -e ENGINE_URL=\"http://127.0.0.1:8000\" \\\n  <registry>/buncha-ai-tunnel:latest"
 }
 ```
 

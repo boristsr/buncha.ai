@@ -36,7 +36,7 @@ log = get_logger("agent.buildinfo")
 #: compose file can hand one environment to both services, and an operator repointing the router's stamp
 #: must not silently repoint an agent's at a file with the router's commit in it. `docs/deployment.md`
 #: § *Build identity* owns both names.
-BUILD_INFO_ENV = "BUNCHA_AI_AGENT_BUILD_INFO"
+BUILD_INFO_ENV = "BUNCHA_AI_TUNNEL_BUILD_INFO"
 DEFAULT_BUILD_INFO_PATH = "/app/build-info.json"
 
 #: What the card says when the image carries no stamp — a plain `docker build .`, or a wheel install

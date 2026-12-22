@@ -56,7 +56,7 @@ from buncha_ai.tunnel import endpoint
 from buncha_ai.tunnel.protocol import b64d, b64e
 from buncha_ai.tunnel.registry import TunnelConnection, registry
 from buncha_ai.tunnel.transport import TunnelHeadTimeout, TunnelTransport, _TunnelByteStream
-from buncha_ai_agent.client import connect_and_run
+from buncha_ai_tunnel.client import connect_and_run
 
 # Long set (#354): 6.8 s measured — each test pays real argon2 hashes and waits on real router timers.
 pytestmark = pytest.mark.slow
@@ -311,7 +311,7 @@ def test_the_router_sets_the_tunnel_frame_cap_on_its_own_server(monkeypatch) -> 
 class _FakeWs:
     """A tunnel peer that feeds `_receive_loop` queued frames and records what it sends back.
 
-    The integration tests above drive `buncha_ai_agent.client.connect_and_run`, which only ever behaves:
+    The integration tests above drive `buncha_ai_tunnel.client.connect_and_run`, which only ever behaves:
     it answers every `req` with `res`/`res_data`, so it cannot produce the mis-shaped `error` frames
     this ticket is about. A hand-written agent can, and did during #106's pass.
     """
@@ -441,7 +441,7 @@ async def _send_response(ws, rid: int, status: int, headers: dict[str, str], pay
 class _FakeAgent:
     """A tunnel peer that answers `req` frames however the test tells it to.
 
-    `buncha_ai_agent.client.connect_and_run` only ever answers, so it cannot produce the failures these
+    `buncha_ai_tunnel.client.connect_and_run` only ever answers, so it cannot produce the failures these
     tests need; a hand-written agent can, and did during #106's pass. Discovery always gets a real
     model list, so the server is genuinely routable when the failure is issued — which is the point
     of #264: the row says the server works while it is burning the capacity it advertises.

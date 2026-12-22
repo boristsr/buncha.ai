@@ -90,16 +90,22 @@ jobs:
           # build which does not exist yet.
           #
           # These two names are the GHCR **package** names, and renaming them is a user-facing change, not a
-          # tidy-up: GHCR has no rename operation, so this creates two new packages and stops writing to
-          # `llm-router` and `llm-router-agent` (#582). The failure shape is worth naming because it is quiet —
-          # a host still pulling the old name does not get an error, it gets the last build that name ever
-          # received, because those tags simply stop moving. Nothing here deletes the old packages: they are
-          # the fallback every known puller needs before they have moved, and the only thing that makes the
-          # rename safe is telling those people the new names first.
+          # tidy-up: GHCR has no rename operation, so every rename here creates a package and stops writing
+          # to the one it replaced. Two have happened: #582 moved `llm-router`/`llm-router-agent` to
+          # `buncha-ai`/`buncha-ai-agent`, and #941 moved the second half to `buncha-ai-tunnel` because
+          # `agent` names too many things to name a container image.
+          #
+          # The failure shape is worth naming because it is quiet — a host still pulling the old name does
+          # not get an error, it gets the last build that name ever received, because those tags simply stop
+          # moving. Nothing here deletes the old packages: they are the fallback every known puller needs
+          # before they have moved, and the only thing that makes the rename safe is telling those people the
+          # new names first. A new package also starts **empty**, so a tag copied from the old package's
+          # history is a `manifest unknown` pull (#594), and `latest` does not exist there until the next
+          # `v*` tag reaches this mirror.
           - name: buncha-ai
             file: Dockerfile.router
-          - name: buncha-ai-agent
-            file: Dockerfile.agent
+          - name: buncha-ai-tunnel
+            file: Dockerfile.tunnel
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -120,7 +126,7 @@ jobs:
 
           stated = {}
           for path in ("packages/router/pyproject.toml",
-                       "packages/agent/pyproject.toml",
+                       "packages/tunnel/pyproject.toml",
                        "packages/mcp/pyproject.toml"):
               with open(path, "rb") as fh:
                   stated[path] = tomllib.load(fh)["project"]["version"]
@@ -303,7 +309,7 @@ jobs:
       # The stamp is the **commit's** UTC time, not the build's wall clock, and choosing `{{commit_date}}`
       # over `{{date}}` is what makes that work here. This job is a two-image matrix and each leg renders its
       # own metadata: `{{date}}` is read when that leg's step happens to run, so a build straddling a minute
-      # boundary would publish `buncha-ai:dev-...0745` and `buncha-ai-agent:dev-...0746` — two images from
+      # boundary would publish `buncha-ai:dev-...0745` and `buncha-ai-tunnel:dev-...0746` — two images from
       # one commit carrying two different stamps, which is the same class of "the tag says something untrue"
       # bug as `prefix_pattern=v` above. `commit_date` is a property of the commit, so both legs agree, and a
       # re-run of the same commit overwrites its own tag rather than minting a second name for identical
@@ -500,7 +506,7 @@ jobs:
   # That half has a second reason to be checked here rather than per leg — this is a two-image matrix
   # with `fail-fast: false`, so "router published, agent did not" is a GREEN run today, and the pair is
   # the failure that costs someone: a host that pulls `buncha-ai:v0.3.0` and then cannot bring a tunnel
-  # up because `buncha-ai-agent:v0.3.0` was never written. #418 publishes the two from one run precisely
+  # up because `buncha-ai-tunnel:v0.3.0` was never written. #418 publishes the two from one run precisely
   # so a release cannot ship half of a pair; this step is what notices when it did anyway.
   #
   # Ruling 23344 chose this shape — one job that needs both legs and checks both packages once — over a
@@ -559,7 +565,7 @@ jobs:
           ACTOR = os.environ["ACTOR"]
           # The two names the matrix above can write. A third image joins this guard by joining the matrix:
           # `tests/test_ci_gates.py` compares the two lists rather than trusting either.
-          PACKAGES = ("buncha-ai", "buncha-ai-agent")
+          PACKAGES = ("buncha-ai", "buncha-ai-tunnel")
           # The family table above, copied for the reason in the job's comment. Do not "fix" this by importing
           # it from there: the file has no module to import from, and keeping the copy is what keeps this job's
           # dependency graph out of the build job's. The test that compares the two is the anti-drift.
