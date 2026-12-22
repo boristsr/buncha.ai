@@ -41,7 +41,8 @@ from ..models import User
 DISABLED_ACCOUNT_REFUSAL = (
     "Your account is deactivated. You can still edit, hide, disable, revoke and delete what "
     "you own, but you cannot create servers, client keys, virtual profiles or admin API tokens, "
-    "issue a new tunnel credential, or put a server back into rotation — and you cannot reactivate "
+    "add a notification channel or a routing exclusion, issue a new tunnel credential, or put a "
+    "server back into rotation — and you cannot reactivate "
     "the account: an administrator has to do that."
 )
 

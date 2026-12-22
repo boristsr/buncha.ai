@@ -2381,6 +2381,12 @@ async def profile_blacklist_add(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956): adding an exclusion is producing something
+    # new, and `admin/blacklist.py` already refused it over REST, so a parked account could reach its
+    # own blacklist only through here. Removing one stays open — that recourse is why the door is
+    # unlocked.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#blacklist")) is not None:
+        return resp
 
     errors: list[str] = []
     server_wanted = server.strip()
@@ -2580,6 +2586,11 @@ async def profile_channel_add(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956): a channel is a new thing, and
+    # `admin/channels.py` refused it over REST with `require_active_account`, so the Profile page was the
+    # only way a parked account could still register an outbound webhook.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#channels")) is not None:
+        return resp
 
     try:
         row = await prepare_channel(
@@ -2623,6 +2634,11 @@ async def profile_channel_test(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956). The button is the part that matters: it dials
+    # the stored target, and `POST /admin/api/v1/channels/{id}/test` already refused a parked account,
+    # so this was the one route where a suspended account could still make the router POST to a host.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#channels")) is not None:
+        return resp
 
     row = await _own_channel(db, channel_id, user.id)
     if row is None:
