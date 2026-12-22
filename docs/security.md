@@ -2060,6 +2060,20 @@ no other module can test.
   server hosts — and the truncation is logged with the count that was dropped.
   `tests/test_probe_response_bounds.py` pins both, including that a *valid* multi-megabyte model list is
   refused rather than parsed into rows nobody loaded.
+* **An alert delivery takes its target's status line and nothing else (#1003).** The two outbound
+  notification paths — a per-account Discord webhook (`notify/channels.py`) and Gotify
+  (`notify/providers.py`) — used plain `client.post` as well, and neither of them reads an answer: the
+  status code, the reason phrase and the request URL are the whole requirement. A target that replied to
+  an alert with 32 MB therefore held 32 MB in this process for nothing (measured: 33,554,432 bytes read,
+  a traced peak of 71 MB), against an address the account supplied itself, on a path that runs for every
+  alert somebody is subscribed to. Both now stream the POST and hang up at the head, so the bound on
+  that read is **zero bytes** rather than a ceiling to tune — `read_bounded` is the right shape only
+  where a body is actually read. What the change had to keep: a `4xx` still reported with its code and
+  its target redacted the way each path redacts it (#274's Discord rule), the request the target sees
+  unchanged with Gotify's token still in its header, and a silent target still failing inside the
+  delivery patience (`deliver`'s `timeout_s`, 5 s by default). `tests/test_notify_reply_not_buffered.py`
+  pins each of those, measuring the read by counting bytes the target managed to hand over rather than by
+  a memory peak.
 
 ---
 

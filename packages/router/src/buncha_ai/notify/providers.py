@@ -202,20 +202,28 @@ async def send_gotify_message(
         # writes its own filter should know the key is now `buncha_ai_event`.
         "extras": {"buncha_ai_event": event.event_name, **event.payload()},
     }
-    async with httpx.AsyncClient(
-        timeout=timeout_s,
-        transport=transport,
-        headers={"X-Gotify-Key": token},
-    ) as client:
-        response = await client.post(f"{url}/message", json=body)
-    if response.status_code >= 400:
-        raise httpx.HTTPStatusError(
-            f"Gotify answered {response.status_code}"
-            f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
-            f" for {redact_url(str(response.request.url))}",
-            request=response.request,
-            response=response,
-        )
+    async with (
+        httpx.AsyncClient(
+            timeout=timeout_s,
+            transport=transport,
+            headers={"X-Gotify-Key": token},
+        ) as client,
+        # Streamed, and never read (#1003) — the same change as the Discord delivery in
+        # `notify/channels.py`, and for the same reason: `client.post` buffers the target's entire body
+        # before the status line is available, and the only things this path uses are `status_code`,
+        # `reason_phrase` and the request URL. A Gotify server answering a notification with a large
+        # body therefore held that body in the router's RAM for no purpose, on a path that runs for
+        # every alert somebody is subscribed to.
+        client.stream("POST", f"{url}/message", json=body) as response,
+    ):
+        if response.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                f"Gotify answered {response.status_code}"
+                f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
+                f" for {redact_url(str(response.request.url))}",
+                request=response.request,
+                response=response,
+            )
 
 
 class GotifyProvider:
