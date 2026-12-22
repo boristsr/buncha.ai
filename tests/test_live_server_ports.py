@@ -28,15 +28,17 @@ fix, so they are recorded here:
 1. **The port is read before its server is up.** The `engine_url` row, or a client base URL, is built from the
    number *before* the engine starts. Start, take `live.port`, then write the row. That is judgement, not
    substitution: in some tests "the row was registered while the engine was down" is the behaviour under test.
-2. **uvicorn started inline**, with `_free_port()` called inside `uvicorn.Config(...)` or in a non-`_start`
-   helper. There is no `_start` to alias: the block becomes `live = await live_uvicorn.start(app)`. A test
-   whose surface is synchronous starts uvicorn in a `threading.Thread` instead, with
+2. **uvicorn started inline**: the pick is inside `uvicorn.Config(...)` itself, or in a helper that is not
+   named `_free_port`, or in a few lines with no helper at all. `tests/sim_fleet.py` named it `free_port`
+   and a threaded mock-origin helper wrote it inline, and a guard keying on the name saw neither.
+   There is no `_start` to alias: the block becomes `live = await live_uvicorn.start(app)`. A test whose
+   surface is synchronous starts uvicorn in a `threading.Thread` instead, with
    `live_uvicorn.start_blocking` / `stop_blocking` (#939).
 3. **Borrowers**: modules calling `x._free_port()` on a sibling. They convert with the host they borrow from,
    in the same commit; the borrower check below is what puts both names on a list, and its failure message
    names the pair.
 4. The same defect reached another way: the port assigned inside a loop body, or several names unpacked from
-   one generator expression, or taken from something that is not a `_free_port()` call at all.
+   one generator expression.
 """
 from __future__ import annotations
 
@@ -233,6 +235,32 @@ def _uses_uvicorn(tree: ast.AST) -> bool:
     return False
 
 
+def _binds_zero_then_closes(tree: ast.AST) -> bool:
+    """Binds port `0` to learn a number, then **closes** that socket — a uvicorn server in the same module.
+
+    This rule exists because the first version of the guard looked for `def _free_port`, and a name is not
+    the defect. The two modules it missed picked the port in exactly the defective way and simply did not
+    call it `_free_port`: the simulated-fleet harness named it `free_port`, and a threaded mock-origin
+    helper wrote it inline with no helper at all. What makes the sequence a race is the close — the number
+    returns to the pool while a server is still about to bind it — so `live_uvicorn.hold_unused_port`, which
+    binds `0` and keeps the socket open, is not an offender and does not need to be excused.
+    """
+    bound: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "bind" and isinstance(node.func.value, ast.Name)):
+            for arg in node.args:
+                if isinstance(arg, ast.Tuple) and any(
+                        isinstance(e, ast.Constant) and type(e.value) is int and e.value == 0
+                        for e in arg.elts):
+                    bound.add(node.func.value.id)
+    if not bound:
+        return False
+    return any(isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+               and node.func.attr == "close" and isinstance(node.func.value, ast.Name)
+               and node.func.value.id in bound for node in ast.walk(tree))
+
+
 def _borrows_the_helper(tree: ast.AST) -> bool:
     """Does this module reach into a sibling's helper — `ea._free_port()` — instead of owning one?
 
@@ -254,16 +282,21 @@ def _offenders_in(directory: Path) -> list[str]:
 
     The defect is the pair: a module that picks a port for a client URL while uvicorn binds its own is fine.
 
+    Two ways in: the helper's name, and the sequence the name stands for. The second is what the guard
+    needed after #939 found two modules picking a port the defective way under other names.
+
     The substring test in front of the parse is not laziness, it is the difference between this guard costing
-    30 ms and 0.8 s: 376 files in `tests/`, and the overwhelming majority do not mention the helper at all.
+    30 ms and 0.8 s: 376 files in `tests/`, and the overwhelming majority mention neither the helper nor a
+    bind.
     """
     found = []
     for path in sorted(directory.glob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if "_free_port" not in text:
+        if "_free_port" not in text and not ("bind" in text and "uvicorn" in text.lower()):
             continue
         tree = ast.parse(text)
-        if _borrows_the_helper(tree) or (_picks_its_own_port(tree) and _uses_uvicorn(tree)):
+        picks = _picks_its_own_port(tree) or _binds_zero_then_closes(tree)
+        if _borrows_the_helper(tree) or (picks and _uses_uvicorn(tree)):
             found.append(path.name)
     return found
 
@@ -299,6 +332,30 @@ def test_the_guard_notices_the_pattern_it_exists_to_stop(tmp_path: Path) -> None
     (tmp_path / "innocent_server.py").write_text(
         "async def go(app):\n    return uvicorn.Config(app)\n", encoding="utf-8")
     assert _offenders_in(tmp_path) == ["guilty.py"]
+
+
+def test_the_guard_notices_the_sequence_rather_than_the_name(tmp_path: Path) -> None:
+    """The name of the picker was never the defect, and two modules got past the first version of this guard.
+
+    `tests/sim_fleet.py` called it `free_port` and threaded it through its own `start(app, port)`; a
+    threaded mock-origin helper in `test_server_edit_reprobe` picked the port inline, with no function to
+    name. Both are the same race. What makes it one is closing the socket the module just bound, so the two
+    halves here are the pair to assert: a bind-`0`-and-hold (which is what `hold_unused_port` does, and is
+    the fix) and a `close()` on a socket that was never bound to `0` are both innocent.
+    """
+    (tmp_path / "picked_inline.py").write_text(
+        "import socket\nimport uvicorn\n\n\ndef serve(app):\n"
+        "    sock = socket.socket()\n    sock.bind((\"127.0.0.1\", 0))\n"
+        "    port = sock.getsockname()[1]\n    sock.close()\n"
+        "    return uvicorn.Config(app, port=port)\n", encoding="utf-8")
+    (tmp_path / "bound_and_held.py").write_text(
+        "import socket\nimport uvicorn\n\n\ndef hold(app):\n"
+        "    sock = socket.socket()\n    sock.bind((\"127.0.0.1\", 0))\n"
+        "    return sock, uvicorn.Config(app)\n", encoding="utf-8")
+    (tmp_path / "closes_a_socket_it_never_bound.py").write_text(
+        "import uvicorn\n\n\ndef go(server):\n    server.close()\n    return uvicorn.Server\n",
+        encoding="utf-8")
+    assert _offenders_in(tmp_path) == ["picked_inline.py"]
 
 
 def test_the_guard_notices_a_module_that_borrows_the_helper(tmp_path: Path) -> None:

@@ -409,7 +409,13 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   (#935, #226 comment 5773). Because the number only exists after startup, **start the engine before writing
   the `engine_url` row that points at it**, not after. A test that drives the router synchronously and
   needs its engine on a real HTTP loop of its own uses `live = live_uvicorn.start_blocking(app)` and
-  `live_uvicorn.stop_blocking(live)` — the same guarantee, with `.task` the thread (#939).
+  `live_uvicorn.stop_blocking(live)` — the same guarantee, with `.task` the thread (#939). A test that wants
+  the absence of an engine — a row pointing at a port that refuses, so the router sees a transport failure —
+  holds one with `sock = live_uvicorn.hold_unused_port()` and closes it in the same `finally`; a released
+  number is not that, because anything on the box can answer there. The rule covers harness modules as well
+  as test modules (`tests/sim_fleet.py` was #939's last offender), and `tests/test_live_server_ports.py`
+  checks the sequence rather than a helper's name: a socket bound to `0` and then closed, in a module that
+  builds a uvicorn server.
   `tests/test_live_server_ports.py` is the fence: no module pre-picks today, and one that starts again fails
   with its own name. Converting a borrowed helper means converting the modules that call
   its `_free_port`/`_start`/`_shutdown` from outside — they are guarded too, and the host alone breaks
