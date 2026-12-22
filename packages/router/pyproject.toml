@@ -1,6 +1,6 @@
 [project]
 name = "buncha-ai"
-version = "0.1.1"
+version = "0.2.0"
 description = "OpenAI-compatible LLM router: priority load balancing, WS tunnel, monitoring, SSR admin."
 requires-python = ">=3.14,<3.15"
 dependencies = [

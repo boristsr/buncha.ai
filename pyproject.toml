@@ -1,6 +1,6 @@
 [project]
 name = "buncha-ai-workspace"
-version = "0.1.1"
+version = "0.2.0"
 description = "Priority-aware, OpenAI-compatible LLM inference router (uv workspace root)."
 requires-python = ">=3.14,<3.15"
 dependencies = [
