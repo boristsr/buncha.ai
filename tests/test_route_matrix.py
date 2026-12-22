@@ -43,9 +43,6 @@ import asyncio
 import importlib.util
 import json
 import os
-import socket
-import threading
-import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,7 +50,6 @@ from pathlib import Path
 import httpx
 import pytest
 import sqlalchemy as sa
-import uvicorn
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import FastAPI, Request
@@ -64,6 +60,7 @@ from sqlalchemy.schema import CreateTable
 from sqlmodel import SQLModel, select
 from structlog.testing import capture_logs
 
+import live_uvicorn
 import test_nested_router as nr  # #139's router-shaped upstream mock is the contract here
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.engine_keys import encrypt_engine_key
@@ -253,34 +250,10 @@ def _keyed_origin() -> FastAPI:
 
 
 # --------------------------------------------------------------------------- battery helpers
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-async def _start(app: FastAPI, port: int):
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
-    server = uvicorn.Server(config)
-    task = asyncio.create_task(server.serve())
-    for _ in range(200):
-        if server.started:
-            return server, task
-        await asyncio.sleep(0.05)
-    raise RuntimeError(f"origin on port {port} failed to start")
-
-
-async def _shutdown(*pairs) -> None:
-    for server, task in pairs:
-        if server is not None:
-            server.should_exit = True
-        if task is not None:
-            try:
-                await asyncio.wait_for(task, timeout=5)
-            except (TimeoutError, asyncio.CancelledError, Exception):
-                pass
+# Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the battery and
+# the origin behind it are started there, and `test_route_knowledge` builds its origins through `_serve`.
+_start = live_uvicorn.start
+_shutdown = live_uvicorn.stop
 
 
 async def _battery(
@@ -295,8 +268,8 @@ async def _battery(
     `authenticated_clients` stands in for a server with a stored engine key: the clients are built the
     way discovery builds them, through the transport, so each door carries its own credential shape.
     """
-    port = _free_port()
-    server, task = await _start(app, port)
+    live = await _start(app)
+    port = live.port
     try:
         if authenticated_clients:
             row = Server(
@@ -314,7 +287,7 @@ async def _battery(
             for client in clients.values():
                 await client.aclose()
     finally:
-        await _shutdown((server, task))
+        await _shutdown(live)
 
 
 def test_the_registry_is_the_routers_own_route_table():
@@ -566,7 +539,7 @@ def test_discovery_names_a_loaded_model_and_never_a_cold_one():
 
     async def _run():
         seen: list[tuple[str, dict]] = []
-        server, task, sid, calls = await _serve(_cold_origin(seen))
+        live, sid, calls = await _serve(_cold_origin(seen))
         try:
             with capture_logs() as events:
                 assert await discover_server(sid)
@@ -578,7 +551,7 @@ def test_discovery_names_a_loaded_model_and_never_a_cold_one():
             assert probe[0]["probe_model"] is None, "a cold id was named, and naming it costs a load"
             assert calls.get("POST /v1/chat/completions", 0) == 0, calls
         finally:
-            await _shutdown((server, task))
+            await _shutdown(live)
 
     asyncio.run(_run())
 
@@ -664,12 +637,14 @@ def test_a_door_that_was_not_probed_leaves_its_routes_unmeasured():
 
 def test_a_transport_failure_leaves_every_route_unmeasured():
     async def _run():
-        port = _free_port()  # nothing listens
+        held = live_uvicorn.hold_unused_port()  # nothing listens, and nothing can start listening here
+        port = held.getsockname()[1]
         client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
         try:
             verdicts, signals = await detect_routes({OPENAI: client, ANTHROPIC: client}, authenticated=False)
         finally:
             await client.aclose()
+            held.close()
         assert verdicts == dict.fromkeys(ROUTE_NAMES, UNMEASURED)
         assert all("transport_offline" in s for s in signals.values())
 
@@ -845,8 +820,8 @@ async def _serve(app: FastAPI, *, engine_key: str | None = None):
         return await call_next(request)
 
     app.middleware("http")(_counting)
-    port = _free_port()
-    server, task = await _start(app, port)
+    live = await _start(app)
+    port = live.port
     owner_id = await _owner_id()
     factory = get_session_factory()
     async with factory() as session:
@@ -858,7 +833,7 @@ async def _serve(app: FastAPI, *, engine_key: str | None = None):
         session.add(srv)
         await session.commit()
         await session.refresh(srv)
-    return server, task, srv.id, calls
+    return live, srv.id, calls
 
 
 async def _row(server_id: int) -> Server:
@@ -1240,7 +1215,6 @@ def test_the_battery_dials_only_the_routes_the_table_has_settled():
     `OPTIONS`, no `POST`, and no control `POST` on a door whose every surface is settled, so a family the
     table answers completely costs this battery nothing at all."""
     async def _run():
-        port = _free_port()
         calls: dict[str, int] = {}
         app = _validating_origin()
 
@@ -1250,7 +1224,8 @@ def test_the_battery_dials_only_the_routes_the_table_has_settled():
             return await call_next(request)
 
         app.middleware("http")(_counting)
-        server, task = await _start(app, port)
+        live = await _start(app)
+        port = live.port
         try:
             clients = {door: httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
                        for door in (OPENAI, ANTHROPIC)}
@@ -1275,7 +1250,7 @@ def test_the_battery_dials_only_the_routes_the_table_has_settled():
                 for client in clients.values():
                     await client.aclose()
         finally:
-            await _shutdown((server, task))
+            await _shutdown(live)
 
     asyncio.run(_run())
 
@@ -1442,7 +1417,7 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
 
     async def _run():
         seen: list[tuple[str, dict]] = []
-        server, task, sid, calls = await _serve(_validating_origin(seen, load_state="loaded"))
+        live, sid, calls = await _serve(_validating_origin(seen, load_state="loaded"))
         try:
             with capture_logs() as events:
                 assert await discover_server(sid)
@@ -1476,7 +1451,7 @@ def test_discovery_proves_the_matrix_without_touching_a_model():
             assert probe[0]["probe_model"] == PROBE_MODEL, "the log has to say what it named"
             assert probe[0]["signals"]["embeddings"], "the log has to carry the evidence too"
         finally:
-            await _shutdown((server, task))
+            await _shutdown(live)
 
     asyncio.run(_run())
 
@@ -1487,7 +1462,7 @@ def test_an_ordinary_health_cycle_leaves_the_matrix_alone():
     from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
-        server, task, sid, calls = await _serve(_validating_origin())
+        live, sid, calls = await _serve(_validating_origin())
         speech = "/v1/audio/speech"  # a path only this battery asks about
         try:
             assert await discover_server(sid)
@@ -1512,7 +1487,7 @@ def test_an_ordinary_health_cycle_leaves_the_matrix_alone():
             assert stored_matrix(await _load(sid)) == dict.fromkeys(ROUTE_NAMES, SUPPORTED)
             assert matrix_authenticated(await _load(sid)) is False
         finally:
-            await _shutdown((server, task))
+            await _shutdown(live)
 
     asyncio.run(_run())
 
@@ -1527,7 +1502,7 @@ def test_a_nested_router_is_never_probed_for_routes():
     from buncha_ai.proxy.discovery import discover_server
 
     async def _run():
-        server, task, sid, calls = await _serve(nr._router_upstream_app())
+        live, sid, calls = await _serve(nr._router_upstream_app())
         try:
             with capture_logs() as events:
                 assert not await discover_server(sid), "a refused nesting reports a failed discovery"
@@ -1537,23 +1512,16 @@ def test_a_nested_router_is_never_probed_for_routes():
             assert calls.get("POST /v1/embeddings", 0) == 0, calls
             assert not [e for e in events if e.get("event") == "discovery_route_matrix"]
         finally:
-            await _shutdown((server, task))
+            await _shutdown(live)
 
     asyncio.run(_run())
 
 
 # --------------------------------------------------------------------------- the admin surface
-def _free_upstream(upstream_app: FastAPI) -> tuple[int, uvicorn.Server]:
-    port = _free_port()
-    config = uvicorn.Config(upstream_app, host="127.0.0.1", port=port, log_level="warning",
-                            lifespan="on")
-    server = uvicorn.Server(config)
-    threading.Thread(target=server.run, daemon=True).start()
-    for _ in range(200):
-        if server.started:
-            return port, server
-        time.sleep(0.05)
-    raise RuntimeError(f"upstream on port {port} failed to start")
+def _free_upstream(upstream_app: FastAPI) -> live_uvicorn.Live:
+    """The upstream on its own daemon-thread loop, for a test whose surface is the synchronous
+    `TestClient`. The port is the one uvicorn bound (#939)."""
+    return live_uvicorn.start_blocking(upstream_app)
 
 
 def _login(client: TestClient) -> None:
@@ -1570,7 +1538,8 @@ def _login(client: TestClient) -> None:
 def test_the_server_response_reports_the_matrix_with_its_qualifiers():
     """A direct create probes eagerly, so the matrix is in the response the caller already has; a
     tunnel row reports nothing, which is unknown rather than a clean bill of health."""
-    port, upstream = _free_upstream(_validating_origin())
+    upstream = _free_upstream(_validating_origin())
+    port = upstream.port
     name = f"matrix-out-{uuid.uuid4().hex[:8]}"
     staged = f"matrix-out-t-{uuid.uuid4().hex[:8]}"
     try:
@@ -1605,7 +1574,7 @@ def test_the_server_response_reports_the_matrix_with_its_qualifiers():
             assert staged_row.json()["route_matrix_authenticated"] is None, \
                 "nobody has run a battery here, so `false` would be a finding nobody made"
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_the_matrix_is_refused_as_an_input_on_every_write_surface():
@@ -1637,7 +1606,8 @@ def test_a_config_document_can_neither_seed_nor_replace_the_matrix():
     """The import is declarative for what an operator *decides* and never for what a probe *found*
     (#239 for protocols, #197 for routes): a stale key is ignored with a warning, and an export carries
     no matrix at all, so a round trip cannot launder a hand-written claim."""
-    port, upstream = _free_upstream(_absent_everywhere_origin())
+    upstream = _free_upstream(_absent_everywhere_origin())
+    port = upstream.port
     name = f"matrix-cfg-{uuid.uuid4().hex[:8]}"
     try:
         with TestClient(router_app) as client:
@@ -1668,7 +1638,7 @@ def test_a_config_document_can_neither_seed_nor_replace_the_matrix():
             row = next(r for r in after if r["name"] == name)
             assert row["route_matrix"] == probed, "the engine's answer is what stays"
     finally:
-        upstream.should_exit = True
+        live_uvicorn.stop_blocking(upstream)
 
 
 def test_the_guides_state_the_matrix_its_verdicts_and_the_no_pin_rule():

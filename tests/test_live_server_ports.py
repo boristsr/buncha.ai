@@ -88,8 +88,6 @@ HANDS_A_GUESSED_PORT: tuple[str, ...] = (
     "test_residency_shadow.py",
     "test_residency_stateless_endpoints.py",
     "test_responses_stream_usage.py",
-    "test_route_knowledge.py",
-    "test_route_matrix.py",
     "test_routing_integration.py",
     "test_server_enabled.py",
     "test_streaming.py",

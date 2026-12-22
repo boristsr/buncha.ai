@@ -359,7 +359,7 @@ def test_a_fingerprint_the_table_answers_spends_no_route_request_at_all():
     requests — no `OPTIONS`, no route `POST`, no control `POST` — and the log line says which nine were
     settled without being asked."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
             from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
@@ -391,7 +391,7 @@ def test_a_fingerprint_the_table_answers_spends_no_route_request_at_all():
                 assert row.engine_type == EngineType.omlx.value and row.engine_version == "0.7.2", \
                     "the band is keyed on what this very cycle fingerprinted"
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -400,7 +400,7 @@ def test_a_fingerprint_the_table_cannot_settle_still_asks_everything_it_has_left
     """The fail-open half: an oMLX build the table has never measured keeps its full battery, so #329 can
     only ever *reduce* requests — it cannot substitute a guess for a question."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.3"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.3"))
         try:
             from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
@@ -412,7 +412,7 @@ def test_a_fingerprint_the_table_cannot_settle_still_asks_everything_it_has_left
             matrix_log = next(event for event in events if event["event"] == "discovery_route_matrix")
             assert matrix_log["settled_without_probe"] == []
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -422,7 +422,7 @@ def test_refresh_models_asks_the_engine_every_surface_the_table_assumed():
     ignores the shipped table, so a wrong shipped claim is one button away from an answer, and the rows it
     replaces stop being assumptions."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
             from buncha_ai.proxy.discovery import discover_server
             with capture_logs() as events:
@@ -435,7 +435,7 @@ def test_refresh_models_asks_the_engine_every_surface_the_table_assumed():
             matrix_log = next(event for event in events if event["event"] == "discovery_route_matrix")
             assert matrix_log["settled_without_probe"] == []
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -446,7 +446,7 @@ def test_the_engine_s_own_earlier_answer_survives_a_cycle_the_table_settles():
     answered here are filled from the table. Without this, one wrong shipped claim would overwrite a real
     observation and *Refresh models* would be the only way back (#318's fill-only rule)."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
             factory = get_session_factory()
             async with factory() as session:
@@ -467,7 +467,7 @@ def test_the_engine_s_own_earlier_answer_survives_a_cycle_the_table_settles():
                 "the surviving row keeps the source it was written with, so #311 still reads it"
             assert _only_battery_traffic(calls) == CAPABILITY_PROBE, calls
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -477,7 +477,7 @@ def test_an_ordinary_health_cycle_writes_no_verdict_of_its_own():
     battery nor settles rows, so a shipped verdict cannot be refreshed into existence between two health
     probes — and cannot flicker out either."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
             from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
@@ -487,7 +487,7 @@ def test_an_ordinary_health_cycle_writes_no_verdict_of_its_own():
             assert await rm._load(sid) == first, "an ordinary cycle replaces nothing (#239)"
             assert _only_battery_traffic(calls) == {}, calls
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -503,7 +503,7 @@ def test_a_shipped_verdict_removes_its_host_from_candidacy():
     images = PATH_OF["images"]
 
     async def _run():
-        server, task, sid, calls = await rm._serve(
+        live, sid, calls = await rm._serve(
             _omlx_origin("0.7.2"), engine_key="sk-engine-secret")
         try:
             from buncha_ai.proxy.discovery import discover_server
@@ -520,7 +520,7 @@ def test_a_shipped_verdict_removes_its_host_from_candidacy():
             assert _only_battery_traffic(calls) == CAPABILITY_PROBE, \
                 "routing acts on the table without ever dialling this origin for it (#329's saving)"
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -530,7 +530,7 @@ def test_a_shipped_verdict_is_read_as_shipped_by_every_downstream_reader():
     If any of them stops saying it, a shipped claim starts reading as an observation of the machine in front
     of the operator — which is the failure scope 6 exists to prevent."""
     async def _run():
-        server, task, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
+        live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
             from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
@@ -547,7 +547,7 @@ def test_a_shipped_verdict_is_read_as_shipped_by_every_downstream_reader():
             assert _only_battery_traffic(calls) == CAPABILITY_PROBE, \
                 "the card says nine things about an origin this cycle never asked about a route"
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
@@ -557,8 +557,8 @@ def test_the_battery_dials_only_the_routes_it_is_left():
     `POST` of a settled route and reports **no verdict** for it, so the merge — not the battery — is what
     supplies the table's answer, and nothing can overwrite it with `unmeasured`."""
     async def _run():
-        port = rm._free_port()
-        server, task = await rm._start(rm._validating_origin(), port)
+        live = await rm._start(rm._validating_origin())
+        port = live.port
         try:
             clients = {door: httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}")
                        for door in (OPENAI, ANTHROPIC)}
@@ -576,7 +576,7 @@ def test_the_battery_dials_only_the_routes_it_is_left():
                 for client in clients.values():
                     await client.aclose()
         finally:
-            await rm._shutdown((server, task))
+            await rm._shutdown(live)
 
     asyncio.run(_run())
 
