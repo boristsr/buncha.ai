@@ -352,9 +352,10 @@ none: they are guarded by their own implementation tests.
 - **A virtual model never widens a key's privacy envelope**: a private key resolves a pool's entries
   against its own servers only and is refused when none of them serves a listed model, so naming a pool
   is not a route to another account's hardware. — #712
-- **Conversation residency does not reach the stateless single-shot endpoints**: a speech or image request
-  answers once and forgets, so it carries no conversation identity and no residency hold is ever asked of
-  it, and the exemption is reopened only by evidence that such an engine keeps per-session state. — #690
+- **Conversation residency does not reach the stateless single-shot endpoints**: a speech, image,
+  embedding or structured-decision request answers once and forgets, so it carries no conversation
+  identity and no residency hold is ever asked of it, and the exemption is reopened only by evidence that
+  such an engine keeps per-session state. — #690, #984
 - **A model row is either the engine's claim or the router's, and says which**: an engine that publishes no
   model list may be catalogued only by a family this router detected, from an endpoint that engine does
   answer or the single model that family ships — never by a guess, and never over a refusal that smells of

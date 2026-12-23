@@ -195,9 +195,11 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 296 * KB,  # #1034 raised this 294 → 296 KB: the public-address posture warning line on the
-    # Security posture card (the startup line's on-page twin for a lax public box). Measured 302,080 bytes on
-    # this fixture; 296 KB = 303,104 leaves ~1 KB.
+    "/settings": 296 * KB,  # Raised 294 → 296 KB by two cards in the same window: #1023's retention
+    # field `pending_signup_expiry_days` with its label, control and help string (rendered twice, #543),
+    # and #1034's public-address posture line on the Security posture card (the startup warning's on-page
+    # twin). Measured 302,080 bytes on this fixture; 296 KB = 303,104 leaves ~1 KB. Both growths are the
+    # controls themselves, so the budget moves and nothing was shortened to fit.
     #
     # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
     # against the 298,825 #954 recorded (+1,428): two help strings grew, both saying the same rule from

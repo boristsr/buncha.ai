@@ -725,6 +725,17 @@ def test_analytics_by_key_table_names_the_user_before_the_key():
     assert info["alice"] in row
 
 
+def test_analytics_has_a_total_tokens_tile():
+    """#1084: prompt + completion in one tile, with the full figure in its tooltip."""
+    info = _seed()
+    with TestClient(app) as c:
+        _login_as(c, info["alice"])
+        page = c.get("/analytics?window=24").text
+    # Alice's rows: 160 prompt + 920 completion.
+    assert _tile(page, "Total tokens") == "1,080"
+    assert 'title="Total tokens: 1,080"' in page
+
+
 # --------------------------------------------------------------------------- absolute period (#351)
 # These rows live four and five days back, deliberately: every other test in this file writes its
 # rows at `utcnow()`, so an admin-scoped read of a far period is only this fixture's traffic. A

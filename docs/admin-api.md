@@ -1269,6 +1269,13 @@ whole window, and this call's own response. The web surface is
 `POST /servers/{server_id}/benchmark` with `model` and `csrf_token` as form fields, and its button sits
 in that same column.
 
+**An administrator may benchmark a foreign server, recorded and announced (#1038).** The existing
+refusals stay (422, 409, 429, 403 for a deactivated owner). Every accepted foreign press writes a durable
+`serveredit` row naming the actor and the model, and the owner gets a `server_edited_by_admin`
+notification batched to at most one per server per rolling 24 hours so a calibration sweep is not a
+storm; owner presses write no edit row. The owner's server card shows the requester's username beside
+the latest Measured figure (`requested_by` on the benchmark row, named in `_benchmark_cells`).
+
 ### 4.4h Conversation residency enforcement (`residency_enabled`, #439, bounded by #441)
 
 #165's residency planner answers a question at every dispatch: *would letting this request take this
@@ -3041,9 +3048,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
   (its last answer on that path was not a gap, so the route came and went), `forgotten_version` (a
   re-derived engine verdict reported a different engine family or version), `forgotten_refresh` (a forced
-  re-probe found the same engine — *Refresh models*, or a tunnel agent reconnecting), `forgotten_reset`
-  or `known` — which says why the router asked that server for a
-  route it does not mount. It is a fact about the router's choice on the viewer's own server, not an
+  re-probe found the same engine — *Refresh models*, or a tunnel agent reconnecting), `forgotten_reset`,
+  `expired` (#925: a `unsupported_error_body` lie's 15-minute memory ran out, while a 404-shaped
+  `unsupported_endpoint` gap stays permanent) or `known` — which says why the router asked that server
+  for a route it does not mount. It is a fact about the router's choice on the viewer's own server, not an
   identity, so it stays visible on a masked row. Null means the attempt is not a route gap, or the row
   predates #234. A candidate whose gap was already remembered is skipped before dispatch and logs no
   row at all (#233).
@@ -3052,7 +3060,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   id — `capability(flags)` (#64), `route(source)` (#327/#330, where `source` is `origin-answer` for the
   engine's own verdict or `known-by-version` for the shipped support matrix), `gap_memory` (#233),
   `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192),
-  `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314),
+  `not_advertised`, `offline` (#32/#33 — #938: a machine the operator switched off writes
+  `offline(disabled)`, the same code with the gate in parentheses, because a bare `offline` beside a row
+  whose `status` reads `online` was read as a lost tunnel on #934), `owner_parked` (#292), `not_shared`,
+  `queue_full` (#314),
   `warming` (#103), `queue_timeout`, `server_offline` and `client_cancelled` (#169/#322). Pairs are
   ordered and deduplicated so an identical admission writes an identical string — that is what lets a
   storm of thousands of refusals group into one Analytics row instead of thousands of near-identical

@@ -19,6 +19,10 @@ discovery cycle in `tests/test_gap_invalidation_events.py`.
 from __future__ import annotations
 
 from buncha_ai.proxy.route_gaps import (
+    GAP_ENDPOINT,
+    GAP_ERROR_BODY,
+    GAP_ERROR_BODY_TTL_S,
+    GAP_EXPIRED,
     GAP_FORGOT_REFRESH,
     GAP_FORGOT_RESET,
     GAP_FORGOT_VERSION,
@@ -177,3 +181,29 @@ def test_answering_one_route_says_nothing_about_another():
     table.route_answered(SERVER, OTHER_PATH, now=110.0)
     assert table.has(SERVER, PATH)
     assert table.why_unknown(SERVER, OTHER_PATH) == GAP_ROUTE_ANSWERED
+
+
+def test_an_error_body_gap_expires_after_the_ttl_while_a_404_gap_stays_permanent():
+    """#925: only the 200+error lie ages out (15 min); a real 404 route gap still stands forever."""
+    table = _table()
+    table.note(SERVER, PATH, error_class=GAP_ERROR_BODY, now=100.0)
+    table.note(SERVER, OTHER_PATH, error_class=GAP_ENDPOINT, now=100.0)
+    assert table.has(SERVER, PATH, now=100.0 + GAP_ERROR_BODY_TTL_S - 0.1)
+    assert table.has(SERVER, OTHER_PATH, now=100.0 + 100 * GAP_ERROR_BODY_TTL_S)
+    assert not table.has(SERVER, PATH, now=100.0 + GAP_ERROR_BODY_TTL_S)
+    assert table.forgotten_paths(SERVER)[PATH] == GAP_EXPIRED
+    assert table.why_unknown(SERVER, PATH) == GAP_EXPIRED
+    assert table.has(SERVER, OTHER_PATH, now=100.0 + 200 * GAP_ERROR_BODY_TTL_S)
+
+
+def test_a_served_answer_clears_an_error_body_gap_for_good_before_it_expires():
+    """A 2xx still clears either kind of gap immediately, and a later gap is a fresh mark."""
+    table = _table()
+    table.note(SERVER, PATH, error_class=GAP_ERROR_BODY, now=100.0)
+    assert table.route_answered(SERVER, PATH, now=200.0) is True
+    assert not table.has(SERVER, PATH, now=200.0)
+    assert table.why_unknown(SERVER, PATH, now=200.0) == GAP_ROUTE_ANSWERED
+    # Re-learning the lie starts a new TTL window rather than inheriting the old timestamp.
+    table.note(SERVER, PATH, error_class=GAP_ERROR_BODY, now=300.0)
+    assert table.has(SERVER, PATH, now=300.0 + GAP_ERROR_BODY_TTL_S - 1)
+    assert not table.has(SERVER, PATH, now=300.0 + GAP_ERROR_BODY_TTL_S)

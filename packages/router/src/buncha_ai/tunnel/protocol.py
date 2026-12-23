@@ -41,7 +41,12 @@ httpx lets an absolute URL replace that base, so a frame naming `http://169.254.
 dialled on the operator's host instead of their engine. Bodies travel in `MAX_BODY_CHUNK_BYTES` pieces
 in **both** directions: the router frames requests that way, and the agent now frames answers the same
 way, so an answer chunk is never large enough to push a frame past `MAX_MESSAGE_BYTES` and take the
-whole multiplexed tunnel down.
+whole multiplexed tunnel down. The agent validates the rest of what arrives on the same terms (#960): a
+frame that is not JSON, is not an object, carries no `id` on `req_data`, or holds a `data` field that is
+not base64 is answered `bad_frame`; a request body past `MAX_REQUEST_BODY_BYTES` is refused and dropped
+as `body_too_large`; and beyond `MAX_OPEN_REQUESTS` open requests the agent refuses with
+`too_many_requests` rather than holding one buffer per id. A frame naming a request the agent never
+opened is logged and unanswered, mirroring this side's `tunnel_frame_unattributed` rule.
 """
 from __future__ import annotations
 

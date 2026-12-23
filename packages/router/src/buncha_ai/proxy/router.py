@@ -148,6 +148,7 @@ from .advertised import (
 )
 from .body_limit import ANSWER_TOO_LARGE, answer_too_large, read_answer
 from .eligibility import (
+    admission_offline_reason,
     authorized_servers,
     candidates_for_model,
     capability_denied,
@@ -155,6 +156,7 @@ from .eligibility import (
     inactive_owner_ids,
     is_live,
     model_is_available,
+    normalise_requested_model,
     resolve_candidates_full,
     route_absent_servers,
 )
@@ -343,8 +345,9 @@ class _Endpoint:
     # upload already answers that way because a file body carries no chain; what this closes is a
     # JSON body on these routes that happens to carry `messages` — a shape a client can send and the
     # router forwards verbatim (§2), which until now became a resident conversation.
-    # Embeddings and moderations are single-shot for the same reason and are **not** exempted: #690's
-    # ruling is about speech and image endpoints, so widening it is the maintainer's call, not this one.
+    # #984 (ruled 2026-12-23, "for now", reopened on evidence): embeddings and the structured-decision
+    # doors are single-shot for the same reason and are exempted too; moderations remains on the
+    # conversation-turn default because the ruling did not name it.
     conversation_turn: bool = True
 
 
@@ -353,7 +356,9 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     ep.path: ep for ep in (
         _Endpoint("/v1/chat/completions", gen_params=True),
         _Endpoint("/v1/completions", gen_params=True),
-        _Endpoint("/v1/embeddings"),
+        # #984: embeddings are stateless single-shot like speech/image — no conversation identity,
+        # no residency ask (the warm gate stays: #154 still gates on model warmth).
+        _Endpoint("/v1/embeddings", conversation_turn=False),
         _Endpoint("/v1/responses", gen_params=True),
         _Endpoint("/v1/responses/compact", gen_params=True),
         # #690: the six routes below are the stateless single-shot surface — one answer per request,
@@ -384,8 +389,10 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
         # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
         # decision engine pays its swap inside the caller's request rather than inside a probe.
-        _Endpoint("/v1/systemone"),
-        _Endpoint("/v1/decisions"),
+        # #984: decision doors are stateless single-shot — no conversation identity, no residency
+        # ask; their exclusion from the warm gate stays (#913).
+        _Endpoint("/v1/systemone", conversation_turn=False),
+        _Endpoint("/v1/decisions", conversation_turn=False),
         # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
         # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
         # eligibility, warm gate, queue/slots, failover, and Anthropic-shaped usage accounting.
@@ -3214,8 +3221,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             # Two causes of the same 503, named apart because the fix is different: the machine is
             # down (#32/#33) or its owner's account is parked (#292). A chain whose server row is gone
             # has no id to name, so nothing is recorded.
-            gone_cause = OWNER_PARKED if server.owner_id in inactive else OFFLINE
-            trace.exclude(server.id, gone_cause)
+            owner_active = server.owner_id not in inactive
+            gone_cause = OWNER_PARKED if not owner_active else OFFLINE
+            # #938: the *note* names the switch (`offline(disabled)`) — a chained turn refused by a
+            # machine the operator switched off is the same misleading string #934 read on a fresh
+            # request. `cause` above stays one of the three bare names #355's `chain_rehome_reason`
+            # documents, so that column's vocabulary is unchanged.
+            trace.exclude(server.id, admission_offline_reason(server, owner_active=owner_active))
         raise ChainHolderUnavailable(
             503, "The server that produced this response is currently unavailable",
             "server_error", cause=gone_cause, code="sticky_target_unavailable",
@@ -3596,8 +3608,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     payload: dict | None = None
     conv: ConvIdentity | None = None
+    raw_requested: str | None = None
     if is_multipart:
         requested = multipart.form_model(raw_body)
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup (#439), and remember the body spelling so the wire still rewrites the model.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = False  # upload endpoints do not stream
     else:
         try:
@@ -3609,6 +3627,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         payload = parsed
         model = payload.get("model")
         requested = model if isinstance(model, str) and model else None
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup below (#439); the wire still gets `raw_requested` so the engine body is
+            # rewritten from `/model` to the resolved concrete id.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = bool(payload.get("stream"))
         # #165 Phase 1: conversation identity telemetry, computed from the client's own
         # `messages` right here — before any later body rewrite (#150 stored defaults, the
@@ -4238,7 +4262,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Extracted into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different
         # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
         lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-        forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
+        forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body, payload,
                                                        endpoint, path, stream, ignore_prev, lever_on,
                                                        profile)
 
@@ -4813,7 +4837,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # stored defaults are: the machine that holds the slot is the one being asked to stream, and
                 # the machine the walk queued on may not be it.
                 lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-                forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
+                forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body,
                                                                payload, endpoint, path, stream,
                                                                ignore_prev, lever_on, profile)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,

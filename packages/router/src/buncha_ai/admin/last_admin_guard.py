@@ -29,8 +29,10 @@ lock, so it keeps the plain count. `reserve_admin_slot()` is the form a write go
 """
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi import HTTPException
-from sqlalchemy import func, select, update
+from sqlalchemy import Update, func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.sql.elements import ColumnElement
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -58,7 +60,7 @@ def _takes_an_admin_out(target: User) -> bool:
     return bool(target.is_admin and target.is_active)
 
 
-def reservation_statement(target: User) -> update:
+def reservation_statement(target: User) -> Update:
     """One statement that both counts and reserves: the guard is in its `WHERE` clause.
 
     `SET is_admin = <the value it already holds>` changes nothing; what it buys is the write lock,
@@ -108,13 +110,13 @@ async def reserve_admin_slot(db: AsyncSession, target: User) -> bool:
         # `exec()`, not `execute()`: SQLModel deprecates the latter on its sessions, and
         # `tests/test_invite_single_use_race.py` fails the suite on an offender while `ty` fails the
         # build on it (#1001). The `Result` it returns carries the same `rowcount`.
-        result = await db.exec(reservation_statement(target))
+        result: Any = await db.exec(reservation_statement(target))
     except OperationalError as exc:
         text = str(exc).lower()
         if "locked" not in text and "busy" not in text:
             raise
         return False
-    return result.rowcount == 1
+    return bool(result.rowcount == 1)
 
 
 async def ensure_not_last_admin(db: AsyncSession, target: User) -> None:

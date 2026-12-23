@@ -975,6 +975,14 @@ The audit trail is a *notification and record*, not a permission system: it exis
 out afterwards, and so an operator's decision is reconstructable. What an admin may not do is refused
 before the write, not reported after it.
 
+**Benchmarking a foreign server is allowed and announced (#1038).** An administrator may press
+`POST /servers/{id}/benchmark` on a machine they do not own — an absent owner's machine still needs
+measuring — but #243's record-and-announce shape applies: each accepted foreign press writes a durable
+`serveredit` row naming the actor and the model, the owner receives a `server_edited_by_admin`
+notification batched to at most one per server per rolling 24 hours, and the owner's server card shows
+the requester's username beside the latest benchmark. The existing guards (409 busy, 429 daily bound,
+403 deactivated owner) are unchanged.
+
 ### Failed sign-ins on the admin panel (#244)
 
 The panel is the control plane: one guessed password buys server registration, engine credentials

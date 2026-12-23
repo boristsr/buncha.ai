@@ -1124,6 +1124,10 @@ msgid "Total tokens"
 msgstr "Total tokens"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "Total tokens: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "Mean of the engine-side total time over these rows in the window, failures "
 "included — a failed attempt records the latency it did reach, so a broken "
@@ -2410,6 +2414,10 @@ msgstr "Keys"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Tokens"
 msgstr "Tokens"
+
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "Details"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -5506,20 +5514,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-msgstr ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one row "
@@ -5864,8 +5858,10 @@ msgid ""
 "version, so the engine&#8217;s route table may have moved. "
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
 "reason here means the row is older than this record, so the router's state "
 "at dispatch is not recorded."
 msgstr ""
@@ -5877,8 +5873,10 @@ msgstr ""
 "version, so the engine&#8217;s route table may have moved. "
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
 "reason here means the row is older than this record, so the router's state "
 "at dispatch is not recorded."
 
@@ -7433,6 +7431,10 @@ msgid "Models you can route to"
 msgstr "Models you can route to"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "Model speed details"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
 msgid ""
 "Auto-refreshed each health cycle; new models are enriched on first sight. "
@@ -7611,6 +7613,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "run incomplete"
 msgstr "run incomplete"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "asked by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
