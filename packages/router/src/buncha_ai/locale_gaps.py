@@ -116,6 +116,13 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
     "virtual.html": (
         Gap("name field hint", ("input[title]", "small.hint"), 30,
             "`names.SLUG_HINT` again, on the profile form (#543)"),
+        # #992/#1056: each editable pool card and the create form now include the shared
+        # `_param_fields.html` editor, whose labels and capability hints are the same Python
+        # dictionaries `model_params.html` already declares above (#543).
+        Gap("parameter field hints", ("button.tip",), 130,
+            "the capability hints in `capabilities.CAPABILITY_FIELDS` (#543)"),
+        Gap("parameter labels", ("span.params-label",), 25,
+            "the same dictionaries' field labels (#543)"),
     ),
     "keys.html": (
         # 2026-12-12, #710: measured 278 on the fixture world after the Waiting column's header tooltip
