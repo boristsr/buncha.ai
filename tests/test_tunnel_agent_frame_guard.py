@@ -517,6 +517,85 @@ def test_work_that_is_answering_still_counts_against_the_ceiling(monkeypatch) ->
     assert len(dials) <= 2, f"the ceiling let {len(dials)} requests reach the engine"
 
 
+# ---------------------------------------------------------------- a request id is used once per request
+def test_a_second_req_for_an_id_that_is_still_open_is_refused() -> None:
+    """A repeated `req` id was a second request wearing the first one's name (#960's second review).
+
+    The id is a per-connection number the router takes from a counter and never reuses while a request is
+    open, so a second `req` for the same id is not a retry: it is either a bug or a peer probing the
+    agent's bookkeeping. Accepting it put a fresh buffer under an id whose task was still running, and
+    the next `fin` overwrote `tasks[rid]` — the first proxy task carried on with nothing pointing at it,
+    and when it finished its own done-callback popped the *newer* task out of `tasks`. What is not in
+    `tasks` is not counted by the ceiling and not reachable by `cancel`, so the peer had bought work the
+    agent could neither bound nor stop.
+    """
+    engine, _ = _silent_engine()
+    frames = [
+        _req(rid=1),
+        {"type": "req_data", "id": 1, "data": "", "fin": True},
+        _req(rid=1),  # id 1 is still answering
+        {"type": "req_data", "id": 1, "data": "", "fin": True},
+    ]
+    ws = _FakeWS(frames)
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    errors = [f for f in ws.sent if f["type"] == "error"]
+    assert [(f["code"], f["id"]) for f in errors] == [("bad_request_frame", 1)], ws.sent
+
+
+def test_a_second_req_for_an_id_that_is_still_buffering_is_refused() -> None:
+    """The same rule one frame earlier: an id with a half-received body is still an open request.
+
+    Overwriting `buffers[rid]` reset the body counter, so `MAX_REQUEST_BODY_BYTES` restarted for that id
+    and a peer could stream an unlimited body through one id by re-opening it whenever it neared the cap.
+    """
+    engine, _ = _engine()
+    frames = [
+        _req(rid=7),
+        {"type": "req_data", "id": 7, "data": base64.b64encode(b"part").decode()},
+        _req(rid=7),
+        {"type": "req_data", "id": 7, "data": "", "fin": True},
+    ]
+    ws = _FakeWS(frames)
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    errors = [f for f in ws.sent if f["type"] == "error"]
+    assert [(f["code"], f["id"]) for f in errors] == [("bad_request_frame", 7)], ws.sent
+
+
+def test_re_opening_an_open_id_does_not_dent_the_ceiling(monkeypatch) -> None:
+    """The ceiling's arithmetic was the exploit: an accepted duplicate kept `len(buffers) + len(tasks)`
+    exactly where it was, so hammering one id created proxy tasks for free (#960's second review).
+
+    With two requests in flight against a ceiling of two, five duplicate `req` frames must each be
+    refused and a genuinely new id must still be refused as `too_many_requests` — the duplicates neither
+    add work nor free a slot.
+    """
+    monkeypatch.setattr(agent, "MAX_OPEN_REQUESTS", 2)
+    engine, _ = _silent_engine()
+    frames: list[dict] = []
+    for rid in (1, 2):
+        frames.append(_req(rid=rid))
+        frames.append({"type": "req_data", "id": rid, "data": "", "fin": True})
+    for _ in range(5):
+        frames.append(_req(rid=1))
+    frames.append(_req(rid=3))
+    ws = _FakeWS(frames)
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    codes = [f["code"] for f in ws.sent if f["type"] == "error"]
+    assert codes == ["bad_request_frame"] * 5 + ["too_many_requests"], ws.sent
+
+
 @pytest.mark.parametrize("bad_id", [[], {}, "1", 1.5, True, None],
                          ids=["list", "dict", "string", "float", "bool", "missing"])
 def test_a_request_id_that_is_not_an_integer_is_answered_not_raised(bad_id) -> None:

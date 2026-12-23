@@ -47,7 +47,10 @@ holds a `data` field that is not base64 is answered `bad_frame`; a request body 
 `MAX_REQUEST_BODY_BYTES` is refused and dropped as `body_too_large`; and beyond `MAX_OPEN_REQUESTS` open
 requests the agent refuses with `too_many_requests` rather than holding one buffer per id. Open means
 held, so a request whose body has arrived and is waiting on the engine counts too: counting only the
-buffers left a peer whose engine never answered free to open work forever. A frame
+buffers left a peer whose engine never answered free to open work forever. One id is one request, so a
+`req` reusing an id that is still open — accumulating a body, or answering — is refused as
+`bad_request_frame`: accepting it re-opened work the ceiling had already counted, and the next `fin`
+overwrote the live task so neither the ceiling nor `cancel` could reach the work still running. A frame
 naming a request the agent never opened is logged and unanswered, mirroring this side's
 `tunnel_frame_unattributed` rule.
 """

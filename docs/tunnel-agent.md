@@ -267,7 +267,9 @@ Worth reading before you point a machine at somebody else's router.
   your engine: counting only the ones still accumulating would let a hung engine grow this container with
   work that had already started. Nothing asked before any of that: the accumulation used to have no
   ceiling at all, so a peer on the router's side of the wire could grow this container's memory with
-  frames alone. A frame that is not JSON, is JSON but not an object, or names a request with something
+  frames alone. One id is one request: a `req` that reuses an id this connection is still holding — a body
+  on its way, or an answer on its way — is refused with `bad_request_frame` rather than opening a second
+  request wearing the first one's number (#960). A frame that is not JSON, is JSON but not an object, or names a request with something
   other than an integer — including a `req` or `cancel` whose id is a list, which used to raise — is
   answered with `bad_frame` or `bad_request_frame`, the same refuse-and-stay-up rule, because a raise here
   is what took the whole tunnel down.

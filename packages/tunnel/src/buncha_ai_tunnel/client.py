@@ -224,6 +224,21 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
                                "engine path",
                 }))
                 continue
+            if rid in buffers or rid in tasks:
+                # One id, one request. The router takes these ids from a per-connection counter and does
+                # not reissue one while its request is open, so a second `req` for an open id is not a
+                # retry: accepting it re-opened work that was already counted. `fin` would then overwrite
+                # `tasks[rid]`, leaving the first proxy task running with nothing pointing at it, and that
+                # task's done-callback popped the *newer* entry — work the ceiling stopped counting and
+                # `cancel` could no longer reach. Re-opening a still-buffering id was the other half: it
+                # reset the body counter, so `MAX_REQUEST_BODY_BYTES` restarted for that id (#960).
+                log.warning("frame_refused", reason="duplicate_id", id=rid,
+                            open=len(buffers) + len(tasks))
+                await ws.send(json.dumps({
+                    "type": "error", "id": rid, "code": "bad_request_frame",
+                    "message": f"req id {rid} is already open on this connection",
+                }))
+                continue
             if len(buffers) + len(tasks) >= MAX_OPEN_REQUESTS:
                 # Refused rather than queued: an id opened here is a buffer held until its `fin`, and
                 # then a task until the engine has answered (#960). Accepting frame after frame is how
