@@ -260,6 +260,19 @@ Worth reading before you point a machine at somebody else's router.
   for display only). Changing a server row's `engine_url` on the router therefore cannot retarget a
   running agent — changing where the agent dials means recreating the container. Any future
   server-driven retargeting must reopen this ruling (#993).
+* **It holds only so much, and says so.** A request body past **64 MiB** (`TUNNEL_MAX_REQUEST_BODY_BYTES`,
+  if you want a different ceiling) is refused with `body_too_large` and dropped rather than handed to your
+  engine in pieces, and more than **512** open requests at once is refused with `too_many_requests`
+  (#960). Open means held, which includes the requests whose body has already arrived and are waiting on
+  your engine: counting only the ones still accumulating would let a hung engine grow this container with
+  work that had already started. Nothing asked before any of that: the accumulation used to have no
+  ceiling at all, so a peer on the router's side of the wire could grow this container's memory with
+  frames alone. One id is one request: a `req` that reuses an id this connection is still holding — a body
+  on its way, or an answer on its way — is refused with `bad_request_frame` rather than opening a second
+  request wearing the first one's number (#960). A frame that is not JSON, is JSON but not an object, or names a request with something
+  other than an integer — including a `req` or `cancel` whose id is a list, which used to raise — is
+  answered with `bad_frame` or `bad_request_frame`, the same refuse-and-stay-up rule, because a raise here
+  is what took the whole tunnel down.
 * **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
   image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
   measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow
