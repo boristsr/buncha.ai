@@ -9902,6 +9902,26 @@ msgstr "Full tally: %(figure)s USD"
 msgid "Full figure: %(figure)s"
 msgstr "Full tally: %(figure)s"
 
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+msgstr ""
+"This command sails on ws://, so it carries yer tunnel token in plain sight "
+"across the network. Serve the router over https:// to get wss://."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
+msgstr ""
+"Tunnel agent command over plain ws://: this vessel's tunnel token sails "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Naught "
+"be refused — the row keeps sailin'."
+
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""

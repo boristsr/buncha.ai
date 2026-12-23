@@ -9751,6 +9751,26 @@ msgstr "Full figure: %(figure)s USD"
 msgid "Full figure: %(figure)s"
 msgstr "Full figure: %(figure)s"
 
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+msgstr ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
+msgstr ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
+
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
 "How the pool ranks its members before it dispatches: `any` prefers a model "

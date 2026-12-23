@@ -1259,7 +1259,7 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # the three doors that ask a signed-in account for its password again — keyed per account like
     # #793's, because those doors are already authenticated. #1023's pending-signup expiry adds one
     # runtime field on the retention card, moving it to (149, 124).
-    assert (fields, runtime) == (149, 124)
+    assert (fields, runtime) == (151, 126)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

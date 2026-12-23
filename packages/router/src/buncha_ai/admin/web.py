@@ -42,7 +42,12 @@ from ..auth.tokens import (
     key_prefix,
 )
 from ..capabilities import parse_flags, parse_overlay
-from ..command import PUBLIC_URL_DERIVED_WARNING, generate_docker_command, tunnel_ws_url_with_source
+from ..command import (
+    PUBLIC_URL_DERIVED_WARNING,
+    generate_docker_command,
+    tunnel_router_url_insecure,
+    tunnel_ws_url_with_source,
+)
 from ..config import REPO_URL, get_settings
 from ..db import get_session_factory, session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
@@ -3450,7 +3455,7 @@ async def _owned_server(
 async def _render_servers(
     request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
     status="all", enabled="all", share_q="", nested_notice=None, nested_refused=False,
-    router_url_derived=False,
+    router_url_derived=False, router_url_insecure=False,
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -3627,6 +3632,7 @@ async def _render_servers(
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
+        router_url_insecure=router_url_insecure,
         router_url_derived=router_url_derived,
         router_url_warning=PUBLIC_URL_DERIVED_WARNING,
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
@@ -3919,6 +3925,7 @@ async def servers_register(
 
     token = None
     engine_key = upstream_api_key.strip() if upstream_api_key else ""
+    tunnel_insecure = tunnel_router_url_insecure(get_settings(), request) if mode == ConnectMode.tunnel else False
     server = Server(
         owner_id=user.id,
         name=name,
@@ -3927,9 +3934,8 @@ async def servers_register(
         display_name=label or None,
         connect_mode=mode,
         engine_url=engine_url,
-        # #284: the guard's own verdict, stored so the card's badge costs no DNS lookup. A tunnel row
-        # never carries it — its engine_url is what the agent dials on the engine's machine.
-        insecure_transport=verdict.insecure_transport if verdict is not None else False,
+        # #284/#1039: guard verdict for direct rows; ws:// ROUTER_URL scheme for tunnel rows.
+        insecure_transport=(verdict.insecure_transport if verdict is not None else tunnel_insecure),
         engine_address_public=bool(verdict and verdict.public),
         # #139: engine_url may deliberately be another router when the box is checked; unchecked
         # (the default) means a detected nesting gets refused the moment discovery probes it.
@@ -3964,7 +3970,8 @@ async def servers_register(
     return await _render_servers(request, user, db, command=command, created_name=name,
                                  renamed_from=renamed_from, nested_notice=nested_notice,
                                  nested_refused=nested_refused,
-                                 router_url_derived=derived)
+                                 router_url_derived=derived,
+                                 router_url_insecure=bool(command and tunnel_router_url_insecure(get_settings(), request)))
 
 
 @router.post("/servers/{server_id}")
@@ -4220,6 +4227,8 @@ async def servers_update(
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
+    if server.connect_mode == ConnectMode.tunnel:
+        server.insecure_transport = tunnel_router_url_insecure(get_settings(), request)
     new_name = name_form
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
@@ -4378,6 +4387,7 @@ async def servers_regenerate(
 
     token = generate_tunnel_token()
     server.tunnel_token_hash = hash_token(token)
+    server.insecure_transport = tunnel_router_url_insecure(get_settings(), request)
     db.add(server)
     await db.commit()
     conn = registry.get(server.id)
@@ -4386,7 +4396,8 @@ async def servers_regenerate(
     command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
     _, derived = tunnel_ws_url_with_source(get_settings(), request)
     return await _render_servers(request, user, db, command=command, created_name=server.name,
-                                 router_url_derived=derived)
+                                 router_url_derived=derived,
+                                 router_url_insecure=tunnel_router_url_insecure(get_settings(), request))
 
 
 @router.post("/servers/{server_id}/roll-name")

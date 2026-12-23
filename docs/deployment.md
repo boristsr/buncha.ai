@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 149 settings fields, 124 are runtime-editable — settable on the Settings page or through
+Of the 151 settings fields, 126 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -82,12 +82,12 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 124 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 126 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence
 and the database compact interval (#716),
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 124 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 126 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -135,6 +135,7 @@ Key variables:
 | `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. Behind a reverse proxy, set it because with it blank the generated agent command's `ROUTER_URL` derives from the request's `Host` header, whatever host arrives (#1004); the Servers card and `connect-instructions` warn when the printed address came from the request. |
 | `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `BUNCHA_AI_TUNNEL_IMAGE` | `ghcr.io/boristsr/buncha-ai-tunnel:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
+| `BUNCHA_AI_TUNNEL_MEMORY_LIMIT` / `BUNCHA_AI_TUNNEL_CPUS` | `1g` / `1.0` | **Runtime-editable.** Docker `-m` memory cap and `--cpus` limit stamped into every generated tunnel command (#1039), alongside the fixed read-only/no-new-privileges/dropped-capability flags. Raise them for an agent that needs more headroom; a value Docker would not accept is refused when saved. |
 | `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
 | `BUNCHA_AI_BOOTSTRAP_PRINT_PASSWORD` | `true` | Prints a generated first-boot password **once, to the console only** — never into the structured JSON logs. Set `false` for headless deploys that seed instead. |
 | `BUNCHA_AI_APP_NAME` | `buncha-ai` | Boot-only product name. The instance's display name is the separate runtime setting `server_name`, which the header and landing page show ahead of it. |
@@ -975,16 +976,24 @@ failed its pull and looked like the inference host's fault (#418).
 The router prints a copy-paste command like:
 
 ```bash
+# WARNING: TUNNEL_TOKEN is passed on the docker command line: it stays in shell history,
+# process args, docker inspect and /proc/<pid>/environ. Regenerate it if this host is shared.
 docker run -d --name buncha-ai-tunnel --restart unless-stopped \
-  --network host \
+  --read-only --tmpfs /tmp \
+  --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 \
+  -m 1g --cpus 1.0 \
+  --add-host=host.docker.internal:host-gateway \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="<shown once at registration>" \
-  -e ENGINE_URL="http://127.0.0.1:8000" \
+  -e ENGINE_URL="http://host.docker.internal:8000" \
   ghcr.io/OWNER/buncha-ai-tunnel:latest
 ```
 
-Run that on the inference host. `--network host` lets the agent reach the local engine at
-`ENGINE_URL` (default `http://127.0.0.1:8000`). If the inference host cannot pull from the
+Run that on the inference host. The container runs on Docker's bridge network with hardening flags and
+resource caps from `tunnel_memory_limit` / `tunnel_cpus`; a loopback `ENGINE_URL` is rewritten to
+`host.docker.internal` (the same-host engine must listen on a bridge-reachable interface). An engine bound
+only to loopback needs `--network host` and `ENGINE_URL=http://127.0.0.1:8000`; see
+[`tunnel-agent.md`](tunnel-agent.md) §4. If the inference host cannot pull from the
 registry, log in first (`docker login ghcr.io` — username is the GitHub account that owns the package,
 password is a **classic** personal access token carrying `read:packages`) or build the image locally with
 `Dockerfile.tunnel`. A **fine-grained** token does not work here: its permission list has no packages
@@ -996,8 +1005,9 @@ inference host is yours, and it is the first thing to revisit when the repositor
 package can be made public from its own settings without rebuilding or re-tagging anything.
 
 Everything a **server owner** needs to act on that — being let in to a private package, what each field
-of the registration form means, why `--network host` is in the command, and what each realistic failure
-looks like from their side — is written up for them in [`tunnel-agent.md`](tunnel-agent.md). This section
+of the registration form means, how the generated bridge-networked command reaches a same-host engine
+(loopback `ENGINE_URL` becomes `host.docker.internal`, with `--network host` as the loopback-only
+fallback), and what each realistic failure looks like from their side — is written up for them in [`tunnel-agent.md`](tunnel-agent.md). This section
 stays the part only the person who publishes the image needs.
 
 **Direct-mode servers** (publicly reachable engines) need no agent: register them with

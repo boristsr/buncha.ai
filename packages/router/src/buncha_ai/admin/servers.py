@@ -29,6 +29,8 @@ from ..command import (
     PUBLIC_URL_DERIVED_WARNING,
     container_name,
     generate_docker_command,
+    tunnel_command_warnings,
+    tunnel_router_url_insecure,
     tunnel_ws_url_with_source,
 )
 from ..config import get_settings
@@ -458,9 +460,13 @@ async def create_server(
         display_name=payload.display_name,
         connect_mode=payload.connect_mode,
         engine_url=payload.engine_url,
-        # #284: the guard's verdict, stored so the badge costs no DNS lookup at render time. A tunnel
-        # row never carries it: its `engine_url` is what the agent dials on the engine's own machine.
-        insecure_transport=verdict.insecure_transport if verdict is not None else False,
+        # #284/#1039: the guard's verdict for direct rows; for a tunnel row, true when the generated
+        # command dials ws:// and carries the tunnel token in the clear.
+        insecure_transport=(
+            tunnel_router_url_insecure(settings, request)
+            if payload.connect_mode == ConnectMode.tunnel
+            else bool(verdict and verdict.insecure_transport)
+        ),
         engine_address_public=bool(verdict and verdict.public),
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
@@ -755,7 +761,8 @@ async def connect_instructions(
         note = (
             "Run this on the inference host. Replace <PASTE_TUNNEL_TOKEN_FROM_CREATE> with the "
             "tunnel_token returned when the server was created; if it is lost, call "
-            "regenerate-token to mint a fresh one (that invalidates the previous token)."
+            "regenerate-token to mint a fresh one (that invalidates the previous token). "
+            + " ".join(tunnel_command_warnings(router_url, server.engine_url))
         )
         warning = PUBLIC_URL_DERIVED_WARNING if derived else None
         if warning:
@@ -778,6 +785,7 @@ async def connect_instructions(
 async def update_server(
     server_id: RowId,
     payload: ServerUpdate,
+    request: Request,
     user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> ServerOut:
@@ -896,6 +904,9 @@ async def update_server(
             # even though this router will never dial it.
             _validate_tunnel_url(payload.engine_url)
         server.engine_url = payload.engine_url
+    if server.connect_mode == ConnectMode.tunnel:
+        # #1039: a tunnel row's insecure badge tracks the generated ROUTER_URL scheme.
+        server.insecure_transport = tunnel_router_url_insecure(get_settings(), request)
     if payload.max_concurrent is not None:
         server.max_concurrent = payload.max_concurrent
     if payload.node_type is not None:
@@ -1071,6 +1082,7 @@ async def regenerate_token(
     settings = get_settings()
     token = generate_tunnel_token()
     server.tunnel_token_hash = hash_token(token)
+    server.insecure_transport = tunnel_router_url_insecure(settings, request)
     db.add(server)
     await db.commit()
     await db.refresh(server)
