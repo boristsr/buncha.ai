@@ -31,6 +31,12 @@ OMLX_0_7_2 = KnownBand(
         "audio_translations": RouteClaim(False, "post 404, control path 404 too"),
         "moderations": RouteClaim(False, "post 404, control path 404 too"),
         "count_tokens": RouteClaim(True, "options 405, post 422 naming messages"),
+        # #913's two doors carry no claim: this battery ran before either was dialled, so nothing
+        # was measured about them on this machine. #329's completeness rule keeps the row present
+        # rather than dropping it, which is what makes the card say "not asked" for a surface the
+        # shipped table is silent on instead of inferring one.
+        "systemone": None,
+        "decisions": None,
     },
 )
 

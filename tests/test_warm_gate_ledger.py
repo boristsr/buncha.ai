@@ -325,6 +325,19 @@ NOTIFY_CHANNEL_REVISION_FILE = "e7b3c9d04a12_notify_channel_per_account_alerts.p
 # is therefore exactly one viewer of it.
 EDITS_ACK_REVISION = "b6d1f3a9c2e4"
 EDITS_ACK_REVISION_FILE = "b6d1f3a9c2e4_server_edits_acknowledged_at.py"
+# #913's one sentence per route row, written by a caller's request rather than by the battery: a
+# structured-decision door that refused with a logprobs complaint is a fact the machine's card should
+# carry, and `route_verdict` is the only place a per-route fact lives. One non-nullable `Text` column
+# with a `""` default, because "nothing to report" is the state of nearly every row.
+ROUTE_NOTE_REVISION = "c7e2f4a0b3d5"
+ROUTE_NOTE_REVISION_FILE = "c7e2f4a0b3d5_route_verdict_note.py"
+# #992's virtual-profile generation defaults: one non-nullable `Text` column on `virtual_profile`
+# holding the profile's JSON-object defaults, with `{}` as the server default.
+VIRTUAL_PARAMS_REVISION = "c4f2a8b6d1e3"
+VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
+# #988: the `best` → `preferred_order` strategy rename data migration, re-parented onto #992's head.
+PREFERRED_ORDER_REVISION = "d4f1a7c2e9b3"
+PREFERRED_ORDER_REVISION_FILE = "d4f1a7c2e9b3_preferred_order_strategy.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -333,7 +346,7 @@ EDITS_ACK_REVISION_FILE = "b6d1f3a9c2e4_server_edits_acknowledged_at.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = EDITS_ACK_REVISION
+HEAD_REVISION = PREFERRED_ORDER_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

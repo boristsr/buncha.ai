@@ -336,6 +336,7 @@ row that shows why a slash there has to mean a slash.
 | `Expired tokens` | 已过期令牌 | `token` | credential sense |
 | `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
+| `Total tokens: %(figure)s` | 总计 Tokens：%(figure)s | | the analytics tile's tooltip form of the same column (#1084) |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
 | `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |

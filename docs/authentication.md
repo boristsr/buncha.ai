@@ -70,15 +70,16 @@ replacement and revoke the old row.
   A username is matched **in any case** (#677): `Admin` reaches the `admin` account, because
   uniqueness already treats the two spellings as one name. The password is not folded — a wrong
   password refuses in either case.
-- **Signing out ends this browser, not the account (#966).** `/logout` deletes the cookie and there
-  is no server-side store to mark it as spent, so a copied `lr_session` keeps working until it expires
-  (12 h) or until one of the four revocations that do exist reaches it: a **password change** (#276's
-  cut-off, which signs every browser of that account out), a **deletion** (#292, refused by the row
-  check), a raised **session epoch** (#247, every browser at once), or a rotated `session_secret`
-  (invalidates every signature). Whether signing out should stamp the account's cut-off as well, so a
-  sign-out on a shared machine also ends a cookie somebody copied, is a ruling on #1021 and is not
-  something to change silently. Until that ruling lands, "Sign out" means "this browser forgets you",
-  and the panel says so on the button.
+- **There are two sign-out operations (#966, ruled on #1021 2026-12-23).** The top-bar **Sign out**
+  clears this browser's `lr_session` cookie and writes nothing server-side; because there is no
+  server-side session store, a copied cookie keeps working until it expires (12 h) or one of the
+  account-wide revocations below reaches it. The **Sign out all browsers** button on the Profile page
+  (beside the password form) stamps the account's `sessions_invalidated_at` cut-off — the same #276
+  mechanism a password change uses — so every cookie issued before the click is refused from its next
+  request. Admin API tokens and client keys are separate credentials and keep working either way.
+  The other account-wide revocations are a **password change** (#276), a **deletion** (#292, refused
+  by the row check), a raised **session epoch** (#247, every browser at once), or a rotated
+  `session_secret` (invalidates every signature).
 - With `BUNCHA_AI_SESSION_SECRET` unset the router generates an ephemeral key per process
   (`config.py`, logged as `ephemeral_session_secret`). Every restart is then a rotation: no session
   survives it. With no `BUNCHA_AI_ENGINE_SECRET` either, upstream keys are encrypted under a key

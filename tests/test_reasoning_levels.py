@@ -30,6 +30,7 @@ from buncha_ai.models import (
     User,
     utcnow,
 )
+from buncha_ai.proxy.advertised import advertised_reasoning_levels
 from buncha_ai.proxy.discovery import reasoning_for_cycle
 from buncha_ai.reasoning import (
     MAX_LEVELS,
@@ -514,6 +515,52 @@ def test_an_id_spanning_two_hosts_offers_only_the_level_both_take():
     menu, off = offered_levels([a, b])
     assert menu == ["low"], f"only the shared level survives: {menu}"
     assert off is False
+
+
+def test_the_wire_offer_is_the_stored_menu_with_the_admin_names():
+    """#1031: the listing key mirrors the admin row's names, so one fact has one spelling.
+
+    `offered_levels` answers `(menu, off)` for the picker; a client reading JSON wants the four facts
+    #502 stores, under the names `GET /admin/api/v1/models` already uses. Asserted together because the
+    two surfaces are the thing a client compares — a picker offering `medium` while the wire says
+    `["medium"]` under a different key is a bug nobody can see from either side alone.
+    """
+    row = ServerModel(
+        server_id=1, model_id="m",
+        reasoning_levels_json=levels_json(["low", "medium", "none"], "medium", ["minimal"], "declared"),
+    )
+    assert advertised_reasoning_levels([row]) == {
+        "levels": ["low", "medium"], "off": True, "default": "medium", "rejected": ["minimal"]
+    }
+
+    # An engine that answered "takes none" is an answer, not an absence (#66): the two must stay apart
+    # on the wire, because `null` tells a client to go ask and `[]` tells it there is nothing to ask.
+    empty = ServerModel(server_id=1, model_id="m",
+                        reasoning_levels_json=levels_json([], None, [], "engine-read"))
+    assert advertised_reasoning_levels([empty]) == {
+        "levels": [], "off": False, "default": None, "rejected": []
+    }
+    assert advertised_reasoning_levels([_row(None)]) is None, "a row that never answered says nothing"
+    assert advertised_reasoning_levels([]) is None, "no rows at all is not an empty menu"
+
+
+def test_a_shared_default_is_reported_only_when_every_host_agrees():
+    """Two machines with two defaults is not one default, because routing picks the machine, not the caller.
+
+    `levels` is an intersection, and a default cannot be: setting nothing on a pool gets whichever host
+    answers, so naming one host's default as the pool's would tell a caller what it gets on a machine it
+    may never reach. `rejected` is the other way round — a refusal on any host is a refusal the caller
+    may meet — so it is the union.
+    """
+    a = ServerModel(server_id=1, model_id="m",
+                    reasoning_levels_json=levels_json(["low", "high"], "low", [], "engine-read"))
+    b = ServerModel(server_id=2, model_id="m",
+                    reasoning_levels_json=levels_json(["low", "high"], "high", ["minimal"],
+                                                      "engine-read"))
+    assert advertised_reasoning_levels([a, b]) == {
+        "levels": ["low", "high"], "off": False, "default": None, "rejected": ["minimal"]
+    }
+    assert advertised_reasoning_levels([a, a])["default"] == "low", "two hosts that agree do say one word"
 
 
 def test_one_host_that_says_nothing_withdraws_the_whole_menu():

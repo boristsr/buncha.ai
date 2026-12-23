@@ -29,7 +29,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import select
+from structlog.testing import capture_logs
 
+from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
 from buncha_ai.engine_keys import CredentialUnreadable, encrypt_credential
 from buncha_ai.main import app
@@ -336,11 +338,79 @@ def test_a_target_whose_host_does_not_resolve_is_refused(dns) -> None:
     ["http://127.0.0.1:9/", "http://localhost:5000/", "https://10.0.0.5/gotify",
      "http://192.168.1.10:8080"],
 )
-def test_a_private_or_loopback_target_is_allowed(dns, url: str) -> None:
-    """The common Gotify is a LAN container, and #277's switch does not govern notification targets."""
+def test_a_private_or_loopback_target_is_allowed_when_the_switch_is_on(dns, url: str) -> None:
+    """#1011: the common Gotify is a LAN container, so the default `allow_private_engine_urls=True` allows it."""
     host = url.split("//", 1)[1].split("/", 1)[0].split(":", 1)[0]
     dns.answer(host, ["127.0.0.1"] if host == "localhost" else [host])
     assert ch.validate_channel_target(url)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:9/", "http://192.168.1.10:8080/"])
+def test_a_private_target_is_refused_when_allow_private_engine_urls_is_off(url: str) -> None:
+    with pytest.raises(ValueError) as exc:
+        ch.validate_channel_target(url, allow_private=False)
+    assert "allow_private_engine_urls" in str(exc.value)
+
+
+def test_adding_a_private_channel_is_refused_when_the_switch_is_off(monkeypatch) -> None:
+    user_id = _create_user(f"nch-policy-{uuid.uuid4().hex[:8]}")
+    monkeypatch.setattr(get_settings(), "allow_private_engine_urls", False)
+    with TestClient(app) as client:
+        _login(client, username_of(user_id))
+        r = client.post("/admin/api/v1/channels",
+                        json={"provider": "discord", "label": "l", "target": WEBHOOK})
+        assert r.status_code == 422, r.text
+        assert "allow_private_engine_urls" in r.text
+        assert client.get("/admin/api/v1/channels").json() == []
+
+
+def test_delivery_refuses_a_hostname_that_now_resolves_into_the_blocked_tier(dns) -> None:
+    """#1011's DNS-rebinding half: a permitted save is re-resolved and checked before connecting."""
+    dns.answer("rebind.example.invalid", ["169.254.169.254"])
+    row = _row(_add(_create_user(f"nch-rebind-{uuid.uuid4().hex[:8]}"),
+                    target="http://rebind.example.invalid/api/webhooks/123/secret",
+                    provider="discord"))
+    seen: list[httpx.Request] = []
+    transport = httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(204))
+    event = ServerStatusChanged(server_id=1, server_name="gpu1", old_status="online",
+                                new_status="offline")
+    with capture_logs() as logs:
+        with pytest.raises(ch.NotificationDeliveryRefused) as exc:
+            asyncio.run(ch.deliver(row, event, transport=transport))
+    assert exc.value.kind == "blocked"
+    assert "always-blocked" in str(exc.value)
+    assert seen == [], "a blocked resolution must never be dialled"
+    assert any(e.get("event") == "notify_channel_refused" and e.get("reason") == "blocked"
+               for e in logs)
+
+
+def test_delivery_refuses_a_stored_private_target_after_the_switch_turns_off(monkeypatch) -> None:
+    row = _row(_add(_create_user(f"nch-delivery-policy-{uuid.uuid4().hex[:8]}"),
+                    target=WEBHOOK, provider="discord"))
+    monkeypatch.setattr(get_settings(), "allow_private_engine_urls", False)
+    seen: list[httpx.Request] = []
+    transport = httpx.MockTransport(lambda r: seen.append(r) or httpx.Response(204))
+    event = ServerStatusChanged(server_id=1, server_name="gpu1", old_status="online",
+                                new_status="offline")
+    with pytest.raises(ch.NotificationDeliveryRefused) as exc:
+        asyncio.run(ch.deliver(row, event, transport=transport))
+    assert exc.value.kind == "private"
+    assert seen == []
+    outcome, detail = asyncio.run(ch.test_channel(row, transport=transport))
+    assert outcome == "failed" and "allow_private_engine_urls" in detail
+
+
+def test_delivery_reports_a_lookup_failure_distinctly_from_a_range_refusal(dns) -> None:
+    """A lookup failure is its own error, distinct from the address-range refusal (#1011)."""
+    row = _row(_add(_create_user(f"nch-lookup-{uuid.uuid4().hex[:8]}"),
+                    target="http://no-such-host.invalid/hook", provider="discord"))
+    event = ServerStatusChanged(server_id=1, server_name="gpu1", old_status="online",
+                                new_status="offline")
+    with pytest.raises(ch.NotificationDeliveryRefused) as exc:
+        asyncio.run(ch.deliver(row, event, transport=httpx.MockTransport(
+            lambda r: httpx.Response(204))))
+    assert exc.value.kind == "resolve"
+    assert "does not resolve" in str(exc.value)
 
 
 def test_masking_keeps_the_host_and_drops_the_path_and_query() -> None:

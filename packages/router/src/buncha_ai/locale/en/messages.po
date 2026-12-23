@@ -5486,20 +5486,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-msgstr ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one row "
@@ -5833,34 +5819,6 @@ msgid ""
 msgstr ""
 "Another account ran this on your server: you see the load it caused, not "
 "who they are."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"Why this host was asked for a route it does not mount. `never_tried` — it "
-"has never answered &#8220;no such route&#8221; on this path, so this "
-"attempt is what taught the router. `route_answered` — its last answer here "
-"was not a gap, so the route existed and has gone away again. "
-"`forgotten_version` — a re-probe found a different engine family or "
-"version, so the engine&#8217;s route table may have moved. "
-"`forgotten_refresh` — a forced re-probe found the same engine, so the "
-"memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
-"reason here means the row is older than this record, so the router's state "
-"at dispatch is not recorded."
-msgstr ""
-"Why this host was asked for a route it does not mount. `never_tried` — it "
-"has never answered &#8220;no such route&#8221; on this path, so this "
-"attempt is what taught the router. `route_answered` — its last answer here "
-"was not a gap, so the route existed and has gone away again. "
-"`forgotten_version` — a re-probe found a different engine family or "
-"version, so the engine&#8217;s route table may have moved. "
-"`forgotten_refresh` — a forced re-probe found the same engine, so the "
-"memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
-"reason here means the row is older than this record, so the router's state "
-"at dispatch is not recorded."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -9673,6 +9631,99 @@ msgstr "· owner %(name)s"
 msgid "· owner deleted user"
 msgstr "· owner deleted user"
 
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "Total tokens: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "Details"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Sessions"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Sign out every browser signed in to this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Sign out all browsers"
+
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"Why this host was asked for a route it does not mount. `never_tried` — it "
+"has never answered &#8220;no such route&#8221; on this path, so this "
+"attempt is what taught the router. `route_answered` — its last answer here "
+"was not a gap, so the route existed and has gone away again. "
+"`forgotten_version` — a re-probe found a different engine family or "
+"version, so the engine&#8217;s route table may have moved. "
+"`forgotten_refresh` — a forced re-probe found the same engine, so the "
+"memory was cleared because someone asked for a fresh look. "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
+"reason here means the row is older than this record, so the router's state "
+"at dispatch is not recorded."
+msgstr ""
+"Why this host was asked for a route it does not mount. `never_tried` — it "
+"has never answered &#8220;no such route&#8221; on this path, so this "
+"attempt is what taught the router. `route_answered` — its last answer here "
+"was not a gap, so the route existed and has gone away again. "
+"`forgotten_version` — a re-probe found a different engine family or "
+"version, so the engine&#8217;s route table may have moved. "
+"`forgotten_refresh` — a forced re-probe found the same engine, so the "
+"memory was cleared because someone asked for a fresh look. "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
+"reason here means the row is older than this record, so the router's state "
+"at dispatch is not recorded."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "Model speed details"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "asked by %(name)s"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "Deny pending requests older than (days)"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "Deny old pending requests"
+
 #~ msgid "No account?"
 #~ msgstr "No account?"
 
@@ -10615,4 +10666,3 @@ msgstr "· owner deleted user"
 #~ "near 100%% means these clients get "
 #~ "displaced repeatedly and the window is "
 #~ "doing its job."
-

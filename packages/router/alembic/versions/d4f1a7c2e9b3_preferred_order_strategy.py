@@ -6,7 +6,7 @@ are rewritten here, and the write path accepts `best` as a temporary alias until
 removal after the first deployment migrates (#1033).
 
 Revision ID: d4f1a7c2e9b3
-Revises: b6d1f3a9c2e4
+Revises: c4f2a8b6d1e3
 Create Date: 2026-12-23 15:00:00.000000
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 from buncha_ai.schema_migrations import execute_data_update
 
 revision = 'd4f1a7c2e9b3'
-down_revision = 'b6d1f3a9c2e4'
+down_revision = 'c4f2a8b6d1e3'
 branch_labels = None
 depends_on = None
 

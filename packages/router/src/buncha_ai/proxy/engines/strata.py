@@ -45,6 +45,12 @@ STRATA_0_1_45 = KnownBand(
         "audio_translations": None,
         "moderations": None,
         "count_tokens": RouteClaim(True, "post 400 naming messages"),
+        # #913's two doors carry no claim: this battery ran before either was dialled, so nothing
+        # was measured about them on this machine. #329's completeness rule keeps the row present
+        # rather than dropping it, which is what makes the card say "not asked" for a surface the
+        # shipped table is silent on instead of inferring one.
+        "systemone": None,
+        "decisions": None,
     },
 )
 

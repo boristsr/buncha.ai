@@ -1,0 +1,21 @@
+{# #992: the shared structured generation-params editor. Used by the Model params page and by
+   each editable virtual-model card/create form on /virtual, so both edit the same known knobs and
+   custom-fields box through build_params(). `fields`, `values` and `extra_json` are in scope. #}
+<fieldset class="params-fields">
+  {% for f in fields %}
+    <label>
+      <span class="params-label">{{ f.label }}
+        <button type="button" class="tip" tabindex="-1" data-tip="{{ f.hint }}"
+                title="{{ f.hint }}" aria-label="{% trans key=f.key %}More about {{ key }}{% endtrans %}">?</button>
+      </span>
+      <input type="text" name="f_{{ f.key }}" inputmode="{{ f.inputmode() }}"
+             maxlength="32" autocomplete="off" placeholder="{{ _('Default') }}"
+             value="{{ values.get(f.key, '') }}">
+    </label>
+  {% endfor %}
+</fieldset>
+<details class="settings-subsection params-advanced">
+  <summary>{% trans %}Custom fields{% endtrans %} <span class="muted substate">({% trans %}engine extras, JSON{% endtrans %})</span></summary>
+  <textarea name="params_extra" rows="3" class="params-json"
+            placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>{{ extra_json }}</textarea>
+</details>
