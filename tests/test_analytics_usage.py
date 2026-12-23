@@ -725,6 +725,31 @@ def test_analytics_by_key_table_names_the_user_before_the_key():
     assert info["alice"] in row
 
 
+def test_analytics_tiles_compact_and_keep_the_full_figure_on_hover():
+    """#1077: analytics tokens use the dashboard's compact format, with the exact figure in the title."""
+    info = _seed()
+
+    async def _add() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            key = (await session.exec(select(ClientKey).where(ClientKey.name == info["a1"]))).first()
+            session.add(RequestLog(
+                ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                user_id=info["alice_id"], key_id=key.id, status=200, latency_ms=100.6,
+                prompt_tokens=700_000_000, completion_tokens=0,
+            ))
+            await session.commit()
+
+    asyncio.run(_add())
+    with TestClient(app) as c:
+        _login(c)
+        page = c.get("/analytics?window=24").text
+    assert _tile(page, "Prompt tokens") == "700M"
+    assert 'title="Full figure: 700,000,162 tokens"' in page
+    assert _tile(page, "Avg latency (ms)") == "433"
+    assert 'title="Full figure: 433.4 ms"' in page
+
+
 # --------------------------------------------------------------------------- absolute period (#351)
 # These rows live four and five days back, deliberately: every other test in this file writes its
 # rows at `utcnow()`, so an admin-scoped read of a far period is only this fixture's traffic. A
@@ -740,7 +765,7 @@ def _stamp(value: datetime) -> str:
 def _tile(html: str, label: str) -> str:
     """The value printed beside a stat label, so a test can read a tile instead of grepping it."""
     found = re.search(
-        rf'<span class="stat-value">([^<]*)</span><span class="stat-label">{re.escape(label)}</span>',
+        rf'<span class="stat-value"[^>]*>([^<]*)</span><span class="stat-label">{re.escape(label)}</span>',
         html,
     )
     assert found, f"{label} tile missing from the served markup"

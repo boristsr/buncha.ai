@@ -8344,6 +8344,31 @@ msgstr "· 所有者 %(name)s"
 msgid "· owner deleted user"
 msgstr "· 所有者已删除的用户"
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "完整数字：%(figure)s 令牌"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "完整数字：%(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "完整数字：%(figure)s 条请求"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "完整数字：%(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "完整数字：%(figure)s"
+
 #~ msgid ""
 #~ "nested router: allowed — you have "
 #~ "told the router this server's engine "

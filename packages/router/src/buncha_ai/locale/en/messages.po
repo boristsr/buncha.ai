@@ -9722,6 +9722,31 @@ msgstr "· owner %(name)s"
 msgid "· owner deleted user"
 msgstr "· owner deleted user"
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "Full figure: %(figure)s tokens"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "Full figure: %(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "Full figure: %(figure)s requests"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "Full figure: %(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "Full figure: %(figure)s"
+
 #~ msgid "No account?"
 #~ msgstr "No account?"
 

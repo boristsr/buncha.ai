@@ -9877,6 +9877,31 @@ msgstr "· the owner %(name)s"
 msgid "· owner deleted user"
 msgstr "· the owner be a ghost user"
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "Full tally: %(figure)s tokens"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "Full tally: %(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "Full tally: %(figure)s requests"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "Full tally: %(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "Full tally: %(figure)s"
+
 #~ msgid "No account?"
 #~ msgstr "No ship, matey?"
 
