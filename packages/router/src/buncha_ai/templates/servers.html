@@ -781,6 +781,14 @@
                      that" and "we could not ask" — the second one is fixed by storing the key, not by
                      believing the first. #}
                   <p class="hint">{% trans summary=matrix.summary if matrix.probed else _('not probed yet'), note=matrix.note %}Route matrix: <strong>{{ summary }}</strong> — {{ note }}{% endtrans %}</p>
+                  {# #913 (ruled A, 2026-12-22): what this machine's own callers saw about a door, one line
+                     each. Not a badge and not a verdict — a badge is only for `supported`/`unsupported`, and
+                     a note records an error an engine sent to a caller, which #317's tier rule keeps out of
+                     routing. The line says that on the card rather than leaving the next reader to assume
+                     the note already excluded the machine. #}
+                  {% for notice in matrix.notices %}
+                  <p class="hint">{{ notice }}</p>
+                  {% endfor %}
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.

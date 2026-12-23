@@ -925,6 +925,8 @@ routed surfaces that origin actually mounts:
 | `POST /v1/audio/translations` | `audio_translations` | `{"model": <a loaded model>}`, expects `file` |
 | `POST /v1/moderations` | `moderations` | `{"model": <a loaded model>}`, expects `input` |
 | `POST /v1/messages/count_tokens` | `count_tokens` | the same body on the Anthropic door, expects `messages` |
+| `POST /v1/systemone` | `systemone` | `{"model": <a loaded model>}`, expects `state` (#913) |
+| `POST /v1/decisions` | `decisions` | `{"model": <a loaded model>}`, expects `input` (#913) |
 
 The body names **one model this origin has already loaded** and nothing else (#310). LM Studio refuses
 an empty body by complaining about the model — `Missing required parameter: 'model'`, `No models
@@ -955,30 +957,37 @@ Each answers one of **three** words, and the third is the load-bearing one:
 
 **An empty map means nobody has asked** (#239's rule carried onto the new dimension), and a `unmeasured`
 verdict is never read as "not supported": a wrong `unsupported` takes a working host out of routing,
-which is the failure #64 refuses to guess at either. Two surfaces are absent from the matrix by decision,
-and read as unmeasured rather than refused: **the two decision doors** (#913 routes `/v1/systemone` and
-`/v1/decisions`, but the battery does not dial them — two more `POST`s to every engine on every cycle to
-settle a surface almost no engine mounts, so the trade was asked on #913, and an unprobed door is settled by
-one caller's request and remembered under #233 meanwhile) and **realtime** (a WebSocket upgrade needs its own
-probe shape). `chat` is not
-probed because the battery only ever runs on a cycle whose `/v1/models` answered: the OpenAI floor is
-already proven by that request.
+which is the failure #64 refuses to guess at either. Two surfaces are absent from the matrix by decision
+and read as unmeasured rather than refused: **realtime** (a WebSocket upgrade needs its own probe shape
+rather than this JSON one), and `chat`, which is not probed because the battery only ever runs on a cycle
+whose `/v1/models` answered: the OpenAI floor is already proven by that request.
+
+**The two structured-decision doors are dialled** (#913, maintainer's ruling of 2026-12-22: the traffic
+those doors have never carried is the record of how poorly they were supported, not of a surface nobody
+wants, so they get first-class treatment and two more `POST`s per engine per fingerprint cycle is what
+first-class costs). Each is keyed on the field only *its* shape demands — `state` for `/v1/systemone`,
+`input` for `/v1/decisions` — because both shapes also demand `questions`, and a claim that named the
+shared field would let one door's validation sentence vouch for the other. This is a **per-machine** fact
+about whether an origin mounts the door; whether one *model* on it answers it is the declared
+`systemone` / `decisions` capability (#64), which no engine endpoint reports and this battery cannot infer.
 
 **A surface the router already knows is never dialled (#329).** Each engine family's adapter states what
 the family mounts at every version band this project has measured
 (`proxy/engines/base.py`'s `KnownBand`), and discovery applies that band *before* the battery runs: the
 battery posts only the routes the table cannot settle, and a door whose every surface is settled gets no
-control `POST` either. Registering an oMLX 0.7.2 server therefore answers all nine surfaces with
-**zero route requests** instead of the twenty the full battery spends (one `OPTIONS` and one `POST` per
-path, plus one control `POST` per door). Four rules keep that from becoming a guess:
+control `POST` either. Registering an oMLX 0.7.2 server therefore answers the nine surfaces its band
+measured with **zero route requests**, and dials only the two decision doors, which no band carries because
+every band was measured before #913 put them in the registry: five requests, against the twenty-three the
+first cycle of a build nobody has shipped an answer for spends (one `OPTIONS` and one `POST` per path, plus
+one control `POST` per door). Four rules keep that from becoming a guess:
 
 * **a band is scoped to the version it was measured at** — `0.7.2` and nothing else, never "up to 0.7.2".
   A newer build, a suffixed build (`0.7.2rc1`), and an engine that publishes no version at all match
   nothing and keep their full battery. That is the only direction safe to get wrong: an extra probe costs
   a request, a stale refusal costs a working host its traffic;
 * **what ships is only what a battery has actually answered on a real machine**, with the host, version,
-  date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine, keyed, on
-  one oMLX host, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
+  date and key state quoted in the verdict's evidence — today that is oMLX 0.7.2 (all nine it was asked,
+  keyed, on one oMLX host, 2026-11-03) and Strata 0.1.45 (`responses` and `count_tokens` only: its battery ran
   without an engine key, so the seven negatives it produced are one machine's agreeing `404` pair rather
   than something this router claims about every deployment of the family). Whether those seven belong in
   the band is **#359**'s open question, and it is a decision rather than a detail precisely because a
@@ -990,11 +999,11 @@ path, plus one control `POST` per door). Four rules keep that from becoming a gu
 * **the engine's own recorded word outranks the table.** A route this origin has answered keeps its stored
   verdict, evidence and stamp through a cycle that settles it from the band; the table fills only the
   routes nobody has ever answered here. A route neither settled gets no row, so the table never invents
-  nine `unmeasured` claims;
+  eleven `unmeasured` claims;
 * **it is visibly not an observation of this machine.** A shipped verdict reports
   `route_matrix_sources: known-by-version`, its badge reads `no images (known)`, its tooltip says nothing was
   asked of this engine and what to do about it, and the settings sentence names how many of the badges are
-  shipped knowledge. *Refresh models* ignores the table and asks the engine all nine, so the operator's
+  shipped knowledge. *Refresh models* ignores the table and asks the engine all eleven, so the operator's
   recovery action is still the truth.
 
 **Routing acts on a shipped verdict (#330, maintainer's answer of 2026-11-04).** The eligibility read
@@ -1044,8 +1053,22 @@ it the serializer raised and discovery logged `discovery_route_matrix_rejected` 
 widening the vocabulary silently cost a machine its whole matrix; and *"which of my machines lack
 `/v1/responses`?"* (#327, #330) is a question only rows can answer. The evidence cap is unchanged
 (`MAX_SIGNALS_PER_ROUTE`, three names per route) because it bounds one row, and there is no document-wide
-bound left to exceed. A server with no rows has never been asked: the payload reads `{}`, not nine
-`unmeasured` claims (#239's rule that an absence is not a verdict).
+bound left to exceed. A server with no rows has never been asked: the payload reads `{}`, not a row of
+`unmeasured` claims per surface (#239's rule that an absence is not a verdict).
+
+**A row can also carry one sentence from a caller** (#913, maintainer's ruling of 2026-12-22: a door's
+logprobs complaint *"may explain a failure to an operator; it may never exclude a host from routing, and no
+capability is inferred from error text"*). When a structured-decision door answers a request with a refusal
+whose body complains about logprobs — the thing a decision answer's calibrated probabilities come from — the
+router relays that body verbatim as §7 requires **and** records one sentence on that machine's card. It is
+not a verdict and not an evidence name: the row keeps whatever the battery settled, and a route nobody has
+answered gets a row saying `unmeasured` with `source = native-read`, the one source outside
+`ROUTING_TRUSTED_SOURCES` (#317's tier rule, kept by #330). Nothing else reads it — eligibility, dispatch's
+skip, and the candidate walk all act on verdicts and sources, so a door that refused one caller over its
+logprobs mode is still a candidate for the next one, and the next fingerprint cycle keeps the sentence
+rather than deleting it with the answers it replaces. The card prints it as one line under the route-matrix
+paragraph; it is not in the REST payload, because it is an explanation of a failure rather than a fact
+routing depends on, and a client that needs the engine's own words already received them.
 
 It is read-only for the reason #239 removed the protocol pin: a hand-set verdict could only ever be
 overwritten by the next probe, so the recovery action for a mis-probe is a re-probe. Naming `route_matrix`
@@ -1532,7 +1555,7 @@ left to learn — and `POST /servers/{id}/refresh` remains the unconditional act
 
 The cost is stated rather than hidden: a save that triggers the probe costs the engine the
 fingerprint requests, the model list, the per-model enrichment, one native load-state GET on the
-families that publish it, and the nine route probes (#197). On a single-model-mode card those probes
+families that publish it, and the eleven route probes (#197). On a single-model-mode card those probes
 can move what is resident. Nothing new is being asked of the engine — this is the battery the button
 already runs — it now runs without the operator pressing it. What it still does not do is write a
 setting: `protocols` and `route_matrix` have no writer but discovery (#239, #197), and a re-probe
@@ -1558,7 +1581,7 @@ What it rewrites, in full — the button used to promise less than it did (#239)
   mis-probe;
 - the server's **route matrix** (#197, see 4.4e): the same battery, aimed at the router's other routed
   surfaces, replaces every route it asked — so a route the origin has since dropped cannot keep a
-  stale `supported`, and a route it has gained is claimed on this cycle. A refresh asks all nine: it
+  stale `supported`, and a route it has gained is claimed on this cycle. A refresh asks all eleven: it
   **ignores the shipped support matrix** (#329), which is what makes the button the operator's recovery
   from a wrong shipped claim, and its rows stop being `known-by-version` as it writes them;
 - each model row's per-door `embedding` observation, re-derived from the origin's answers. A door

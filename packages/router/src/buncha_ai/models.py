@@ -576,6 +576,14 @@ class RouteVerdict(SQLModel, table=True):
     source: str = Field(
         default="origin-answer", sa_column=Column(Text, nullable=False, server_default="origin-answer")
     )
+    # What one of this route's own callers observed about this surface (#913), as one sentence for the
+    # card. Not a verdict and not evidence for one: the only writer is a caller's request that the engine
+    # refused in its own words, and `verdict`/`source` keep whatever the battery or the shipped table
+    # settled. A row whose only content is a note says `unmeasured`/`native-read`, which is #317's tier
+    # rule in stored form — `native-read` sits outside `ROUTING_TRUSTED_SOURCES`, so this column can
+    # explain a failure to an operator and cannot take a host out of candidacy. Empty for every row
+    # written before #913 and for every route with nothing to report.
+    note: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
 
 
 class ServerEdit(SQLModel, table=True):

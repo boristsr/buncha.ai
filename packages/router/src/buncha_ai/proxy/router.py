@@ -161,7 +161,15 @@ from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .reassemble import NOT_REASSEMBLABLE, Reassembler, StreamNotReassemblable
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, note_gap, note_route_answered, route_gaps
-from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
+from .route_matrix import (
+    DECISION_DOOR_PATHS,
+    ROUTE_BY_PATH,
+    SOURCE_KNOWN_BY_VERSION,
+    SOURCE_ORIGIN_ANSWER,
+    absent_route_refusal,
+    logprobs_complaint,
+    record_route_note,
+)
 from .stream_upstream import stream_upstream_for
 from .upstream_clients import ClientHandle, client_for
 from .wire import (
@@ -366,8 +374,11 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # validates these bodies itself, including rejecting unknown top-level fields with a 400, so the
         # router adds no shape vocabulary of its own (§2 thin validation deliberately does not reach here).
         # An engine that does not mount the door answers 404/405/501 like any other gap, and #233's
-        # memory does the rest; whether a model *offers* the door is a capability question the #64
-        # overlay does not yet carry, so eligibility cannot pre-empt a probe. gen_params stays off (a
+        # memory does the rest. Two things say *more* than that now, one per dimension: whether a model
+        # *offers* the door is a declared #64 capability flag, per door, and whether a machine *mounts*
+        # it is a route-matrix verdict (#913's ruling of 2026-12-22 puts both surfaces in the battery),
+        # so eligibility can rule a host out before dispatch instead of paying for the discovery.
+        # gen_params stays off (a
         # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
         # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
         # decision engine pays its swap inside the caller's request rather than inside a probe.
@@ -1565,6 +1576,43 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
     _route_answered(ctx, ch)  # it refused the request, but it has the route (#234 Part 2)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class="upstream_4xx",
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
+
+
+async def _note_logprobs_complaint(ch: Choice, path: str, body: bytes | None) -> None:
+    """Record a decision door's logprobs complaint on that machine's route-matrix card (#913, ruled A).
+
+    Ruled by the maintainer in chat on 2026-12-22 (comment 28358): relay the engine's sentence **and**
+    record it as a note — "may explain a failure to an operator; may never exclude a host from routing,
+    and no capability is inferred from error text (#317's tier rule stands)". The relay was already true
+    of §7; this is the half that was missing, and it is deliberately narrow:
+
+    * decision doors only. A `/v1/chat/completions` logprobs complaint is somebody's sampling parameter,
+      not a fact about a surface, and there are ten thousand of them an hour;
+    * a complaint about **logprobs** specifically, matched on the engine's own word. Whether the door is
+      mounted is a route verdict the battery answers, and whether the *model* has a decision head is the
+      declared #64 flag. Neither is read from an error string here, and neither can be, because this
+      writes `unmeasured` from `native-read` and nothing trusts that source (#330);
+    * never a refusal of anything. The row this can create has no verdict for routing to act on, and a
+      second complaint from the same door rewrites the same sentence rather than growing anything.
+
+    A fault here is swallowed. The caller has already been answered with the engine's own words; a note
+    that fails to land is a card with one line missing, not a request that fails.
+    """
+    if path not in DECISION_DOOR_PATHS or not logprobs_complaint(body):
+        return
+    route = ROUTE_BY_PATH[path].name
+    quoted = " ".join((body or b"").decode("utf-8", "replace").split())[:200]
+    try:
+        written = await record_route_note(
+            ch.server.id, route, f"the engine refused a caller's request over its logprobs mode: {quoted}"
+        )
+    except Exception as exc:  # a note is never allowed to break a served request
+        log.warning("route_note_failed", server_id=ch.server.id, server=ch.server.name,
+                    route=route, error=type(exc).__name__)
+        return
+    if written:
+        log.info("route_note_recorded", server_id=ch.server.id, server=ch.server.name, route=route,
+                 note=quoted)
 
 
 async def _buffered_answer(resp: httpx.Response, handle: ClientHandle, ctx: _Ctx,
@@ -5265,6 +5313,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
                 await handle.release()
                 _record_rejection(ctx, ch, resolved, start, resp)
+                # #913: on a decision door only, what the engine's sentence said is worth leaving on the
+                # machine's card — a logprobs complaint is a misconfiguration of the engine, not a route
+                # gap, and nothing else records it. Relaying is untouched (§7); this writes a sentence,
+                # never a verdict, and the row that carries it is `native-read`, which eligibility is not
+                # allowed to act on (#317's tier rule), so the next caller still reaches this host.
+                await _note_logprobs_complaint(ch, path, resp.content)
                 slot.release()
                 return _passthrough_json(resp, resolved)
             if path == _COUNT_TOKENS and _answers_no_route_in_a_success_status(resp):
