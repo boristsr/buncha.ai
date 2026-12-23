@@ -66,6 +66,7 @@ from ..models import GUARD_ENGINE_ADDRESS, GUARD_PRIVATE_ENGINE_URLS, ConnectMod
 from ..notify import EngineAddressBlocked, EngineGuardReleased, EngineGuardStopped, emit
 from ..proxy.eligibility import inactive_owner_ids
 from ..proxy.ssrf import (
+    engine_address_check,
     engine_address_verdict,
     policy_violation,
     validate_engine_url,
@@ -351,11 +352,17 @@ async def enforce_engine_addresses() -> AddressGuardReport:
                 # whose owner cannot administer it.
                 continue
             checked += 1
-            verdict = await asyncio.to_thread(
-                engine_address_verdict, server.engine_url or "", allow_private=switch_on
+            resolution = await asyncio.to_thread(
+                engine_address_check, server.engine_url or "", allow_private=switch_on
             )
+            was_public = server.engine_address_public
+            server.engine_address_public = resolution.public if resolution.verdict is None else False
+            verdict = resolution.verdict
             if verdict is None:
+                if server.engine_address_public != was_public:
+                    db.add(server)
                 continue
+            db.add(server)
             server.enabled = False
             server.disabled_by_guard = GUARD_ENGINE_ADDRESS
             server.guard_reason = verdict.reason

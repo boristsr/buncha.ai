@@ -159,8 +159,8 @@ def test_omlx_holding_several_models_up_can_never_support_the_flag():
 
     | box | engine | turns served on a model other than the one just served | warm-gate cost of those turns | own prefix still cached |
     |---|---|---|---|---|
-    | `box-anon` | oMLX | 332 | p50 **0.00 s** | **323 of 332**, median 20,571 tokens |
-    | `box-anon` | LM Studio (`single_model_mode` on) | 17 | p50 **16.15 s** | reports no cache field |
+    | `box-d` | oMLX | 332 | p50 **0.00 s** | **323 of 332**, median 20,571 tokens |
+    | `box-e` | LM Studio (`single_model_mode` on) | 17 | p50 **16.15 s** | reports no cache field |
 
     An exclusive engine unloads the previous model when a second starts, so every one of those 332
     changes would pay a load. This one paid nothing and kept its prefix, which is the answer #440

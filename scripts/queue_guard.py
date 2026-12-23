@@ -2454,7 +2454,7 @@ def _work_reading(rows: list[Row]) -> dict[str, Any] | None:
       in the only thing a machine spends. Lower is better, and this is the figure residency moves;
     - **continuity** — how often the turn after a turn came from the same conversation, and how much
       uncached prefill same-chain turns paid against chain-changing ones. That split is the mechanism
-      itself: on `box-anon` on 2026-12-08, chain-changing turns paid **14.6×** the uncached
+      itself: on `box-a` on 2026-12-08, chain-changing turns paid **14.6×** the uncached
       prefill of same-chain turns, and clearing the box's residency flag took continuity from 71 % of
       turns to **none**, which is what turned its work-per-output from 18.6 to 30.3. The two halves have
       different denominators on purpose: continuity is an identity reading and counts every served turn
@@ -3311,7 +3311,7 @@ def _runs(turns: list[Row]) -> list[dict[str, Any]]:
 def _run_length_hist(runs: list[dict[str, Any]]) -> dict[str, int]:
     """How many runs of each length a pair had (#473 item 3).
 
-    A pin monopoly was invisible to every read until now: on `box-anon` (residency **off**, 1 slot,
+    A pin monopoly was invisible to every read until now: on `box-b` (residency **off**, 1 slot,
     1 model, 2,129 turns, 26 conversations) one conversation held the machine for **98 replies in a
     row**, and the ledger had nothing to say about it — no hold is written where residency is off, and
     no read reported "how long does one conversation keep a machine". The distribution is the shape
@@ -3425,7 +3425,7 @@ def _slice_boundary(run: dict[str, Any], *, slice_s: float,
     """The first reply at which the ruled slice said *end here*, or None if it never got to say so.
 
     The floor is not a rounding rule, it is the reason this walk skips the first replies: on a slow
-    machine the clock can never bind mid-run (`box-anon` x Qwen3.5-4B-MLX-8bit: a median reply of 75.6 s,
+    machine the clock can never bind mid-run (`box-d` x Qwen3.5-4B-MLX-8bit: a median reply of 75.6 s,
     95 % of them over 60 s — #472 comment 14263), so without a floor the bound would fire after every
     single reply and a rotation would mean a re-prefill per message. Below the floor a run is **not**
     over its slice, however long it took.
@@ -3495,7 +3495,7 @@ def _slice_read(runs: list[dict[str, Any]], demand: list[Row], sid: int, *,
 
     Only runs that reached the floor can violate anything: below it the router is *not allowed* to cut,
     so those runs are counted separately as `runs_over_clock_under_floor`. On this fleet that number is
-    not a rounding detail — on `box-anon` x Qwen3.5-4B-MLX-8bit, where a reply's p50 is 75 s, 58 of 443
+    not a rounding detail — on `box-d` x Qwen3.5-4B-MLX-8bit, where a reply's p50 is 75 s, 58 of 443
     replies individually exceed 60 s, and a clock-only bound would call every one of them a monopoly.
 
     Two kinds of waiting evidence, because the ledger sees them differently. A refusal for the same model
@@ -3607,7 +3607,7 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
     unproven: list[dict[str, Any]] = []
     # #473 item 3: the monopoly read. A run-length distribution and a share are the only instruments a
     # machine with residency **off** has at all — such a box writes no hold, so SPEC-H1 and the slice
-    # reads see nothing, and a conversation keeping it for 98 replies in a row (`box-anon`, 1 slot,
+    # reads see nothing, and a conversation keeping it for 98 replies in a row (`box-b`, 1 slot,
     # 26 conversations) reached the ledger as nothing more than a busy machine.
     fleet_hist = _run_length_hist([])
     longest_mono: tuple[str, int] = ("", 0)
@@ -3784,7 +3784,7 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                "hard to settle in code rather than in the ledger",
                f"`runs_over_clock_under_floor` ({under_floor}) is the floor doing its job: below "
                f"{floor_replies} replies the router is not allowed to cut, so a slow pair's long runs are "
-               "reported, not counted as unfair. On `box-anon` x Qwen3.5-4B-MLX-8bit a reply's p50 is 75 s "
+               "reported, not counted as unfair. On `box-d` x Qwen3.5-4B-MLX-8bit a reply's p50 is 75 s "
                "and 95 % of replies already exceed 60 s (#472 comment 14263), so without the floor the "
                "clock would fire after every message and a rotation would mean a re-prefill per message",
                "engine_in_runs_of_5plus is the share of machine time inside runs of five replies or "
@@ -3793,7 +3793,7 @@ def check_fairness(rows: list[Row], meta: dict[int, dict[str, Any]], knobs: dict
                f"`run_length_histogram` and `biggest_engine_share` are the monopoly read: "
                f"{fleet_hist['50+']} run(s) of 50 replies or more in this window, and one conversation "
                f"taking {biggest_share[2] * 100:.1f} % of a machine's time. On a box with residency off "
-               "— which is where the sharpest monopoly was measured, `box-anon` at 1 slot, 26 "
+               "— which is where the sharpest monopoly was measured, `box-b` at 1 slot, 26 "
                "conversations, 98 replies in a row (#473) — the router writes no hold and no slice "
                "boundary, so this is the **only** read that says a machine is being kept at all. A "
                "`match` here means nobody was refused while it was held, not that nobody held it",

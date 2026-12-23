@@ -12,7 +12,7 @@ account until someone clicks the wrong row. The rule therefore covers the three 
 operator types: a server's, a username, and a virtual pool's (unique inside its owner).
 
 The *stored* spelling is whatever the operator typed: names appear in public model ids
-(``box-anon/llama-3``), and rewriting them would break every client that has them in a config.
+(``Box-D/llama-3``), and rewriting them would break every client that has them in a config.
 Only matching folds. The slug rule (`names.py`) keeps every name in ``[A-Za-z0-9_.-]``, so SQL
 ``lower()`` and Python ``str.lower()`` agree exactly — there is no non-ASCII case mapping to
 disagree about.

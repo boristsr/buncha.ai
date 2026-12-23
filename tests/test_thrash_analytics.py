@@ -505,7 +505,7 @@ def test_a_blind_server_whose_prefix_kept_holding_is_not_seen():
 
 
 async def _seed_same_size() -> dict:
-    """The live `box-anon` shape (#437): a blind engine, and interrupted returns that re-send the same
+    """The live `box-e` shape (#437): a blind engine, and interrupted returns that re-send the same
     chain instead of a longer one.
 
     `fixed` is a 55,000-character chain whose client keeps a sliding window, so every turn arrives at the
@@ -530,7 +530,7 @@ def test_a_return_at_the_size_it_left_is_counted_as_a_rebuild():
     """#621's ruling on #437's witness rows: a residency-sized return that had an interrupter is a
     rebuilt prefix, grown or not.
 
-    The live witness is `box-anon` in the 7 days to 2026-12-09: every band empty (no row on that server
+    The live witness is `box-e` in the 7 days to 2026-12-09: every band empty (no row on that server
     reports a cached count), regime decided by prefix growth, `rebuilt_turns: 0`, and beside it
     `rebuild_ttft_ms_per_kchar: 2926.8` against `continue_ttft_ms_per_kchar: 1.7` -- a 1,721x price printed
     on a server whose own count said no prefix was ever rebuilt. The rows behind that are the same-size
@@ -571,7 +571,7 @@ def test_a_return_at_the_size_it_left_is_counted_as_a_rebuild():
 
 
 async def _seed_same_size_while_growing() -> dict:
-    """The live `box-anon` reading in miniature: mostly-growing conversations, and same-size returns.
+    """The live `box-e` reading in miniature: mostly-growing conversations, and same-size returns.
 
     `fixed` is interrupted twice and comes back at 55,000 characters both times, so nothing it does looks
     like growth to the old test. Around it `build` runs four growing turns, which is the fleet's ordinary
@@ -596,7 +596,7 @@ def test_same_size_rebuilds_on_a_growing_fleet_are_read_as_collapse():
     """#621's consequence, not just its arithmetic: on the traffic shape the ruling was written for, the
     regime verdict changes.
 
-    This is the live `box-anon` pair of halves -- repeated interrupted returns at residency size, and most
+    This is the live `box-e` pair of halves -- repeated interrupted returns at residency size, and most
     continuations growing. The count redefinition is what lets the gate see the first half at all, so the
     server that printed "not-seen" beside a 1,721x rebuild price now prints the verdict its own numbers
     were describing. The engine-reported path is untouched: had any row carried a cached count, that

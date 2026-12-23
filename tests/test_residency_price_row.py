@@ -17,7 +17,7 @@ knob.
 owner sat in its think-gap. The ruling on #466 (maintainer, comment 22866, 2026-12-13, ¶4) is that *"every
 hold class passes the same engine-work price test — the in-flight branch gets the price test the grace branch
 already has"*, because the class the gate could not reach is the expensive one: #466 measured 71,679 ms of a
-caller's wait bought for 8,400 ms of credit on `box-anon`, and 38 % of the bounded waits on the live
+caller's wait bought for 8,400 ms of credit on `box-a`, and 38 % of the bounded waits on the live
 box were mid-turn. The last two tests below are that ruling at the row — a resident *generating*, the same
 12k-character cache, the same stranger, and the ratio as the only difference — and the refusal there is named
 `price-in-flight` so a reader can still tell which trade the fleet refused. The turn in flight runs to its

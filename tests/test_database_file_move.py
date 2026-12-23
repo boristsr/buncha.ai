@@ -11,7 +11,7 @@ So the move was code, not a line in a runbook, and it lived in `config.get_setti
 resolves the URL through `get_settings()`, and a move written in the startup path would have let alembic
 migrate the empty file it just created.
 
-#581 proved the swap on the live deployments — router.example's `/data` holds `buncha_ai.db` and no
+#581 proved the swap on the live deployments — the router's `/data` holds `buncha_ai.db` and no
 `llm_router.db` — and #584 deleted the move. This is the flipped half of that pair, written before the
 deletion as promised: a leftover move is a red test here, and the one old-named file an operator might
 still have lying around is asserted to be inert debris — not moved, not refused, just a file the app

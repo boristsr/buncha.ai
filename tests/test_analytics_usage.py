@@ -751,6 +751,30 @@ def test_analytics_has_a_total_tokens_tile():
     # Alice's rows: 160 + 500,000 prompt, 920 + 578,920 completion = 1,080,000.
     assert _tile(page, "Total tokens") == "1.1M", "the tile is not on the dashboard's compact filter"
     assert 'title="Total tokens: 1,080,000"' in page, "the hover lost the exact figure"
+def test_analytics_tiles_compact_and_keep_the_full_figure_on_hover():
+    """#1077: analytics tokens use the dashboard's compact format, with the exact figure in the title."""
+    info = _seed()
+
+    async def _add() -> None:
+        factory = get_session_factory()
+        async with factory() as session:
+            key = (await session.exec(select(ClientKey).where(ClientKey.name == info["a1"]))).first()
+            session.add(RequestLog(
+                ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+                user_id=info["alice_id"], key_id=key.id, status=200, latency_ms=100.6,
+                prompt_tokens=700_000_000, completion_tokens=0,
+            ))
+            await session.commit()
+
+    asyncio.run(_add())
+    with TestClient(app) as c:
+        _login_as(c, info["alice"])
+        page = c.get("/analytics?window=24").text
+    # Alice has only her three fresh rows plus the 700M row: 160 + 700,000,000 prompt tokens.
+    assert _tile(page, "Prompt tokens") == "700M"
+    assert 'title="Full figure: 700,000,160 tokens"' in page
+    assert _tile(page, "Avg latency (ms)") == "400"
+    assert 'title="Full figure: 400.1 ms"' in page
 
 
 # --------------------------------------------------------------------------- absolute period (#351)
@@ -768,7 +792,7 @@ def _stamp(value: datetime) -> str:
 def _tile(html: str, label: str) -> str:
     """The value printed beside a stat label, so a test can read a tile instead of grepping it."""
     found = re.search(
-        rf'<span class="stat-value">([^<]*)</span><span class="stat-label">{re.escape(label)}</span>',
+        rf'<span class="stat-value"[^>]*>([^<]*)</span><span class="stat-label">{re.escape(label)}</span>',
         html,
     )
     assert found, f"{label} tile missing from the served markup"

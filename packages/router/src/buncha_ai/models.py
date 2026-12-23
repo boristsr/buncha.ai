@@ -284,6 +284,11 @@ class Server(SQLModel, table=True):
     # before this column existed are backfilled for literal public addresses; a host given as a name
     # carries False until its next save, because only DNS can classify it.
     insecure_transport: bool = False
+    # #1037: True when the save/health-cycle resolution of this direct row's host answered with a
+    # public-tier address. Public-tier direct rows re-resolve at connect time (per connection, not
+    # per request) and refuse the dial if DNS has moved into the private/loopback/metadata tiers;
+    # already-private rows keep #289's no-lookup-on-dispatch rule and stay False.
+    engine_address_public: bool = False
     status: ServerStatus = ServerStatus.offline
     # Engine fingerprint (#87): which inference engine family this endpoint runs, detected from
     # the shape of its model/version endpoints. Drives which engine-specific probes discovery uses
@@ -1848,6 +1853,26 @@ class SessionEpoch(SQLModel, table=True):
     # no-op while any change to the variable signs everyone out.
     env_value: str | None = None
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class WorkerLease(SQLModel, table=True):
+    """Singleton lease naming the one router process serving this database (#985).
+
+    A second worker process (``uvicorn --workers N``, gunicorn pre-fork, or a second replica
+    pointed at the same SQLite file) must refuse to start: every queue, slot counter, pin, warmth
+    entry, guard bucket and background loop is per-process, so N workers silently multiply rate
+    budgets, duplicate alerts and probes, and lose the fleet-wide queue's wake-ups. The lease is
+    held with a heartbeat; a clean shutdown removes the row, and a crashed worker's row expires
+    after ``worker_lease.STALE_AFTER_S`` so a restart can take over.
+    """
+
+    __tablename__ = "workerlease"
+    id: int = Field(default=1, primary_key=True)
+    worker_id: str
+    pid: int
+    hostname: str = ""
+    started_at: datetime = Field(default_factory=utcnow)
+    heartbeat_at: datetime = Field(default_factory=utcnow)
 
 
 class CacheEpoch(SQLModel, table=True):

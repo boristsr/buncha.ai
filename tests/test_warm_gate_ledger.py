@@ -335,6 +335,12 @@ ROUTE_NOTE_REVISION_FILE = "c7e2f4a0b3d5_route_verdict_note.py"
 # holding the profile's JSON-object defaults, with `{}` as the server default.
 VIRTUAL_PARAMS_REVISION = "c4f2a8b6d1e3"
 VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
+# #985's singleton worker lease table, re-parented on #992's head so the chain stays single-headed.
+WORKER_LEASE_REVISION = "d9b3e7a1c5f2"
+WORKER_LEASE_REVISION_FILE = "d9b3e7a1c5f2_worker_lease.py"
+# #1037's public-address verdict column, re-parented after #985's worker lease so the chain stays one head.
+ENGINE_PUBLIC_REVISION = "f1c8d4a7b2e6"
+ENGINE_PUBLIC_REVISION_FILE = "f1c8d4a7b2e6_engine_address_public.py"
 # #1015's folded account name: an expression unique index on `lower(user.username)`, partial on
 # `deleted_at IS NULL`, so two live case variants cannot both commit and a tombstoned name stays
 # reusable. It adds no column, so the revision carries index DDL through `schema_migrations` rather than an ALTER.
@@ -551,7 +557,7 @@ def test_the_migration_is_the_single_head_of_the_chain():
     # #1015 is the head, and its parent is #992's, not the revision that was head when the branch was
     # written: this migration first declared `b6d1f3a9c2e4` beside #992's, which forked the chain and
     # made the instance refuse to start (#1015's review).
-    assert revisions[FOLDED_NAME_REVISION] == VIRTUAL_PARAMS_REVISION, \
+    assert revisions[FOLDED_NAME_REVISION] == ENGINE_PUBLIC_REVISION, \
         "#1015's folded name index did not extend #992's revision"
 
 

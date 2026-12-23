@@ -7,7 +7,7 @@ own `residency_enabled`. On a box with either off the router writes no boundary 
 all, so a "run past its slice" there is a shape in the ledger, not a rule the router broke. The check's own
 hint had promised "reported rather than counted" since #473; the count did not do it, and on `router.example`'s 7-day
 window to 2026-12-11 12:43 UTC that was the difference between `info` and `gap`: one contended pair on
-`box-anon`, a box #473 measured with residency **off** and which only recently carries
+`box-b`, a box #473 measured with residency **off** and which only recently carries
 `residency_enabled: true`, with nothing in the report dating the switch.
 
 SPEC-H4 (#541) is the precedent: it publishes which machines were residency-enabled before calling a count
@@ -240,7 +240,7 @@ def test_worst_pairs_say_which_rows_the_rule_could_act_on():
 def test_a_counted_gap_the_rows_cannot_corroborate_is_still_a_gap_and_says_who_says_so():
     """The checkbox says the rule runs there today; the rows in this window never met it.
 
-    That is exactly `box-anon` on the live 7 d read that prompted #749: residency on *now*, and the
+    That is exactly `box-b` on the live 7 d read that prompted #749: residency on *now*, and the
     contended overrun is old enough that it may have been written before the switch. The gap is still
     counted — a build older than #532's columns would otherwise hide a real one, which is the same
     ordering as the unseen-switch test above — but the report attributes it to the checkbox instead of
