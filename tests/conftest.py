@@ -207,6 +207,7 @@ async def _fresh_world() -> None:
     from buncha_ai.routing.prewarm import reset as reset_prewarm
     from buncha_ai.routing.residency import residency_planner
     from buncha_ai.routing.scheduler import scheduler_registry
+    from buncha_ai.worker_lease import reset_local_leases
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
     _reset_runtime_settings()  # #1019: stored rows go with the schema; the live object goes here
@@ -239,6 +240,7 @@ async def _fresh_world() -> None:
     await close_upstream_clients()
     register_upstream_write_hooks()  # #529: class-level and process-wide, same reason as #630's
     reset_prewarm()  # #334: the pre-warm's decline memo is keyed by server id, and ids restart too
+    reset_local_leases()  # #985: the workerlease row goes with the schema; drop the local holder map too
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache
     await bootstrap_admin()  # deterministic admin, same shape as the startup call
 

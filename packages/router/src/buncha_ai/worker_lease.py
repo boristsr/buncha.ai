@@ -62,18 +62,24 @@ def _local_register(pid: int, hostname: str, worker_id: str) -> None:
         _local_leases[(pid, hostname)] = (worker_id, 1)
 
 
-def _local_release(worker_id: str) -> tuple[bool, int]:
-    """(owned here?, remaining local starts) — only when 0 may the database row be deleted."""
+def reset_local_leases() -> None:
+    """Drop this process's local lease bookkeeping; the schema reset removed the database row (#148)."""
+    with _local_lock:
+        _local_leases.clear()
+
+
+def _local_release(worker_id: str) -> tuple[tuple[int, str] | None, bool, int]:
+    """(key, owned here?, remaining local starts) — only when 0 may the database row be deleted."""
     with _local_lock:
         for key, (owned, count) in list(_local_leases.items()):
             if owned != worker_id:
                 continue
             if count > 1:
                 _local_leases[key] = (owned, count - 1)
-                return True, count - 1
+                return key, True, count - 1
             del _local_leases[key]
-            return True, 0
-    return False, 0
+            return key, True, 0
+    return None, False, 0
 
 
 class WorkerAlreadyRunningError(RuntimeError):
@@ -168,17 +174,28 @@ async def release_worker_lease(worker_id: str) -> bool:
     Nested lifespans in one process share a holder; the row is removed only when the last local
     holder releases. A standalone claim/release of the same process behaves as before.
     """
-    owned_locally, remaining = _local_release(worker_id)
+    key, owned_locally, remaining = _local_release(worker_id)
     if owned_locally and remaining > 0:
         return True
-    async with get_session_factory()() as session:
-        result = await session.exec(
-            delete(WorkerLease).where(
-                WorkerLease.id == WORKER_LEASE_ID, WorkerLease.worker_id == worker_id,
+    try:
+        async with get_session_factory()() as session:
+            result = await session.exec(
+                delete(WorkerLease).where(
+                    WorkerLease.id == WORKER_LEASE_ID, WorkerLease.worker_id == worker_id,
+                )
             )
-        )
-        await session.commit()
-        return result.rowcount == 1
+            await session.commit()
+            return result.rowcount == 1
+    except Exception as exc:
+        # A shutdown with the database pool exhausted must not fail the teardown, and the local
+        # lease is kept so the same process (a test harness or embedded app) can still acquire it
+        # and try the delete again when the pool is back. #985/#395
+        if owned_locally and key is not None:
+            with _local_lock:
+                _local_leases[key] = (worker_id, 1)
+        log.warning("worker_lease_release_failed", worker_id=worker_id,
+                    error=type(exc).__name__)
+        return False
 
 
 async def worker_heartbeat_loop(worker_id: str, interval_s: float = HEARTBEAT_INTERVAL_S) -> None:
