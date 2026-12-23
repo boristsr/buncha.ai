@@ -44,7 +44,8 @@ on one machine.
 So the sidecar also records, per machine, the `engine_type` the router itself stored, and both readers say
 it out loud: this tool prints which machines are relays and which were never fingerprinted, and
 `sim_engine`'s start-up header names the kind beside the machine it took its figures from. Naming is not a
-verdict — see #900 for whether the simulator should *refuse* a relay's calibration rather than warn.
+verdict, and #900 ruled it stays that way (option A, comment 29355): a relay's calibration is applied and
+flagged, never refused — the oddity is said, and the operator decides.
 
 The other thing that read turned up is that plausibility is not a threshold either: legitimate prefill on
 real weight-loading engines spans 42 ms/1k to 17 642 ms/1k on one machine, so any band wide enough to admit
@@ -75,7 +76,8 @@ So the sidecar records `single_model_mode` with `single_model_inferred` (#255's 
 on-by-inference flag is an earlier verdict standing, and inference never lowers it), and both readers say
 it. For the prefill figure this stopped being only naming on 2026-12-23, when #928 ruled A-now: a machine
 whose ledger cannot see a load separately has **no prefill sample**, not a slow one — see the next section.
-#900 still asks whether a relay's whole calibration should be refused rather than warned about.
+#900 ruled that it should not be refused (option A, 29355): a relay's whole calibration stays usable, and
+the flagging above is the whole response.
 
 What makes a row a prefill sample (#928)
 ----------------------------------------
@@ -173,8 +175,8 @@ _MIN_TEXT_TOKENS = 8
 #
 # This list says which kinds are *definitely not* boxes. It is deliberately not "the kinds that are":
 # `kokoro` and `parakeet` mount audio doors (#523) and a never-fingerprinted server is None, and both of
-# those go no further than being named in the summary. Whether the simulator should refuse rather than
-# name is #900's.
+# those go no further than being named in the summary. #900 ruled that naming is the whole response
+# (option A, 29355): this list feeds the summary sentence, never a refusal.
 NON_LOADING_ENGINE_KINDS = frozenset({"openai", "llm_router"})
 
 # Schema 3 adds the warm-gate flag per machine (#930), on top of schema 2's engine kind (#899). Bumped
@@ -882,8 +884,8 @@ def main() -> None:
         print(f"  {len(relays)} machine(s) never load weights: "
               f"{', '.join(f'{machine} ({kind})' for machine, kind in relays)}", flush=True)
         print("    Their rows are a turn's timings, not a load window or a prefill rate.", flush=True)
-        print("    sim_engine names the kind too; whether it should refuse them outright is #900.",
-              flush=True)
+        print("    sim_engine names the kind too and calibrates from them anyway: #900 ruled warn, "
+              "not refuse (29355).", flush=True)
     unknown = unknown_kind_machines(machines)
     if unknown:
         print(f"  {len(unknown)} machine(s) have no engine kind recorded (never fingerprinted, or not "

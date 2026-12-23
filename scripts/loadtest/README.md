@@ -1279,7 +1279,7 @@ machine's warm gate can run at all (#930) — schema **3** — and both sides sa
     3 machine(s) never load weights: box-anon (openai), box-anon (openai),
     box-anon (openai)
       Their rows are a turn's timings, not a load window or a prefill rate.
-      sim_engine names the kind too; whether it should refuse them outright is #900.
+      sim_engine names the kind too and calibrates from them anyway: #900 ruled warn, not refuse (29355).
     measured load windows per machine, both extremes named (compare a pair with its own box):
         box-anon: loads 229 ms (Qwen4-35B-A3B-oQ8e-mtp, n=56) .. 26005 ms (Qwen3.6-35B-A3B-oQ6-mtp, n=1) over 4 pair(s)
         box-anon: loads 1456 ms (qwen4-35b-a3b-ud-iq4_xs, n=41) .. 6428 ms (qwen3.5-4b, n=3) over 3 pair(s)
@@ -1386,7 +1386,8 @@ ceiling on the box rather than a measured prefill speed.
 That last line is the point of the whole field: before #930 it read "the window held no non-zero
 `warm_gate_ms` row for them", which told a reader to read a longer window. Every one of those 24 pairs was
 on a machine whose ledger cannot show a load at any window length. `sim_engine` says the same thing in its
-start-up line and in `GET /engine/stats`. Naming, as always — refusing on any of it is #900's to decide.
+start-up line and in `GET /engine/stats`. Naming is the ruling: #900 chose warn, not refuse (option A,
+comment 29355), so nothing here blocks a machine on any of it.
 
 ### The other empty column: a prefill clock with nothing to divide it by (#931)
 
@@ -1460,10 +1461,12 @@ silence, and those are the questions that decide whether the numbers mean anythi
 a few minutes and asks nothing of the fleet beyond two admin `GET`s, so `load()` refuses an older file and
 says how to refresh it.
 
-**What is not decided** is whether `sim_engine` should *refuse* to be calibrated from a machine that never
-loads weights rather than warn — and whether `kokoro`, `parakeet` (#523) and `unknown` belong on the list
-with `openai` and `llm_router`. That is #900, a policy choice with more than one defensible answer. What
-ships here is the sentence, in the file, in the notes, in the header and in `/engine/stats`.
+**What #900 decided** (option A, comment 29355, 2026-12-23): *"I think A, since it should be able to
+mirror 'real' engine behaviour, but yeah if something seems odd, it should flag it."* A calibration is
+allowed from any machine, including the kinds that never load weights, and nothing on that list refuses —
+`kokoro`, `parakeet` (#523) and an unknown kind go no further than being named, and so do relays. The
+flagging is the whole response and the operator decides what to do with it. What ships is the sentence, in
+the file, in the notes, in the header and in `/engine/stats`.
 
 ### Three cost tiers: measured, plausible, impossible (#898)
 

@@ -893,7 +893,7 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
 # to 17 642 ms/1k on one machine, so any band wide enough to admit what is real excludes nothing. What it
 # can do is say *whose* the figures are, and put a machine's own measured loads side by side. Those are the
 # two instruments these tests guard. Whether the simulator may build an engine from a relay's figures at
-# all is #900's to decide, and nothing here answers it.
+# all is ruled (option A, 29355): it may — and these legs guard the flag that rides with it.
 
 
 def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path) -> None:
@@ -1146,8 +1146,8 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
 def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None:
     """The sentence an operator needs before the run, not after the report.
 
-    The figures are still applied — refusing them is #900's decision — but the notes that the sim prints at
-    start-up carry the reason a load window or a prefill rate off a relay is not one.
+    The figures are still applied — #900 ruled warn, not refuse (option A, 29355) — and the notes that the
+    sim prints at start-up carry the reason a load window or a prefill rate off a relay is not one.
 
     The wording says *"not a box the router watches loading weights"* rather than *"someone else's API"*
     because the live read found `box-anon` fingerprinted `openai` while advertising `kokoro`
