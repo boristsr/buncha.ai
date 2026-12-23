@@ -1148,7 +1148,9 @@ listing deliberately omits, is not retrievable on this door at all.
 
 Every entry in **both** shapes carries `capabilities`, `context_length` and `architecture`, read for the
 door being served (#64, #800): the operator's declared tag over that door's probe observation over the
-engine's floor. `architecture` is the engine's own modality object (`input_modalities` /
+engine's floor. `context_length` is the effective window — an operator's declared context length
+(`PATCH /admin/api/v1/model-capabilities/{row_id}`, #1071) over the engine-published value, with null
+meaning unknown rather than zero. `architecture` is the engine's own modality object (`input_modalities` /
 `output_modalities`) repeated from the engine's catalog entry, so the listing answers the modality
 question retrieve has always answered. A qualified id reports its own server's values; a profile's
 pooled entry, or a bare id asked of retrieve, reports what **every** host offers: a capability is claimed

@@ -54,6 +54,17 @@ class CapabilitiesError(ValueError):
     """A submitted capability blob cannot be stored; the message is user-facing."""
 
 
+def validate_declared_context_length(value: object) -> int | None:
+    """Validate an operator-declared context length (#1071): positive int, or None to clear."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise CapabilitiesError(
+            "declared_context_length must be a positive integer, or null to clear the declaration"
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class Overlay:
     """The parsed overlay: what the operator declared, and what each door was observed to do."""

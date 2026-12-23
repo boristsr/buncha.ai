@@ -188,7 +188,20 @@
               <td>{{ m.server }}</td>
               <td>{{ (m.engine_type | engine_label) or '—' }}</td>
               <td>{{ m.status }}</td>
-              <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
+              <td>
+                {{ m.context_length if m.context_length is not none else '—' }}
+                {% if m.editable %}
+                <form method="post" action="/models/{{ m.row_id }}/context" class="inline context-form">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="number" name="declared_context_length" min="1"
+                         value="{{ m.declared_context_length if m.declared_context_length is not none else '' }}"
+                         placeholder="{% trans %}Declared context length{% endtrans %}"
+                         title="{% trans %}Declared context length{% endtrans %}"
+                         aria-label="{% trans %}Declared context length{% endtrans %}">
+                  <button type="submit" class="btn-secondary">{% trans %}Save{% endtrans %}</button>
+                </form>
+                {% endif %}
+              </td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
               <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
               <td>{{ (m.reasoning_levels_json | reasoning_notes) or '—' }}</td>

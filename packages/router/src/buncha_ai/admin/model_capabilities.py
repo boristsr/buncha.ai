@@ -35,6 +35,7 @@ from ..capabilities import (
     overlay_size_ok,
     parse_flags,
     parse_overlay,
+    validate_declared_context_length,
     validate_flags,
     validate_protocol_map,
 )
@@ -90,6 +91,9 @@ def _to_out(row: ServerModel, server: Server) -> ModelCapabilitiesOut:
         reasoning_default=levels.default,
         reasoning_rejected=levels.rejected,
         reasoning_source=levels.source,
+        reported_context_length=row.context_length,
+        declared_context_length=row.declared_context_length,
+        context_length=row.effective_context_length(),
     )
 
 
@@ -156,6 +160,8 @@ async def update_model_capabilities(
     protocols = overlay.protocols
     before = overlay_scopes(row.capability_overlay_json)
     before_levels = parse_levels(row.reasoning_levels_json)
+    before_context = row.declared_context_length
+    context_supplied = "declared_context_length" in body.model_fields_set
     try:
         if body.declared is not None:
             declared = validate_flags(body.declared, field="declared")
@@ -170,11 +176,17 @@ async def update_model_capabilities(
         levels_stored: str | None = None
         if body.reasoning is not None:
             levels_stored = declared_levels_json(body.reasoning)
+        if context_supplied:
+            declared_context_length = validate_declared_context_length(body.declared_context_length)
+        else:
+            declared_context_length = before_context
     except (CapabilitiesError, ReasoningError) as exc:
         raise HTTPException(400, str(exc)) from exc
     row.capability_overlay_json = stored
     if levels_stored is not None:
         row.reasoning_levels_json = levels_stored
+    if context_supplied:
+        row.declared_context_length = declared_context_length
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -191,6 +203,12 @@ async def update_model_capabilities(
         changes.append(
             f"{row.model_id}: declared thinking levels changed from "
             f"{levels_phrase(before_levels)} to {levels_phrase(after_levels)}"
+        )
+    if declared_context_length != before_context:
+        changes.append(
+            f"{row.model_id}: declared context length changed from "
+            f"{before_context if before_context is not None else 'unset'} to "
+            f"{declared_context_length if declared_context_length is not None else 'unset'}"
         )
     await record_edit(db, server, user, changes, source=EDIT_SOURCE_REST)
     return _to_out(row, server)

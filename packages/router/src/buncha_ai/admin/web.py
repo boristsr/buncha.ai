@@ -41,7 +41,7 @@ from ..auth.tokens import (
     hash_token,
     key_prefix,
 )
-from ..capabilities import parse_flags, parse_overlay
+from ..capabilities import CapabilitiesError, parse_flags, parse_overlay, validate_declared_context_length
 from ..command import (
     PUBLIC_URL_DERIVED_WARNING,
     generate_docker_command,
@@ -6876,7 +6876,11 @@ async def models_page(
                 "capability_overlay_json": sm.capability_overlay_json,
                 "reasoning_levels_json": sm.reasoning_levels_json,
                 "status": sm.status.value,
-                "context_length": sm.context_length,
+                "context_length": sm.effective_context_length(),
+                "declared_context_length": sm.declared_context_length,
+                "reported_context_length": sm.context_length,
+                "row_id": sm.id,
+                "editable": admin_authority_holds(user) or server.owner_id == user.id,
                 "requestable": not reasons,
                 "reasons": reasons,
             })
@@ -6909,7 +6913,11 @@ async def models_page(
                 "capability_overlay_json": row.capability_overlay_json,
                 "reasoning_levels_json": row.reasoning_levels_json,
                 "status": row.status.value,
-                "context_length": row.context_length,
+                "context_length": row.effective_context_length(),
+                "declared_context_length": row.declared_context_length,
+                "reported_context_length": row.context_length,
+                "row_id": row.id,
+                "editable": admin_authority_holds(user) or host.owner_id == user.id,
             })
         concrete.sort(key=lambda c: c["public_id"])
 
@@ -6939,6 +6947,55 @@ async def models_page(
                   model_speeds=model_speeds, model_speeds_bare=model_speeds_bare,
                   speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=speed_report["min_samples"],
                   speed_min_text_tokens=speed_report["min_text_tokens"])
+
+
+@router.post("/models/{row_id}/context")
+async def model_context_update(
+    request: Request,
+    row_id: RowId,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Set or clear one model row's declared context length (#1071)."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    if body_too_large(request):
+        return await _redirect(
+            request, "/models", category="error",
+            message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
+        )
+    form = await request.form()
+    validate_csrf(request, str(form.get("csrf_token") or ""))
+    found = await _visible_model_row(db, user, row_id)
+    if found is None:
+        return await _redirect(request, "/models", category="error", message="Model row not found.")
+    row, srv = found
+    raw = str(form.get("declared_context_length") or "").strip()
+    try:
+        if not raw:
+            value = None
+        else:
+            try:
+                parsed = int(raw)
+            except ValueError:
+                parsed = 0
+            value = validate_declared_context_length(parsed)
+    except CapabilitiesError as exc:
+        return await _redirect(request, "/models", category="error", message=str(exc))
+    before = row.declared_context_length
+    if before != value:
+        row.declared_context_length = value
+        db.add(row)
+        await db.commit()
+        await record_edit(
+            db, srv, user,
+            [f"{row.model_id}: declared context length changed from "
+             f"{before if before is not None else 'unset'} to "
+             f"{value if value is not None else 'unset'}"],
+            source=EDIT_SOURCE_WEB,
+        )
+    return await _redirect(request, "/models", category="success",
+                           message=f"Context length updated for {srv.name} · {row.model_id}.")
 
 
 # --------------------------------------------------------------------------- settings (§10.1, §6.2)
