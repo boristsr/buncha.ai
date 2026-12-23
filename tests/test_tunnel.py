@@ -905,6 +905,26 @@ _BAD_FRAMES: list[tuple[dict | str, str | None, str, str | None]] = [
     ({"type": "res", "id": True, "status": 200, "headers": []}, None, "tunnel_frame_unattributed", "res"),
     ({"type": "res", "id": 1, "status": "200", "headers": []}, "bad_frame", "tunnel_bad_frame", "bad_head"),
     ({"type": "res", "id": 1, "status": 200, "headers": "x"}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    # An int that is not a status, and header bytes neither relay layer accepts (#960). Both used to
+    # resolve the head and fail afterwards, while uvicorn was writing the caller's response: httpx
+    # encodes header values as ASCII (`UnicodeEncodeError` out of `handle_async_request`, which is
+    # #264's class — leaked slot, plaintext 500), and h11 rejects a value with CR or LF and a name
+    # with a space with `LocalProtocolError`.
+    ({"type": "res", "id": 1, "status": True, "headers": []}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 199, "headers": []}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 600, "headers": []}, "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["content\r-type", "x"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["content-type", "ok\r\nX-Injected: 1"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["content type", "x"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["", "x"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["content-type", "application/json; \u4f8b"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
+    ({"type": "res", "id": 1, "status": 200, "headers": [["content-type", "a\x00b"]]},
+     "bad_frame", "tunnel_bad_frame", "bad_head"),
     ({"type": "res_data", "id": 1, "data": 123}, "bad_frame", "tunnel_bad_frame", "bad_body"),
     ({"type": "res_data", "id": 1, "data": ["abc"]}, "bad_frame", "tunnel_bad_frame", "bad_body"),
     ({"type": "res_data", "id": 999, "data": "aGk=", "fin": True}, None, "tunnel_frame_unattributed", "res_data"),
@@ -944,6 +964,23 @@ async def test_a_malformed_frame_is_refused_without_tearing_the_tunnel_down(
         assert len(named) == 1, f"{frame} must be recorded once: {[e.get('event') for e in events]}"
         assert named[0]["server_id"] == 4242
         assert named[0][("reason" if event == "tunnel_bad_frame" else "frame_type")] == field
+
+
+async def test_a_head_the_http_and_framing_layers_both_accept_still_resolves() -> None:
+    """#960's guard is a relay bound, not a filter on the headers engines really send.
+
+    A 429 with a retry window and a request id is the ordinary answer of a loaded engine: refusing it
+    would cost more than the guard protects, so it is pinned here as the case that must stay open.
+    """
+    pairs = [["content-type", "application/json"], ["retry-after", "2"], ["x-request-id", "abc-1"]]
+    with capture_logs() as events:
+        conn, ws = await _drive(
+            [{"type": "res", "id": 1, "status": 429, "headers": pairs}], pendings=1
+        )
+
+    assert conn.pending[1].head.result() == (429, [tuple(p) for p in pairs]), conn.pending[1].head
+    assert ws.sent == [], f"an ordinary head drew a refusal: {ws.sent}"
+    assert not [e for e in events if e.get("event") == "tunnel_bad_frame"], events
 
 
 async def test_a_valid_answer_still_works_after_a_run_of_bad_frames() -> None:

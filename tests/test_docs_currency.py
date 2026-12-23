@@ -678,6 +678,36 @@ def test_the_agent_guide_says_what_a_frame_may_name() -> None:
         assert code in text, f"the guide does not name {code}"
         assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
 
+
+def test_the_proxy_guide_says_what_a_res_head_may_name() -> None:
+    """#960: the head bounds an agent author codes against belong to the two relay layers.
+
+    `docs/api.md` states which status a `res` head may carry and what bytes a header name and value may
+    hold. Those are not house style: httpx encodes header values as ASCII, and uvicorn writes headers
+    through h11, which refuses a value with CR or LF and a status outside 200-999. A guide naming other
+    bounds is a promise the endpoint does not keep, and the person it misleads is writing an agent that
+    will not know why its answers stop arriving.
+    """
+    endpoint = (REPO / "packages" / "router" / "src" / "buncha_ai" / "tunnel" / "endpoint.py").read_text(encoding="utf-8")
+    text = (REPO / "docs" / "api.md").read_text(encoding="utf-8")
+
+    # One definition each: a second `_is_response_status` silently shadows the first, which is how the
+    # range this guard checks nearly drifted out of sync with the prose.
+    for name in ("_is_response_status", "_is_header_pairs", "_is_header_pair"):
+        assert len(re.findall(rf"^def {name}\(", endpoint, re.M)) == 1, (
+            f"{name} is defined twice; the later one silently wins"
+        )
+    assert "200 <= value <= 599" in endpoint, (
+        "the status guard moved and the guide still states the range it replaced"
+    )
+    assert "200 to 599" in text, "the guide no longer states the status range the endpoint enforces"
+    assert "token production" in endpoint, "the header-name guard no longer names what it accepts"
+    for phrase in ("token production", "printable ASCII", "CR or LF", "1008"):
+        assert phrase in text, f"the guide no longer says {phrase!r}"
+    assert "tunnel_hello_not_json" in endpoint and "tunnel_hello_not_an_object" in endpoint, (
+        "the hello-frame refusals are unlogged, so the guide's 1008 sentence has no counterpart"
+    )
+
 # --------------------------------------------------------------------------- the session guide (#969)
 def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
     """#969: the guide told incident response the opposite of what #276 does.

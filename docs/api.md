@@ -195,6 +195,23 @@ learned warmth dropped, server marked **offline** with #32's backoff behind it �
 agent's single typo read to the operator as its host going away, and requests belonging to other
 accounts failed with it. "Offline" now means the host went away.
 
+**What a `res` head may name (#960).** The head is the agent's claim about the response, and the router
+relays it through two layers that each reject part of it, so the router refuses the frame rather than
+finding the fault while writing the caller's answer. `status` is an integer **200 to 599**: h11 accepts a
+response status of 200–999 and uvicorn looks the reason phrase up in a table covering 100–599, so
+200–599 is what survives both, and `True`, `0`, `199` or `99999` are refused as the bad frame they are. A
+header **name** is RFC 9110's token production and nothing else; a header **value** is printable ASCII
+plus a tab. A value with a non-ASCII character makes httpx raise inside the transport (it encodes header
+values as ASCII), and a value carrying CR or LF is refused by h11 — the response-splitting case. Only
+`content-type` and `retry-after` are forwarded to the caller (#267), but the head is refused whole
+because a frame is not evidence about which headers exist.
+
+**The first frame is held to the same rule (#960).** The `hello` read predates the receive loop and had
+no check: a greeting that is not JSON, or is JSON but not an object, raised out of the handler — on a
+socket already accepted and before the `try/finally` that books a disconnect, so the peer got a protocol
+fault and the router logged a traceback where the handshake's own answer is a **1008** close, the same
+refusal a bad token gets. It closes with 1008 now, and the row stays `offline`.
+
 **Answers.** `BUNCHA_AI_MAX_RESPONSE_BODY_BYTES` (default **64 MiB**, the same size as the request
 cap, **boot-only** — deliberately absent from the Settings page, because widening it means holding
 more of an engine's answer in RAM, while narrowing it can refuse an answer an in-flight request is

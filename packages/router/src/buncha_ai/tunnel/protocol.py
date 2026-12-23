@@ -23,6 +23,16 @@ or `headers` have the wrong shape, a `res_data` body that is not base64 — is a
 `{"type": "error", "code": "bad_frame", "id": …}` and the connection stays up (#265). Tearing the
 connection down on a malformed frame charges a buggy agent's typo to its host as an outage.
 
+What a `res` head may *name* is bounded too (#960), because the router relays it through two layers
+that each reject part of it: `status` is an integer **200–599** (h11 accepts 200–999 and uvicorn looks
+the reason phrase up in a table covering 100–599), a header **name** is RFC 9110's token production, and
+a header **value** is printable ASCII plus HTAB — httpx encodes header values as ASCII, so a non-ASCII
+value raises `UnicodeEncodeError` inside the transport, and h11 refuses a value carrying CR or LF. The
+fault is refused here, where it costs one frame, rather than there, where it costs a response that dies
+after its status line. The `hello` frame is held to the same rule as frames on the receive loop: a hello
+that is not JSON, or is JSON but not an object, closes with `1008` instead of raising out of the handler
+before any cleanup exists to charge it to anything (#960).
+
 The agent's side of that rule is the same shape (#960): a `req` frame missing its id, naming a verb
 outside `GET POST PUT PATCH DELETE HEAD OPTIONS`, or naming anything other than a *relative* engine
 path is answered with `{"type": "error", "code": "bad_request_frame", "id": …}` and the connection
