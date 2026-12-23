@@ -59,7 +59,7 @@ IDLESS_POLICIES = (
     # residency is a rule about which requests the mechanism is ever asked of, not about how a queue
     # orders them, so it has no queue behaviour to prove. Its proof is
     # `tests/test_residency_stateless_endpoints.py`, and the principles file catalogues it the same way.
-    "* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the",
+    "* Conversation residency does not reach the stateless single-shot endpoints (#690, extended to",
     # #630's ruling of 2026-12-13: what may leave admission answering from a cached read-set is a rule about
     # when an answer is allowed at all, not about how a queue orders candidates, so there is no queue
     # behaviour to prove. Its proof is `tests/test_admission_cache_invalidation.py` (every write in the

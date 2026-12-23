@@ -344,8 +344,9 @@ class _Endpoint:
     # upload already answers that way because a file body carries no chain; what this closes is a
     # JSON body on these routes that happens to carry `messages` — a shape a client can send and the
     # router forwards verbatim (§2), which until now became a resident conversation.
-    # Embeddings and moderations are single-shot for the same reason and are **not** exempted: #690's
-    # ruling is about speech and image endpoints, so widening it is the maintainer's call, not this one.
+    # #984 (ruled 2026-12-23, "for now", reopened on evidence): embeddings and the structured-decision
+    # doors are single-shot for the same reason and are exempted too; moderations remains on the
+    # conversation-turn default because the ruling did not name it.
     conversation_turn: bool = True
 
 
@@ -354,7 +355,9 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     ep.path: ep for ep in (
         _Endpoint("/v1/chat/completions", gen_params=True),
         _Endpoint("/v1/completions", gen_params=True),
-        _Endpoint("/v1/embeddings"),
+        # #984: embeddings are stateless single-shot like speech/image — no conversation identity,
+        # no residency ask (the warm gate stays: #154 still gates on model warmth).
+        _Endpoint("/v1/embeddings", conversation_turn=False),
         _Endpoint("/v1/responses", gen_params=True),
         _Endpoint("/v1/responses/compact", gen_params=True),
         # #690: the six routes below are the stateless single-shot surface — one answer per request,
@@ -385,8 +388,10 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
         # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
         # decision engine pays its swap inside the caller's request rather than inside a probe.
-        _Endpoint("/v1/systemone"),
-        _Endpoint("/v1/decisions"),
+        # #984: decision doors are stateless single-shot — no conversation identity, no residency
+        # ask; their exclusion from the warm gate stays (#913).
+        _Endpoint("/v1/systemone", conversation_turn=False),
+        _Endpoint("/v1/decisions", conversation_turn=False),
         # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
         # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
         # eligibility, warm gate, queue/slots, failover, and Anthropic-shaped usage accounting.

@@ -638,16 +638,20 @@ Queue bounds and drain order:
   session whose handler was still cleaning up.
 * **A model mid-warm-up grants nothing** (#103): even a free slot is refused while a probe is running
   for that model, because a real request landing in the swap window is refused by the engine.
-* **A stateless request pays no residency hold (#690).** The speech and image routes — image
-  generation, variation and edit, text-to-speech, transcription and translation — answer one request
-  and forget it: there is no next turn whose prefix a hold would defend, so a hold on them occupies a
-  machine and buys nothing. They are exempt at the source rather than at each question: no conversation
-  identity is computed for such a request, and every residency ask, the shadow, the dispatch note and
-  the eviction-side resident record are asked *of* a conversation, so none of them is asked at all and
-  the request lands wherever the walk sends it. What this closed is a JSON body on one of these routes
-  that carries `messages`: the identity instrument read that field on every route (§10), so such a body
-  became a resident conversation holding a machine for a chat that would not continue. The ledger's
-  identity columns stay NULL on these routes, which is "no conversation", not "a short one" (#66).
+* **A stateless request pays no residency hold (#690, extended #984).** The speech and image routes
+  (image generation, variation and edit, text-to-speech, transcription and translation), the
+  **embedding** routes and the **structured-decision** doors (`/v1/systemone`, `/v1/decisions`) answer
+  one request and forget it: there is no next turn whose prefix a hold would defend, so a hold on them
+  occupies a machine and buys nothing. They are exempt at the source rather than at each question: no
+  conversation identity is computed for such a request, and every residency ask, the shadow, the
+  dispatch note and the eviction-side resident record are asked *of* a conversation, so none of them is
+  asked at all and the request lands wherever the walk sends it. What this closed is a JSON body on one
+  of these routes that carries `messages`: the identity instrument read that field on every route (§10),
+  so such a body became a resident conversation holding a machine for a chat that would not continue.
+  The ledger's identity columns stay NULL on these routes, which is "no conversation", not "a short one"
+  (#66). The embeddings warm gate (#154) and the decision doors' warm-gate exclusion (#913) are separate
+  rules and unchanged. Like #690, the #984 extension is provisional — "for now" — and reopens on
+  evidence that residency buys something on these routes.
 * **A caller paying a residency hold stands in the queue while it pays it (#473 item 1, SPEC-F2).**
   #439 put the residency wait *in front of* `acquire_slot` so a held caller never occupies an engine, and
   that placement had a cost nobody measured until #472: during the hold the caller was in no queue at all,
@@ -1958,17 +1962,16 @@ between.
   flag, or be shared to explicitly — and #748 is what will make switching the flag off an explicit,
   warned edit rather than a recreate. #691's blacklist composes inside this envelope: private key
   first, then the blacklist, then what the model lists.
-* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the
-  maintainer 2026-12-13). Speech and image requests answer one request and forget it, so they carry no
-  conversation identity and therefore ask no residency question: the hold that keeps a machine warm for
-  a chat is not made for them and they are not held behind one. The exemption is **evidence-based, not
-  permanent** — "exempt until we see evidence that something is going wrong here" — so it is reopened by
-  a measurement showing an engine keeping per-session state on one of these routes, or a client that
-  interleaves chat and speech turns and loses its prefix, and that finding becomes the reason to put the
-  holds back. Embeddings, moderations, and the structured-decision doors (#913) are single-shot for
-  the same reason and are **not** exempted:
-  the ruling named speech and image, and widening the exemption to a third family is the maintainer's
-  call rather than this one's.
+* Conversation residency does not reach the stateless single-shot endpoints (#690, extended to
+  embeddings and the structured-decision doors by #984, ruled by the maintainer 2026-12-23). Speech,
+  image, embedding and decision requests answer one request and forget it, so they carry no conversation
+  identity and therefore ask no residency question: the hold that keeps a machine warm for a chat is not
+  made for them and they are not held behind one. The exemption is **evidence-based, not permanent** —
+  #690's "exempt until we see evidence that something is going wrong here" and #984's "for now ... we may
+  get evidence in the future" — so it is reopened by a measurement showing an engine keeping per-session
+  state on one of these routes, or a client that interleaves chat and another turn and loses its prefix.
+  Moderations is still single-shot but was not named by either ruling and remains on the conversation
+  default.
 * A model row is either the engine's own claim or the router's, and says which (#523, ruled by the
   maintainer 2026-11-29). A `GET /v1/models` that answers 404/405/501 used to end the cycle, which left
   an engine that publishes no model list permanently unroutable behind a healthy tunnel. Such a server

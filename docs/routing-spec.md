@@ -1760,6 +1760,8 @@ must send its growing history (`chat(..., history=True)`), because that is what 
 - `tests/test_design_capability_silence.py` — SPEC-E2
 - `tests/test_design_one_model_inference.py` — SPEC-E5
 - `tests/test_design_state.py` — SPEC-S1
+- `tests/test_residency_stateless_endpoints.py` — the stateless exemption (#690 speech/image, extended by
+  #984 to embeddings and the structured-decision doors; provisional, no conversation identity or residency ask)
 - `tests/test_design_warmth.py` — SPEC-E1
 - `tests/test_design_prewarm.py` — SPEC-M2
 - `tests/test_design_parent_evidence.py` — SPEC-C1
