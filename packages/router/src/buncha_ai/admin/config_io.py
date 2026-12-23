@@ -1468,6 +1468,7 @@ async def _apply_servers(
                 # #284: warning state from the guard above; an exported entry carries no engine key,
                 # so the log line says the row has none rather than implying a leaked credential.
                 insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
+                engine_address_public=bool(entry_verdict and entry_verdict.public),
                 # `if not None`, not `or 8`: #697 made 0 a value with meaning (**no ceiling**), and
                 # `entry.get("max_concurrent") or 8` would turn an operator's deliberate 0 into 8.
                 max_concurrent=(int(entry["max_concurrent"])
@@ -1567,6 +1568,7 @@ async def _apply_servers(
                         result["servers_skipped"] += 1
                         continue
                     existing.insecure_transport = verdict.insecure_transport  # #284
+                    existing.engine_address_public = verdict.public  # #1037
                     # Logged after the commit below, with the key as it stands afterwards — an import
                     # may have just set or cleared it, and the line is about the saved row.
                     url_verdict = verdict

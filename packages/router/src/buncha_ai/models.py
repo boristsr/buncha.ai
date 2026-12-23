@@ -277,6 +277,11 @@ class Server(SQLModel, table=True):
     # before this column existed are backfilled for literal public addresses; a host given as a name
     # carries False until its next save, because only DNS can classify it.
     insecure_transport: bool = False
+    # #1037: True when the save/health-cycle resolution of this direct row's host answered with a
+    # public-tier address. Public-tier direct rows re-resolve at connect time (per connection, not
+    # per request) and refuse the dial if DNS has moved into the private/loopback/metadata tiers;
+    # already-private rows keep #289's no-lookup-on-dispatch rule and stay False.
+    engine_address_public: bool = False
     status: ServerStatus = ServerStatus.offline
     # Engine fingerprint (#87): which inference engine family this endpoint runs, detected from
     # the shape of its model/version endpoints. Drives which engine-specific probes discovery uses

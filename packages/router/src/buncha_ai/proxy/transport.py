@@ -13,16 +13,22 @@ and −49 % CPU per request without it (#529's ruling).
 """
 from __future__ import annotations
 
+import asyncio
 import ssl
 
+import httpcore
 import httpx
 
 from ..config import get_settings
 from ..engine_keys import decrypt_engine_key
+from ..logging_config import get_logger
 from ..models import ConnectMode, Server
 from ..tunnel.transport import TunnelTransport
 from .protocols import OPENAI
+from .ssrf import engine_address_check
 from .wire import wire_for
+
+log = get_logger("proxy")
 
 # What the router sends to one engine that §6.2 never admitted, and which therefore must not queue
 # behind admitted inference for a connection (#529's obstacle 2). The chain relays (`_relay_to` has no
@@ -161,6 +167,98 @@ def upstream_ssl_context() -> ssl.SSLContext:
     return _ssl_context
 
 
+class _EngineAddressGuardedBackend(httpcore.AsyncNetworkBackend):
+    """Connect-time address range check for a direct row the health cycle saw as public (#1037).
+
+    Wraps httpcore's AnyIO backend at the **connection** layer, so the lookup happens when a new
+    connection is dialled — not per request on a reused keepalive socket, and never for a row that
+    was private/LAN at its last health cycle (#289's dispatch-path rule for those rows is untouched).
+    If the host now resolves into the private/loopback/metadata tiers, the dial is refused before any
+    socket opens: a public-tier row that suddenly answers privately is a DNS-rebinding attempt or an
+    unexpected move, and it is logged as `engine_address_rebind_refused` and recorded as a failed
+    attempt by the dispatch walk (it surfaces as a ConnectError/transport_error).
+    """
+
+    def __init__(self, inner: httpcore.AsyncNetworkBackend, *, server_id: int,
+                 server_name: str, engine_url: str) -> None:
+        self._inner = inner
+        self._server_id = server_id
+        self._server_name = server_name
+        self._engine_url = engine_url
+
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,  # noqa: ASYNC109 — httpcore protocol signature
+
+        local_address: str | None = None,
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        check = await asyncio.to_thread(
+            engine_address_check, self._engine_url, allow_private=False
+        )
+        if check.verdict is not None:
+            log.warning(
+                "engine_address_rebind_refused",
+                server_id=self._server_id,
+                server_name=self._server_name,
+                tier=check.verdict.tier,
+                address=check.verdict.address,
+                reason=check.verdict.reason,
+            )
+            raise httpcore.ConnectError(
+                f"engine address refused at connect time: {check.verdict.reason}"
+            )
+        return await self._inner.connect_tcp(
+            host=host, port=port, timeout=timeout, local_address=local_address,
+            socket_options=socket_options,  # type: ignore[arg-type]
+        )
+
+    async def connect_unix_socket(
+        self,
+        path: str,
+        timeout: float | None = None,  # noqa: ASYNC109 — httpcore protocol signature
+
+        socket_options: object = None,
+    ) -> httpcore.AsyncNetworkStream:
+        return await self._inner.connect_unix_socket(
+            path=path, timeout=timeout,
+            socket_options=socket_options,  # type: ignore[arg-type]
+        )
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+def _direct_transport(server: Server) -> httpx.AsyncHTTPTransport:
+    """The direct-mode transport, with the #1037 connect-time guard on public-tier rows."""
+    limits = upstream_limits(server)
+    if not server.engine_address_public:
+        return httpx.AsyncHTTPTransport(
+            retries=0, verify=upstream_ssl_context(), limits=limits,
+        )
+    transport = httpx.AsyncHTTPTransport(
+        retries=0, verify=upstream_ssl_context(), limits=limits,
+    )
+    # Rebuild the pool (same settings httpx just made) with the guarded network backend. httpx's
+    # transport has no `network_backend=` parameter, so replacing the private pool is the smallest
+    # seam that keeps its request/TLS handling intact.
+    transport._pool = httpcore.AsyncConnectionPool(
+        ssl_context=upstream_ssl_context(),
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry,
+        network_backend=_EngineAddressGuardedBackend(
+            httpcore.AnyIOBackend(),
+            server_id=server.id or 0,
+            server_name=server.name,
+            engine_url=server.engine_url,
+        ),
+    )
+    return transport
+
+
 def build_client(server: Server, protocol: str = OPENAI) -> ServerClient:
     """Construct the client addressed at one server through its transport.
 
@@ -210,9 +308,7 @@ def build_client(server: Server, protocol: str = OPENAI) -> ServerClient:
         # `retries=0` is per-client on purpose; the TLS context is per-process (#628) and is passed in
         # rather than rebuilt — see the note above `_ssl_context`. Without it httpx would build a fresh
         # OpenSSL context here for every server this process has ever cached a client for.
-        transport=httpx.AsyncHTTPTransport(
-            retries=0, verify=upstream_ssl_context(), limits=upstream_limits(server),
-        ),
+        transport=_direct_transport(server),
         base_url=server.engine_url,
         headers=headers,
         timeout=upstream_timeout(),

@@ -529,6 +529,50 @@ class EngineAddressVerdict:
         return f"resolves to a private or loopback address ({self.shown})"
 
 
+@dataclass(frozen=True)
+class EngineAddressCheck:
+    """One resolution of a stored engine URL: its policy verdict and whether the answer was public-tier.
+
+    ``public`` is True only when every address the host resolved to was in the public tier — the
+    fact #1037 stores on the Server row so its connections can be range-checked again at dial time.
+    A failed lookup, malformed URL or empty answer is neither public nor a verdict.
+    """
+
+    verdict: EngineAddressVerdict | None
+    public: bool
+
+
+def engine_address_check(url: str, *, allow_private: bool = True) -> EngineAddressCheck:
+    """Resolve ``url`` once and return both its policy verdict (#289) and public-tier fact (#1037)."""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return EngineAddressCheck(None, False)
+    host = parsed.hostname
+    if not host:
+        return EngineAddressCheck(None, False)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror:
+        return EngineAddressCheck(None, False)
+    verdict: EngineAddressVerdict | None = None
+    any_address = False
+    all_public = True
+    for info in infos:
+        any_address = True
+        ip = ipaddress.ip_address(info[4][0])
+        tier = _address_tier(ip)
+        checked = _classification_address(ip)
+        literal = str(ip) if checked != ip else None
+        if tier != "public":
+            all_public = False
+        if verdict is None and tier == "blocked":
+            verdict = EngineAddressVerdict(tier="blocked", address=str(checked), literal=literal)
+        elif verdict is None and tier == "private" and not allow_private:
+            verdict = EngineAddressVerdict(tier="private", address=str(checked), literal=literal)
+    return EngineAddressCheck(verdict, any_address and all_public)
+
+
 def engine_address_verdict(url: str, *, allow_private: bool = True) -> EngineAddressVerdict | None:
     """#289: does this stored URL resolve, **right now**, somewhere the router must not dial?
 
@@ -551,27 +595,7 @@ def engine_address_verdict(url: str, *, allow_private: bool = True) -> EngineAdd
     too — its scheme, its credentials (#275) and its parseability (#260) belong to the save-time
     refusal, and a row already in the database cannot be blamed on its address.
     """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
-        return None
-    host = parsed.hostname
-    if not host:
-        return None
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    try:
-        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
-    except socket.gaierror:
-        return None
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        tier = _address_tier(ip)
-        checked = _classification_address(ip)
-        literal = str(ip) if checked != ip else None
-        if tier == "blocked":
-            return EngineAddressVerdict(tier="blocked", address=str(checked), literal=literal)
-        if tier == "private" and not allow_private:
-            return EngineAddressVerdict(tier="private", address=str(checked), literal=literal)
-    return None
+    return engine_address_check(url, allow_private=allow_private).verdict
 
 
 def engine_address_violation(url: str, *, allow_private: bool = True) -> str | None:

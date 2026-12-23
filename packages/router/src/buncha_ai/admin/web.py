@@ -3850,6 +3850,7 @@ async def servers_register(
         # #284: the guard's own verdict, stored so the card's badge costs no DNS lookup. A tunnel row
         # never carries it — its engine_url is what the agent dials on the engine's machine.
         insecure_transport=verdict.insecure_transport if verdict is not None else False,
+        engine_address_public=bool(verdict and verdict.public),
         # #139: engine_url may deliberately be another router when the box is checked; unchecked
         # (the default) means a detected nesting gets refused the moment discovery probes it.
         allow_nested_router=(allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"},
@@ -4128,6 +4129,7 @@ async def servers_update(
             )
         # #284: the badge follows the URL, so `http` → `https` clears it and the reverse sets it.
         server.insecure_transport = url_verdict.insecure_transport
+        server.engine_address_public = url_verdict.public
     elif url_changed:
         # #951: a tunnel row's URL is re-printed as the agent command on this page and on
         # *Regenerate token*, so a re-pointed tunnel row gets the shape check even though nothing here

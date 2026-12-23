@@ -460,6 +460,7 @@ async def create_server(
         # #284: the guard's verdict, stored so the badge costs no DNS lookup at render time. A tunnel
         # row never carries it: its `engine_url` is what the agent dials on the engine's own machine.
         insecure_transport=verdict.insecure_transport if verdict is not None else False,
+        engine_address_public=bool(verdict and verdict.public),
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         share_scope=payload.share_scope,
@@ -886,6 +887,7 @@ async def update_server(
             # tunnel row keeps False: its URL is dialed locally, so the scheme says nothing about
             # what the router puts on a public path.
             server.insecure_transport = verdict.insecure_transport
+            server.engine_address_public = verdict.public
             url_verdict = verdict
         else:
             # #951: a tunnel row's URL still reaches the operator as a command, through

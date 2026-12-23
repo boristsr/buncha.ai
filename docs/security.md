@@ -1643,11 +1643,14 @@ and this is the product stating what that decision also opens.
 
 Two properties of the `true` default are documented rather than fixed:
 
-* **A URL is checked at save; the dial resolves again on its own.** A public hostname that rebinds to a
-  private address is dialable until the health cycle's re-check above catches it, and that re-check runs
-  every `health_check_interval_s`, not per request. Under this ruling that stays a known property of the
-  default on a deployment where registration is the control, rather than a build target: the warning is
-  what stands in front of it.
+* **A URL is checked at save, on the health cycle, and again at connect time for public-tier rows
+  (#1037).** A direct row whose save/health-cycle resolution was a public address is re-resolved and
+  range-checked every time a new TCP connection is dialled (not per request on a reused socket): if DNS
+  has moved into the private, loopback or metadata tiers, the dial is refused before any socket opens,
+  logged as `engine_address_rebind_refused`, and recorded by the dispatch walk as a failed attempt. That
+  closes the cloud-metadata rebinding window for public-tier rows while keeping rotation (CDN /
+  round-robin public answers) safe; rows whose health-cycle answer was private/LAN get no dispatch-path
+  lookup (#289's rule). A DNS answer that fails to resolve is still an availability event, not a verdict.
 * **Multi-tenant deployments are out of scope for the default.** An operator running accounts from
   outside their own trust sets sets this flag to `false` (item 2 of §12's checklist), or keeps signup
   closed and hands out invite codes. Either way the always-blocked tier is untouched: it refuses cloud
