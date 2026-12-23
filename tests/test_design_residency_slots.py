@@ -15,7 +15,7 @@ that has a slot to spare: nineteen name `max_concurrent=1`, ten take a helper's 
 two-slot residency server in the corpus (`tests/test_residency_stateless_endpoints.py:157-164`) has two slots
 *specifically so nothing queues* — its own docstring says so. Meanwhile the live fleet runs residency on three boxes
 of 1, 2 and 3 slots, and the two rulings that were measured on them — #570's borrower cap and #714's owner gap were
-both read off `box-anon`, which has two — have never been reproduced at their own slot count.
+both read off `box-b`, which has two — have never been reproduced at their own slot count.
 
 **What the rig pins**, in the order the risk sits. The first test is the control that says the box really has
 slots and a hold does not idle a machine that has allowed work it could be doing:

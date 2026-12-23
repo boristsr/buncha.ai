@@ -82,7 +82,7 @@ def health_body(data: object) -> dict | None:
 
 
 # --------------------------------------------------------------------------- shipped band (#329)
-# Probed against the live engine on 2026-11-29 (`box-anon`'s `box-anon` container, host port
+# Probed against the live engine on 2026-11-29 (`box-c`'s `box-c-asr` container, host port
 # 8091), in the same inference-free shape #197's battery uses: `OPTIONS` 405 and an empty `POST`
 # answered 422 naming `file` — that route's own schema field, which is #197's conclusive claim — on
 # `/v1/audio/transcriptions`; the other eight surfaces answered 404 with the unrouted control path
@@ -93,7 +93,7 @@ def health_body(data: object) -> dict | None:
 PARAKEET_1_1_0 = KnownBand(
     since="1.1.0",
     until="1.1.0",
-    evidence=("probes on box-anon's box-anon, Parakeet ONNX shim 1.1.0, unkeyed, 2026-11-29",),
+    evidence=("probes on box-c's box-c-asr, Parakeet ONNX shim 1.1.0, unkeyed, 2026-11-29",),
     routes={
         "completions": RouteClaim(False, "post 404, control path 404 too"),
         "responses": RouteClaim(False, "post 404, control path 404 too"),
@@ -159,7 +159,7 @@ class ParakeetAdapter(EngineAdapter):
 
         This engine has no ``GET /v1/models`` to answer, so without this hook it can never be routed:
         model rows have one writer, and this engine refuses the response that feeds it. The live
-        `box-anon` server sat at ``model_count: 0`` behind a healthy tunnel for exactly that reason.
+        `box-c-stt` server sat at ``model_count: 0`` behind a healthy tunnel for exactly that reason.
         The ids are the engine's own words, not a router's guess, so the evidence names the endpoint and
         how many ids it gave, and the same body the load-state read uses is already in this cycle's
         ``ProbeCache``.

@@ -2,7 +2,7 @@
 
 Model rows have one writer: the body of that one response. An engine that answers 404 at the route has
 nothing to route, so it stays ``model_count: 0`` behind a healthy tunnel forever — which is what the live
-`box-anon` server did, and why the maintainer ruled (#523, 2026-11-29) that a **detected family** may
+`box-c-stt` server did, and why the maintainer ruled (#523, 2026-11-29) that a **detected family** may
 supply the ids from the endpoint its engine *does* answer. This module is the one place that asks, and it
 asks through the adapter registry (Seam A), so no core loop names an engine.
 

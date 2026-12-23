@@ -102,7 +102,7 @@ names.
   "mcpServers": {
     "buncha-ai": {
       "command": "uv",
-      "args": ["--directory", "/path/to/llm_router_next", "run", "buncha-ai-mcp"],
+      "args": ["--directory", "/path/to/buncha.ai", "run", "buncha-ai-mcp"],
       "env": {
         "BUNCHA_AI_BASE_URL": "http://localhost:8000",
         "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"
@@ -137,7 +137,7 @@ Local (stdio) — OpenCode spawns the MCP server itself:
   "mcp": {
     "buncha-ai": {
       "type": "local",
-      "command": ["uv", "run", "--directory", "/path/to/llm_router_next", "buncha-ai-mcp"],
+      "command": ["uv", "run", "--directory", "/path/to/buncha.ai", "buncha-ai-mcp"],
       "environment": {
         "BUNCHA_AI_BASE_URL": "http://localhost:8000",
         "BUNCHA_AI_ADMIN_TOKEN": "lr-admin-…"

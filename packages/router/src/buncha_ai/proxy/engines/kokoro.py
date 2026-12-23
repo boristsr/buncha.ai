@@ -9,7 +9,7 @@ already fetched on every fingerprint cycle by the #139 nested-router gate — so
 a cached body and opens no probe. A deployment that hides its schema is still caught by the
 ``owned_by`` hint its ``/v1/models`` entries carry.
 
-That hint is how the live ``box-anon`` server is classified today. The four ids this image
+That hint is how the live ``box-c-tts`` server is classified today. The four ids this image
 advertises — ``tts-1``, ``tts-1-hd``, ``kokoro``, ``gpt-4o-mini-tts`` — are OpenAI *aliases* onto one
 weight set, not four models, so they are not evidence about residency and this adapter deliberately
 claims no load state (see ``infers_residency`` below).
@@ -43,7 +43,7 @@ KOKORO_PATHS = frozenset({
 KOKORO_DEFAULT_MODEL: tuple[str, ...] = ("kokoro",)
 
 # --------------------------------------------------------------------------- shipped band (#329)
-# Recorded by this router's own battery against the live `box-anon` server on 2026-11-29
+# Recorded by this router's own battery against the live `box-c-tts` server on 2026-11-29
 # (`route_matrix_evidence` on that row, all nine routes `origin-answer`): text-to-speech corroborated
 # by `options_405` and `post_422`, the other eight refused as `post_404` with `route_absent_agreed_by_control`
 # — the conclusive absence shape, not a bare 404. The engine's own schema agrees: its path set lists
@@ -57,7 +57,7 @@ KOKORO_DEFAULT_MODEL: tuple[str, ...] = ("kokoro",)
 KOKORO_0_10_0 = KnownBand(
     since="0.10.0",
     until="0.10.0",
-    evidence=("battery on box-anon's box-anon, Kokoro FastAPI CPU 0.10.0, unkeyed, 2026-11-29",),
+    evidence=("battery on box-c's tts, Kokoro FastAPI CPU 0.10.0, unkeyed, 2026-11-29",),
     routes={
         "completions": RouteClaim(False, "post 404, control path 404 too"),
         "responses": RouteClaim(False, "post 404, control path 404 too"),
@@ -122,7 +122,7 @@ class KokoroAdapter(EngineAdapter):
     async def infer_models(self, probe: ProbeCache) -> InferredModels | None:
         """The one voice model this family ships, for a build that stopped answering ``GET /v1/models``.
 
-        Kokoro 0.10.0 does answer it — the live ``box-anon`` server advertises its four aliases from
+        Kokoro 0.10.0 does answer it — the live ``box-c-tts`` server advertises its four aliases from
         the route — so nothing on this fleet reaches here. It is the guard for the shape the maintainer
         asked for in #523: a detected engine with no model list still gets one entry it can be routed to.
         Kokoro has no endpoint outside ``/v1/models`` that names a model — ``/v1/audio/voices`` lists

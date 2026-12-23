@@ -1417,7 +1417,7 @@ async def _apply_servers(
         # the 500 (and the first-boot brick) that door now refuses before any row moves.
         connect_mode = ConnectMode(entry.get("connect_mode") or ConnectMode.tunnel.value)
         # #677: the name a config document types resolves in any case, so an entry spelling an
-        # existing server `box-anon` edits that server instead of trying to create a second one.
+        # existing server `Box-D` edits that server instead of trying to create a second one.
         existing = await active_server_by_name(db, name)
         if existing is None:
             # #207: bulk setup used to accept any non-empty name, so an import could create a
@@ -2245,7 +2245,7 @@ def _keep_owned(entries: Any, *, section: str, key: str, user_id: int,
 async def _server_owners(db: AsyncSession) -> dict[str, int]:
     """Live server name → owner, keyed by the folded name (#677).
 
-    Server names are global, so one map answers both halves, and `box-anon` and `box-anon` are the same
+    Server names are global, so one map answers both halves, and `Box-D` and `box-d` are the same
     row — one key. A pair that differs only by case can only predate #677; if one exists, it
     collapses to whichever row the map reads last, and the section's own lookup edits the first
     match it finds. Nothing here invents a tie-break.

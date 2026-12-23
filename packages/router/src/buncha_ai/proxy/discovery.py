@@ -665,7 +665,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
                     # model before its route schema answers the probe about the *model* instead, and
                     # #197's empty body left every LM Studio surface unreadable.
                     #
-                    # The id must be one this engine **already has loaded**. Measured on `box-anon`
+                    # The id must be one this engine **already has loaded**. Measured on `box-d-lms`
                     # on 2026-11-04: naming the first advertised id loaded it — that model went
                     # `unloaded` → `ready` during the battery, and LM Studio's own `/api/v0/models`
                     # agreed afterwards. A probe that spends a load breaks #197's first rule, and on a

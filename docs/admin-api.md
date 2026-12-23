@@ -1890,7 +1890,7 @@ answers `restore_skipped` — see §6a)
   Options card offers a model dropdown over that catalog and names an id printed outside it.
 - **The provider label is derived (#580, ruled on #586):** all four OpenCode/Codex cards name their
   provider `buncha-ai-<instance name>`, built from `server_name` by a transform stricter than the repo slug
-  rule (`names.SLUG_RE` allows a dot; a TOML bare key may not, because `[model_providers.buncha.ai-router.example]`
+  rule (`names.SLUG_RE` allows a dot; a TOML bare key may not, because `[model_providers.buncha.ai-box]`
   is table nesting to Codex rather than one provider, so dots and every other character outside
   `A-Za-z0-9_-` become hyphens, runs collapse, and the ends are trimmed). A blank `server_name` yields the
   bare `buncha-ai`, and nothing rewrites a config someone already pasted in: `model_provider = "llm-router"`
@@ -3183,7 +3183,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   The ruling's second half refuses a **whole engine family**. A family whose first token arrives before
   prefill has completed has no prefill clock, so its rows go to `prefill_refused_no_clock` and its
   `prefill_tps` is `null` — **`prefill_tps` is unavailable on Strata**, not published with a caveat
-  (#620 measured the prompt bands inverting on `box-anon`: 7,765 ms of first token on prompts
+  (#620 measured the prompt bands inverting on `box-a`: 7,765 ms of first token on prompts
   under 2,000 tokens against 681 ms on prompts over 128,000, ρ = −0.165 across 97 rows the engine said it
   computed in full, while non-Strata hosts in the same window moved with the prompt at ρ = 0.922). The
   test is per row, so a model that runs on both a Strata host and a llama.cpp host reports the rate on

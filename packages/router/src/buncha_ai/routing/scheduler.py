@@ -132,7 +132,7 @@ class ResidencyStand:
     residual): a hold belongs to the box that will dispatch, so a slot granted elsewhere means the pair
     this caller is waiting for will not serve it, and the seconds it is paying defend nothing. Measured on
     the live fleet that was 4,562 s of one day's 8,909 hold seconds: 76 requests held behind a claim on
-    `box-anon` and served on `box-anon` or the 3090, 37 of which no machine ever re-asked,
+    `box-a` and served on `box-b` or the 3090, 37 of which no machine ever re-asked,
     because the granting box runs no residency. `granted_elsewhere_at` is the instant this caller was
     allowed to leave, and `wake` is how it learns that at the instant rather than at its next poll.
     Neither shortens a hold that is still defending something: the award only moves a request the fleet
