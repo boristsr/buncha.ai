@@ -1,6 +1,6 @@
 """Residency holds are blind to who owns the machine (#587 item 4, #570's ruled half).
 
-`router.example`'s residency is switched on at one box, `box-anon`, which belongs to one account and is
+`router.example`'s residency is switched on at one box, `box-a`, which belongs to one account and is
 shared with everybody else (`share_scope: all`, restored on 2026-12-05). The traffic that got held there
 was not the owner's: over the 24 h ending 2026-12-05 11:41 UTC the box took 2,039 turns from several
 accounts, and the owner's own requests were among the rows that paid a hold behind **another account's**

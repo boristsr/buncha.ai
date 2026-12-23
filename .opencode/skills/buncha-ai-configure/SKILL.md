@@ -18,7 +18,7 @@ Two equivalent surfaces exist. Pick one:
   [MCP alternative](#mcp-alternative-agent-native) if your harness has those tools registered.
 
 Both enforce the same ownership, slug, SSRF, and shown-once-secret rules. The authoritative
-references are `docs/admin-api.md` and `docs/mcp.md` in the `llm_router_next` repo; this skill is
+references are `docs/admin-api.md` and `docs/mcp.md` in the `buncha.ai` repo; this skill is
 the opinionated runbook, not a replacement for reading `GET /openapi.json` when a field is unclear.
 
 ### Inputs you must already have

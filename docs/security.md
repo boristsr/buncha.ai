@@ -1667,11 +1667,14 @@ and this is the product stating what that decision also opens.
 
 Two properties of the `true` default are documented rather than fixed:
 
-* **A URL is checked at save; the dial resolves again on its own.** A public hostname that rebinds to a
-  private address is dialable until the health cycle's re-check above catches it, and that re-check runs
-  every `health_check_interval_s`, not per request. Under this ruling that stays a known property of the
-  default on a deployment where registration is the control, rather than a build target: the warning is
-  what stands in front of it.
+* **A URL is checked at save, on the health cycle, and again at connect time for public-tier rows
+  (#1037).** A direct row whose save/health-cycle resolution was a public address is re-resolved and
+  range-checked every time a new TCP connection is dialled (not per request on a reused socket): if DNS
+  has moved into the private, loopback or metadata tiers, the dial is refused before any socket opens,
+  logged as `engine_address_rebind_refused`, and recorded by the dispatch walk as a failed attempt. That
+  closes the cloud-metadata rebinding window for public-tier rows while keeping rotation (CDN /
+  round-robin public answers) safe; rows whose health-cycle answer was private/LAN get no dispatch-path
+  lookup (#289's rule). A DNS answer that fails to resolve is still an availability event, not a verdict.
 * **Multi-tenant deployments are out of scope for the default.** An operator running accounts from
   outside their own trust sets sets this flag to `false` (item 2 of §12's checklist), or keeps signup
   closed and hands out invite codes. Either way the always-blocked tier is untouched: it refuses cloud
@@ -2351,6 +2354,16 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
 ---
 
 ## 14. Security settings at a glance
+
+**A public box gets a startup warning when its posture is lax (#1034).** Defaults stay as they are
+so LAN and dev installs do not warn; when `public_url` names a non-private host, one `WARNING`
+(`public_posture_lax`) at startup — and a line on the Settings page's Security posture card — names
+the lax combinations: `cookie_secure` off while `public_url` is `https://`, an unset
+`engine_secret`, an unset/ephemeral `session_secret`, and `allow_public_signup` on with no invite
+gate. The startup line is the primary surface so an agent configuring the instance sees it in logs,
+and it is logged **after** the persisted Settings rows are applied: a public address set on the Settings
+page warns at the next start as surely as one set in the environment, rather than starting silent while
+that same card warned (#1034's amendment).
 
 Everything above is organised by threat. This table is organised by knob: the settings whose value changes
 what this router **accepts from a client**, **agrees to dial**, **records**, or **reveals**, each with the

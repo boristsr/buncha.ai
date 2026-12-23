@@ -128,11 +128,13 @@ from ..proxy.ssrf import (
     validate_tunnel_engine_url,
 )
 from ..proxy.stream_upstream import stream_to_upstream_state
+from ..public_posture import inspect_public_posture
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
 from ..routing.cut import return_to_service, take_out_of_service
 from ..schemas.admin import (
+    MAX_CONCURRENT_CEILING,
     InviteCreate,
     KeyCreate,
     KeyUpdate,
@@ -651,6 +653,11 @@ templates.env.filters["money"] = _money
 templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
 templates.env.globals["MAX_NAME_LEN"] = MAX_NAME_LEN
 templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
+# #995: same pattern for the server card's `max_concurrent` ceiling, so the number box refuses exactly
+# what the schema refuses instead of a number someone remembered. The bound moved from 64 to 4096
+# because a metered cloud provider publishes a concurrency in the thousands; the rationale lives with
+# the constant.
+templates.env.globals["MAX_CONCURRENT_CEILING"] = MAX_CONCURRENT_CEILING
 
 router = APIRouter()
 
@@ -3905,6 +3912,7 @@ async def servers_register(
         # #284: the guard's own verdict, stored so the card's badge costs no DNS lookup. A tunnel row
         # never carries it — its engine_url is what the agent dials on the engine's machine.
         insecure_transport=verdict.insecure_transport if verdict is not None else False,
+        engine_address_public=bool(verdict and verdict.public),
         # #139: engine_url may deliberately be another router when the box is checked; unchecked
         # (the default) means a detected nesting gets refused the moment discovery probes it.
         allow_nested_router=(allow_nested_router or "").strip().lower() in {"on", "true", "1", "yes"},
@@ -4183,6 +4191,7 @@ async def servers_update(
             )
         # #284: the badge follows the URL, so `http` → `https` clears it and the reverse sets it.
         server.insecure_transport = url_verdict.insecure_transport
+        server.engine_address_public = url_verdict.public
     elif url_changed:
         # #951: a tunnel row's URL is re-printed as the agent command on this page and on
         # *Regenerate token*, so a re-pointed tunnel row gets the shape check even though nothing here
@@ -7064,6 +7073,7 @@ async def settings_page(
         request, "settings.html", user=user,
         branding=branding, disclosure=disclosure, deployment=deployment, account=account,
         posture=posture,
+        public_lax=inspect_public_posture(settings),
         groups=groups,
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,

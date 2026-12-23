@@ -377,7 +377,7 @@ class _WholeNumberRange:
         """The sentence that says what a parsed-but-out-of-range number wanted.
 
         It names 0's meaning because that is the value a reader of this refusal is most likely to be
-        reaching for: `max_concurrent: -1` is a typo for 1, and `max_concurrent: 200` is someone who
+        reaching for: `max_concurrent: -1` is a typo for 1, and `max_concurrent: 9000` is someone who
         wants no ceiling and should write 0 (#697).
         """
         bounds = f"between {self.ge} and {self.le}"
@@ -1417,7 +1417,7 @@ async def _apply_servers(
         # the 500 (and the first-boot brick) that door now refuses before any row moves.
         connect_mode = ConnectMode(entry.get("connect_mode") or ConnectMode.tunnel.value)
         # #677: the name a config document types resolves in any case, so an entry spelling an
-        # existing server `box-anon` edits that server instead of trying to create a second one.
+        # existing server `Box-D` edits that server instead of trying to create a second one.
         existing = await active_server_by_name(db, name)
         if existing is None:
             # #207: bulk setup used to accept any non-empty name, so an import could create a
@@ -1468,6 +1468,7 @@ async def _apply_servers(
                 # #284: warning state from the guard above; an exported entry carries no engine key,
                 # so the log line says the row has none rather than implying a leaked credential.
                 insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
+                engine_address_public=bool(entry_verdict and entry_verdict.public),
                 # `if not None`, not `or 8`: #697 made 0 a value with meaning (**no ceiling**), and
                 # `entry.get("max_concurrent") or 8` would turn an operator's deliberate 0 into 8.
                 max_concurrent=(int(entry["max_concurrent"])
@@ -1567,6 +1568,7 @@ async def _apply_servers(
                         result["servers_skipped"] += 1
                         continue
                     existing.insecure_transport = verdict.insecure_transport  # #284
+                    existing.engine_address_public = verdict.public  # #1037
                     # Logged after the commit below, with the key as it stands afterwards — an import
                     # may have just set or cleared it, and the line is about the saved row.
                     url_verdict = verdict
@@ -2243,7 +2245,7 @@ def _keep_owned(entries: Any, *, section: str, key: str, user_id: int,
 async def _server_owners(db: AsyncSession) -> dict[str, int]:
     """Live server name → owner, keyed by the folded name (#677).
 
-    Server names are global, so one map answers both halves, and `box-anon` and `box-anon` are the same
+    Server names are global, so one map answers both halves, and `Box-D` and `box-d` are the same
     row — one key. A pair that differs only by case can only predate #677; if one exists, it
     collapses to whichever row the map reads last, and the section's own lookup edits the first
     match it finds. Nothing here invents a tie-break.

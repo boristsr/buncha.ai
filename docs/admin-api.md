@@ -302,7 +302,7 @@ answer a malformed form field with a flash, not with the JSON envelope above —
 envelope as a page of JSON, the card disappears, and nothing names the box the operator just typed into.
 Each numeric field is bound as text and validated through the **same pydantic model as the REST door**
 (`admin/web.py::_form_number`), so the flash reads `max_concurrent: Input should be less than or equal to
-64`: the door's sentence, read off `schemas/admin.py`, which means a bound that moves moves the page's
+4096`: the door's sentence, read off `schemas/admin.py`, which means a bound that moves moves the page's
 wording with it rather than leaving the clamp behind (#745, which applied `_parse_token_expiry`'s rule
 from #60 to the two forms that never had it; #660 and #661 did the enum and price fields). One behaviour
 is worth knowing when you script these forms: FastAPI 0.165 reports an **empty** form value as `missing`,
@@ -412,7 +412,7 @@ place. A server registered without a name gets a generated
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
 | `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284). A **tunnel** row's URL is not address-checked (the router never dials it, #283) but is shape-checked (#951): whitespace, quotes and shell metacharacters are a 422, because the value is printed back inside the `docker run` command an operator pastes |
-| `max_concurrent` | int 0–64 | `1` | concurrency cap on this engine; **0 means unlimited** (#697) — the router stops counting and the provider's own limit decides |
+| `max_concurrent` | int 0–4096 | `1` | concurrency cap on this engine; **0 means unlimited** (#697) — the router stops counting and the provider's own limit decides. The ceiling is 4096 (#995, was 64) so a metered cloud provider can be capped at the concurrency it publishes rather than either quarter-used or uncapped: DeepSeek answers ~2500 at once, and an operator who types that wants the router to stop there instead of collecting the provider's 429s. What the bound protects is **file descriptors**, not memory: `proxy/transport.py::upstream_limits` sizes the outbound pool as `max_concurrent + 8`, so a server named at 2500 wants ~2508 outbound sockets plus one inbound per request in flight, and a router running that needs its `LimitNOFILE` raised well above the common 1024 default. Nothing pre-allocates by this value, so a high number costs nothing until the traffic arrives |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
 | `share_windows` | list of `{"days": [0–6], "start": "HH:MM", "end": "HH:MM"}` | `[]` | **when** that scope is in force (#693, see 4.4j). `days` are weekdays with `0 = Monday`; `start` is inclusive and `end` exclusive, both whole minutes of a UTC day; `end <= start` wraps past midnight, and `start == end` is twenty-four hours from its start, which is how "all day" is written. An empty list — and a create that says nothing — is **no schedule**: shared whenever `share_scope` allows, which is every server written before this field existed. Times on the wire are UTC; the settings page states them in the owner's own clock and converts on submit |
@@ -1890,7 +1890,7 @@ answers `restore_skipped` — see §6a)
   Options card offers a model dropdown over that catalog and names an id printed outside it.
 - **The provider label is derived (#580, ruled on #586):** all four OpenCode/Codex cards name their
   provider `buncha-ai-<instance name>`, built from `server_name` by a transform stricter than the repo slug
-  rule (`names.SLUG_RE` allows a dot; a TOML bare key may not, because `[model_providers.buncha.ai-router.example]`
+  rule (`names.SLUG_RE` allows a dot; a TOML bare key may not, because `[model_providers.buncha.ai-box]`
   is table nesting to Codex rather than one provider, so dots and every other character outside
   `A-Za-z0-9_-` become hyphens, runs collapse, and the ends are trimmed). A blank `server_name` yields the
   bare `buncha-ai`, and nothing rewrites a config someone already pasted in: `model_provider = "llm-router"`
@@ -3183,7 +3183,7 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   The ruling's second half refuses a **whole engine family**. A family whose first token arrives before
   prefill has completed has no prefill clock, so its rows go to `prefill_refused_no_clock` and its
   `prefill_tps` is `null` — **`prefill_tps` is unavailable on Strata**, not published with a caveat
-  (#620 measured the prompt bands inverting on `box-anon`: 7,765 ms of first token on prompts
+  (#620 measured the prompt bands inverting on `box-a`: 7,765 ms of first token on prompts
   under 2,000 tokens against 681 ms on prompts over 128,000, ρ = −0.165 across 97 rows the engine said it
   computed in full, while non-Strata hosts in the same window moved with the prompt at ρ = 0.922). The
   test is per row, so a model that runs on both a Strata host and a llama.cpp host reports the rate on
@@ -3803,7 +3803,7 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
   - **an import-created server defaults `max_concurrent` to 8** (`_apply_servers`) while
     `POST /servers` defaults it to 1 (`schemas/admin.py`). Pass the field explicitly when a fleet
     is being declared. A present `0` imports as 0 — unlimited, #697 — and is not read as "missing,
-    use the default". A value outside the door's 0–64 is refused like any other bad entry value —
+    use the default". A value outside the door's 0–4096 is refused like any other bad entry value —
     the same shape as the bullets above it (#658, #788): `422` naming the entry, or a skipped entry
     when the document is the first-boot seed. This matters more
     since #697 than it did before: a negative cap means *no ceiling*, where it used to be clamped

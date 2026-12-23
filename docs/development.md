@@ -449,10 +449,11 @@ The wording half of the work has its own tool (#109): it takes a block of writin
 markdown paragraph, a section, a whole article, or any text you type or pipe in — sends it to a Gemma with
 a note about what the text is for, runs deterministic checks on the answer, and replaces the original only
 when you pass `--apply`. Choose the block yourself, the way you would hand a paragraph to a sub-agent;
-`list` is a starting point, not a limit. The default endpoint is `https://router.example` and the
-default model is `auto` — the maintainer's `gemma-4-26B-A4B-it-MLX-8bit`, then `gemma-4-31B-it-MLX-8bit`,
-then any chat-capable Gemma that endpoint serves (never an embedding model, which the name alone cannot
-tell apart) — so the copy pass does not depend on the instance this checkout builds.
+`list` is a starting point, not a limit. There is no built-in endpoint: pass `--base-url` or set
+`DOCWRITER_BASE_URL` / `BUNCHA_AI_BASE_URL`, and the default model is `auto` — the preferred
+`gemma-4-26B-A4B-it-MLX-8bit`, then `gemma-4-31B-it-MLX-8bit`, then any chat-capable Gemma that endpoint
+serves (never an embedding model, which the name alone cannot tell apart) — so the copy pass does not
+depend on the instance this checkout builds.
 `DOCWRITER_BASE_URL` / `DOCWRITER_API_KEY` / `DOCWRITER_MODEL` / `DOCWRITER_KEY_FILE` move it; the key
 itself lives in `secure_content/`, which git ignores.
 

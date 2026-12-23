@@ -335,6 +335,7 @@ row that shows why a slash there has to mean a slash.
 | `Expired tokens` | 已过期令牌 | `token` | credential sense |
 | `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
+| `Full figure: %(figure)s tokens` | 完整数字：%(figure)s 令牌 | `token` | the dashboard/analytics token tile hover (#1077): a sentence naming the count, so the credential/prose sense of token applies |
 | `Total tokens: %(figure)s` | 总计 Tokens：%(figure)s | | the analytics tile's tooltip form of the same column (#1084) |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
@@ -353,12 +354,14 @@ row that shows why a slash there has to mean a slash.
 | `Keys` | 密钥 | | [kimi-key] |
 | `Models` | 模型列表 | | [bailian-list] |
 | `Costs` | 费用 | | [aliyun-billing] |
-| `Params` | 参数 | | universal |
+| `Parameters` | 参数 | | the nav item for the model-params page (#1074), replacing `Params` |
+| `Admin tokens` | 管理员令牌 | `token` | the nav item for the admin-API tokens page (#1074): the credential sense of token, distinct from inference keys |
+| `Request log` | 请求日志 | | the nav item and heading for the request log (#1074) |
 | `Users` | 用户 | | universal |
 | `Digest` | 摘要 | | the email digest |
 | `Leaderboard` | 排行榜 | | the nav item for the leaderboard page; a ranking of accounts, servers, keys and models by usage |
 | `Leaders` | 领先者 | | #990's heading over the ranked bars, which names the top entries of the board a reader is already on rather than the page. It must not be 排行榜: that is `Leaderboard`, the nav item, so a heading repeating it says nothing about which part of the page it is, and MT folds the two together. 领先者 is what Chinese league and sales tables write for the entries at the top of a ranking. |
-| `Virtual` | 虚拟模型 | virtual model | the nav item for the virtual-models page; #1006 re-coined from 虚拟档案 to match the English rename, and it is not shortened to something that collides with 设置 |
+| `Virtual models` | 虚拟模型 | | the nav item for the virtual-models page (#1074), using the #1006 coinage rather than the old `虚拟档案` |
 | `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
 | `Language` | 语言 | | the top bar's language control |
 | `Automatic` | 自动 | | that control's default: follow the browser, which is not the same as choosing 英语 |

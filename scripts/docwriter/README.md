@@ -70,15 +70,17 @@ that does not exist stops the run and names the file: sending the text with half
 be checked against is the failure mode this tool exists to prevent.
 
 The model is a Gemma, reached over the OpenAI-compatible `/v1` surface an inference client uses, with a
-client key. The default endpoint is `https://router.example` — the maintainer's Gemma 4 router —
-rather than the instance this checkout builds, because the copy pass runs while that instance is being
-restarted. Both `https://host` and `https://host/v1` are accepted; the tool owns the path.
+client key. There is no built-in endpoint: pass `--base-url` or set `DOCWRITER_BASE_URL` /
+`BUNCHA_AI_BASE_URL` (or put the URL in `~/.secrets/docwriter-base-url` or
+`~/projects/llm_router_next/secure_content/docwriter-base-url`), because the copy pass runs while the
+instance this checkout builds is being restarted. Both `https://host` and `https://host/v1` are accepted;
+the tool owns the path.
 
 The default model is `auto`, which resolves against that endpoint's `/v1/models` in this order: the
 maintainer's two models by name — `gemma-4-26B-A4B-it-MLX-8bit` then `gemma-4-31B-it-MLX-8bit`, matched on
 the model name so a different server hosting the same weights still resolves — then any chat-capable model
 whose id contains `gemma`, then a refusal that lists what is actually advertised. Matching only on
-`gemma` would pick `box-anon/embeddinggemma-2-bf16` off the real fleet, and an embedding model is a call that
+`gemma` would pick `box-d/embeddinggemma-2-bf16` off the real fleet, and an embedding model is a call that
 cannot succeed. The model that answered is printed before the rewrite, because the 26B and the 31B produce
 different prose and the ticket comment should say which one did.
 

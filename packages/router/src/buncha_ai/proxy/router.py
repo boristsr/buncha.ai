@@ -3099,7 +3099,7 @@ def _caller_named_server(requested: str | None, profile: object | None,
         return False
     prefix = parts[0]
     # #797: the folded prefix *does* name the machine, so it counts here — a caller who typed
-    # `box-anon/llama` chose that host as surely as one who typed `box-anon/llama`, and a flag that
+    # `box-d/llama` chose that host as surely as one who typed `Box-D/llama`, and a flag that
     # recognised only one spelling would apply #340's rules by the caller's capitalisation. The answer
     # is yes/no, so it needs no exact-first ordering: any spelling that names one of these hosts names
     # the same machine.

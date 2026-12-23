@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     # Image reference baked into the generated tunnel `docker run` command.
     #
     # It has to name a registry this project publishes to. The previous default,
-    # `boristsr/llm-router-agent:latest`, was a **Docker Hub** reference — a reference with no host is
+    # `example-owner/llm-router-agent:latest`, was a **Docker Hub** reference — a reference with no host is
     # Docker Hub — and Docker Hub rejects that namespace as written, because namespaces are lowercase;
     # the lowercase form was never published either. So every generated command failed its `docker pull`,
     # and it read as the inference host's networking problem rather than as a reference that could not
