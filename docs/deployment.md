@@ -131,7 +131,8 @@ Key variables:
 | `BUNCHA_AI_MODEL_SWAP_QUIET_PERIOD_S` | — | **Retired name of `BUNCHA_AI_MODEL_LEASE_IDLE_RELEASE_S`** (#478, and #400 before it). The key is no longer runtime-editable and no longer has a card on the Settings page, but a value set under the old name is still honoured: startup folds it into `model_lease_idle_release_s` and logs `setting_name_retired`, for the environment and for a stored row alike. Writing the old key through `PUT /admin/api/v1/settings` is refused like any unknown key. Rename it at your next deploy. |
 | `BUNCHA_AI_CONV_RESIDENCY_SLICE_FLOOR_REPLIES` | — | **Retired name of `BUNCHA_AI_CONV_RESIDENCY_MIN_REPLIES`** (#668). No longer runtime-editable and no card on the Settings page, but a value set under the old name is still honoured: startup folds it into `conv_residency_min_replies` and logs `setting_name_retired`, and a row stored under it is renamed by #668's migration on the first boot of the new build, so the override an operator chose survives the rename rather than reverting to the default. Rename the variable at the next deploy. |
 | `BUNCHA_AI_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
-| `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
+| `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). In Compose, `BUNCHA_AI_PORT` is the **container-side** listen port (and maps the same port number on the container side); `BUNCHA_AI_HOST_PORT` is the host-side published port. |
+| `BUNCHA_AI_HOST_PORT` | `8000` | Compose only: the host port published by `docker-compose.yml`, never read by the app. Set this when the host-side port must be non-8000 rather than changing `BUNCHA_AI_PORT`, which now stays the inside-container listen port (#1100). |
 | `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. Behind a reverse proxy, set it because with it blank the generated agent command's `ROUTER_URL` derives from the request's `Host` header, whatever host arrives (#1004); the Servers card and `connect-instructions` warn when the printed address came from the request. |
 | `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `BUNCHA_AI_TUNNEL_IMAGE` | `ghcr.io/boristsr/buncha-ai-tunnel:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
@@ -401,9 +402,9 @@ connections keep working; only browsers are signed out, including the admin who 
 
 ### Names that look like settings but are not
 
-Four `BUNCHA_AI_*` variables are read by things *other than* `Settings`. The first three are read by the
+Five `BUNCHA_AI_*` variables are read by things *other than* `Settings`. The first three are read by the
 container entrypoint or by the build, so a bare `buncha-ai` launch ignores them entirely; the fourth is read
-by the app but has no page control and no runtime door (#685):
+by the app but has no page control and no runtime door (#685); the fifth is Compose-only (#1100):
 
 - `BUNCHA_AI_RUN_MIGRATIONS` — read only by the container entrypoint (`docker-entrypoint.sh:9-12`,
   default `1`), which runs `alembic upgrade head` before the app starts. It is not a `Settings` field,
@@ -412,6 +413,9 @@ by the app but has no page control and no runtime door (#685):
   below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
   for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
   setting: nothing about routing changes with it, and the Settings page does not show it.
+- `BUNCHA_AI_HOST_PORT` — read only by `docker-compose.yml` for the host-side published port
+  (`${BUNCHA_AI_HOST_PORT:-8000}:...`), never by the app; the app's own listen port field stays the
+  container-side port (#1100).
 - `BUNCHA_AI_TUNNEL_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
   `Dockerfile.tunnel` bakes it at the same default path and `buncha_ai_tunnel/buildinfo.py` reads it; nothing
   on the router consults this name, and the router's name above does not point at the agent's file. It is
@@ -527,6 +531,13 @@ Default mode — the router serves HTTP on `:8000`; put your own reverse proxy i
 expose it directly on a private network. A published container port is reachable over IPv6
 whatever the container binds, so this needs no `BUNCHA_AI_HOST` change (§2's
 "Which families the listener answers on", #349):
+
+**Port names in Compose (#1100).** `BUNCHA_AI_HOST_PORT` is the host-side port Compose publishes and
+`BUNCHA_AI_PORT` is the port the router listens on inside the container; the mapping is
+`"${BUNCHA_AI_HOST_PORT:-8000}:${BUNCHA_AI_PORT:-8000}"`. An existing `.env` or shell that set
+`BUNCHA_AI_PORT` as the *host* port should move that value to `BUNCHA_AI_HOST_PORT` — before the split,
+a non-8000 `BUNCHA_AI_PORT` was already broken under Compose because the app listened on it while the
+container side still expected 8000.
 
 ```bash
 docker compose up -d buncha
