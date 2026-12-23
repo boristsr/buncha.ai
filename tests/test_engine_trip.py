@@ -145,6 +145,28 @@ def test_a_counted_success_clears_the_trip():
     assert metrics_registry.get(1).trip_cycles == 0, "the escalation must reset with the trip"
 
 
+def test_a_successful_probe_clears_an_open_trip_but_not_an_unopened_streak():
+    """A probe proves the server answers `GET /v1/models`, not that inference succeeds (#556).
+
+    The health loop probes roughly every 60 s. Resetting an unopened failure streak on each probe
+    would keep a machine that answers `/models` but fails every inference request below the three-failure
+    threshold forever. It clears an already-open trip, where the breaker is the thing being released.
+    """
+    _mk(1)
+    rt = metrics_registry.get(1)
+    _fail(1, TRIP_FAILURES - 1)
+    assert rt.fail_streak == TRIP_FAILURES - 1
+    assert rt.clear_trip(reason="probe", reset_streak=False) is False
+    assert rt.fail_streak == TRIP_FAILURES - 1, "a healthy probe erased an unopened failure streak"
+    _fail(1, 1)
+    assert rt.engine_tripped(), "two failures + healthy probe + one failure did not reach the trip"
+
+    # An open trip is cleared by the probe, and that does reset the streak with the trip.
+    assert rt.clear_trip(reason="probe", reset_streak=False) is True
+    assert not rt.engine_tripped()
+    assert rt.fail_streak == 0
+
+
 def test_an_upstream_rejection_the_engine_answered_never_trips():
     """§7's line, which the trip inherits rather than redraws.
 

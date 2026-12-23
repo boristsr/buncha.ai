@@ -1099,7 +1099,7 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # proved the machine answers again; the next arrival is its retry, not a wait for the deadline.
     runtime = metrics_registry.peek(server_id)
     if runtime is not None:
-        runtime.clear_trip(reason="probe")
+        runtime.clear_trip(reason="probe", reset_streak=False)
     log.info(
         "discovery_ok", server_id=server_id, models=len(seen),
         engine=engine_type or (server.engine_type if server else None),

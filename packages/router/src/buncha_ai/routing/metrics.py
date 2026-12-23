@@ -171,22 +171,28 @@ class ServerRuntime:
             hold_s=round(hold, 1),
         )
 
-    def clear_trip(self, *, reason: str = "success") -> bool:
-        """Clear the trip and its failure streak (#1111); returns whether a trip was open.
+    def clear_trip(self, *, reason: str = "success", reset_streak: bool = True) -> bool:
+        """Clear an open trip; returns whether one was open (#1111).
 
-        A counted service success and a successful discovery probe both call this. The log is
-        edge-triggered: only a machine that had an open trip earns a recovery line (#672).
+        A counted service success (`reset_streak=True`, the default) also clears any unopened failure
+        streak, because consecutive failures require a success between them. A successful discovery
+        probe uses `reset_streak=False`: it clears an open trip but not a streak that never became one,
+        since a machine can answer `GET /v1/models` and still fail its inference requests (#556). The
+        log is edge-triggered: only a machine that had an open trip earns a recovery line (#672).
         """
-        cycles = self.trip_cycles
         had_trip = self.trip_until is not None
+        if not had_trip:
+            if reset_streak:
+                self.fail_streak = 0
+            return False
+        cycles = self.trip_cycles
         self.fail_streak = 0
         self.trip_until = None
         self.trip_cycles = 0
-        if had_trip:
-            get_logger("metrics").info(
-                "engine_trip_cleared", server_id=self.server_id, trip_cycles=cycles, reason=reason,
-            )
-        return had_trip
+        get_logger("metrics").info(
+            "engine_trip_cleared", server_id=self.server_id, trip_cycles=cycles, reason=reason,
+        )
+        return True
 
     def trip_remaining_s(self) -> float:
         """Seconds left in an open trip, or 0.0 when none is open."""

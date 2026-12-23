@@ -600,6 +600,32 @@ async def test_a_healthy_peer_still_serves_when_the_other_machine_is_tripped():
             await _teardown(h)
 
 
+async def test_a_healthy_probe_between_two_failures_does_not_hide_the_third():
+    """A probe that answers `/models` must not reset an unopened streak between inference failures."""
+    model = f"fo-probe-streak-{uuid.uuid4().hex[:8]}"
+    with _settings(score_w_tps=0.0, score_w_lat=0.0, score_w_err=0.0):
+        h = await _boot_two(model, {"fail": True}, {})
+        try:
+            server_a = h["servers"][0]
+            rt = metrics_registry.get(server_a)
+            for _ in range(_TRIP_FAILURES - 1):
+                pin_table.clear()
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 200, resp.text
+            assert rt.fail_streak == _TRIP_FAILURES - 1
+            assert await discover_server(server_a)
+            assert not rt.engine_tripped()
+            assert rt.fail_streak == _TRIP_FAILURES - 1, (
+                "a healthy probe erased the unopened inference-failure streak")
+            pin_table.clear()
+            resp, _ = await _chat(h, model)
+            assert resp.status_code == 200, resp.text
+            assert rt.engine_tripped(), "two failures + healthy probe + one failure did not trip"
+            assert len(h["hits"][0]) == _TRIP_FAILURES
+        finally:
+            await _teardown(h)
+
+
 async def test_a_successful_health_probe_clears_the_trip_so_the_machine_is_retried():
     """A probe that answers models recovers the machine before the trip deadline (#1111)."""
     model = f"fo-probe-trip-{uuid.uuid4().hex[:8]}"
