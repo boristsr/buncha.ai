@@ -29,14 +29,16 @@ import os
 import uuid
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 
 from buncha_ai.admin.name_checks import NAME_TAKEN_ACCOUNT, NAME_TAKEN_SERVER
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import PendingSignup, User
+from buncha_ai.models import PendingSignup, User, utcnow
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -321,9 +323,117 @@ def test_a_pending_name_that_is_another_account_still_refuses():
         _drop_user(user.id or -1)
 
 
+# --------------------------------------------------------------------------- folded unique index (#1015)
+def test_the_database_refuses_a_second_live_case_variant():
+    """#1015: the folded partial unique index rejects `Alice` beside `alice` even without the check."""
+    tag = uuid.uuid4().hex[:8]
+    lower = f"folddb-{tag}"
+    upper = f"Folddb-{tag}"
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            session.add(User(username=lower, password_hash="x"))
+            await session.commit()
+            session.add(User(username=upper, password_hash="x"))
+            with pytest.raises(IntegrityError):
+                await session.commit()
+            await session.rollback()
+
+    asyncio.run(_go())
+    assert _user_count(upper) == 0
+    async def _clean() -> None:
+        async with get_session_factory()() as session:
+            for row in (await session.exec(select(User).where(User.username == lower))).all():
+                await session.delete(row)
+            await session.commit()
+
+    asyncio.run(_clean())
+
+
+def test_a_tombstoned_username_frees_the_folded_slot():
+    """The partial predicate excludes deleted rows, so an old tombstone does not reserve the name."""
+    tag = uuid.uuid4().hex[:8]
+    old_name = f"tombfold-{tag}"
+    new_name = f"TombFold-{tag}"
+
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            session.add(User(username=old_name, password_hash="x", deleted_at=utcnow()))
+            session.add(User(username=new_name, password_hash="x"))
+            await session.commit()
+            rows = (await session.exec(select(User).where(User.username.in_([old_name, new_name])))).all()
+            assert len(rows) == 2
+            for row in rows:
+                await session.delete(row)
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_a_case_variant_signup_still_gets_the_friendly_field_error():
+    tag = uuid.uuid4().hex[:8]
+    lower = f"friendly-{tag}"
+    with _settings(allow_public_signup=True, signup_auto_approve=True):
+        with TestClient(app) as c:
+            assert _signup(c, lower).status_code == 303
+            again = _signup(c, lower.upper())
+            assert again.status_code == 422
+            assert f"{NAME_TAKEN_ACCOUNT}." in again.text
+    user = _first_account(lower)
+    assert user is not None
+    _drop_user(user.id or -1)
+
+
+def test_a_case_variant_approved_concurrently_is_refused_not_a_500(monkeypatch):
+    """#1015's review: the page's approve door committed with no `IntegrityError` catch.
+
+    The folded index is the last word, and it can arrive after the door's own check — two approve
+    clicks, or this process beside another worker. REST approve answers `409` with the taken sentence
+    and admin create answers the field error; this door answered a 500 page, which is the same finding
+    the ticket exists to close, one surface later. The check is blinded here to make the window
+    explicit rather than racing it.
+    """
+    from buncha_ai.admin import web
+
+    tag = uuid.uuid4().hex[:8]
+    live = f"race-{tag}"
+    pending_name = f"RACE-{tag}"
+
+    async def _seed() -> None:
+        async with get_session_factory()() as session:
+            session.add(User(username=live, password_hash="x"))
+            await session.commit()
+
+    asyncio.run(_seed())
+    pending_id = _pending(pending_name)
+
+    async def _blind(db, username):
+        return None  # what the door saw before the other variant committed
+
+    monkeypatch.setattr(web, "account_name_taken", _blind)
+    try:
+        with TestClient(app) as c:
+            _login_admin(c)
+            r = c.post(f"/users/pending/{pending_id}/approve",
+                       data={"csrf_token": _csrf(c)}, follow_redirects=False)
+            assert r.status_code == 303, f"a case variant answered {r.status_code}: {r.text[:200]}"
+            assert "That username is already taken." in c.get("/users").text
+        assert _user_count(live) == 1, "the variant was approved beside the live account"
+        assert _user_count(pending_name) == 0, "the refused approval still wrote its row"
+        assert asyncio.run(_pending_survives(pending_id)) is True, (
+            "the rollback consumed the request, so the applicant vanished rather than staying queued"
+        )
+    finally:
+        _drop_pending(pending_id)
+        user = _first_account(live)
+        if user is not None:
+            _drop_user(user.id or -1)
+
+
 # --------------------------------------------------------------------------- the docs
 def test_the_namespace_rule_is_written_down_where_an_operator_reads_it():
     """`docs/security.md` states the prefix namespace, so it has to say it checks both directions."""
     security = (Path(__file__).resolve().parents[1] / "docs" / "security.md").read_text(encoding="utf-8")
     assert "#958" in security
     assert "account_name_taken" in security
+    assert "ix_user_username_fold_active" in security

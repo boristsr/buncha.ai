@@ -278,7 +278,10 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
 ## 4. Model resolution
 
 - `server/model` pins to that server's copy of the model.
-- `username/profile` resolves a virtual profile.
+- `username/profile` resolves a virtual profile. Its strategy is `any`, `fastest`,
+  `preferred_order` (the owner's pool order — formerly named `best`) or `custom`; `best` is still
+  accepted on write as a temporary alias for `preferred_order` (#988), and responses always read
+  `preferred_order`.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
 - **The prefix folds; the model half does not (#797).** `box-d/llama-3` reaches the machine advertised
   as `Box-D/llama-3`, and `ALICE/Fast` the pool offered as `alice/fast`: #677 ruled a name is one name
@@ -790,7 +793,7 @@ request is handed to.
 
 The visible consequence for a virtual profile is that a pool entry's position is now a *preference*
 rather than a hard commitment while that machine cannot start: a `custom` pool listing a busy server
-first sends the request to the idle second entry, and `fastest`/`best` lose their first choice to an
+first sends the request to the idle second entry, and `fastest`/`preferred_order` lose their first choice to an
 idle peer for the duration of the busy one's queue. The order still decides between machines that are
 comparable on this axis, and a request that must wait still waits on the machine the strategy chose.
 

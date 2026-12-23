@@ -154,23 +154,6 @@ msgstr[1] "%(count)d unsupported routes"
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
 
-#: packages/router/src/buncha_ai/templates/_param_fields.html
-#, python-format
-msgid "More about %(key)s"
-msgstr "More about %(key)s"
-
-#: packages/router/src/buncha_ai/templates/_param_fields.html
-msgid "Default"
-msgstr "Default"
-
-#: packages/router/src/buncha_ai/templates/_param_fields.html
-msgid "Custom fields"
-msgstr "Custom fields"
-
-#: packages/router/src/buncha_ai/templates/_param_fields.html
-msgid "engine extras, JSON"
-msgstr "engine extras, JSON"
-
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -3829,6 +3812,23 @@ msgstr "Filtered to one server — <a href=\"/model-params\">show all servers</a
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
+msgid "More about %(key)s"
+msgstr "More about %(key)s"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
+msgid "Default"
+msgstr "Default"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
+msgid "Custom fields"
+msgstr "Custom fields"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
+msgid "engine extras, JSON"
+msgstr "engine extras, JSON"
+
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "Copy params into %(model)s from another model on %(server)s"
 
@@ -4370,19 +4370,19 @@ msgstr "Profile id"
 msgid ""
 "How the pool ranks its members before it dispatches: `any` prefers a model "
 "already loaded, then free capacity, then the cheapest; `fastest` prefers a "
-"loaded model, then the highest throughput, then cost; `best` and `custom` "
-"take the order you set in the pool itself, because there the list order is "
-"the ranking (§8). No strategy puts a machine the router is currently "
-"avoiding first, so your order chooses who is tried first among the machines"
-" that can answer."
+"loaded model, then the highest throughput, then cost; `preferred_order` and"
+" `custom` take the order you set in the pool itself, because there the list"
+" order is the ranking (§8). No strategy puts a machine the router is "
+"currently avoiding first, so your order chooses who is tried first among "
+"the machines that can answer."
 msgstr ""
 "How the pool ranks its members before it dispatches: `any` prefers a model "
 "already loaded, then free capacity, then the cheapest; `fastest` prefers a "
-"loaded model, then the highest throughput, then cost; `best` and `custom` "
-"take the order you set in the pool itself, because there the list order is "
-"the ranking (§8). No strategy puts a machine the router is currently "
-"avoiding first, so your order chooses who is tried first among the machines"
-" that can answer."
+"loaded model, then the highest throughput, then cost; `preferred_order` and"
+" `custom` take the order you set in the pool itself, because there the list"
+" order is the ranking (§8). No strategy puts a machine the router is "
+"currently avoiding first, so your order chooses who is tried first among "
+"the machines that can answer."
 
 #: packages/router/src/buncha_ai/templates/models.html
 #: packages/router/src/buncha_ai/templates/virtual.html
@@ -4772,26 +4772,6 @@ msgstr ""
 "browser session issued before the change — that is what makes it the step "
 "to take when an account has been reached by somebody else. Admin API tokens"
 " and client keys keep working unless you tick the box above."
-
-#: packages/router/src/buncha_ai/templates/profile.html
-msgid "Sessions"
-msgstr "Sessions"
-
-#: packages/router/src/buncha_ai/templates/profile.html
-msgid "Sign out every browser signed in to this account?"
-msgstr "Sign out every browser signed in to this account?"
-
-#: packages/router/src/buncha_ai/templates/profile.html
-msgid ""
-"This signs out every browser signed in to this account, including a copied "
-"session cookie. Admin API tokens and client keys keep working."
-msgstr ""
-"This signs out every browser signed in to this account, including a copied "
-"session cookie. Admin API tokens and client keys keep working."
-
-#: packages/router/src/buncha_ai/templates/profile.html
-msgid "Sign out all browsers"
-msgstr "Sign out all browsers"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
@@ -6045,14 +6025,6 @@ msgid "“%(old)s” was already taken, so this server was registered as “%(na
 msgstr "“%(old)s” was already taken, so this server was registered as “%(name)s”."
 
 #: packages/router/src/buncha_ai/templates/servers.html
-msgid ""
-"This address came from your request; set public_url if you are behind a "
-"proxy."
-msgstr ""
-"This address came from your request; set public_url if you are behind a "
-"proxy."
-
-#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "Register a server"
 
@@ -6539,24 +6511,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Disable: no new requests are admitted. Anything still waiting for this "
-"server goes to another server that can serve it, or is refused where none "
-"can, and only the request already running finishes on its own. Its tunnel "
-"agent stays connected, but the router asks this engine nothing while it is "
-"off — no request, no health check, no model refresh — so this card keeps "
-"the status the last probe left and its last-seen time stops moving. "
-"Disconnecting or deleting the server is what ends that connection."
-msgstr ""
-"Disable: no new requests are admitted. Anything still waiting for this "
-"server goes to another server that can serve it, or is refused where none "
-"can, and only the request already running finishes on its own. Its tunnel "
-"agent stays connected, but the router asks this engine nothing while it is "
-"off — no request, no health check, no model refresh — so this card keeps "
-"the status the last probe left and its last-seen time stops moving. "
-"Disconnecting or deleting the server is what ends that connection."
-
-#: packages/router/src/buncha_ai/templates/servers.html
-msgid ""
 "Enable is refused while the engine URL of this server resolves to an "
 "address that is never a legitimate engine target. Re-point the engine URL "
 "at the real address of the engine, then enable this server."
@@ -6574,22 +6528,6 @@ msgstr ""
 "Enable is refused while the private-engine URL switch is off: the engine "
 "URL of this server aims at a private or loopback address. Turn that switch "
 "back on in Settings, and this server returns by itself."
-
-#: packages/router/src/buncha_ai/templates/servers.html
-msgid ""
-"Enable: routable again, with its pins and stored model rows untouched. The "
-"engine is asked again now whenever it can answer — a direct server always, "
-"a tunnel server while its agent is connected — so a machine that sat off "
-"comes back with a current model list. With the agent away there is nobody "
-"to ask, and this row answers from what it last reported until it reconnects"
-" or you press Refresh models."
-msgstr ""
-"Enable: routable again, with its pins and stored model rows untouched. The "
-"engine is asked again now whenever it can answer — a direct server always, "
-"a tunnel server while its agent is connected — so a machine that sat off "
-"comes back with a current model list. With the agent away there is nobody "
-"to ask, and this row answers from what it last reported until it reconnects"
-" or you press Refresh models."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "(an administrator) changed this server"
@@ -9224,22 +9162,6 @@ msgid "deny"
 msgstr "deny"
 
 #: packages/router/src/buncha_ai/templates/users.html
-msgid ""
-"Deny every pending signup request older than this many days? Live accounts "
-"are not affected."
-msgstr ""
-"Deny every pending signup request older than this many days? Live accounts "
-"are not affected."
-
-#: packages/router/src/buncha_ai/templates/users.html
-msgid "Deny pending requests older than (days)"
-msgstr "Deny pending requests older than (days)"
-
-#: packages/router/src/buncha_ai/templates/users.html
-msgid "Deny old pending requests"
-msgstr "Deny old pending requests"
-
-#: packages/router/src/buncha_ai/templates/users.html
 msgid "No pending requests."
 msgstr "No pending requests."
 
@@ -9513,8 +9435,8 @@ msgid "any (least loaded)"
 msgstr "any (least loaded)"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "best (pool order)"
-msgstr "best (pool order)"
+msgid "preferred order (pool order)"
+msgstr "preferred order (pool order)"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "fastest (EWMA tok/s)"
@@ -9527,12 +9449,12 @@ msgstr "custom (pool order)"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
 "Add models below, then drag to reorder — that order is the routing ranking "
-"only for the best and custom strategies, which step over a machine the "
-"router is currently avoiding."
+"only for the preferred order and custom strategies, which step over a "
+"machine the router is currently avoiding."
 msgstr ""
 "Add models below, then drag to reorder — that order is the routing ranking "
-"only for the best and custom strategies, which step over a machine the "
-"router is currently avoiding."
+"only for the preferred order and custom strategies, which step over a "
+"machine the router is currently avoiding."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Search models…"
@@ -9624,15 +9546,15 @@ msgstr "Remove %(model)s"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
-"Pool order decides the first choice for the `best` and `custom` strategies;"
-" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
-" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
-" dragging is awkward; ✕ removes just that model."
+"Pool order decides the first choice for the `preferred_order` and `custom` "
+"strategies; `any` and `fastest` re-rank the pool, and a machine the router "
+"is avoiding goes last whichever strategy you pick. Drag to reorder, or use "
+"↑ / ↓ where dragging is awkward; ✕ removes just that model."
 msgstr ""
-"Pool order decides the first choice for the `best` and `custom` strategies;"
-" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
-" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
-" dragging is awkward; ✕ removes just that model."
+"Pool order decides the first choice for the `preferred_order` and `custom` "
+"strategies; `any` and `fastest` re-rank the pool, and a machine the router "
+"is avoiding goes last whichever strategy you pick. Drag to reorder, or use "
+"↑ / ↓ where dragging is awkward; ✕ removes just that model."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "How pool re-ranking works"
@@ -9689,6 +9611,26 @@ msgstr "Total tokens: %(figure)s"
 msgid "Details"
 msgstr "Details"
 
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Sessions"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Sign out every browser signed in to this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Sign out all browsers"
+
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
 "Why this host was asked for a route it does not mount. `never_tried` — it "
@@ -9722,6 +9664,14 @@ msgstr ""
 "at dispatch is not recorded."
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model speed details"
 msgstr "Model speed details"
 
@@ -9729,6 +9679,22 @@ msgstr "Model speed details"
 #, python-format
 msgid "asked by %(name)s"
 msgstr "asked by %(name)s"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "Deny pending requests older than (days)"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "Deny old pending requests"
 
 #: packages/router/src/buncha_ai/templates/base.html
 msgid "Admin tokens"
@@ -9787,6 +9753,40 @@ msgstr "Full figure: %(figure)s USD"
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Full figure: %(figure)s"
 msgstr "Full figure: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Disable: no new requests are admitted. Anything still waiting for this "
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected, but the router asks this engine nothing while it is "
+"off — no request, no health check, no model refresh — so this card keeps "
+"the status the last probe left and its last-seen time stops moving. "
+"Disconnecting or deleting the server is what ends that connection."
+msgstr ""
+"Disable: no new requests are admitted. Anything still waiting for this "
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected, but the router asks this engine nothing while it is "
+"off — no request, no health check, no model refresh — so this card keeps "
+"the status the last probe left and its last-seen time stops moving. "
+"Disconnecting or deleting the server is what ends that connection."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
+msgstr ""
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
 
 #~ msgid "No account?"
 #~ msgstr "No account?"
@@ -10733,4 +10733,22 @@ msgstr "Full figure: %(figure)s"
 
 #~ msgid "Enable: routable again; its pins and discovered models are unchanged."
 #~ msgstr "Enable: routable again; its pins and discovered models are unchanged."
+
+
+#~ msgid ""
+#~ "Of the attempts that wanted to move,"
+#~ " how many the flip window held "
+#~ "back. Near 0 means the window is "
+#~ "never used and could be shorter; "
+#~ "near 100%% means these clients get "
+#~ "displaced repeatedly and the window is "
+#~ "doing its job."
+#~ msgstr ""
+#~ "Of the attempts that wanted to move,"
+#~ " how many the flip window held "
+#~ "back. Near 0 means the window is "
+#~ "never used and could be shorter; "
+#~ "near 100%% means these clients get "
+#~ "displaced repeatedly and the window is "
+#~ "doing its job."
 

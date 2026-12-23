@@ -215,7 +215,7 @@ def test_virtual_any_prefers_least_loaded():
 def test_virtual_best_preserves_pool_order():
     a, a_sm = _mk(1, tps=1.0)
     b, b_sm = _mk(2, tps=100.0)
-    ordered = order_pool([(a, a_sm), (b, b_sm)], VirtualStrategy.best)
+    ordered = order_pool([(a, a_sm), (b, b_sm)], VirtualStrategy.preferred_order)
     assert [s.id for s, _ in ordered] == [1, 2]  # admin pool order wins
 
 
@@ -304,12 +304,12 @@ def test_virtual_best_and_custom_step_over_a_machine_being_avoided():
     """
     dead, dead_sm = _mk(1, backoff_until=_down())
     live, live_sm = _mk(2)
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         assert [s.id for s, _ in order_pool([(dead, dead_sm), (live, live_sm)], strategy)] == [2, 1]
 
 
 def test_virtual_best_and_custom_keep_the_order_everywhere_else():
-    """The step-over is the only thing `best`/`custom` lose, and it is stable.
+    """The step-over is the only thing `preferred_order`/`custom` lose, and it is stable.
 
     Without stability the change would be a re-ranking wearing a ruling's clothes: the owner wrote an
     order, and everything the router still believes in has to come back in exactly that order, with
@@ -319,7 +319,7 @@ def test_virtual_best_and_custom_keep_the_order_everywhere_else():
     dead, dead_sm = _mk(2, backoff_until=_down())
     third, third_sm = _mk(3)
     fourth, fourth_sm = _mk(4, backoff_until=_down())
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         ordered = order_pool([(first, first_sm), (dead, dead_sm), (third, third_sm),
                               (fourth, fourth_sm)], strategy)
         assert [s.id for s, _ in ordered] == [1, 3, 2, 4]
@@ -334,7 +334,7 @@ def test_virtual_best_and_custom_never_empties_a_pool_of_avoided_machines():
     """
     first, first_sm = _mk(1, backoff_until=_down())
     second, second_sm = _mk(2, backoff_until=_down())
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         assert [s.id for s, _ in order_pool([(second, second_sm), (first, first_sm)], strategy)] == [2, 1]
 
 
@@ -348,7 +348,7 @@ def test_virtual_best_and_custom_serve_again_when_the_window_closes():
     recovered, recovered_sm = _mk(
         1, backoff_until=datetime.now(UTC) - timedelta(seconds=1))
     live, live_sm = _mk(2)
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         assert [s.id for s, _ in order_pool([(recovered, recovered_sm), (live, live_sm)], strategy)] == [1, 2]
 
 
