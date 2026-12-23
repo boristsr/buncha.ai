@@ -1330,20 +1330,19 @@ enforced where the URL is now *typed by a person* (#325): a `notify_gotify_url` 
 string or `user:password@` userinfo is refused at the write, and the send strips a query from an
 env-supplied URL before it posts, so neither route can put a credential in the request line.
 
-**A target an ordinary account types (#683) is checked for the address tier as well.** #325's rule
-above is about a URL the *operator* typed, and the recorded reason notification URLs have never been
-under the SSRF guard is exactly that: the person entering a LAN Gotify is the person who owns the LAN
-(`settings_runtime.validate_notify_url`). #683 puts ordinary accounts in that seat, a situation the
-exemption did not contemplate, so an account-authored target gets the one tier no policy has ever
-permitted crossing — the **always-blocked** set (#260/#262: link-local and the cloud metadata
-endpoints, multicast, reserved bands) — plus one extra refusal the save-time engine guard does not
+**A target an ordinary account types (#683, amended by #1011) is checked for the address tier as well.**
+#325's rule above is about a URL the *operator* typed; #683 put ordinary accounts in that seat, so an
+account-authored target always gets the **always-blocked** set (#260/#262: link-local and the cloud
+metadata endpoints, multicast, reserved bands), plus the refusal the save-time engine guard does not
 make: a host that does not resolve is refused, because a channel saved with a typo'd host delivers
-nothing and looks healthy until somebody has an event to send. Private and loopback targets stay
-permitted on purpose: the common Gotify is a LAN or same-host container, and a multi-tenant deployment
-already lets an account dial private addresses through its own `direct`-mode servers under the shipped
-`allow_private_engine_urls=True`. Putting user targets under that switch instead would be a new policy
-and a ruling, not a default. `proxy/ssrf.py::notification_target_verdict` is the guard, and it runs on
-the write, never on the dial path (#284's rule that a render pays no DNS).
+nothing and looks healthy until somebody has an event to send. #1011 added the policy half: account
+channel targets are governed by `allow_private_engine_urls` — with it on (the default) a LAN/loopback
+Gotify keeps working; with it off neither engines nor webhooks may resolve to a private or loopback
+address. `proxy/ssrf.py::notification_target_verdict` is the save-time guard;
+`notification_delivery_verdict` re-resolves the stored target at delivery time and refuses a blocked,
+private (switch off) or unresolved answer before connecting, logging `notify_channel_refused` with the
+reason, so DNS rebinding between save and send cannot turn a permitted host into a blocked dial. The
+admin's own `notify_gotify_url` stays #955's separate matter.
 
 **The operator's own Gotify URL got the same two checks (#955).** #325's exemption was written for the
 shape that leaks a credential, and it left the deployment-wide `notify_gotify_url` answering no address

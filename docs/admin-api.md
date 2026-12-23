@@ -1944,9 +1944,10 @@ administrator may neither widen nor narrow another account's channels.
   `target` is validated on the way in: `http`/`https`, a host, no query string, no userinfo, at most
   2048 characters (the rules `notify_gotify_url` already had, #274's leak shape), **and** it must
   resolve, and must not resolve into the always-blocked tier — link-local, the cloud metadata
-  endpoints, reserved bands. Private and loopback addresses are accepted on purpose: the common Gotify
-  is a LAN container, and a multi-tenant deployment already lets an account dial private addresses
-  through its own direct-mode servers under the shipped `allow_private_engine_urls=True`. A duplicate
+  endpoints, reserved bands. Private and loopback addresses follow `allow_private_engine_urls`
+  (#1011): permitted with the default on (the common LAN Gotify), refused when it is off. The
+  delivery path resolves again before connecting and refuses a moved/blocked/private answer, logging
+  `notify_channel_refused` rather than silently delivering or dropping. A duplicate
   of the same provider and target answers `409`, as does adding past
   `MAX_CHANNELS_PER_USER` (10) — the bus's per-minute guard counts *events*, not rows, so an
   unbounded number of channels per account would be one account spending everybody's budget.
