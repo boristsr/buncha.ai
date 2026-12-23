@@ -1843,6 +1843,26 @@ class SessionEpoch(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class WorkerLease(SQLModel, table=True):
+    """Singleton lease naming the one router process serving this database (#985).
+
+    A second worker process (``uvicorn --workers N``, gunicorn pre-fork, or a second replica
+    pointed at the same SQLite file) must refuse to start: every queue, slot counter, pin, warmth
+    entry, guard bucket and background loop is per-process, so N workers silently multiply rate
+    budgets, duplicate alerts and probes, and lose the fleet-wide queue's wake-ups. The lease is
+    held with a heartbeat; a clean shutdown removes the row, and a crashed worker's row expires
+    after ``worker_lease.STALE_AFTER_S`` so a restart can take over.
+    """
+
+    __tablename__ = "workerlease"
+    id: int = Field(default=1, primary_key=True)
+    worker_id: str
+    pid: int
+    hostname: str = ""
+    started_at: datetime = Field(default_factory=utcnow)
+    heartbeat_at: datetime = Field(default_factory=utcnow)
+
+
 class CacheEpoch(SQLModel, table=True):
     """How many times a write has changed what admission answers (#839). One row, always.
 

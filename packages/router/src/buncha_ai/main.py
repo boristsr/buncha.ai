@@ -70,6 +70,12 @@ from .settings_runtime import load_runtime_settings
 from .static_assets import AssetFiles  # #482: the mount that says how long an asset may be kept
 from .tunnel import endpoint as tunnel_endpoint
 from .tunnel.protocol import MAX_MESSAGE_BYTES
+from .worker_lease import (
+    WorkerAlreadyRunningError,
+    claim_worker_lease,
+    release_worker_lease,
+    worker_heartbeat_loop,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -208,6 +214,14 @@ async def lifespan(app: FastAPI):
     # ruled a restart must not discard it. The snapshot table exists for the dashboard; this is the
     # read-back that makes ranking the same machine the same way after a deploy as before it.
     seeded = await load_scores_from_db()
+    # #985: one worker per database. Claim the singleton lease before any background loop starts
+    # (or /readyz flips true); a second process against the same SQLite file is refused with the
+    # holder named rather than multiplying guards, alerts, probes and queue state.
+    try:
+        worker_id = await claim_worker_lease()
+    except WorkerAlreadyRunningError as exc:
+        log.error("worker_lease_refused", error=str(exc))
+        raise
     init_log_queue()
 
     # Health checks (§11): probe /v1/models every interval — this also refreshes model
@@ -227,6 +241,7 @@ async def lifespan(app: FastAPI):
     # Idle-time pre-warm (#334): warms the fleet's most-used model on a machine that is doing nothing
     # else. Off by default, and a pass asks nothing of an engine until an operator turns it on.
     prewarm_task = asyncio.create_task(prewarm_loop())
+    worker_lease_task = asyncio.create_task(worker_heartbeat_loop(worker_id))
 
     _state["ready"] = True
     log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
@@ -247,8 +262,9 @@ async def lifespan(app: FastAPI):
     # Cancelled before the log writer is drained, so a load abandoned mid-window still records its
     # `prewarm_load` row (#334 scope 7) rather than vanishing with the task.
     prewarm_task.cancel()
+    worker_lease_task.cancel()
     for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task,
-                 prewarm_task):
+                 prewarm_task, worker_lease_task):
         try:
             await task
         except asyncio.CancelledError:
@@ -262,6 +278,11 @@ async def lifespan(app: FastAPI):
     # owns a pool of keepalive sockets to somebody's engine, and this process is finished with them. Any
     # stream still holding one at this point has outlived uvicorn's drain, and gets what it gets.
     await close_upstream_clients()
+    # #985: release the singleton worker lease on a clean shutdown so the next start needs no wait.
+    # Conditional on ownership: an expired lease taken over by a new worker is not this one's to drop.
+    if not await release_worker_lease(worker_id):
+        log.warning("worker_lease_release_skipped", worker_id=worker_id,
+                    note="the row was already gone or owned by another worker")
     await dispose_engine()
     log.info("shutdown_complete")
     # #685: flush and stop the OTel exporters last, so `shutdown_complete` is itself exportable and the
