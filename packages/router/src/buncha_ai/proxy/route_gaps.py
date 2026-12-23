@@ -227,8 +227,11 @@ class RouteGapTable:
             gaps.pop(path, None)
             if not gaps:
                 self._by_server.pop(server_id, None)
-        if self._error_body.get(server_id, set()).discard(path) and not self._error_body[server_id]:
-            self._error_body.pop(server_id, None)
+        error_body = self._error_body.get(server_id)
+        if error_body is not None:
+            error_body.discard(path)
+            if not error_body:
+                self._error_body.pop(server_id, None)
         self._forgotten.setdefault(server_id, {})[path] = (reason, now)
 
     def paths(self, server_id: int, *, now: float | None = None) -> list[str]:

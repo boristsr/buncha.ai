@@ -103,6 +103,11 @@ IDLESS_POLICIES = (
     # `tests/test_client_config.py::test_a_model_this_router_would_refuse_for_thinking_offers_no_menu` on
     # the half the ruling leaves alone: the `reasoning` capability is still a door the router answers.
     "* **A thinking level is the engine's to accept or refuse, never the router's to judge (#504, ruled by the",
+    # #980's ruling of 2026-12-23: the router exposes no mid-stream reasoning-control door because that
+    # call addresses one in-flight attempt on one machine, while the queue is fleet-wide (#393), a
+    # conversation can be displaced (#513), and a stream can be reassembled elsewhere (#434). It is a
+    # non-surface by decision, not a missing feature, so it has no queue behaviour to prove.
+    "* **A mid-stream reasoning-control door is a deliberate non-surface (#980, ruled by the maintainer",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).

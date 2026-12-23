@@ -224,10 +224,11 @@ decides the ask, not how the model was named. — #531, #532
 ### SPEC-H5 — A residency claim may steer the order, and holds nothing back
 Where a conversation is warm on a machine that could begin this turn now, that machine ranks first among the
 candidates that can — ahead of the score, beside a live pin rather than in front of it. It is neither
-priority nor exclusivity: only candidates the startability read already allows may move, so no waiter is
-overtaken, and a claimed machine that cannot start is walked past as though no claim existed.
-**Decides:** a conversation whose prefix survives on disk gets its own bytes back without a second pin
-mechanism, while a busy warm box never costs a caller a queue turn. — #535 ruling 27380
+priority nor exclusivity: only startable candidates may move, so no waiter is overtaken, and while anything
+can start now a claimed machine that cannot is walked past. When the whole fleet can only queue the caller
+waits anyway, so home ranks first among the queue-only machines and joins the back of their line.
+**Decides:** prefix locality without a second pin mechanism; a busy warm box never costs a caller a queue
+turn while anything else can start; a fleet with nothing free spends the wait at home. — #535 27380, #922 B 29350
 
 ## Fairness over one warm machine
 

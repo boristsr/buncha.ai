@@ -725,6 +725,32 @@ def test_analytics_by_key_table_names_the_user_before_the_key():
     assert info["alice"] in row
 
 
+def test_analytics_has_a_total_tokens_tile():
+    """#1084 (amended by comment 30534): prompt + completion in one tile, compact like the
+    dashboard's (#917), with the exact figure in the tooltip.
+
+    The seed alone sums to 1,080 — under #917's million ceiling, where `ncompact` and `nsep`
+    print identically, so it proves nothing about the amendment. The row added below puts Alice
+    over the ceiling: the tile must read `1.1M` while the hover carries `1,080,000`.
+    """
+    info = _seed()
+
+    async def _over_the_ceiling(session) -> None:
+        key = (await session.exec(select(ClientKey).where(ClientKey.name == info["a1"]))).first()
+        session.add(RequestLog(
+            ts=utcnow(), model_requested=info["model"], model_resolved=info["model"],
+            user_id=info["alice_id"], key_id=key.id, status=200, latency_ms=10.0,
+            prompt_tokens=500_000, completion_tokens=578_920,
+        ))
+        await session.commit()
+
+    _run(_over_the_ceiling)
+    with TestClient(app) as c:
+        _login_as(c, info["alice"])
+        page = c.get("/analytics?window=24").text
+    # Alice's rows: 160 + 500,000 prompt, 920 + 578,920 completion = 1,080,000.
+    assert _tile(page, "Total tokens") == "1.1M", "the tile is not on the dashboard's compact filter"
+    assert 'title="Total tokens: 1,080,000"' in page, "the hover lost the exact figure"
 def test_analytics_tiles_compact_and_keep_the_full_figure_on_hover():
     """#1077: analytics tokens use the dashboard's compact format, with the exact figure in the title."""
     info = _seed()
@@ -742,12 +768,13 @@ def test_analytics_tiles_compact_and_keep_the_full_figure_on_hover():
 
     asyncio.run(_add())
     with TestClient(app) as c:
-        _login(c)
+        _login_as(c, info["alice"])
         page = c.get("/analytics?window=24").text
+    # Alice has only her three fresh rows plus the 700M row: 160 + 700,000,000 prompt tokens.
     assert _tile(page, "Prompt tokens") == "700M"
-    assert 'title="Full figure: 700,000,162 tokens"' in page
-    assert _tile(page, "Avg latency (ms)") == "433"
-    assert 'title="Full figure: 433.4 ms"' in page
+    assert 'title="Full figure: 700,000,160 tokens"' in page
+    assert _tile(page, "Avg latency (ms)") == "400"
+    assert 'title="Full figure: 400.1 ms"' in page
 
 
 # --------------------------------------------------------------------------- absolute period (#351)
