@@ -2447,6 +2447,10 @@ msgstr "Yer keys"
 msgid "Tokens"
 msgstr "Yer tokens"
 
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "The fine print"
+
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html

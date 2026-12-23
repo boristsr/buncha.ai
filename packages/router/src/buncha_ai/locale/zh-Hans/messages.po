@@ -2059,6 +2059,10 @@ msgstr "密钥"
 msgid "Tokens"
 msgstr "令牌"
 
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "详情"
+
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
