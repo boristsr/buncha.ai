@@ -335,6 +335,11 @@ ROUTE_NOTE_REVISION_FILE = "c7e2f4a0b3d5_route_verdict_note.py"
 # holding the profile's JSON-object defaults, with `{}` as the server default.
 VIRTUAL_PARAMS_REVISION = "c4f2a8b6d1e3"
 VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
+# #1015's folded account name: an expression unique index on `lower(user.username)`, partial on
+# `deleted_at IS NULL`, so two live case variants cannot both commit and a tombstoned name stays
+# reusable. It adds no column, so the revision carries index DDL through `schema_migrations` rather than an ALTER.
+FOLDED_NAME_REVISION = "c3e8a1f4b6d2"
+FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -343,7 +348,7 @@ VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = VIRTUAL_PARAMS_REVISION
+HEAD_REVISION = FOLDED_NAME_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -543,6 +548,11 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#532's split wait and shadow machine columns did not extend #868's revision"
     assert revisions[NOTIFY_CHANNEL_REVISION] == SPLIT_WAIT_REVISION, \
         "#683's per-account notification channels did not extend #532's revision"
+    # #1015 is the head, and its parent is #992's, not the revision that was head when the branch was
+    # written: this migration first declared `b6d1f3a9c2e4` beside #992's, which forked the chain and
+    # made the instance refuse to start (#1015's review).
+    assert revisions[FOLDED_NAME_REVISION] == VIRTUAL_PARAMS_REVISION, \
+        "#1015's folded name index did not extend #992's revision"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

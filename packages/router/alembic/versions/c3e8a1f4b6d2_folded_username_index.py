@@ -12,7 +12,7 @@ The ruling recorded that the single live instance has no colliding pair, so the 
 directly with no refuse-or-rename branch.
 
 Revision ID: c3e8a1f4b6d2
-Revises: b6d1f3a9c2e4
+Revises: c4f2a8b6d1e3
 Create Date: 2026-12-23 14:00:00.000000
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ from buncha_ai.schema_migrations import (
 )
 
 revision = 'c3e8a1f4b6d2'
-down_revision = 'b6d1f3a9c2e4'
+down_revision = 'c4f2a8b6d1e3'
 branch_labels = None
 depends_on = None
 

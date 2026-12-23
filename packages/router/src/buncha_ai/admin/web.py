@@ -5655,7 +5655,16 @@ async def users_approve(
     db.add(User(username=pending.username, email=pending.email,
                 password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # The folded index (#1015) is the last word, and it can arrive after the check above: a case
+        # variant approved from another worker or this one's second request commits in the gap. The
+        # page said 500 for that, where every other approve door answers the same sentence, and the
+        # rollback keeps the request pending rather than consuming it (#1015's review).
+        await db.rollback()
+        return await _redirect(request, "/users", category="error",
+                               message="That username is already taken.")
     return await _redirect(request, "/users", category="success", message=f"Approved {pending.username}.")
 
 

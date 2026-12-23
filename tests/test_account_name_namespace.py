@@ -384,6 +384,52 @@ def test_a_case_variant_signup_still_gets_the_friendly_field_error():
     _drop_user(user.id or -1)
 
 
+def test_a_case_variant_approved_concurrently_is_refused_not_a_500(monkeypatch):
+    """#1015's review: the page's approve door committed with no `IntegrityError` catch.
+
+    The folded index is the last word, and it can arrive after the door's own check — two approve
+    clicks, or this process beside another worker. REST approve answers `409` with the taken sentence
+    and admin create answers the field error; this door answered a 500 page, which is the same finding
+    the ticket exists to close, one surface later. The check is blinded here to make the window
+    explicit rather than racing it.
+    """
+    from buncha_ai.admin import web
+
+    tag = uuid.uuid4().hex[:8]
+    live = f"race-{tag}"
+    pending_name = f"RACE-{tag}"
+
+    async def _seed() -> None:
+        async with get_session_factory()() as session:
+            session.add(User(username=live, password_hash="x"))
+            await session.commit()
+
+    asyncio.run(_seed())
+    pending_id = _pending(pending_name)
+
+    async def _blind(db, username):
+        return None  # what the door saw before the other variant committed
+
+    monkeypatch.setattr(web, "account_name_taken", _blind)
+    try:
+        with TestClient(app) as c:
+            _login_admin(c)
+            r = c.post(f"/users/pending/{pending_id}/approve",
+                       data={"csrf_token": _csrf(c)}, follow_redirects=False)
+            assert r.status_code == 303, f"a case variant answered {r.status_code}: {r.text[:200]}"
+            assert "That username is already taken." in c.get("/users").text
+        assert _user_count(live) == 1, "the variant was approved beside the live account"
+        assert _user_count(pending_name) == 0, "the refused approval still wrote its row"
+        assert asyncio.run(_pending_survives(pending_id)) is True, (
+            "the rollback consumed the request, so the applicant vanished rather than staying queued"
+        )
+    finally:
+        _drop_pending(pending_id)
+        user = _first_account(live)
+        if user is not None:
+            _drop_user(user.id or -1)
+
+
 # --------------------------------------------------------------------------- the docs
 def test_the_namespace_rule_is_written_down_where_an_operator_reads_it():
     """`docs/security.md` states the prefix namespace, so it has to say it checks both directions."""
