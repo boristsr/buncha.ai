@@ -26,6 +26,14 @@ operator has no reason to touch. Checked against `Content-Length` before the bod
 shape `_read_body` uses — because refusing before the read is the whole point. A body that announces
 nothing (chunked transfer) is caught by `AdminBodyFloor` while it is being read, which is the case
 #258's per-route post-read check could only notice after the whole body was already resident.
+
+#953 is the half of that sentence #600 left open: an exempt route is a route that answers a size
+refusal in its own shape, and those routes decided it from `Content-Length` alone — a header a chunked
+request does not send. `POST /settings`, `POST /model-params/{row_id}` and both config imports were
+therefore readable in full by a body that announced nothing, and `/login`'s tighter 512 KB ceiling was
+enforced only by Starlette's parser limits. The floor now reads every admin body, including the exempt
+ones, and leaves what it measured on the scope; `body_too_large` is the helper those routes ask, so the
+better sentence stays and the read stops being open-ended.
 """
 from __future__ import annotations
 
@@ -54,9 +62,48 @@ def human_body_limit(limit: int) -> str:
 
 
 def announced_body_too_large(request: Request, limit: int = MAX_ADMIN_BODY_BYTES) -> bool:
-    """True when the request announces a body above ``limit`` — decided *before* anything is read."""
+    """True when the request *announces* a body above ``limit``, from `Content-Length` alone.
+
+    Header-only, so it is exact for a request that states its size and blind to one that does not.
+    Routes ask :func:`body_too_large` instead; this stays separate because the floor refuses an
+    announced body without reading it, and because this is what the answer falls back to when the floor
+    did not run at all.
+    """
     announced = request.headers.get("content-length")
     return bool(announced and announced.isdigit() and int(announced) > limit)
+
+
+# What `AdminBodyFloor` leaves on the scope for the routes it reads (#953).
+#
+# `MEASURED_BYTES_SCOPE_KEY` is how many bytes of body this guard has actually seen, and
+# `OVER_CEILING_SCOPE_KEY` says it stopped reading at `MAX_ADMIN_BODY_BYTES` without answering — which
+# is the floor's job on a *self-guarded* path, where the route's own refusal is the better one and the
+# bytes beyond the ceiling must still never be read. Together they make :func:`body_too_large` exact for
+# a body that announced nothing, without changing any wording.
+MEASURED_BYTES_SCOPE_KEY = "buncha_admin_body_bytes"
+OVER_CEILING_SCOPE_KEY = "buncha_admin_body_over_ceiling"
+
+
+def body_too_large(request: Request, limit: int = MAX_ADMIN_BODY_BYTES) -> bool:
+    """True when this request's body is above ``limit`` — announced, or measured while reading.
+
+    Every self-guarded route used this module's announced-only helper (#258), and that helper can see
+    exactly one thing: a `Content-Length` header. A request with `Transfer-Encoding: chunked` announces
+    nothing, so on `POST /settings`, `POST /model-params/{row_id}` and both config-import doors the
+    check passed and `await request.form()` / `await request.body()` then read the whole thing — the
+    review's M3. The floor was already the thing bounding a chunked body; what it lacked was a way to
+    tell the route what it measured, so the route's own tighter ceiling and its own wording were left
+    reading header-only guesses.
+
+    With the floor's numbers on the scope the decision is exact either way: a body this guard read is
+    judged by its real size, and a body the guard stopped at the ceiling is refused no matter which
+    limit the route is asking about. When the floor did not run — a bare ASGI call in a test, or a
+    deployment without it — this falls back to the announced header alone, which is what #258 did.
+    """
+    measured = request.scope.get(MEASURED_BYTES_SCOPE_KEY)
+    if measured is None:
+        return announced_body_too_large(request, limit)
+    return bool(request.scope.get(OVER_CEILING_SCOPE_KEY)) or measured > limit
 
 
 # --- public forms (#448) -----------------------------------------------------------------------
@@ -74,12 +121,13 @@ def announced_body_too_large(request: Request, limit: int = MAX_ADMIN_BODY_BYTES
 # a browser does is affected; a password longer than 64 KiB is not a user. Against the default this is
 # about 2,000 times tighter.
 #
-# Both halves are needed, and they bound different requests. `announced_body_too_large` covers the
-# ordinary case — a browser always sends `Content-Length` — and refuses before any byte is read. The
-# explicit parser limits cover the case the announced check cannot see: a chunked body announcing
-# nothing. Measured on the pinned starlette 1.10.0, a chunked urlencoded body is bounded *only* by
-# `max_fields` / `max_part_size`, and a breach of either arrives as `HTTPException(400)` raised inside
-# `Request.form()` — which is why the read below is wrapped rather than preceded by a header check alone.
+# Both halves are needed, and they bound different requests. `body_too_large` covers the ordinary case — a
+# browser always sends `Content-Length`, and a body the floor has already read is judged by its measured
+# size (#953) — and refuses before any byte of the parse happens. The explicit parser limits cover what
+# neither can see on its own: a field longer than 64 KiB, a ninth field, or a file part. Measured on the
+# pinned starlette 1.10.0, a chunked urlencoded body is bounded *only* by `max_fields` / `max_part_size`,
+# and a breach of either arrives as `HTTPException(400)` raised inside `Request.form()` — which is why the
+# read below is wrapped rather than preceded by a size check alone.
 MAX_PUBLIC_FORM_FIELDS = 8
 MAX_PUBLIC_FORM_FIELD_BYTES = 64 * 1024
 MAX_PUBLIC_FORM_FILES = 0
@@ -112,8 +160,8 @@ async def read_public_form(request: Request) -> FormData:
     the handler would sit below the thing it bounds. That is the same reason `POST /settings` reads its
     own form (#258), and the reason both are written this way here.
     """
-    if announced_body_too_large(request, MAX_PUBLIC_FORM_BYTES):
-        raise PublicFormTooLarge(f"announced Content-Length above {MAX_PUBLIC_FORM_BYTES}")
+    if body_too_large(request, MAX_PUBLIC_FORM_BYTES):
+        raise PublicFormTooLarge(f"body above {MAX_PUBLIC_FORM_BYTES}")
     try:
         return await request.form(
             max_files=MAX_PUBLIC_FORM_FILES,
@@ -146,8 +194,11 @@ async def read_public_form(request: Request) -> FormData:
 #   forms answer with the 512 KB sentence and the no-files sentence (#448), `POST /settings` and
 #   `POST /model-params/{row_id}` redirect back with a flash (#258), and both config imports answer 413
 #   with the import-specific detail (#258, #336). Those wordings tell the caller more than a generic
-#   refusal would, and all of them are *tighter than or equal to* this floor, so leaving them out of it
-#   costs nothing: a route that ever loses its own guard is still bounded here at the same ceiling.
+#   refusal would, and all of them are *tighter than or equal to* this floor. What #953 changed is that
+#   the exemption was a skip: those routes decided their ceiling from `Content-Length`, a header a chunked
+#   request does not send, so their own check was vacuous and Starlette buffered the whole body. The floor
+#   now reads those requests too and leaves its measurement on the scope; it declines to *answer* on those
+#   paths, which buys the better sentence and not an open-ended read.
 BOUNDED_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 PROXY_PATH_PREFIX = "/v1"
 SELF_GUARDED_PATHS = frozenset({"/login", "/logout", "/locale", "/signup", "/settings"})
@@ -163,18 +214,30 @@ ADMIN_BODY_FLOOR_MESSAGE = (
 
 
 def _bounded(scope: Any) -> bool:
-    """Whether this request is one the floor has to bound.
+    """Whether this request's body is one the floor has to read.
 
     Only methods that carry a body, and only on the admin surfaces: the proxy bounds itself at a larger
     ceiling, GET/HEAD/OPTIONS bodies are never read by these routes, and the non-`http` scopes are handled
-    by the caller.
+    by the caller. A route that guards its own size is **not** excluded here (#953): what it was missing
+    was not a refusal of its own, it was a measurement, and only reading produces one. It is excluded
+    from answering instead, in :func:`_floor_answers`.
     """
     method = scope.get("method", "")
     if method not in BOUNDED_METHODS:
         return False
+    return not scope.get("path", "").startswith(PROXY_PATH_PREFIX)
+
+
+def _floor_answers(scope: Any) -> bool:
+    """Whether the floor's own 413 is the answer for this path, rather than the route's (#600).
+
+    The public forms answer with their 512 KB and no-files sentences, `POST /settings` and
+    `POST /model-params/{row_id}` redirect back with a flash, and both config imports answer 413 with the
+    import-specific detail. Those wordings tell the caller more than a generic refusal, each ceiling is
+    tighter than or equal to this one, and the floor now supplies the byte count they check it against —
+    so the exemption buys the better sentence without buying an unbounded read.
+    """
     path = scope.get("path", "")
-    if path.startswith(PROXY_PATH_PREFIX):
-        return False
     if path in SELF_GUARDED_PATHS or path.startswith(SELF_GUARDED_PREFIXES):
         return False
     for prefix in SELF_GUARDED_ONE_SEGMENT_PREFIXES:
@@ -203,32 +266,52 @@ class AdminBodyFloor:
             await self.app(scope, receive, send)
             return
 
+        answers = _floor_answers(scope)
         headers = dict(scope.get("headers") or [])
         announced = headers.get(b"content-length", b"").decode()
-        if announced.isdigit() and int(announced) > MAX_ADMIN_BODY_BYTES:
-            await _refuse(send, f"announced Content-Length above {MAX_ADMIN_BODY_BYTES}")
-            return
+        announced_bytes = int(announced) if announced.isdigit() else 0
+        over_ceiling = announced_bytes > MAX_ADMIN_BODY_BYTES
 
         chunks: list[bytes] = []
         total = 0
         truncated = False
-        while True:
-            message = await receive()
-            if message["type"] == "http.disconnect":
-                truncated = True  # the sender hung up mid-body: pass that on rather than hiding it
-                break
-            body = message.get("body", b"")
-            if body:
-                chunks.append(body)
-                total += len(body)
-                if total > MAX_ADMIN_BODY_BYTES:
-                    # Nothing was announced, so this is the chunked case the announced check cannot see.
-                    # The bytes beyond the ceiling are never read, and no handler runs.
-                    await _refuse(
-                        send, f"body passed {MAX_ADMIN_BODY_BYTES} without announcing a length")
-                    return
-            if not message.get("more_body", False):
-                break
+        if over_ceiling:
+            # The caller said how big the body is, so none of it is read: refusing on the announcement
+            # is the cheaper answer for both halves, and the route behind a self-guarded path sees the
+            # same number on the scope and answers in its own shape. A self-guarded route that has no
+            # size check of its own then reads an empty body rather than the announced bytes — the
+            # sentence is that route's business, the memory bound is this guard's.
+            if answers:
+                await _refuse(send, f"announced Content-Length above {MAX_ADMIN_BODY_BYTES}")
+                return
+            total = announced_bytes
+        else:
+            while True:
+                message = await receive()
+                if message["type"] == "http.disconnect":
+                    truncated = True  # the sender hung up mid-body: pass that on rather than hiding it
+                    break
+                body = message.get("body", b"")
+                if body:
+                    chunks.append(body)
+                    total += len(body)
+                    if total > MAX_ADMIN_BODY_BYTES:
+                        # Nothing was announced, so this is the chunked case the announced check cannot
+                        # see (#953). The bytes beyond the ceiling are never read: on a path where the
+                        # floor answers, no handler runs; on a self-guarded path the route is told it
+                        # went over and refuses with its own sentence, instead of Starlette buffering the
+                        # whole document first.
+                        over_ceiling = True
+                        if answers:
+                            await _refuse(
+                                send, f"body passed {MAX_ADMIN_BODY_BYTES} without announcing a length")
+                            return
+                        break
+                if not message.get("more_body", False):
+                    break
+
+        scope[MEASURED_BYTES_SCOPE_KEY] = total
+        scope[OVER_CEILING_SCOPE_KEY] = over_ceiling
 
         index = 0
 

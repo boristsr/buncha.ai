@@ -121,6 +121,13 @@ def client_ip(request: Request | WebSocket, *, trusted_proxies: list[str]) -> st
     sits leftmost, and the entry the proxy saw sits rightmost. An empty list (the default) reads the
     direct peer, which a client cannot forge.
 
+    **Every** header of that name is read, in the order they arrived, and joined into one chain
+    before the walk (#965). HTTP lets a header repeat, and a front proxy that appends a second one
+    rather than comma-merging into the first produces exactly that shape; taking only the first
+    header handed the entry the caller typed to the allow list, the sign-in and sign-up caps, the
+    unauthenticated limiter and the request log, because the order of the headers is the order of
+    the chain and the caller's entry is the first of them.
+
     Entries the router cannot parse as an address are skipped rather than returned: a caller who
     writes ``X-Forwarded-For: unknown`` gets the peer it is really connected from, not a string the
     address-based controls would key on nothing. When every entry is a listed proxy — a chain that
@@ -129,7 +136,8 @@ def client_ip(request: Request | WebSocket, *, trusted_proxies: list[str]) -> st
     peer = request.client.host if request.client is not None and request.client.host else None
     if not trusted_proxies or peer is None or not ip_in_allowlist(peer, trusted_proxies):
         return peer
-    for part in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+    chain = ",".join(request.headers.getlist("x-forwarded-for"))
+    for part in reversed(chain.split(",")):
         candidate = part.strip()
         if not candidate:
             continue

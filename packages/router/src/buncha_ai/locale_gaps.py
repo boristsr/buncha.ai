@@ -139,8 +139,8 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 24_372,
-            "the 118 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
+        Gap("setting help prose", ("button.tip",), 24_990,
+            "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
             "`admission_note` and what the report reads per machine) and 26 more in commit 3 (the two windows "
@@ -222,15 +222,30 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
              "the rest of that hold rather than a drain estimate, and a request with no instrumented "
              "conversation is deferred exactly as it was. A knob that moves a request onto a queue on "
              "the strength of two estimates is the kind an operator has to be able to read the "
-             "consequence of on the card, not from the routing source."),
+             "consequence of on the card, not from the routing source. Measured 24,468 after #951: the two "
+              "deployment-card strings gained the sentence that says *when* they are checked — the image "
+              "must be an image reference and the name a Docker-legal one, refused at the save rather "
+              "than stored — because both values are printed inside the `docker run` command the page "
+              "hands over to paste, and a reader who could type anything into them needs to be told the "
+              "card will not take them. Measured 24,990 after #955: Gotify's URL and app token gained "
+              "the two rules that bind them — an address in the always-blocked set is refused at the "
+              "save, and a URL move to another host has to carry the token — because a reader who edits "
+              "one of those boxes has to learn the pair from the card rather than from a refusal that "
+              "names a key they did not touch. Measured 24,748 after #954: the guards card gained the password "
+              "re-verification bound, and its help has to say the charge lands before the comparison and "
+              "a match pays it back, and that a refused attempt never runs Argon2 at all — the two facts "
+              "that make this cap a bound on the router's CPU rather than a mysterious 429 on a form an "
+              "operator is filling in correctly."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
-                                             "div.muted"), 962,
+                                             "div.muted"), 975,
             "section names and descriptions assembled with the setting list in `admin/web.py` (#543; "
             "#452 added the clause saying what the whole router will accept for the sign-up form, on "
             "the card that now carries that budget; #793 lengthened the guards card's paragraph by the "
-            "clause naming the identify door's per-account bound)"),
+            "clause naming the identify door's per-account bound; #954 lengthened it again by the one "
+            "naming the password re-verification bound — the card holds both caps on authenticated "
+            "doors, so a reader who has read one must not assume it covers the other)"),
     ),
     "users.html": (
         Gap("account form hints", ("input[title]", "small.hint"), 35,

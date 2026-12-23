@@ -733,8 +733,15 @@ def build_server(client: RouterClient) -> MCPServer:
           accepted (that is a TLS-terminating proxy or a mounted subpath); naming a *different*
           machine is `422`, because these snippets are pasted with a key in them and this route does
           not vouch for a host it does not serve. Point clients elsewhere by setting `public_url`.
-          A value that is not an absolute http(s) URL is `422` as well, never used as typed.
-        * `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder.
+          A value that is not an absolute http(s) URL is `422` as well, never used as typed, and its
+          path carries no whitespace, quote or shell character (#952): Claude Code prints this base as
+          `export ANTHROPIC_BASE_URL=<base>` with no quotes, so `$(…)` in a path is an argument the
+          reader executes rather than a URL.
+        * `model` bakes a concrete `<server>/<model>` id in instead of the `MODEL_ID` placeholder, held
+          to a plain-id grammar — letters, digits and `. _ : / @ + -`, spaces allowed, at most 256
+          characters (`422` otherwise). The cards put the model inside a double-quoted line, so a quote
+          in it ends the quoting context and the paste runs whatever follows (#952). An id merely
+          unknown to the catalog is still baked, which is #123's contract.
         * `include_params` embeds that model's pinned generation defaults (#150) in the three renderings
           that carry per-model options: OpenCode's `models.<id>.options`, Codex's two keys it
           understands (the rest as a comment), and the generic curl body.

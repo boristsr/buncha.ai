@@ -66,7 +66,12 @@ Admin routes accept either of two credentials (see `auth/deps.py`):
 
 1. **Bearer admin token** — `Authorization: Bearer <token>`. Long-lived, intended for
    AI agents and scripts. This is what you should use headlessly.
-2. **Session cookie** — the signed `HttpOnly` cookie the browser panel uses.
+2. **Session cookie** — the signed `HttpOnly` cookie the browser panel uses. A `POST`, `PUT`, `PATCH`
+   or `DELETE` carrying that cookie is refused `403` when it arrives with a cross-site signal —
+   `Sec-Fetch-Site: cross-site`, or an `Origin` (or `Referer`, if there is no `Origin`) that is neither
+   this request's `Host` nor `BUNCHA_AI_PUBLIC_URL` (#964). A bearer request is not judged on its
+   origin, and a scripted client that sends none of those headers is allowed: the refusal is on
+   evidence, not on absence.
 
 How each credential is verified, how long it lives, how it is revoked, and what to do when one is
 lost is written up in [`authentication.md`](authentication.md).
@@ -347,10 +352,18 @@ nothing that route does — the CSRF check, the session lookup, a size check —
 bytes past the ceiling are buffered. A body that announces no `Content-Length` (chunked transfer) is
 refused *during* the read rather than after it. Two things the floor deliberately does not do: it leaves
 `/v1` alone (that surface bounds itself, at a ceiling that exists because a prompt is a payload and a form
-is not), and it leaves the four public forms and the two admin forms and both config imports to the
-refusal each already writes in its own wording — the public forms are four times tighter (512 KB, 8 fields,
-no file part; `docs/self-host-https.md`) and the import names its own limit — every one of which is at or below
-this ceiling, so a route that ever lost its own guard would still be bounded here.
+is not), and it leaves the **sentence** on the four public forms and the two admin forms and both config
+imports to the refusal each already writes — the public forms are four times tighter (512 KB, 8 fields,
+no file part; `docs/self-host-https.md`) and the import names its own limit, so those wordings tell the
+caller more than a generic 413 and each ceiling is at or below this one.
+
+#953 narrowed what "leaves" means: those eight paths were *skipped* by the floor, and their own checks read
+the `Content-Length` header — a header a chunked request does not send — so a body that announced nothing
+was buffered whole by `await request.form()` on `/settings` and `POST /model-params/{row_id}` and by
+`await request.body()` on both imports. The floor now reads every admin body, including those six, and puts
+what it measured on the request scope; the routes ask `body_too_large()`, which answers from that
+measurement when the floor ran and from the header when it did not. The exemption buys the better sentence,
+not an open-ended read.
 
 Names (server, username, profile) are restricted to `[A-Za-z0-9_.-]` and must be
 unique among **active** entries; a violation is a `422`/`409`. A username is also at least
@@ -367,7 +380,12 @@ raised keeps its short name until someone edits it, and no compatibility path ex
 The two prefix namespaces are one namespace: a public model id is `<server-name>/<model>` and a
 virtual profile is
 `<username>/<profile>`, both split on the first slash, so a server name is also unavailable
-when a live **account** owns it (#207). A server registered without a name gets a generated
+when a live **account** owns it (#207), and since #958 an account name is unavailable when a live
+**server** owns it. That second direction is checked on all five doors that create or approve an
+account — sign-up, `POST /users` here, the Users page's create form, and both approve routes — through
+`name_checks.account_name_taken()`, which returns which half collided (`409` on the REST surface, the
+same sentence as a form error or flash on the pages) and, on an approval, leaves the pending request in
+place. A server registered without a name gets a generated
 `<Verb>-<Creature>` slug instead — see §4.1.
 
 ---
@@ -383,7 +401,7 @@ when a live **account** owns it (#207). A server registered without a name gets 
 | `name` | string \| null | `null` → generated | slug charset, unique among active servers **and live usernames**, in any case (#207, #677: `GPU1` and `gpu1` are one name, so neither can be taken while the other is live; the stored spelling stays as typed because it is the id prefix); omitted or blank gets a generated `<Verb>-<Creature>` name, e.g. `Galloping-Goliath` |
 | `display_name` | string \| null | `null` | free-text label shown in the UI and analytics (#207, see 4.1a). Not a slug, not unique, never an id |
 | `connect_mode` | `tunnel` \| `direct` | `tunnel` | how the router reaches the engine |
-| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284) |
+| `engine_url` | string | `http://127.0.0.1:8000` | the engine's OpenAI base URL. No credentials in it: `user:password@host` is a 422, and the engine's credential belongs in `upstream_api_key`, which is encrypted at rest (#275). Plain `http://` to a **public** address is accepted and badged — see `insecure_transport` below and `docs/security.md` §6 (#284). A **tunnel** row's URL is not address-checked (the router never dials it, #283) but is shape-checked (#951): whitespace, quotes and shell metacharacters are a 422, because the value is printed back inside the `docker run` command an operator pastes |
 | `max_concurrent` | int 0–4096 | `1` | concurrency cap on this engine; **0 means unlimited** (#697) — the router stops counting and the provider's own limit decides. The ceiling is 4096 (#995, was 64) so a metered cloud provider can be capped at the concurrency it publishes rather than either quarter-used or uncapped: DeepSeek answers ~2500 at once, and an operator who types that wants the router to stop there instead of collecting the provider's 429s. What the bound protects is **file descriptors**, not memory: `proxy/transport.py::upstream_limits` sizes the outbound pool as `max_concurrent + 8`, so a server named at 2500 wants ~2508 outbound sockets plus one inbound per request in flight, and a router running that needs its `LimitNOFILE` raised well above the common 1024 default. Nothing pre-allocates by this value, so a high number costs nothing until the traffic arrives |
 | `node_type` | `fast` \| `slow` \| `auto` | `auto` | node class for routing |
 | `share_scope` | `owner` \| `specific` \| `all` | `owner` | who may use it |
@@ -526,8 +544,8 @@ fields beside it — see 4.4j), `model_access_mode`, `model_selection`, `single_
 | Measure one model here | `POST /servers/{id}/benchmark` (#413) | `{"model": "…"}` — three identical round trips of one **fixed** prompt, with the machine held and nothing waiting: `first_answer_ms` (pays any load plus a cold prefix), `resident_answer_ms` (pays neither), and `generate_ms` at a fixed output size. The response derives `discarded_prefill_ms` (`first − resident` — the prefill cache a hand-over throws away, which is #381's term and had never been measured), `prefill_ms_per_kchar` (**only for a run whose `start_state` says the model was already resident** — a press that had to load pays the load inside `first`, and a load-dominated number wearing a prefill unit is how #381's ceiling gets set wrong, #417) and `decode_tps`. `observed_load_ms` is this pair's median load from traffic at the moment of the run, returned **beside** the measured figures and never averaged with them. Refused 422 (model not advertised), 409 (anything in flight or queued), 429 (this machine's presses in 24 h — `benchmark_max_runs_per_day`), 403 (#292). Full contract in 4.4g |
 | Gate routing off/on | `POST /servers/{id}/disable` · `/enable` | operator switch (#33), independent of health. **Disable cuts** (#406, reversing #124's drain, ruled 2026-12-13): nothing new is admitted, callers parked in this machine's queue are released — awarded another server that can serve them where one exists, ended with `503 server_offline` where none is — and its conversation residency ends. The single thing preserved is the request already running: it keeps its slot and finishes without an error, and the slot it frees goes to nobody. An enable reverses the flag and re-admits nothing, since each released waiter was answered at the instant of the switch. It is also not a connection cut (#245, by design): a tunnel server's agent stays connected, keeps reporting health, and keeps refreshing its model rows, so the status reads online while disabled and re-enabling needs no agent restart and no forced re-probe of the **agent**. What marks it off is a second badge beside that status — `disabled`, `guard off` (#277), `address off` (#289) — on the Servers card and, since #348, on the Dashboard, Servers and Analytics stats tables and the dashboard's live poll too. `regenerate-token` / `revoke` / `DELETE` (and a tunnel dropping) fail **every** queued waiter with 503, including those another server could have served — gone fails all, switched off releases what can still be served. `/enable` is the **owner's** action: on a server the caller does not own it answers 403 (#194 — see the authority rule below), while `/disable` stays allowed to an admin. A real off→on enable of a **direct** server does force one re-probe (#328): a row that sat disabled got no answer while it was off, so its models and route verdicts are as stale as the switch |
 | Read the connect command again | `GET /servers/{id}/connect-instructions` | the same `docker_command` create returned, with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` (added with the MCP runbook, #62, `admin/servers.py:295-344`). **Non-destructive**: a lost or copy-pasted-out command is recoverable without rotating the live token, because the `tunnel_token` itself is shown only by create and rotate |
-| Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. `revoke` below stays the admin's lever for stopping a server without taking it over |
-| Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection |
+| Rotate tunnel token | `POST /servers/{id}/regenerate-token` | returns a new `ServerCreated` with a fresh `tunnel_token` + `docker_command`. **Owner-only** (#243 A): on a server the caller does not own it answers `403` — minting a token re-credentials someone else's machine and drops their live agent. A peer that had already opened a socket with the old token and was waiting to send `hello` is refused at `hello`, so rotation cannot be beaten by an arrival already in flight (#948). `revoke` below stays the admin's lever for stopping a server without taking it over |
+| Take offline now | `POST /servers/{id}/revoke` | drops the live tunnel connection, and refuses a socket that had authenticated but not yet registered: the token is checked again at `hello`, so a revocation landing inside the 10 s handshake wait closes the door rather than being missed (#948) |
 | Soft-delete | `DELETE /servers/{id}` (204) | tombstone: anonymizes the server but keeps its analytics |
 | Read who changed it | `GET /servers/{id}/edits` (#243 D) | the administrator edits this server received while its owner was not in the room, newest first: `{id, actor_name, at, source, changes}` where `changes` are plain sentences (`"max concurrent 8 to 3"`, `"hid 2 model(s): …"`) and `source` is the surface the write arrived on (#285) — `rest`, `web`, `config_import` or `config_restore` (#286: a config import declared as a backup restore), `cascade` for a server tombstoned because its owner's account was deleted (#299), `engine_inference` for a row discovery's fingerprint cycle wrote (#255 — not a surface, and no human backs it), or `null` for a row written before #285 recorded one, which the router reports rather than guessing. Per-model changes appear here too, naming the model (`"changed model 'alpha' defaults: temperature 0.2 → 0.7"`), because the trail is the owner's only view of what happened on their machine while they were away. Owner-or-admin only — a grantee gets `404` — and a tombstoned server still answers, since a deleted server's history is what its owner needs afterwards. `limit` 1–200, default 50. The same rows are rendered for the owner as a page — the panel route `GET /servers/{id}/edits`, with no `/admin/api/v1` prefix (#285) |
 
@@ -1754,7 +1772,13 @@ answers `restore_skipped` — see §6a)
   only the host this router would print itself (`public_url`, else the request's host): a scheme or
   path change is accepted, a different machine is `422`, because a snippet is pasted with a key in it
   and this route does not vouch for a host it does not serve (#450) — the page equivalent shows the
-  refusal instead of falling back silently. `?include_params=1`
+  refusal instead of falling back silently. That path is also held to the characters a shell acts on
+  (#952): Claude Code prints this base as `export ANTHROPIC_BASE_URL=<base>` with no quotes, so
+  whitespace, a quote or `$(…)` in the path is a second command on paste, not a URL, and it is `422`.
+  `?model=` likewise bakes only a plain id — letters, digits and `. _ : / @ + -`, spaces allowed, up to
+  256 characters — while an id merely *unknown* to the catalog is still baked and the page says so
+  (#123): the cards hold the model inside `export ANTHROPIC_MODEL="…"`, OpenCode's JSON and Codex's
+  TOML, so a quote there ends the quoting context and the reader pastes whatever follows it (#952). `?include_params=1`
   (#151) also embeds the baked model's pinned generation params (#150 store) where the tool
   carries per-model options — OpenCode `models.<id>.options`, Codex `model_max_output_tokens` /
   `model_reasoning_effort` (other params as a comment, since unknown config.toml keys break
@@ -1808,7 +1832,13 @@ answers `restore_skipped` — see §6a)
 ### Routing blacklist (`/blacklist`) — one's own opt-out (#691)
 - `GET /blacklist` — the caller's own exclusions, oldest first: `[{id, kind(server|owner), server_id,
   server_name, owner_id, owner_name}]`. Only these; the list is private state, and there is no route
-  that reads another account's.
+  that reads another account's. `server_name` is **`null` when the viewer cannot see that server**
+  (#962): an entry is created by `server_id`, so a name resolved unconditionally would let an account
+  walk the ids and read back machines it neither owns nor holds a grant for. The predicate is
+  `analytics.server_is_visible()` — own it, `share_scope: all`, or a specific grant — the same rule the
+  Servers and Analytics reads apply (#206), so the id is still returned (the entry has to be removable)
+  and the withheld name is `null`, never a value or a guess. `owner_name` is not withheld: #645
+  publishes usernames to every signed-in account.
 - `POST /blacklist` `{server_id}` **or** `{owner_id}` — exactly one, `422` otherwise. Adds one
   exclusion and answers `201` with the resolved entry. `owner_id` excludes that account's whole
   fleet, **present and future servers alike**: the row names the owner, not a list of machines, so a
@@ -2308,7 +2338,11 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   was not deleted. …"`), and a refusal writes nothing — no cascade, no audit row, no sign-out. The check
   runs against the caller's own row, so the route reveals nothing about any other account (#261's
   constant-cost rule). Refused otherwise: `401` with no credential, `409` for the only active admin
-  (§10.4 lockout — the router would be left with nobody who can administer it), `410` if already deleted.
+  (§10.4 lockout — the router would be left with nobody who can administer it), `410` if already deleted,
+  and `429` + `Retry-After` once this account has spent its `password_verify_limit_per_min`
+  re-verification tokens for the minute (#954 — this door and the two Profile ones are the only places a
+  password is re-verified, and none of them had the sign-in guard in front of it). A capped attempt
+  never compares the password, so the wait is the whole answer.
   On success it answers `self_service`, `keys_revoked`, `servers_tombstoned`, `profiles_tombstoned` and
   `shared_servers`, and carries **no username**: the cascade has just replaced it with a tombstone
   marker, and echoing it back would hand the caller a copy of the identity the request asked to remove.
@@ -2420,13 +2454,21 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   the whole payload is validated against the state it would produce before any key is written, so a
   `422` means the settings are exactly as they were — including the pair rule, which is checked
   against that merged result and so accepts `{"allow_anonymous_access": true,
-  "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. The Settings
+  "rate_limit_per_ip_unauth_per_min": 30}` in one write however the keys are ordered. #955's Gotify
+  rule is the same kind of refusal: `{"notify_gotify_url": "http://new-host:8080/"}` is a `422` while a
+  stored `notify_gotify_token` is left alone — the token is never returned to a caller, so a URL move
+  that carried it unseen would post it to a host nobody handed it to — and the same body **with** the
+  token in it is accepted. A URL that aims at the always-blocked set (link-local, the cloud metadata
+  endpoints, reserved bands) is a `422` however it is spelled, by IP or by a name that resolves there;
+  a private or loopback Gotify is still accepted, and `allow_private_engine_urls` does not govern
+  notification targets. Both rules are on the write only, never on the load path, so a DNS outage
+  cannot drop a stored Gotify URL. `docs/security.md` §5 states them beside the account-channel guard. The Settings
   page posts the same document to `POST /settings` and behaves the same way: one refused field flashes
   and saves no field. With JavaScript it posts only the fields the operator changed (#372), and its
   flash names the keys that moved — `Saved: updated server_name`, or `No changes.` when the Save bar
-  fired on a field that was already right; without JavaScript it posts all 122 fields and the router
+  fired on a field that was already right; without JavaScript it posts all 123 fields and the router
   still writes only the values that moved. The whitelist is `RUNTIME_SETTINGS` (`settings_runtime.py`):
-  **122 of the 147 settings fields**, and
+  **123 of the 148 settings fields**, and
   `GET /settings` returns exactly that set, so it is also how you tell a runtime-editable key from a
   boot-only one. One of them is `ui_locale` (#353), the interface language this API's **pages** default
   to; it changes nothing about this JSON surface, which stays English, and neither do the docs —

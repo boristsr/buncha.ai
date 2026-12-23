@@ -115,6 +115,7 @@ from ..config import Settings, get_settings
 from ..engine_keys import EngineKeyUnreadable
 from ..logging_config import get_logger
 from ..models import ModelStatus, Server, utcnow
+from ..proxy.body_limit import read_bounded
 from ..proxy.engine_state import LOADED, LOADING, NOT_LOADED, load_state_map
 from ..proxy.engines import infers_residency_for
 from ..proxy.protocols import OPENAI
@@ -1542,7 +1543,9 @@ async def _probe_under_gate(
         # in `transport.upstream_limits` is what keeps it from queueing behind inference on a saturated
         # machine, which would time out and be recorded as a sick engine.
         async with shared_client(server, protocol) as client:
-            resp = await client.post(
+            resp = await read_bounded(
+                client,
+                "POST",
                 path,
                 json=probe_body,
                 timeout=httpx.Timeout(
@@ -1560,6 +1563,9 @@ async def _probe_under_gate(
         key_unreadable = True
         status = None
     except Exception:
+        # Transport failure, timeout, or an answer over #266's cap (#949): none of them is a load verdict,
+        # so the pair stays where it was rather than being marked warm or sick on a body this router
+        # refused to hold.
         status = None
     latency_ms = int((time.monotonic() - start) * 1000)
     try:

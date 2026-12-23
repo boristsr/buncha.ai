@@ -14,9 +14,9 @@ off from one the suspension had switched off (#194 says an enable belongs to the
 * **Authentication answers identity, not state** (`auth/account_state.py`): a suspended account signs
   in and keeps its admin token resolving, while `deleted_at` becomes the credential-inert rule.
 * **Writes answer state** — a server, a client key, a virtual profile, an admin API token (#356), a
-  fresh tunnel credential, an enable, and administrative authority all refuse, in one sentence on both
-  surfaces. Editing, hiding, disabling, revoking and deleting stay open: that recourse is why the door
-  stays unlocked.
+  fresh tunnel credential, an enable, a notification channel and its *Send a test* button, a routing
+  exclusion (#956), and administrative authority all refuse, in one sentence on both surfaces. Editing,
+  hiding, disabling, revoking and deleting stay open: that recourse is why the door stays unlocked.
 * **The router stops dialling** a parked owner's engines, without advancing their offline backoff
   (#32), and both refresh surfaces answer 403 rather than claiming an unreachable engine.
 * **The act is recorded and announced** (#243 D, `accountedit.kind`), one event per account rather
@@ -52,6 +52,7 @@ from buncha_ai.auth.account_state import (
 from buncha_ai.auth.keys import KeyPrincipal
 from buncha_ai.config import Settings
 from buncha_ai.db import get_session_factory
+from buncha_ai.engine_keys import encrypt_credential
 from buncha_ai.main import app
 from buncha_ai.models import (
     ACCOUNT_EDIT_KIND_DISABLED,
@@ -61,12 +62,14 @@ from buncha_ai.models import (
     ClientKey,
     ConnectMode,
     KeyPriority,
+    NotifyChannel,
     Server,
     ServerModel,
     ServerStatus,
     ServerUser,
     ShareScope,
     User,
+    UserBlacklist,
     VirtualProfile,
     account_edit_kind_label,
     utcnow,
@@ -266,6 +269,64 @@ def _server_field(server_id: int, attr: str) -> object:
             return getattr(await session.get(Server, server_id), attr)
 
     return asyncio.run(_go())
+
+
+# A Discord-shaped webhook target that *resolves* — it is an IP literal — and dials the discard port, so
+# a send attempt against it costs one refused connection and nothing else. This is the shape an account
+# can genuinely store today (#955 is the question of whether it should be able to).
+WEBHOOK = "http://127.0.0.1:9/api/webhooks/1234567890/a-very-secret-token"
+
+
+def _add_channel(user_id: int, *, target: str = WEBHOOK) -> int:
+    """Store one notification channel while the account is live, bypassing the doors, so a gate test
+    starts from a row that exists and a *Send a test* button that has something to dial."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = NotifyChannel(
+                user_id=user_id, provider="discord", label=f"gate-{uuid.uuid4().hex[:6]}",
+                target_enc=encrypt_credential(target),
+            )
+            session.add(row)
+            await session.commit()
+            assert row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _owned_ids(user_id: int, model: type) -> list[int]:
+    """Every row of `model` this account holds — the assertion that a refusal stored nothing."""
+
+    async def _go() -> list[int]:
+        factory = get_session_factory()
+        async with factory() as session:
+            return [row.id for row in (
+                await session.exec(select(model).where(model.user_id == user_id))
+            ).all()]
+
+    return asyncio.run(_go())
+
+
+def _add_blacklist(user_id: int, server_id: int) -> int:
+    """One routing exclusion stored while the account is live, bypassing the doors."""
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            row = UserBlacklist(user_id=user_id, server_id=server_id)
+            session.add(row)
+            await session.commit()
+            assert row.id is not None
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _profile_csrf(client: TestClient) -> str:
+    client.get("/profile")
+    return client.cookies.get("lr_csrf") or ""
 
 
 def _user_field(user_id: int, attr: str) -> object:
@@ -587,6 +648,80 @@ def test_a_suspended_account_cannot_create_anything_and_every_surface_says_why()
             return int(servers or 0), int(keys or 0), int(pools or 0)
 
     assert asyncio.run(_counts()) == (1, 0, 0)
+
+
+def test_a_parked_account_cannot_add_a_webhook_or_a_routing_exclusion_on_either_surface():
+    """#956: `require_active_account` guarded these two creates on the REST side, and the Profile page's
+    handlers never called `_refuse_suspended_write`, so the page was the way through — an account that
+    routes nothing could still register an outbound webhook, and press *Send a test* to dial it."""
+    owner = f"gate-profile-add-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    token = _token_for(uid)
+    sid = _seed_server(uid)
+    name = str(_server_field(sid, "name"))
+    chan = _add_channel(uid)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        channel = c.post("/admin/api/v1/channels",
+                         json={"provider": "discord", "label": "nope", "target": WEBHOOK})
+        assert channel.status_code == 403 and "deactivated" in channel.json()["detail"]
+        exclusion = c.post("/admin/api/v1/blacklist", json={"server_id": sid})
+        assert exclusion.status_code == 403 and "deactivated" in exclusion.json()["detail"]
+
+    with TestClient(app) as c:
+        _login(c, owner, USER_PASS)
+        csrf = _profile_csrf(c)
+        for path, fields in (
+            ("/profile/channels", {"provider": "discord", "label": "nope", "target": WEBHOOK}),
+            # The button is the dangerous half: without the gate it dials the stored target.
+            ("/profile/channels/test", {"channel_id": str(chan)}),
+            ("/profile/blacklist", {"server": name}),
+        ):
+            r = c.post(path, data={**fields, "csrf_token": csrf}, follow_redirects=True)
+            flash = _flash_error(r.text)
+            assert DISABLED_ACCOUNT_REFUSAL in flash, f"{path} answered: {flash[:200]!r}"
+
+    assert _owned_ids(uid, NotifyChannel) == [chan], "a refused channel post stored a row"
+    assert _owned_ids(uid, UserBlacklist) == [], "a refused blacklist post stored a row"
+
+
+def test_a_parked_account_keeps_the_page_remove_that_the_rest_route_still_refuses():
+    """#292's recourse half reaches these rows too — and this pins the one door where the two surfaces
+    disagree today, which #1010 has to settle. `DELETE /admin/api/v1/channels/{id}` takes
+    `require_active_account`; `POST /profile/channels/remove` takes the identity dependency, as every
+    other remove on this router does. Both answers are asserted, so whichever side #1010 moves turns a
+    test red here rather than letting one surface drift away from the other unnoticed."""
+    owner = f"gate-profile-remove-{uuid.uuid4().hex[:8]}"
+    uid = _create_user(owner)
+    token = _token_for(uid)
+    sid = _seed_server(uid)
+    keep = _add_channel(uid)
+    drop = _add_channel(uid)
+    exclusion = _add_blacklist(uid, sid)
+    _set_state(uid, active=False)
+
+    with TestClient(app) as c:
+        _login(c, owner, USER_PASS)
+        csrf = _profile_csrf(c)
+        r = c.post("/profile/channels/remove", data={"channel_id": str(drop), "csrf_token": csrf},
+                   follow_redirects=False)
+        assert r.status_code == 303, (r.status_code, r.headers.get("location"))
+        # A blacklist exclusion is its own kind of thing the account owns, and REST leaves this remove
+        # open (`admin/blacklist.py` takes `require_user`), so the page must too.
+        gone = c.post("/profile/blacklist/remove", data={"entry_id": str(exclusion),
+                                                         "csrf_token": csrf},
+                      follow_redirects=False)
+        assert gone.status_code == 303, (gone.status_code, gone.headers.get("location"))
+
+    with TestClient(app) as c:
+        c.headers["Authorization"] = f"Bearer {token}"
+        refused = c.delete(f"/admin/api/v1/channels/{keep}")
+        assert refused.status_code == 403 and "deactivated" in refused.json()["detail"]
+
+    assert _owned_ids(uid, NotifyChannel) == [keep]
+    assert _owned_ids(uid, UserBlacklist) == []
 
 
 def test_a_suspended_account_still_edits_hides_disables_revokes_and_deletes():
@@ -1122,7 +1257,10 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # did not — the guard is not weak, it is duplicated, and the duplicate lives in the set nobody
     # runs per change (#878, which also floats a cheap quick-set check that this pair equals the
     # live counts). The numbers are current again here so the long set's copy stays worth reading.
-    assert (fields, runtime) == (147, 122)
+    # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on
+    # the three doors that ask a signed-in account for its password again — keyed per account like
+    # #793's, because those doors are already authenticated.
+    assert (fields, runtime) == (148, 123)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")

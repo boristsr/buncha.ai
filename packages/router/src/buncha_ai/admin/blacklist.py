@@ -15,22 +15,42 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
 from ..models import Server, User, UserBlacklist
+from ..monitor.analytics import server_is_visible
 from ..schemas.admin import BlacklistCreate, BlacklistEntryOut
 from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1/blacklist", tags=["admin-blacklist"])
 
 
-async def _entry_out(db: AsyncSession, row: UserBlacklist) -> BlacklistEntryOut:
-    """One row with its target's name resolved; a tombstoned target still has a name."""
+async def _entry_out(db: AsyncSession, row: UserBlacklist, viewer: User) -> BlacklistEntryOut:
+    """One row with its target's name resolved **when the viewer may see that target** (#962).
+
+    A server's name is its public-id prefix, and #206 withholds a foreign server's identity from an
+    account that neither owns it nor holds a grant for it. An entry can be created by `server_id`
+    alone, so resolving the name unconditionally turned the caller's own list into a read of somebody
+    else's machine: `POST /blacklist {"server_id": 7}` then `GET /blacklist` answered with that
+    server's name to a caller who could not see it anywhere else. `analytics.server_is_visible()` is
+    the fleet rule's single-row form, so this door and the Servers and Analytics pages answer the
+    visibility question the same way; a withheld name is `None`, never a guess, and the id is still
+    returned because the entry needs to be readable and removable by something.
+
+    An account's username is not withheld. The Leaderboard publishes usernames to every signed-in
+    account by ruling (#645), so naming a fleet the caller excluded tells them nothing the roster
+    they can already read does not.
+    """
     server_name: str | None = None
     owner_name: str | None = None
     if row.server_id is not None:
-        server = await db.get(Server, row.server_id)
-        server_name = server.name if server is not None else None
+        seen = await server_is_visible(
+            db, row.server_id, user_id=viewer.id, is_admin=admin_authority_holds(viewer)
+        )
+        if seen:
+            server = await db.get(Server, row.server_id)
+            server_name = server.name if server is not None else None
     if row.owner_id is not None:
         owner = await db.get(User, row.owner_id)
         owner_name = owner.username if owner is not None else None
@@ -57,7 +77,7 @@ async def list_blacklist(
             .order_by(UserBlacklist.id)
         )
     ).all()
-    return [await _entry_out(db, row) for row in rows]
+    return [await _entry_out(db, row, user) for row in rows]
 
 
 @router.post("", response_model=BlacklistEntryOut, status_code=201)
@@ -122,7 +142,7 @@ async def create_blacklist_entry(
     db.add(row)
     await db.commit()
     await db.refresh(row)
-    return await _entry_out(db, row)
+    return await _entry_out(db, row, user)
 
 
 @router.delete("/{entry_id}", status_code=204)

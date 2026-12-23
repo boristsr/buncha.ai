@@ -37,6 +37,7 @@ from typing import ClassVar
 import httpx
 
 from ...models import EngineType
+from ..body_limit import read_bounded
 
 # Normalized capability vocabulary surfaced to agents (#85, #64). Lives here so adapters and
 # their callers share one definition; engine_enrich re-exports it for existing callers.
@@ -209,11 +210,16 @@ class ProbeCache:
 
     async def response(self, path: str) -> httpx.Response | None:
         """GET once per cycle, returning the raw response at any status (the #139 gate
-        probes read 401/403/503 envelopes); None when the engine is unreachable."""
+        probes read 401/403/503 envelopes); None when the engine is unreachable.
+
+        Capped while reading (#949): an engine answering more than `max_response_body_bytes` to a probe
+        path raises `AnswerBufferOverflow`, which this arm already reads as "no answer" — the router must
+        not hold somebody's 400 MB reply just because it asked politely.
+        """
         if path not in self._responses:
             try:
-                self._responses[path] = await self._client.get(path)
-            except Exception:  # transport offline / engine unreachable / tunnel closed
+                self._responses[path] = await read_bounded(self._client, "GET", path)
+            except Exception:  # transport offline / engine unreachable / tunnel closed / answer too large
                 self._responses[path] = None
         return self._responses[path]
 
@@ -250,10 +256,12 @@ class ProbeCache:
         """POST a JSON body and report ``(status_code, parsed JSON body or None)``; the status
         code carries the verdict while the body is parsed only when it is JSON at all. Never
         cached — POST bodies differ per call (the Ollama /api/show fan-out, one-shot protocol
-        probes). status None means the transport failed."""
+        probes). status None means the transport failed, or the answer was over #266's cap (#949):
+        an engine that replies 400 MB to a probe has not given the router a verdict.
+        """
         try:
-            resp = await self._client.post(path, json=body)
-        except Exception:  # transport offline / engine unreachable / tunnel closed
+            resp = await read_bounded(self._client, "POST", path, json=body)
+        except Exception:  # transport offline / engine unreachable / tunnel closed / answer too large
             return None, None
         parsed: object = None
         if "json" in resp.headers.get("content-type", ""):
@@ -269,8 +277,8 @@ class ProbeCache:
         another method, 404 that nothing listens at it (#192 protocol probes)."""
         if path not in self._options:
             try:
-                self._options[path] = (await self._client.options(path)).status_code
-            except Exception:  # transport offline / engine unreachable / tunnel closed
+                self._options[path] = (await read_bounded(self._client, "OPTIONS", path)).status_code
+            except Exception:  # transport offline / engine unreachable / tunnel closed / answer too large
                 self._options[path] = None
         return self._options[path]
 
@@ -279,11 +287,12 @@ class ProbeCache:
         failed. Raw text rather than parsed JSON: a probe that reads a *sentence* out of a reply must
         not depend on the engine answering JSON at all (#197's feature battery claims a route on the
         field name its schema demands, and not every engine wraps that in JSON). Never cached — every
-        probe body is one-shot.
+        probe body is one-shot. An answer over #266's cap counts as no answer at all, the same as a
+        transport failure (#949).
         """
         try:
-            resp = await self._client.post(path, json=body)
-        except Exception:  # transport offline / engine unreachable / tunnel closed
+            resp = await read_bounded(self._client, "POST", path, json=body)
+        except Exception:  # transport offline / engine unreachable / tunnel closed / answer too large
             return None, ""
         return resp.status_code, resp.text
 

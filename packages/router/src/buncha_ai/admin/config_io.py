@@ -68,7 +68,12 @@ from ..proxy.discovery import (
     NESTED_REFUSED_NOTICE,
     nested_router_verdict,
 )
-from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.ssrf import (
+    EngineUrlVerdict,
+    note_insecure_transport,
+    validate_engine_url,
+    validate_tunnel_engine_url,
+)
 from ..reasoning import (
     SOURCE_DECLARED,
     ReasoningError,
@@ -1415,6 +1420,16 @@ async def _apply_servers(
                     result["servers_skipped"] += 1
                     continue
                 entry_verdict = verdict
+            else:
+                # #951: a tunnel entry's URL is never dialled by this router, but the same document is what
+                # an operator can export and re-import, and the server's command is printed from it. Skip the
+                # entry whose URL is not a URL.
+                try:
+                    validate_tunnel_engine_url(engine_url)
+                except ValueError as exc:
+                    log.warning("config_server_skipped", name=name, reason=str(exc))
+                    result["servers_skipped"] += 1
+                    continue
             server = Server(
                 owner_id=admin_id,
                 name=name,
@@ -1527,6 +1542,17 @@ async def _apply_servers(
                     # Logged after the commit below, with the key as it stands afterwards — an import
                     # may have just set or cleared it, and the line is about the saved row.
                     url_verdict = verdict
+                else:
+                    # #951: the same row-mode rule, applied to the guard a tunnel row does need. Nothing
+                    # dials this URL, so the address policy stays out of it — but `connect-instructions`
+                    # and *Regenerate token* print it back inside the command an operator pastes, and the
+                    # document this came from is itself re-importable.
+                    try:
+                        validate_tunnel_engine_url(allowed.engine_url)
+                    except ValueError as exc:
+                        log.warning("config_server_skipped", name=name, reason=str(exc))
+                        result["servers_skipped"] += 1
+                        continue
                 existing.engine_url = allowed.engine_url
             if allowed.max_concurrent is not None:
                 existing.max_concurrent = allowed.max_concurrent

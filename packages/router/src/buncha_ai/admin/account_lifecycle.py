@@ -327,11 +327,16 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
     # suspension keeps the account manageable, so its identity is still readable in its own row.
     await capture(db, target)
 
-    await deactivate_user(db, target.id or -1)
+    erased_id = target.id or -1
+    await deactivate_user(db, erased_id)
     await db.commit()
-    # #395: after the commit, not inside the cascade — see the note in `cascade.deactivate_user`.
-    # The tombstone has to be what a reader can see before the parked-owner cache forgets it, or the
-    # next request repopulates the cache with the account still live.
+    # Both cache flushes belong after this commit, not inside the cascade — see the note in
+    # `cascade.deactivate_user`. The tombstone has to be what a reader can see before either cache
+    # forgets it, or the next request repopulates it with the account still live: for the parked-owner
+    # set that costs a minute of routing (#395), and for the principal cache it costs a minute of a
+    # deleted account's keys still authenticating (#959). Naming only this account's principals keeps
+    # every other tenant's cached read (#449).
+    evict_user_keys(erased_id)
     clear_owner_gate_cache()
 
     # One trail row per machine the cascade tombstoned (#299). Deleting one server through its own

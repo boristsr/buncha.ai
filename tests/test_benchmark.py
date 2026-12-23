@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import itertools
+import json
 import os
 import uuid
 from datetime import timedelta
@@ -148,9 +149,17 @@ class _Response:
             "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}],
             "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens},
         }
+        # #949: the press now reads an engine's answer through `read_bounded`, which consults the declared
+        # size and then the chunks. Stubbing both keeps the double honest about the surface it replaces;
+        # the bytes are exactly the payload `json()` returns.
+        self._body = json.dumps(self._payload).encode()
+        self.headers = {"content-type": "application/json", "content-length": str(len(self._body))}
 
     def json(self) -> dict:
         return self._payload
+
+    async def aiter_bytes(self):
+        yield self._body
 
 
 class _Engine:
@@ -209,6 +218,14 @@ class _Engine:
         if self.sched is not None and self.arrives_after == len(self.calls):
             self.sched.active = 1
         return resp
+
+    # #949: the press reads its answer through the bounded reader, which asks the client for a *streamed*
+    # response rather than a buffered one. The stub offers the same shape — one chunk of the answer `post`
+    # would have returned — because the seam under test is "the engine cannot tell the two apart", and
+    # since #949 that includes how the body arrives.
+    @contextlib.asynccontextmanager
+    async def stream(self, method, path, *, json=None, timeout=None, **kwargs):  # noqa: ASYNC109
+        yield await self.post(path, json=json or {}, timeout=timeout)
 
     async def aclose(self) -> None:
         pass

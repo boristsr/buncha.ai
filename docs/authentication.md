@@ -77,10 +77,18 @@ replacement and revoke the old row.
 - Every state-changing web route enforces it — all 31 `POST` handlers in `admin/web.py` call
   `validate_csrf()` — so no form bypasses it by omitting the field, and a missing or mismatched
   token is a `403`, not a silent accept.
-- The admin REST API is reachable with the session cookie too, but it is protected by the same
-  cookie flag: `SameSite=Lax` means the session cookie is **never sent on a cross-site POST**, and
-  the REST bodies are JSON on top of that. Bearer-token requests carry no cookies, so there is no
-  cross-site surface for a scripted agent.
+- The admin REST API is reachable with the session cookie too, and it has **no CSRF field to
+  compare** — its bodies are documents an agent builds, not forms. `SameSite=Lax` is the default that
+  keeps a browser from sending the cookie on a cross-site POST, and it was documented as the whole
+  protection; that claim was too strong (#964). Lax is a browser's rule rather than the server's, its
+  POST half has a grace window for a cookie set within the last two minutes in Chrome, and a client
+  that is not a browser can attach any origin it likes. So the server answers it: a mutating request
+  on `/admin/api/v1/...` that carries the session cookie is refused `403` when `Sec-Fetch-Site` says
+  `cross-site`, or when `Origin` — failing that, `Referer` — names a place that is neither this
+  request's `Host` nor `BUNCHA_AI_PUBLIC_URL` (`admin/origin_guard.py`). Absence is not evidence, so
+  curl and SDK clients that send none of those headers are unaffected, and a request carrying a
+  `Bearer` credential is left alone entirely: an admin API token cannot be attached by another site's
+  page, because CORS grants no credentials (`docs/api.md` §9).
 - A request that carries a Bearer header which fails is **not** retried with the session cookie
   (`auth/deps.py:57-58`): a mixed request cannot authenticate by accident.
 - One operational wrinkle: the CSRF cookie ages with the session (12 h). A form left open longer

@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
+from starlette.datastructures import Headers
 
 from buncha_ai import settings_catalog
 from buncha_ai.config import Settings, get_settings
@@ -234,7 +235,9 @@ def test_a_v6_address_and_a_v4_one_are_distinct_principals() -> None:
             self.host = host
 
     class _Req:
-        headers: dict[str, str] = {}
+        # Starlette's headers, not a dict: `client_ip` reads `getlist()`, and a dict has no such
+        # method and cannot carry a repeated header (#965).
+        headers = Headers({})
         client: object | None = None
 
     v6, v4 = _Req(), _Req()
@@ -247,7 +250,7 @@ def test_a_v6_address_and_a_v4_one_are_distinct_principals() -> None:
     # untouched; from a peer that is not listed the same request reports its peer instead of the
     # header, and with a list that names this peer the chain is read from the right (#443).
     class _Forwarded(_Req):
-        headers = {"x-forwarded-for": "2001:db8::5, 10.0.0.1"}
+        headers = Headers({"x-forwarded-for": "2001:db8::5, 10.0.0.1"})
 
     forwarded = _Forwarded()
     forwarded.client = _Peer("127.0.0.1")

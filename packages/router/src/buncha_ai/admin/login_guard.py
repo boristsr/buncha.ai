@@ -6,8 +6,9 @@ browser surface — the router's only limiter was the per-client-key bucket on `
 unreachable before a key is valid. Sign-up is the panel's other door that needs no credential, and
 unlike sign-in it is a *write* path: it can create account rows or approval requests (#290).
 
-Three per-address controls, one budget for the deployment as a whole, and one per-account bound on
-the identify door (#793) — all on by default (a guard that ships `off` protects nobody):
+Three per-address controls, one budget for the deployment as a whole, and two per-account bounds —
+on the identify door (#793) and on the password re-verification doors (#954) — all on by default (a
+guard that ships `off` protects nobody):
 
 1. **Per-username backoff** — the primary sign-in control. After `login_fail_threshold` failures
    against one username inside `login_fail_window_s`, each further attempt is answered only after a
@@ -47,6 +48,18 @@ the identify door (#793) — all on by default (a guard that ships `off` protect
    answers the same "No such key." whether the value was never a key or belongs to another account,
    so the bound cannot become a way to tell the two apart. Excess is answered `429` with
    `Retry-After`. 0 turns it off.
+6. **Per-account cap on confirming the password again** (#954) — `password_verify_limit_per_min`
+   re-verifications accepted per minute from one signed-in account, across all three doors that ask
+   for the current password: change it on the Profile page, erase the account there, and
+   `POST /admin/api/v1/users/me/delete`. Those doors call `verify_password_async` directly, so before
+   this ticket nothing stood in front of them — the sign-in cap and the username backoff are
+   `/login`'s — and a stolen session cookie or admin token could guess the current password at Argon2
+   speed: one verify is about 44 ms and at most three run at once (#398), roughly sixty a second. A
+   match there is not only a sign-in — it sets a password the attacker chose, or erases the account
+   permanently. Same shape as the bound above: keyed on the account, charged before the comparison
+   because the comparison is the work, refunded on a match so only failures cost. Excess is answered
+   `429` with `Retry-After` over REST and the same sentence as a flash on the page, and the password
+   is not compared at all on a refused attempt. 0 turns it off.
 
 Both address-keyed caps read the client address through `net.client_ip`, so both follow the same trust
 rule (#443): `X-Forwarded-For` is read only when the connection came from an address the operator listed
@@ -63,8 +76,10 @@ submitted fields: no username, no email, no invite code.
 
 State is process-local, like the rate limiter (`proxy/ratelimit.py`): updates happen inside the
 event loop with no intervening `await`, and every store is bounded — tracked usernames and address
-buckets by an LRU cap plus idle pruning, and refused sign-ups per address by `_MAX_REFUSALS_KEPT`,
-since a refused sign-up pays no delay and can therefore arrive far faster than a failed sign-in.
+buckets by an LRU cap plus idle pruning, refused sign-ups per address by `_MAX_REFUSALS_KEPT`, and
+the two storm-cooldown maps by the same LRU cap as the stores beside them. A key's **length** is a
+bound too (`names.MAX_NAME_LEN`, applied in `_guard_key`): a cap on entries alone would leave the
+bytes per entry to whoever posts the form, because the public form's field limit is 64 KiB (#448).
 That also means the guard's budget is per worker, so a deployment with N workers multiplies what an
 attacker gets; `docs/deployment.md` keeps the service at one replica, and scaling out needs shared
 guard state, which is not built.
@@ -78,21 +93,32 @@ from dataclasses import dataclass
 
 from ..config import get_settings
 from ..logging_config import get_logger
+from ..names import MAX_NAME_LEN
 from ..notify.events import LoginStorm, SignupGlobalStorm, SignupStorm
 from ..notify.manager import emit as notify_emit
 from .name_checks import fold_name
 
 
 def _guard_key(username: str) -> str:
-    """The identity the guard tracks a username under (#677): the folded name.
+    """The identity the guard tracks a username under (#677): the folded name, capped in length.
 
     The backoff is per username, so before this `Alice`, `alice` and `ALICE` were three separate
     budgets spent on one guessed account — case rotation was a free way around the delay. The fold
     is `name_checks.fold_name`, the same rule the uniqueness checks use, so the guard's key and the
     account's name cannot disagree about when two spellings are one name. What the Users page and
     the `login_storm` event show is this key: the account being attacked, not each spelling.
+
+    The cap is #957. `/login` is a public form, so one field arrives at 64 KiB (#448) with no length
+    check of its own, and `_failures` is bounded by how many usernames it tracks rather than by how
+    big each one is: a run of oversized names therefore grew the guard's heap by the field cap times
+    `_MAX_TRACKED`, and every one of those names was also written out in the `login_storm` log line and
+    onto the notification bus. The cap goes here, the one place all four readers get their key, so the
+    guard, the Users page and the event cannot disagree about the spelling they are showing. A name
+    this long cannot be an account in practice (`names.MAX_NAME_LEN` is the `maxlength` every other
+    typed-name input declares), and two hypothetical names sharing a 120-character prefix would share
+    one backoff — the cost worth paying for a bound that holds.
     """
-    return fold_name(username.strip())
+    return fold_name(username.strip())[:MAX_NAME_LEN]
 
 
 def _log():
@@ -175,13 +201,21 @@ _address_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 # #793: account -> identify bucket. The identify door is authenticated, so its bound is keyed on the
 # account rather than the address; same bucket shape, same charge-first/refund-on-match semantics.
 _identify_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
-# username -> when its last login_storm was emitted (cooldown).
-_storm_emitted: dict[str, float] = {}
+# #954: account -> password re-verification bucket. Three doors ask an already-signed-in account for
+# its current password again, and none of them was bounded: the sign-in cap and the username backoff
+# are `/login`'s. Keyed on the account, not the address, for the same reason as the bucket above —
+# the caller has already identified itself, and an address-keyed figure would let one stolen session
+# guess faster by changing where it arrives from.
+_verify_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
+# username -> when its last login_storm was emitted (cooldown). A cooldown store is bookkeeping an
+# attacker can name, so it is LRU-bounded like the stores above it (#957): an evicted entry only means
+# that username's next threshold crossing notifies again, which is a duplicate event, not an open door.
+_storm_emitted: OrderedDict[str, float] = OrderedDict()
 # #290: address -> sign-up buckets, and the refusals that address has caused. Sign-up is bounded on
 # the address rather than a username, because the form creates rows before any identity exists.
 _signup_buckets: OrderedDict[str, _IpBucket] = OrderedDict()
 _signup_refusals: OrderedDict[str, list[float]] = OrderedDict()
-_signup_storm_emitted: dict[str, float] = {}
+_signup_storm_emitted: OrderedDict[str, float] = OrderedDict()
 # #452: the deployment-wide sign-up budget — one bucket for the whole router, and the monotonic stamps
 # of the attempts that found it empty. Keyed on nothing at all: that is the point. An address-keyed
 # figure is worth one attempt per second to anyone who can change source address, and this half of the
@@ -204,6 +238,7 @@ def reset_login_guard() -> None:
     _signup_over_budget.clear()
     _signup_global_storm_emitted = None
     _identify_buckets.clear()
+    _verify_buckets.clear()
 
 
 def _limits() -> tuple[int, int, float, int]:
@@ -340,6 +375,46 @@ def refund_key_identify(user_id: int) -> None:
     _refund_address_token(_identify_buckets, f"user:{user_id}", limit)
 
 
+def password_verify_refusal(retry_after: int) -> str:
+    """The one sentence both doors answer when the account's re-verification budget is empty (#954).
+
+    Shared rather than written twice because the page and the REST route describe one flag, and #60's
+    rule is that they say it in the same words. It names the wait, not the password: the attempt that
+    reads this has not been compared, so nothing here can hint at whether the guess was close.
+    """
+    return f"Too many attempts to confirm your password. Try again in {retry_after} seconds."
+
+
+def charge_password_verify(user_id: int) -> int | None:
+    """Consume one password re-verification token for the account; `Retry-After` seconds when out.
+
+    #954's bound on the three doors that ask a signed-in account for its current password again, and
+    it follows this module's pattern rather than inventing a second one: the charge lands **before**
+    `verify_password_async`, because that Argon2 comparison is the work an attacker is spending the
+    router's CPU on, and `refund_password_verify` gives it back when the password matches, so an
+    operator who mistypes once and then gets it right is not punished while a guessing run is — a run
+    of misses is exactly what that attack produces. Keyed on the account, like #793's identify bucket:
+    the door is authenticated, and a per-address figure would let one stolen session guess faster by
+    arriving from elsewhere. `password_verify_limit_per_min = 0` disables the cap.
+    """
+    limit = get_settings().password_verify_limit_per_min
+    if limit <= 0:
+        return None
+    retry_after = _take_address_token(_verify_buckets, f"user:{user_id}", limit, time.monotonic())
+    if retry_after is not None:
+        _log().warning("password_verify_capped", user_id=user_id, limit=limit,
+                       retry_after=retry_after)
+    return retry_after
+
+
+def refund_password_verify(user_id: int) -> None:
+    """Return the token a re-verification paid when the password matched (#954)."""
+    limit = get_settings().password_verify_limit_per_min
+    if limit <= 0:
+        return
+    _refund_address_token(_verify_buckets, f"user:{user_id}", limit)
+
+
 def charge_signup_address(ip: str | None) -> int | None:
     """Consume one sign-up token for the address (#290); `Retry-After` seconds when out of tokens.
 
@@ -361,14 +436,29 @@ def charge_signup_address(ip: str | None) -> int | None:
 
     _log().warning("signup_ip_capped", ip=key, limit=limit, retry_after=retry_after)
     refusals, saturated = _record_signup_refusal(key, now)
-    last = _signup_storm_emitted.get(key)
-    if last is None or now - last >= _STORM_COOLDOWN_S:
-        _signup_storm_emitted[key] = now
+    if _storm_is_due(_signup_storm_emitted, key, now):
         notify_emit(SignupStorm(
             address=key, refusals=refusals, window_s=int(_SIGNUP_STORM_WINDOW_S), saturated=saturated
         ))
         _log().warning("signup_storm", address=key, refusals=refusals, saturated=saturated)
     return retry_after
+
+
+def _storm_is_due(store: OrderedDict[str, float], key: str, now: float) -> bool:
+    """Whether to emit a storm event for ``key`` now, remembering that it was emitted.
+
+    One helper for both storm events (#957) so the two cooldowns cannot drift, and so the store is
+    bounded like the ones beside it. The order matters: an existing key refreshes its position rather
+    than counting as new, so a long run against one username cannot push other usernames' cooldowns
+    out of the store.
+    """
+    last = store.get(key)
+    if last is not None and now - last < _STORM_COOLDOWN_S:
+        return False
+    if key not in store and len(store) >= _MAX_TRACKED:
+        store.popitem(last=False)
+    store[key] = now
+    return True
 
 
 def _record_signup_refusal(key: str, now: float) -> tuple[int, bool]:
@@ -562,12 +652,12 @@ def record_sign_in_failure(username: str) -> int:
     _failures[username] = stamps
     _failures.move_to_end(username)
 
-    if threshold > 0 and len(stamps) >= threshold:
-        last = _storm_emitted.get(username)
-        if last is None or now - last >= _STORM_COOLDOWN_S:
-            _storm_emitted[username] = now
-            notify_emit(LoginStorm(username=username, failures=len(stamps), window_s=window_s))
-            _log().warning("login_storm", username=username, failures=len(stamps), window_s=window_s)
+    # `and`, not nesting, because `_storm_is_due` records the emission: the short-circuit order is
+    # the same one the two checks had before, and a username below the threshold never touches it.
+    if (threshold > 0 and len(stamps) >= threshold
+            and _storm_is_due(_storm_emitted, username, now)):
+        notify_emit(LoginStorm(username=username, failures=len(stamps), window_s=window_s))
+        _log().warning("login_storm", username=username, failures=len(stamps), window_s=window_s)
     return len(stamps)
 
 

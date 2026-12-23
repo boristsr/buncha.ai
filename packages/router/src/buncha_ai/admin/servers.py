@@ -55,7 +55,12 @@ from ..proxy.route_matrix import (
     matrix_source_map,
     stored_matrix,
 )
-from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.ssrf import (
+    EngineUrlVerdict,
+    note_insecure_transport,
+    validate_engine_url,
+    validate_tunnel_engine_url,
+)
 from ..proxy.stream_upstream import stream_to_upstream_state
 from ..routing import benchmark
 from ..routing.cut import return_to_service, take_out_of_service
@@ -335,6 +340,19 @@ def _validate_direct_url(engine_url: str) -> EngineUrlVerdict:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+def _validate_tunnel_url(engine_url: str) -> None:
+    """Shape-check a tunnel-mode engine URL; surface a violation as a 422 (#951).
+
+    Not the SSRF guard: this router never dials a tunnel server's URL, so the address policy has nothing to
+    say about it and loopback is the expected value. What makes it worth refusing is that the string is
+    written into the agent command the page hands out — see `proxy/ssrf.validate_tunnel_engine_url`.
+    """
+    try:
+        validate_tunnel_engine_url(engine_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.post("", response_model=ServerCreated, status_code=201)
 async def create_server(
     payload: ServerCreate,
@@ -386,6 +404,11 @@ async def create_server(
     verdict: EngineUrlVerdict | None = None
     if payload.connect_mode == ConnectMode.direct:
         verdict = _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
+    else:
+        # #951: nothing here dials a tunnel row's URL, so the address guard has no opinion on it — but this
+        # route is the one that prints the URL back as a command to run, and it is owner-**or**-admin, so a
+        # foreign row's payload reached an admin's clipboard too.
+        _validate_tunnel_url(payload.engine_url)
     # #207: a name the caller did not supply is generated (`Galloping-Goliath`), not the literal
     # "server" that collided on the second registration. A supplied name is checked against both
     # halves of the shared `<prefix>/<rest>` namespace — an active server's name and a live
@@ -826,6 +849,11 @@ async def update_server(
             # what the router puts on a public path.
             server.insecure_transport = verdict.insecure_transport
             url_verdict = verdict
+        else:
+            # #951: a tunnel row's URL still reaches the operator as a command, through
+            # `regenerate-token` and `connect-instructions`, so a re-pointed tunnel row is checked for shape
+            # even though this router will never dial it.
+            _validate_tunnel_url(payload.engine_url)
         server.engine_url = payload.engine_url
     if payload.max_concurrent is not None:
         server.max_concurrent = payload.max_concurrent

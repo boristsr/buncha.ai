@@ -57,7 +57,7 @@ from ..settings_runtime import (
     mask_secret_map,
     masked_secret_keys,
 )
-from .body_guard import MAX_ADMIN_BODY_BYTES, announced_body_too_large, human_body_limit
+from .body_guard import MAX_ADMIN_BODY_BYTES, body_too_large, human_body_limit
 from .config_io import (
     ConfigRefusal,
     apply_config,
@@ -386,7 +386,7 @@ async def _settings_out() -> SettingsOut:
 async def read_settings(admin: User = Depends(require_admin)) -> SettingsOut:
     """The runtime-editable settings, as three maps (admin only).
 
-    `effective` is the current value of every runtime-editable key — 122 of the router's 147 settings
+    `effective` is the current value of every runtime-editable key — 123 of the router's 148 settings
     fields; `overrides` holds only those changed at runtime, which are persisted in the database and
     therefore survive a restart; `defaults` is what a reset restores, i.e. the environment and
     startup values. Secrets and boot-only fields (the two signing secrets, the data dir, host and
@@ -787,13 +787,16 @@ async def _read_config_document(request: Request, format: str) -> dict[str, Any]
     # format decides which parser the body gets, so an unrecognised spelling has to be refused before
     # anything is parsed rather than producing a parse error blamed on the caller's document.
     fmt = _config_format(format)
-    if announced_body_too_large(request):
+    if body_too_large(request):
         raise HTTPException(
             status_code=413,
             detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",
         )
     raw = await request.body()
-    if len(raw) > MAX_ADMIN_BODY_BYTES:  # chunked transfer: nothing was announced
+    if len(raw) > MAX_ADMIN_BODY_BYTES:
+        # Belt, not the working check (#953): the floor reads this route's body and refuses anything over
+        # the ceiling before the handler runs, so `raw` cannot reach here oversized — unless a deployment
+        # mounts the app without the middleware, which is why the line stays.
         raise HTTPException(
             status_code=413,
             detail=f"Config document exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} import limit",

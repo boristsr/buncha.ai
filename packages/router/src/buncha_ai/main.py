@@ -35,6 +35,7 @@ from .admin import virtual as admin_virtual
 from .admin import web as admin_web
 from .admin.body_guard import AdminBodyFloor
 from .admin.config_io import seed_config_from_yaml
+from .admin.origin_guard import AdminOriginFloor
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
 from .config import Settings, get_settings
@@ -339,6 +340,13 @@ def create_app() -> FastAPI:
     # guard itself: §7's `max_request_body_bytes` in `proxy/router.py:_read_body` is that surface's bound, at
     # a ceiling an order of magnitude larger because a prompt is a payload and a form is not.
     app.add_middleware(AdminBodyFloor)
+
+    # Cross-site refusal for cookie-authenticated admin API writes (#964): mounted above the body floor,
+    # so a hostile request is answered without its body ever being buffered, and below CORS, the
+    # slow-response guard and the hardening headers, so its 403 leaves with the same headers as any other
+    # admin answer. One floor for the whole prefix, because thirteen routers declare this surface and a
+    # check added per router is #600's gap with a different name.
+    app.add_middleware(AdminOriginFloor)
 
     # CORS (#118): deny-all is the default posture — with an empty origin list no CORS
     # middleware is mounted at all and every surface keeps the browser-blocking behavior

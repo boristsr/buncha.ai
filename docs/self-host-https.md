@@ -233,9 +233,10 @@ router's envelope.
 The third size is not a setting: the public sign-in and sign-up forms are bounded by the product at
 **512 KB per submission** (`admin/body_guard.py`, #448), with no file part and at most 8 fields. Those two
 routes are the only pages an anonymous visitor may POST to, and the bound is what stops a body from being
-buffered before the CSRF check and the per-address sign-in cap are consulted. It sits far below both
-figures above, so a proxy ceiling never has to cover it, and a `413` from the router on `/login` is this
-limit, not the proxy's.
+buffered before the CSRF check and the per-address sign-in cap are consulted. It is measured while the body
+is read rather than read off `Content-Length` (#953), so a submission that announces no length is still
+caught at 512 KB. It sits far below both figures above, so a proxy ceiling never has to cover it, and a
+`413` from the router on `/login` is this limit, not the proxy's.
 
 ## 6. Renewals, and what to watch
 

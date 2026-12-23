@@ -120,7 +120,12 @@ from ..proxy.engines import CAP_KEYS
 from ..proxy.errors import OpenAIAPIError
 from ..proxy.protocols import ANTHROPIC, OPENAI, parse_protocols, stored_protocols
 from ..proxy.route_matrix import load_matrices, matrix_view
-from ..proxy.ssrf import EngineUrlVerdict, note_insecure_transport, validate_engine_url
+from ..proxy.ssrf import (
+    EngineUrlVerdict,
+    note_insecure_transport,
+    validate_engine_url,
+    validate_tunnel_engine_url,
+)
 from ..proxy.stream_upstream import stream_to_upstream_state
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
@@ -167,7 +172,7 @@ from .api import TOKEN_MINT_REFUSAL
 from .body_guard import (
     MAX_ADMIN_BODY_BYTES,
     PublicFormTooLarge,
-    announced_body_too_large,
+    body_too_large,
     human_body_limit,
     read_public_form,
 )
@@ -180,25 +185,28 @@ from .keys import identify_own_key, last_used_by_key, owner_names_by_key
 from .login_guard import (
     charge_key_identify,
     charge_login_address,
+    charge_password_verify,
     charge_signup_address,
     charge_signup_global,
     clear_sign_in_failures,
+    password_verify_refusal,
     record_sign_in_failure,
     record_sign_in_success,
     refund_key_identify,
     refund_login_address,
+    refund_password_verify,
     refund_signup_address,
     sign_in_failure_total,
     sign_in_guard_rows,
     sign_in_penalty,
 )
 from .name_checks import (
+    account_name_taken,
     email_taken,
     fold_name,
     free_server_name,
     profile_name_taken,
     server_name_taken,
-    username_taken,
 )
 from .row_id import RowId
 from .server_authority import (
@@ -225,6 +233,7 @@ from .snippets import (
     pinned_params,
     render_snippets,
     validated_base_override,
+    validated_model_override,
 )
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
@@ -652,23 +661,55 @@ def _locale_choice_notice(stored: str | None) -> tuple[str, str]:
     return ("success", f"Language set to {i18n.locale_label(stored)}.")
 
 
+def _on_this_origin(value: str) -> bool:
+    r"""Whether `value` can only be read as a path on this origin (#963).
+
+    Three shapes have to fail, and the old single test caught one of them:
+
+    * a scheme or an authority — `https://evil.example/x`, and the protocol-relative `//evil.example`
+      a browser resolves against the current scheme;
+    * a **backslash**. `\evil.example` starts with a slash and is not `//`, so the previous guard
+      returned it, and Chrome, Firefox and Safari all normalise a backslash in a `Location` header
+      into a slash — which makes the response a redirect to another host while the router believes it
+      wrote a path on this one. That is a phishing shape the panel must not offer, even though the
+      form carries a CSRF token (#448): a token is trivial to obtain on any page of the panel.
+    * a **control character**. A tab, CR, LF or NUL inside the value is a header-splitting shape, not
+      part of a path, and nothing rejects it when the response header is written.
+
+    `urlsplit` decides the first shape rather than a prefix test, because there are several ways to
+    spell a host and a prefix test has to guess which one the caller picked. The query and fragment
+    survive: switching language should not lose the board or window someone was reading.
+    """
+    # Checked before stripping: a control character in the posted field means the caller did not
+    # send a path, and a stripped value would answer as though they had.
+    if not value or "\\" in value:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    value = value.strip()
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return False
+    # `//host` reaches here with no scheme, and a browser turns it into one.
+    return value.startswith("/") and not value.startswith("//")
+
+
 def _locale_return_path(request: Request, candidate: str) -> str:
     """Where the language switch sends the viewer back, restricted to a path on this origin.
 
     The form carries the page it was pressed on, because switching language should not navigate
     anyone away from what they were reading. That makes the value caller-supplied, so it is checked
-    rather than trusted: a leading slash, not a protocol-relative `//host`, and no scheme or host —
-    an attacker who could get a viewer to post this form must not be able to send their browser
-    somewhere else with it. With no usable value, the referer's own path is the answer, and `/` is
-    the last resort.
+    rather than trusted — :func:`_on_this_origin` lists the shapes that must not come back. With no
+    usable value the referer's own path is the answer, judged by the same rule: a referer is
+    caller-supplied too, and its path can carry a backslash or a doubled leading slash that a
+    leading-slash test accepts as a path on this origin. `/` is the last resort.
     """
-    path = candidate.strip()
-    if path.startswith("/") and not path.startswith("//"):
-        return path
+    if _on_this_origin(candidate):
+        return candidate.strip()
     referer = request.headers.get("referer", "")
     if referer:
         path = urlsplit(referer).path
-        if path.startswith("/") and not path.startswith("//"):
+        if _on_this_origin(path):
             return path
     return "/"
 
@@ -1110,8 +1151,10 @@ async def signup_submit(
         if verdict == email_validation.UNDELIVERABLE:
             field_errors["email"] = email_validation.UNDELIVERABLE_HINT
 
-    if "username" not in field_errors and await username_taken(db, username):
-        field_errors["username"] = "That username is already taken."
+    if "username" not in field_errors:
+        refusal = await account_name_taken(db, username)
+        if refusal is not None:
+            field_errors["username"] = f"{refusal}."
     if "email" not in field_errors and await email_taken(db, email):
         field_errors["email"] = "That email address is already registered."
 
@@ -1200,6 +1243,12 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     One read of the account's own rows, target names resolved beside them: the page shows a name,
     never a bare id, and a tombstoned target still resolves (server and user rows are tombstoned,
     not deleted, so the name survives for the entry to be read and removed by).
+
+    A server the viewer cannot see is the exception (#962). An entry can be created over REST by
+    `server_id` alone, so an account that guessed an id naming a machine it neither owns nor holds a
+    grant for would otherwise read that machine's name here — a name #206 withholds from it on every
+    other page. `analytics.server_is_visible()` is the same predicate the Analytics and Servers reads
+    use, and the row falls back to its id, which is still enough to remove the entry.
     """
     rows = (
         await db.exec(
@@ -1211,7 +1260,10 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     for row in rows:
         if row.server_id is not None:
-            server = await db.get(Server, row.server_id)
+            visible = await analytics.server_is_visible(
+                db, row.server_id, user_id=user.id, is_admin=admin_authority_holds(user)
+            )
+            server = await db.get(Server, row.server_id) if visible else None
             entries.append({
                 "id": row.id,
                 "kind": "server",
@@ -1330,8 +1382,20 @@ async def profile_password(
     errors: list[str] = []
     current_raw = current_password or ""
     new_raw = new_password or ""
+    # #954: this door and the two erase doors are the only places a signed-in account re-enters its
+    # password, and none of them had the sign-in guard in front of it — `login_ip_limit_per_min` and
+    # the username backoff are `/login`'s. A stolen cookie or admin token could therefore guess the
+    # current password here at Argon2 speed, and a match is not merely a sign-in: it installs a new
+    # password the attacker chose and revokes every other session (#276). The charge lands before the
+    # comparison because the comparison is the work, and a refused attempt never runs it.
+    retry_after = charge_password_verify(user.id)
+    if retry_after is not None:
+        return await _redirect(request, "/profile", category="error",
+                               message=password_verify_refusal(retry_after))
     if not await verify_password_async(user.password_hash, current_raw):
         errors.append("Current password is incorrect.")
+    else:
+        refund_password_verify(user.id)  # a correct password costs nothing (#793's pattern)
     if len(new_raw) < MIN_PASSWORD_LEN:
         errors.append(f"New password must be at least {MIN_PASSWORD_LEN} characters.")
     elif (too_long := _form_length(UserUpdate, "password", new_raw)) is not None:
@@ -1434,7 +1498,9 @@ async def profile_delete(
     and an administrator deleting it cannot drift into two different meanings of "deleted".
 
     The password is re-checked before anything runs, and a wrong or missing one writes nothing. The
-    cookie alone is not proof: it is the account's *access*, and this act has no undo. On success the
+    cookie alone is not proof: it is the account's *access*, and this act has no undo — which is why
+    #954's `password_verify_limit_per_min` bounds this door and the other two that re-verify a
+    password, and why a capped attempt is refused before the comparison rather than after it. On success the
     caller's own session is cleared on the response — the cascade makes the account inert, but a
     response that left a live cookie in the browser would keep sending a credential that now fails on
     every request, which is #288's reason for clearing it after a password change and the same fact
@@ -1452,8 +1518,15 @@ async def profile_delete(
             request, "/profile", category="error",
             message="Tick the confirmation: deleting an account cannot be undone.",
         )
+    # #954: bounded like the other two doors, for the sharpest reason of the three — a match here is
+    # irreversible. The charge precedes the comparison and a refusal never performs it.
+    retry_after = charge_password_verify(user.id)
+    if retry_after is not None:
+        return await _redirect(request, "/profile", category="error",
+                               message=password_verify_refusal(retry_after))
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
+    refund_password_verify(user.id)
     if await _has_other_admin(db, user):
         facts = await delete_account(db, user, user)
         response = await _redirect(request, "/login", category="success", message=facts.message())
@@ -2381,6 +2454,12 @@ async def profile_blacklist_add(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956): adding an exclusion is producing something
+    # new, and `admin/blacklist.py` already refused it over REST, so a parked account could reach its
+    # own blacklist only through here. Removing one stays open — that recourse is why the door is
+    # unlocked.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#blacklist")) is not None:
+        return resp
 
     errors: list[str] = []
     server_wanted = server.strip()
@@ -2580,6 +2659,11 @@ async def profile_channel_add(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956): a channel is a new thing, and
+    # `admin/channels.py` refused it over REST with `require_active_account`, so the Profile page was the
+    # only way a parked account could still register an outbound webhook.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#channels")) is not None:
+        return resp
 
     try:
         row = await prepare_channel(
@@ -2623,6 +2707,11 @@ async def profile_channel_test(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     validate_csrf(request, csrf_token)
+    # #292's rule, on this page's half of the door (#956). The button is the part that matters: it dials
+    # the stored target, and `POST /admin/api/v1/channels/{id}/test` already refused a parked account,
+    # so this was the one route where a suspended account could still make the router POST to a host.
+    if (resp := await _refuse_suspended_write(request, user, "/profile#channels")) is not None:
+        return resp
 
     row = await _own_channel(db, channel_id, user.id)
     if row is None:
@@ -3623,6 +3712,15 @@ async def servers_register(
             return await _redirect(
                 request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
             )
+    else:
+        # #951: this route prints the value back as the agent command, and the form accepted anything for a
+        # tunnel row. Loopback stays fine — the shape guard is about quotes and metacharacters, not address.
+        try:
+            validate_tunnel_engine_url(engine_url)
+        except ValueError as exc:
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
 
     token = None
     engine_key = upstream_api_key.strip() if upstream_api_key else ""
@@ -3913,6 +4011,16 @@ async def servers_update(
             )
         # #284: the badge follows the URL, so `http` → `https` clears it and the reverse sets it.
         server.insecure_transport = url_verdict.insecure_transport
+    elif url_changed:
+        # #951: a tunnel row's URL is re-printed as the agent command on this page and on
+        # *Regenerate token*, so a re-pointed tunnel row gets the shape check even though nothing here
+        # dials it.
+        try:
+            validate_tunnel_engine_url(url_form)
+        except ValueError as exc:
+            return await _redirect(
+                request, "/servers", category="error", message=f"Unsafe engine URL: {exc}"
+            )
     new_name = name_form
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
@@ -4754,9 +4862,13 @@ async def keys_config(
     ``$BUNCHA_AI_API_KEY`` — the secret was shown once at creation and is never re-read here.
     ``?base_url=`` overrides the public base the snippets print, within the limit #450 puts on it: the
     host has to be the one this router would print anyway, and a refused value is named on the page
-    rather than quietly dropped.
+    rather than quietly dropped. Its path is held to the characters a shell acts on (#952), because
+    Claude Code prints that base as an unquoted argument.
     ``?include_params=1`` embeds the baked model's pinned generation params (#150/#151).
     ``?model=`` picks which model the snippets bake, from the ids this key can address (#350);
+    an id outside the catalog is still baked and the page says it is unknown (#123), but text that is
+    not an id at all — a quote, a backtick, `$`, `;` or a pipe — is refused on the page, since the card
+    holds the model inside a double-quoted line the reader pastes into a shell (#952).
     ``?include_models=1`` writes those ids into OpenCode's ``models`` block, which is the only way
     its picker has anything to offer. Both flags are read by the handler (#771): a value that is
     neither yes nor no is off, and the page names the value it refused rather than answering the
@@ -4772,26 +4884,47 @@ async def keys_config(
     if record is None or (record.user_id != user.id and not admin_authority_holds(user)):
         return await _redirect(request, "/keys", category="error", message="Key not found.")
     own_base = client_base_url(get_settings(), request)
-    base_refusal: str | None = None
+    refusal_parts: list[str] = []
     override: str | None = None
+    wanted: str | None = None
     try:
         override = validated_base_override(base_url, allowed_netloc=base_netloc(own_base))
     except ValueError as exc:
         # Refused, and said: silently falling back left the operator reading snippets they believed
         # were built from the host they typed (#450). The page keeps its other query params live by
         # re-rendering here instead of redirecting.
-        override, base_refusal = None, str(exc)
+        override = None
+        refusal_parts.append(str(exc))
+    try:
+        # The same argument one line further down the template: this value is baked into
+        # `export ANTHROPIC_MODEL="…"`, so a quote in it ends the quoting and the reader pastes a second
+        # command. Nothing of it is echoed back — the refusal names the rule, not the payload (#952).
+        wanted = validated_model_override(model)
+    except ValueError as exc:
+        refusal_parts.append(str(exc))
     base = override or own_base
     # The catalog is the key's, not the viewer's: these snippets are for a credential, and the ids
     # it can route are what eligibility resolves for it (#350).
     principal, catalog = await key_config_view(db, record)
     ids = [m.public_id for m in catalog]
-    wanted = (model or "").strip()
     chosen = wanted or (ids[0] if ids else None)
     # An id outside the catalog is still printed rather than dropped (#123's REST contract): the
     # page says so, because a snippet that names an unroutable id is a 404 waiting for the operator.
     known = chosen is not None and chosen in ids
     params = await pinned_params(db, principal, chosen) if include_params else None
+    tools: list[dict[str, str]] = []
+    try:
+        tools = render_snippets(base, chosen, params, catalog if include_models else None,
+                                # Same figure the dropdown prints beside each id (#391), now also in the
+                                # configs themselves: an operator reads the window in the file they paste
+                                # rather than in the control they copied the file from (#709).
+                                context=model_context(catalog, chosen))
+    except ValueError as exc:
+        # The renderer's grammar caught the base this page derived — a `public_url` set to something a
+        # shell acts on (#952). Printing the cards would hand every key owner that payload, so the page
+        # says what is wrong with the setting instead of printing nothing at all.
+        tools = []
+        refusal_parts.append(str(exc))
     return render(
         request,
         "keys_config.html",
@@ -4804,13 +4937,9 @@ async def keys_config(
         include_params=include_params,
         include_models=include_models,
         params_injected=bool(params),
-        base_refusal=base_refusal,
+        snippet_refusal=_join_notes(*refusal_parts),
         note=flag_note,
-        tools=render_snippets(base, chosen, params, catalog if include_models else None,
-                              # Same figure the dropdown prints beside each id (#391), now also in the
-                              # configs themselves: an operator reads the window in the file they paste
-                              # rather than in the control they copied the file from (#709).
-                              context=model_context(catalog, chosen)),
+        tools=tools,
     )
 
 
@@ -5146,8 +5275,9 @@ async def users_create(
     email = email_validation.normalize_email(email_raw) if email_raw else None
     if email_raw and email is None:
         return await _redirect(request, "/users", category="error", message=email_validation.EMAIL_HINT)
-    if await username_taken(db, username):
-        return await _redirect(request, "/users", category="error", message="Username already exists.")
+    refusal = await account_name_taken(db, username)
+    if refusal is not None:
+        return await _redirect(request, "/users", category="error", message=f"{refusal}.")
     if email and await email_taken(db, email):
         return await _redirect(request, "/users", category="error", message="That email is already registered.")
     db.add(User(
@@ -5289,8 +5419,9 @@ async def users_approve(
     pending = await db.get(PendingSignup, pending_id)
     if pending is None:
         return await _redirect(request, "/users", category="error", message="Request not found.")
-    if await username_taken(db, pending.username):
-        return await _redirect(request, "/users", category="error", message="Username already taken.")
+    refusal = await account_name_taken(db, pending.username)
+    if refusal is not None:
+        return await _redirect(request, "/users", category="error", message=f"{refusal}.")
     db.add(User(username=pending.username, email=pending.email,
                 password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)
@@ -6127,8 +6258,9 @@ async def model_params_update(
         return RedirectResponse("/login", status_code=303)
     # #258: Starlette buffers a form — including any file field — with no limit, and this route only
     # reads a handful of fields. Refuse an oversized submission before the form is read, the same way
-    # the proxy refuses a body (§7).
-    if announced_body_too_large(request):
+    # the proxy refuses a body (§7). #953: `body_too_large` rather than the announced-header helper,
+    # because a chunked submission announces nothing and Starlette would have buffered it whole.
+    if body_too_large(request):
         return await _redirect(
             request, "/model-params", category="error",
             message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
@@ -6715,7 +6847,10 @@ async def settings_update(
     # this handler runs, which would put the size check below the thing it exists to bound.
     if (resp := await _require_admin_page(request, user)) is not None:
         return resp
-    if announced_body_too_large(request):
+    # `body_too_large`, not the announced-header helper: this is a self-guarded path, so the floor reads
+    # the body and leaves its measurement on the scope, and a chunked submission that announced nothing
+    # is refused here with this page's own flash instead of being buffered whole (#258, #953).
+    if body_too_large(request):
         return await _redirect(
             request, "/settings", category="error",
             message=f"Submission exceeds the {human_body_limit(MAX_ADMIN_BODY_BYTES)} form limit.",
