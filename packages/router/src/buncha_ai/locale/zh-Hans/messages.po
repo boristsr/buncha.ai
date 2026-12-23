@@ -4763,17 +4763,6 @@ msgstr "请求日志仅记录元数据（模型、状态、延迟、令牌数）
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings"
-" and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: "
-"it is how you diagnose a server, and it identifies a network source, not "
-"an account here."
-msgstr ""
-"来自其他账户但在你拥有的服务器上运行的行，会保留其耗时和令牌数 —— 这属于你的负载 —— "
-"并且显示为「另一个用户」/「另一个用户的密钥」而非具体名称。客户端地址保持可见：这是你诊断服务器的方式，它标识的是网络源而非此处账户。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one "

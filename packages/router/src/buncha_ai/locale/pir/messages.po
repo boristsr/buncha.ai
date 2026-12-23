@@ -5570,20 +5570,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings"
-" and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: "
-"it is how you diagnose a server, and it identifies a network source, not "
-"an account here."
-msgstr ""
-"A row from another account runnin' on a hull ye own keeps its timings and"
-" token counts — that be yer load — and reads \"another user\" / \"another"
-" user's key\" instead o' namin' 'em. The client address stays: 'tis how "
-"ye diagnose a hull, and it identifies a network source, not an account "
-"here, matey."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one "

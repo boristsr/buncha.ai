@@ -886,6 +886,10 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 
 /* Soft-delete tombstones + list filters (§16.8) */
 .filterbar { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0 0 1rem; }
+/* #1078: request-log Window/View filters are buttons in a compact group, with the active one picked out. */
+.filter-buttons { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin: 0 0 0.75rem; }
+.filter-buttons .btn { padding: 0.3rem 0.75rem; font-size: 0.85rem; }
+.filter-buttons .btn.active { border-color: var(--accent); color: var(--accent); background: rgba(var(--accent-rgb), 0.14); }
 .chip {
   padding: 0.25rem 0.7rem; border-radius: 999px; text-decoration: none;
   background: rgba(var(--overlay-rgb), 0.06); color: var(--muted); font-size: 0.85rem;

@@ -23,35 +23,29 @@
       <a href="{{ range_url }}">{% trans %}Back to the last {{ window }} hours{% endtrans %}</a>
     </p>
   {% else %}
-    <p class="muted">
-      {% trans %}Window:{% endtrans %}
+    <div class="filter-buttons" role="group" aria-label="{% trans %}Window:{% endtrans %}">
+      <span class="muted">{% trans %}Window:{% endtrans %}</span>
       {# The range chips are unit abbreviations (`1h`, `30d`), not words a locale would reorder, so
          they stay as the page wrote them — #353's rule is a catalog holds copy, not every glyph. #}
-      <a class="{{ 'active' if window == 1 else '' }}" href="/requests?window=1">1h</a> ·
-      <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
-      <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
-      <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
-      {# #391: the corpus's first real plural site. `{{ 's' if window != 1 else '' }}` is English's
-         one-form rule written by hand in the template, and no other language honours it, so this uses
-         `{% pluralize %}` — which extracts as the `(singular, plural)` pair `ngettext` needs and is
-         the reason `i18n` installs `ngettext` at all. Byte-identical English in both cases: the two
-         forms are the two strings the conditional was producing. #}
+      <a class="btn btn-secondary{{ ' active' if window == 1 else '' }}"{% if window == 1 %} aria-current="page"{% endif %} href="/requests?window=1">1h</a>
+      <a class="btn btn-secondary{{ ' active' if window == 24 else '' }}"{% if window == 24 %} aria-current="page"{% endif %} href="/requests?window=24">24h</a>
+      <a class="btn btn-secondary{{ ' active' if window == 168 else '' }}"{% if window == 168 %} aria-current="page"{% endif %} href="/requests?window=168">7d</a>
+      <a class="btn btn-secondary{{ ' active' if window == 720 else '' }}"{% if window == 720 %} aria-current="page"{% endif %} href="/requests?window=720">30d</a>
+      {% set window_note %}
       {% if admin_view %}
-        — {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
+        {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
       {% else %}
-        — {% trans n=window %}last {{ n }} hour for your requests and the requests that ran on servers you own{% pluralize %}last {{ n }} hours for your requests and the requests that ran on servers you own{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
+        {% trans n=window %}last {{ n }} hour for your requests and the requests that ran on servers you own{% pluralize %}last {{ n }} hours for your requests and the requests that ran on servers you own{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
       {% endif %}
-    </p>
+      {% endset %}
+      <span class="muted" title="{{ window_note | striptags | trim }}">{{ window_note | striptags | trim }}</span>
+    </div>
   {% endif %}
-  <p class="muted">
-    {% trans %}View:{% endtrans %}
-    <a class="{{ 'active' if not errors_only else '' }}" href="/requests?{{ view_query }}">{% trans %}All requests{% endtrans %}</a> ·
-    <a class="{{ 'active' if errors_only else '' }}" href="/requests?{{ view_query }}&errors_only=1">{% trans %}Errors only{% endtrans %}</a>
-    {# #391: the whole definition of "failed" is one message, including the ticket references and the
-       wire words inside backticks. Splitting it at the colon would let a translator reorder halves of
-       a single definition. #}
-    — {% trans trimmed %}every row the router counts as failed: an engine 4xx or 5xx, a transport failure, and the router's own admission refusals. A refusal row names no server, because the router answered it before choosing one.{% endtrans %}
-  </p>
+  <div class="filter-buttons" role="group" aria-label="{% trans %}View:{% endtrans %}">
+    <span class="muted">{% trans %}View:{% endtrans %}</span>
+    <a class="btn btn-secondary{{ ' active' if not errors_only else '' }}"{% if not errors_only %} aria-current="page"{% endif %} href="/requests?{{ view_query }}">{% trans %}All requests{% endtrans %}</a>
+    <a class="btn btn-secondary{{ ' active' if errors_only else '' }}"{% if errors_only %} aria-current="page"{% endif %} href="/requests?{{ view_query }}&errors_only=1" title="{% trans trimmed %}every row the router counts as failed: an engine 4xx or 5xx, a transport failure, and the router's own admission refusals. A refusal row names no server, because the router answered it before choosing one.{% endtrans %}">{% trans %}Errors only{% endtrans %}</a>
+  </div>
   {% if error_class %}
     <p class="muted">
       {% trans %}Filtered by error class:{% endtrans %} <code>{{ error_class }}</code>
@@ -125,12 +119,6 @@
   <p class="muted">
     {% trans %}Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.{% endtrans %}
   </p>
-  {% if not admin_view %}
-    <p class="muted">
-      {% trans trimmed %}A row from another account that ran on a server you own keeps its timings and token counts — that is your load — and reads "another user" / "another user's key" instead of naming them. The client address stays: it is how you diagnose a server, and it identifies a network source, not an account here.{% endtrans %}
-    </p>
-  {% endif %}
-
   {% if requests %}
     <div class="table-scroll">
     <table class="data request-log">
