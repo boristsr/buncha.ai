@@ -28,6 +28,10 @@ what arrives without asking a question about it.
 The same rule then reaches the two places in this loop that still trusted the peer: `json.loads` and the
 `req_data` id (both could raise, which is #265's cost on the agent's side), and the request body it
 accumulates — `buf["body"] +=` grew for as long as the peer kept sending frames, with no ceiling at all.
+Reviewing that commit found the two gaps still in the same loop, and they are the last section here: the
+ceiling counted `buffers` while `fin` moves a request into `tasks` (so an engine that never answered let a
+peer open work for free), and only `req_data` asked about its id — `req` indexes `buffers` with whatever
+arrived, which raises on `[]`, and `cancel` looked one up unchecked.
 
 What is *not* here: the container's `--network host`, the token's placement in the command, the `ws://`
 default, and image pinning. Those change the command every operator pastes and are #1039. The router-side
@@ -465,4 +469,93 @@ def test_the_agent_refuses_to_open_more_requests_than_it_will_hold(monkeypatch) 
 
     asyncio.run(go())
     assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["too_many_requests"] * 2, ws.sent
+    assert dials == []
+
+
+# ------------------------------------------------- the ceiling's other half, and the ids it indexes by
+def _silent_engine() -> tuple[httpx.AsyncClient, list[str]]:
+    """An engine that takes the request and never answers: a hung generation, or one that is merely slow.
+
+    Needed because the ceiling is about work that is *held*, and an in-flight request is held by its
+    task rather than by a buffer.
+    """
+    dials: list[str] = []
+    never = asyncio.Event()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        dials.append(f"{request.method} {request.url}")
+        await never.wait()
+        raise AssertionError("unreachable while the test's socket is open")
+
+    return httpx.AsyncClient(base_url="http://engine.test", transport=httpx.MockTransport(handler)), dials
+
+
+def test_work_that_is_answering_still_counts_against_the_ceiling(monkeypatch) -> None:
+    """`req` then `fin` moves a request out of `buffers` and into `tasks`, and only one dict was counted.
+
+    With the ceiling on `buffers` alone, a peer whose engine never answers opened in-flight work forever
+    without ever tripping the guard — and an in-flight request is not free: it holds the request body,
+    the engine connection, and whatever of the answer has been read. This is the ceiling the guard
+    intended, applied to the work rather than to one dict's length.
+    """
+    monkeypatch.setattr(agent, "MAX_OPEN_REQUESTS", 2)
+    engine, dials = _silent_engine()
+    frames: list[dict] = []
+    for rid in (1, 2, 3, 4):
+        frames.append(_req(rid=rid))
+        frames.append({"type": "req_data", "id": rid, "data": "", "fin": True})
+    ws = _FakeWS(frames)
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    # ids 1 and 2 became in-flight work, so 3 and 4 are refused rather than added to the pile.
+    errors = [f for f in ws.sent if f["type"] == "error"]
+    assert [f["code"] for f in errors] == ["too_many_requests"] * 2, ws.sent
+    assert [f["id"] for f in errors] == [3, 4], ws.sent
+    assert len(dials) <= 2, f"the ceiling let {len(dials)} requests reach the engine"
+
+
+@pytest.mark.parametrize("bad_id", [[], {}, "1", 1.5, True, None],
+                         ids=["list", "dict", "string", "float", "bool", "missing"])
+def test_a_request_id_that_is_not_an_integer_is_answered_not_raised(bad_id) -> None:
+    """`buffers[rid] = …` with `rid = []` raises `TypeError`, and a raise here ends the tunnel (#960).
+
+    `req_data` already refused a non-integer id; `req` asked only whether an id was present, so the one
+    frame that indexes by it was the one left unguarded. A string or float id was worse than a raise: it
+    was accepted, then never matched by the integer ids the router sends, so the request hung holding a
+    buffer nothing could close. A `bool` is refused because Python calls `True` the integer 1.
+    """
+    engine, dials = _engine()
+    frame = _req()
+    frame["id"] = bad_id
+    ws = _FakeWS([frame, {"type": "req_data", "id": 1, "data": "", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())  # must not raise
+    errors = [f for f in ws.sent if f["type"] == "error"]
+    assert [f["code"] for f in errors] == ["bad_request_frame"], ws.sent
+    assert errors[0]["id"] is None, f"a frame's arbitrary id was echoed back: {errors[0]}"
+    assert dials == [], "a request with no usable id still reached the engine"
+
+
+@pytest.mark.parametrize("bad_id", [[], {}, "1", True],
+                         ids=["list", "dict", "string", "bool"])
+def test_a_cancel_that_names_no_integer_request_is_answered_not_raised(bad_id) -> None:
+    """`cancel` checked nothing at all: `buffers.pop([])` raised in the receive loop (#960).
+
+    The second frame is the control — an integer id naming no request of this connection stays
+    unanswered, as every unattributed frame does.
+    """
+    engine, dials = _engine()
+    ws = _FakeWS([{"type": "cancel", "id": bad_id}, {"type": "cancel", "id": 4242}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())  # must not raise
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_frame"], ws.sent
     assert dials == []
