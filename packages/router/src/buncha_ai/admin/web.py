@@ -181,6 +181,7 @@ from .digest import digest_text, human_ms
 from .display import status_display, status_note
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import identify_own_key, last_used_by_key, owner_names_by_key
+from .last_admin_guard import has_other_admin, reserve_admin_slot
 from .login_guard import (
     charge_key_identify,
     charge_login_address,
@@ -1527,7 +1528,7 @@ async def profile_delete(
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
     refund_password_verify(user.id)
-    if await _has_other_admin(db, user):
+    if await reserve_admin_slot(db, user):              # #967, as on the Users page doors
         facts = await delete_account(db, user, user)
         response = await _redirect(request, "/login", category="success", message=facts.message())
         clear_session_cookie(response)  # the account this cookie belongs to no longer exists
@@ -5246,9 +5247,9 @@ async def _require_admin_page(request: Request, user: User | None):
         return await _redirect(request, "/", category="error", message="Admin access required.")
     # #292: administrative authority travels with the account's live state, not with the flag. A
     # suspended admin keeps their own pages — Servers, Keys, Profile — and loses the Users and
-    # Settings surfaces, where one account acts on everybody else's. `_has_other_admin` and
-    # `_ensure_not_last_admin` guarantee an active administrator always exists, so this can never be
-    # the router's lockout; the same rule is on the REST side in `auth/deps.require_admin`.
+    # Settings surfaces, where one account acts on everybody else's. `last_admin_guard` guarantees an
+    # active administrator always exists, so this can never be the router's lockout; the same rule is
+    # on the REST side in `auth/deps.require_admin`.
     if not admin_authority_holds(user):
         return await _redirect(request, "/", category="error", message=DISABLED_ADMIN_REFUSAL)
     return None
@@ -5368,7 +5369,9 @@ async def users_toggle_admin(
     target = await db.get(User, user_id)
     if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
-    if target.is_admin and not await _has_other_admin(db, target):
+    # #967: the decision is the reservation itself, so two administrators demoting each other at
+    # the same moment cannot both pass a count taken before either committed.
+    if not await reserve_admin_slot(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot remove the last admin.")
     target.is_admin = not target.is_admin
     db.add(target)
@@ -5390,7 +5393,7 @@ async def users_toggle_active(
     target = await db.get(User, user_id)
     if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
-    if target.is_active and not await _has_other_admin(db, target):
+    if not await reserve_admin_slot(db, target):        # #967, as on the toggle above
         return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
     # #292: the same function the REST half calls, so the panel cannot drift from it — the key-cache
     # flush, #276's session stamp on a reactivation, the `accountedit` row and the owner's
@@ -5426,7 +5429,7 @@ async def users_delete(
         )
     if target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User is already deleted.")
-    if not await _has_other_admin(db, target):
+    if not await reserve_admin_slot(db, target):        # #967, as on the toggles above
         return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
     facts = await delete_account(db, target, user)
     return await _redirect(request, "/users", category="success", message=facts.message())
@@ -5458,17 +5461,14 @@ async def users_mint_token(
 
 
 async def _has_other_admin(db: AsyncSession, target: User) -> bool:
-    """True if removing target's admin/active status leaves at least one active admin."""
-    from sqlalchemy import func
+    """True if removing target's admin/active status leaves at least one active admin.
 
-    if not (target.is_admin and target.is_active):
-        return True
-    count = await db.scalar(
-        select(func.count()).select_from(User).where(
-            User.is_admin == True, User.is_active == True  # noqa: E712
-        )
-    )
-    return (count or 0) > 1
+    Read-only on purpose (#967): this is the hint that decides whether the Profile page shows the
+    erasure control (#294), and a page render must not take SQLite's write lock. The doors that
+    *change* something go through `reserve_admin_slot()`, which decides the same question inside the
+    statement it writes — the version of the rule a concurrent act cannot slip between.
+    """
+    return await has_other_admin(db, target)
 
 
 @router.post("/users/pending/{pending_id}/approve")

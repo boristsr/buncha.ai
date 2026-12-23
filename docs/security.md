@@ -632,6 +632,18 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   everybody else. A username is still named, because #645 publishes usernames to every signed-in
   account; whether `POST /blacklist` should answer differently for a target the caller cannot see,
   rather than confirming that the id exists, is a ruling on #691's own wording and is its own ticket.
+* **The last active administrator cannot be removed by a race (#967).** §10.4's lockout guard counted
+  the active administrators and then applied the change, so two administrators demoting each other at the
+  same moment both read the same count and both writes landed — measured on two admin rows and two
+  sessions with one await point between the read and the write, that left **zero** active administrators,
+  a deployment nobody can administer, on the file-backed WAL database as well as on an in-memory one.
+  `admin/last_admin_guard.py` makes the count part of the statement that writes: one `UPDATE` whose
+  `WHERE` clause carries it as a subquery, so SQLite decides "does an administrator survive this?" while
+  holding the write lock, and zero rows affected is the refusal. The reservation writes the row's own
+  current value — it takes the lock and answers the count, it does not change anything, so the door still
+  performs its own mutation — and a lock timeout answers the same refusal rather than a `500` about the
+  database. The Profile page's hint about the erasure control keeps the plain count, because a render must
+  not take the write lock (#294).
 * **Other tenants' identities are not shared with a server owner** (#206). A server owner's
   analytics window includes the traffic other accounts caused on their servers — that is their
   load — but those rows read **another user** / **another user's key** with no `user_id`/`key_id`,

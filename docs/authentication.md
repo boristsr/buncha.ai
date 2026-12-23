@@ -251,9 +251,19 @@ Two guards keep this from becoming a lockout: first-boot bootstrap always create
 (`bootstrap.py`, printing a generated password once to the console when none is configured — and
 since #246 it **refuses** a seed that breaks the username or password rule, naming the key and the
 minimum, so a typo in `data/config.yaml` cannot produce an admin nobody can sign in as), and the
-**last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:_ensure_not_last_admin`,
-`409` on the REST half; the Users page's **Admin** toggle enforces the same rule and says "Cannot remove
-the last admin." — #684 asked whether demotion was the loophole, and it is not).
+**last active admin** cannot be demoted, disabled, or deleted (`admin/last_admin_guard.py`, `409` on
+the REST half; the Users page's **Admin** toggle enforces the same rule and says "Cannot remove the last
+admin." — #684 asked whether demotion was the loophole, and it is not). The count is decided **inside
+the write** since #967. It used to read "how many active administrators are there" and then apply the
+change, so two administrators demoting each other at the same moment both counted two and both writes
+landed — measured on two admin rows and two sessions, that left nobody who can administer the
+deployment, on a file-backed WAL database as well as an in-memory one, because SQLite re-evaluates each
+write against the file after the other has committed. The guard now issues one `UPDATE` whose `WHERE`
+clause carries that count as a subquery, so SQLite answers it while holding the write lock, and zero
+rows affected is the refusal; the reservation writes the row's own current value, so the door still
+performs its own change, and a SQLite lock timeout answers the same refusal rather than a `500`. The
+Profile page's hint about the erasure control keeps the plain read-only count, because a page render
+must not take the write lock.
 
 ## 7. What is not decided yet
 
