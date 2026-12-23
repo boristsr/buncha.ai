@@ -225,6 +225,14 @@
         {% endfor %}
       </tbody>
     </table>
+    <form method="post" action="/users/pending/deny-older" class="card"
+          data-confirm="{% trans %}Deny every pending signup request older than this many days? Live accounts are not affected.{% endtrans %}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>{% trans %}Deny pending requests older than (days){% endtrans %}
+        <input type="number" name="days" value="14" min="1" max="3650" required>
+      </label>
+      <button type="submit" class="btn-danger">{% trans %}Deny old pending requests{% endtrans %}</button>
+    </form>
   {% else %}
     <p class="muted">{% trans %}No pending requests.{% endtrans %}</p>
   {% endif %}

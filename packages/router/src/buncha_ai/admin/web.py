@@ -5523,6 +5523,41 @@ async def _has_other_admin(db: AsyncSession, target: User) -> bool:
     return await has_other_admin(db, target)
 
 
+@router.post("/users/pending/deny-older")
+async def users_deny_pending_older(
+    request: Request,
+    days: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Bulk-deny pending signup requests older than N days (#1041).
+
+    Only `PendingSignup` rows are deleted — never a live account — and the form carries a confirm
+    step naming that boundary. Retention expiry (#1023) still bounds the queue on its own; this is
+    the operator's fast way to clear a backlog before it ages out.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    try:
+        n = int((days or "").strip())
+    except ValueError:
+        n = 0
+    if n < 1 or n > 3650:
+        return await _redirect(request, "/users", category="error",
+                               message="Enter a whole number of days between 1 and 3650.")
+    cutoff = utcnow() - timedelta(days=n)
+    result = await db.exec(delete(PendingSignup).where(PendingSignup.requested_at < cutoff))
+    await db.commit()
+    count = int(result.rowcount or 0)
+    if count == 0:
+        return await _redirect(request, "/users", category="info",
+                               message=f"No pending requests are older than {n} day(s).")
+    return await _redirect(request, "/users", category="success",
+                           message=f"Denied {count} pending request(s) older than {n} day(s).")
+
+
 @router.post("/users/pending/{pending_id}/approve")
 async def users_approve(
     request: Request,

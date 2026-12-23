@@ -2321,7 +2321,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
 - `GET /users` (add `?deleted=active|deleted|all`; the default `all` includes tombstones),
   `POST /users` `{username, password, email, is_admin}`, `GET/PATCH /users/{id}`,
   `GET /users/{id}/edits` (#288).
-- Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`.
+- Pending signups: `GET /users/pending`, `POST /users/pending/{id}/approve`, `DELETE /users/pending/{id}`; the Users page also offers **Deny old pending requests** (`POST /users/pending/deny-older` with `days`, #1041), deleting only `PendingSignup` rows older than that and leaving every live account untouched.
 - **Account disable / delete semantics — answer of record (#142, re-shaped by #292).**
   *Disable* suspends an account from **producing** work; it writes nothing to the account's servers.
   Client keys stop authenticating on the acting worker immediately (both disable paths evict that

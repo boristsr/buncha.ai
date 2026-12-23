@@ -9260,6 +9260,22 @@ msgid "deny"
 msgstr "deny"
 
 #: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "Deny pending requests older than (days)"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "Deny old pending requests"
+
+#: packages/router/src/buncha_ai/templates/users.html
 msgid "No pending requests."
 msgstr "No pending requests."
 
