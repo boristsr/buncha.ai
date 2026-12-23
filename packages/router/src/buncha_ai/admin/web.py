@@ -326,6 +326,50 @@ def _cap_overlay_notes(raw: str | None) -> str:
 templates.env.filters["cap_overlay_notes"] = _cap_overlay_notes
 
 
+def _cap_overlay_badges(raw: str | None) -> list[dict[str, str]]:
+    """One badge per overlay verdict: scope, capability, and whether it is supported or an explicit no.
+
+    #1072: the same facts `_cap_overlay_notes` flattens into one line, split so the page renders each
+    verdict as its own chip with a tooltip naming how it ranks (#64: declared > observed > engine floor).
+    The text keeps the `scope: flag` / `scope: no flag` wording the existing surfaces promise.
+    """
+    overlay = parse_overlay(raw)
+    badges: list[dict[str, str]] = []
+
+    def add(scope: str, flags: dict[str, bool], *, declared: bool) -> None:
+        for flag in CAP_KEYS:
+            if flag not in flags:
+                continue
+            supported = flags[flag]
+            verdict = flag if supported else f"no {flag}"
+            if declared:
+                title = (
+                    f"Operator declaration on every door: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It overrides the engine's answer and any wire observation."
+                )
+            else:
+                title = (
+                    f"Observed on the {scope} wire: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It outranks the engine's own answer but not an operator declaration."
+                )
+            badges.append({
+                "text": f"{scope}: {verdict}",
+                "css": "tag-supported" if supported else "tag-refused",
+                "title": title,
+            })
+
+    if overlay.declared:
+        add("declared", overlay.declared, declared=True)
+    for door in sorted(overlay.protocols):
+        add(door, overlay.protocols[door], declared=False)
+    return badges
+
+
+templates.env.filters["cap_overlay_badges"] = _cap_overlay_badges
+
+
 def _reasoning_notes(raw: str | None) -> str:
     """Render a ``ServerModel.reasoning_levels_json`` blob (#502) as one line for a model card.
 

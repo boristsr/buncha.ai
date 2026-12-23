@@ -122,7 +122,7 @@
               <td>{% if m.requestable %}<span class="tag">{% trans %}requestable{% endtrans %}</span>{% else %}<span class="muted">{% trans %}not here{% endtrans %}</span>{% endif %}</td>
               <td>{% if m.reasons %}{{ m.reasons | join('; ') }}{% else %}—{% endif %}</td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
-              <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
               <td>{{ (m.reasoning_levels_json | reasoning_notes) or '—' }}</td>
               {# Only a requestable id gets a copy control: handing out an id that 404s is the bug (#238). #}
               <td>{% if m.requestable %}<button type="button" class="link copy-btn" data-copy="{{ m.public_id }}">{% trans %}Copy{% endtrans %}</button>{% endif %}</td>
@@ -184,7 +184,7 @@
               <td>{{ m.status }}</td>
               <td>{{ m.context_length if m.context_length is not none else '—' }}</td>
               <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
-              <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+              <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
               <td>{{ (m.reasoning_levels_json | reasoning_notes) or '—' }}</td>
               {# #202: the per-(server, model) average the model catalog already reports (#86),
                  #216: with the missing gate named rather than three dashes. #}

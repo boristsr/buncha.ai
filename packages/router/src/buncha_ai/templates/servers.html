@@ -1093,7 +1093,7 @@
                       </td>
                       <td>{{ m.context_length if m.context_length else '—' }}</td>
                       <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
-                      <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+                      <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
                       {# #203: the same separator rule as every other token/price surface (#112);
                          unpriced stays an em dash rather than a raw float or a fake 0. #}
                       <td class="num">{{ m.cost_in_per_mtok | nsep }} / {{ m.cost_out_per_mtok | nsep }}</td>
