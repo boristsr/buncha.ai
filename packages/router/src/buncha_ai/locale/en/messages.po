@@ -4935,6 +4935,14 @@ msgid "Model served"
 msgstr "Model served"
 
 #: packages/router/src/buncha_ai/templates/request_detail.html
+msgid ""
+"No server served this attempt: this chain named a machine the router could "
+"not reach, so no engine was asked."
+msgstr ""
+"No server served this attempt: this chain named a machine the router could "
+"not reach, so no engine was asked."
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "No server: the router answered this attempt itself, before choosing one."
 msgstr "No server: the router answered this attempt itself, before choosing one."
 
@@ -5584,13 +5592,19 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The engine this attempt ran on. A failover tries more than one server and "
-"logs each attempt separately, so a failover pair reads as two rows; an em "
-"dash means no server was chosen for this attempt."
+"The engine this attempt ran on, by display name where one is set and its "
+"slug as tooltip/fallback. A failover tries more than one server and logs "
+"each attempt separately, so a failover pair reads as two rows. `relay · "
+"name #id` marks a route-level refusal where the chain named a machine the "
+"router could not reach; an em dash means no server was chosen for this "
+"attempt."
 msgstr ""
-"The engine this attempt ran on. A failover tries more than one server and "
-"logs each attempt separately, so a failover pair reads as two rows; an em "
-"dash means no server was chosen for this attempt."
+"The engine this attempt ran on, by display name where one is set and its "
+"slug as tooltip/fallback. A failover tries more than one server and logs "
+"each attempt separately, so a failover pair reads as two rows. `relay · "
+"name #id` marks a route-level refusal where the chain named a machine the "
+"router could not reach; an em dash means no server was chosen for this "
+"attempt."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
