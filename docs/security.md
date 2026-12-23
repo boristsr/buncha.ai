@@ -1967,7 +1967,14 @@ stored one, and a read of it returns only the marker.
   was sent. A request with none of those headers is a scripted client and is allowed; a request carrying
   a `Bearer` credential is not judged at all, because a token cannot be attached by another site's page
   (CORS grants no credentials, `docs/api.md` §9). Reads are untouched, and the page surface keeps its
-  double-submit token, which is the stronger check where a form exists to carry it.
+  double-submit token, which is the stronger check where a form exists to carry it. A header the floor
+  cannot parse is answered, not raised: `urlsplit` throws on `Origin: https://host:bad`,
+  `https://host:99999` and `Origin: https://[::1` rather than answering, and a throw here was a `500`
+  on a request the guard exists to refuse (#964's amendment). Such an `Origin` or `Referer` is read as
+  *not this origin* and refused; such a `Host` contributes nothing to the allowed set, so a caller that
+  pairs a broken `Host` with a foreign `Origin` still gets the `403`. `Origin: null` — a sandboxed
+  frame's opaque origin — is likewise no authority, because the caller also writes `Host` and a `Host`
+  of `null` must not make that claim same-origin.
 * **The router's own outbound leg to a direct engine is only as private as its URL (#284).** TLS on
   the client-facing side does not encrypt `engine_url`; a `direct` row on plain `http://` to a public
   address sends prompts, answers and the engine key in the clear, and the router badges it as
