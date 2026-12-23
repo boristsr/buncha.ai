@@ -201,6 +201,12 @@ What you want to see, in order: `agent_start`, then `connected`, then `welcome` 
 `server_id`. A `welcome` is the router telling your agent which server row it authenticated to, so it
 also proves the token belongs to the row you meant.
 
+**Upgrade guards (#1061).** Every `/tunnel` upgrade is charged to the router's unauthenticated
+per-address rate bucket *before* the token lookup; a tunnel token that resolves refunds that charge,
+so a legitimate reconnecting agent is not throttled for its address while an anonymous flood is. Once
+a token resolves, at most two sockets per server row may be waiting for their `hello` at once (the
+10-second hello window is unchanged); a third is refused with a `1013` close and a retry hint.
+
 ---
 
 ## 5. Check it from the router's side

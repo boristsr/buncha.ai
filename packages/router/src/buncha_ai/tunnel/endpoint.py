@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections import defaultdict
 from collections.abc import Awaitable
 from typing import Any
 
@@ -16,10 +17,12 @@ import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from sqlmodel import select
 
+from ..config import get_settings
 from ..db import get_session_factory
 from ..logging_config import get_logger, redact_url
 from ..models import Server, ServerStatus, utcnow
 from ..monitor.health import reset_server
+from ..net import client_ip
 from ..notify import ServerStatusChanged, emit, restart
 from ..proxy.discovery import (
     HEALTH_CAUSE_TUNNEL_LINK_DOWN,
@@ -27,6 +30,8 @@ from ..proxy.discovery import (
     discover_server,
     log_health_change,
 )
+from ..proxy.errors import OpenAIAPIError
+from ..proxy.ratelimit import check_unauthenticated_ip_rate, refund_unauthenticated_ip_rate
 from ..proxy.upstream_clients import close_server as close_server_clients
 from ..routing import warmth
 from ..routing.pins import pin_table
@@ -394,9 +399,55 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
 
 
 
+# #1061: bounded pre-hello pressure. A resolved tunnel token may hold at most this many sockets
+# per server row while they wait for their first `hello` frame; the 10 s hello window is unchanged.
+MAX_PRE_HELLO_PER_SERVER = 2
+PRE_HELLO_WINDOW_S = 10.0
+_pre_hello_counts: dict[int, int] = defaultdict(int)
+
+
+def reset_pre_hello_counts() -> None:
+    """Drop the in-process pre-hello socket counters (used by tests)."""
+    _pre_hello_counts.clear()
+
+
+def pre_hello_count(server_id: int) -> int:
+    return _pre_hello_counts.get(server_id, 0)
+
+
+def _release_pre_hello(server_id: int) -> None:
+    remaining = _pre_hello_counts.get(server_id, 0) - 1
+    if remaining > 0:
+        _pre_hello_counts[server_id] = remaining
+    else:
+        _pre_hello_counts.pop(server_id, None)
+
+
+def _peer_ip(websocket: WebSocket) -> str | None:
+    """Client address for the unauthenticated address bucket, tolerant of test doubles (#1061)."""
+    if getattr(websocket, "client", None) is None:
+        return None
+    return client_ip(websocket, trusted_proxies=get_settings().trusted_proxy_cidrs)
+
+
 @router.websocket("/tunnel")
 async def tunnel_ws(websocket: WebSocket) -> None:
     log = get_logger("tunnel")
+    peer_ip = _peer_ip(websocket)
+
+    # #1061 D: charge the existing unauthenticated address bucket before the token lookup, so an
+    # anonymous flood cannot turn upgrade attempts into unbounded database reads. A token that
+    # resolves gets its token back (below), matching every other surface's bucket semantics.
+    try:
+        check_unauthenticated_ip_rate(peer_ip)
+    except OpenAIAPIError as exc:
+        retry = (exc.headers or {}).get("retry-after", "1")
+        log.warning("tunnel_rate_limited", ip=peer_ip, retry_after=retry)
+        await websocket.close(
+            code=status.WS_1013_TRY_AGAIN_LATER,
+            reason=f"rate limited; retry after {retry}s",
+        )
+        return
 
     auth = websocket.headers.get("authorization", "")
     if not auth.lower().startswith("bearer "):
@@ -407,35 +458,51 @@ async def tunnel_ws(websocket: WebSocket) -> None:
     if server is None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
+    refund_unauthenticated_ip_rate(peer_ip)
 
-    await websocket.accept()
+    # #1061 B: cap sockets waiting for `hello` per server row. Kept until the hello is validated (or
+    # the refusal returns), so a token holder cannot stack tasks/fds for the full 10 s window.
+    waiting = _pre_hello_counts.get(server.id, 0)
+    if waiting >= MAX_PRE_HELLO_PER_SERVER:
+        log.warning("tunnel_pre_hello_limited", server_id=server.id, open=waiting,
+                    limit=MAX_PRE_HELLO_PER_SERVER)
+        await websocket.close(
+            code=status.WS_1013_TRY_AGAIN_LATER,
+            reason=f"too many tunnels waiting for hello; retry after {int(PRE_HELLO_WINDOW_S)}s",
+        )
+        return
+    _pre_hello_counts[server.id] = waiting + 1
     conn = TunnelConnection(websocket, server.id)
+    try:
+        await websocket.accept()
 
-    # Expect hello before welcome — and say so on the wire rather than by faulting. Every frame on the
-    # receive loop is validated because a raise there is charged as a disconnect (#265), and this first
-    # read predates the loop while holding the same contract: `decode` raises on text that is not JSON,
-    # and `hello.get` raises on a frame that is JSON but not an object (a list, a bare string). Both
-    # propagated out of the handler, which is the teardown path — so a peer that greeted with `hello
-    # there` was treated as a machine that had arrived and then vanished (#960).
-    try:
-        raw_hello = await asyncio.wait_for(websocket.receive_text(), timeout=10)
-    except (TimeoutError, WebSocketDisconnect):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    try:
-        hello = decode(raw_hello)
-    except Exception as exc:
-        log.info("tunnel_hello_not_json", server_id=server.id, error=type(exc).__name__)
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    if not isinstance(hello, dict):
-        log.info("tunnel_hello_not_an_object", server_id=server.id, shape=type(hello).__name__)
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    if hello.get("type") != "hello":
-        await conn.send({"type": "error", "code": "expected_hello", "message": "expected hello"})
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
+        # Expect hello before welcome — and say so on the wire rather than by faulting. Every frame on the
+        # receive loop is validated because a raise there is charged as a disconnect (#265), and this first
+        # read predates the loop while holding the same contract: `decode` raises on text that is not JSON,
+        # and `hello.get` raises on a frame that is JSON but not an object (a list, a bare string). Both
+        # propagated out of the handler, which is the teardown path — so a peer that greeted with `hello
+        # there` was treated as a machine that had arrived and then vanished (#960).
+        try:
+            raw_hello = await asyncio.wait_for(websocket.receive_text(), timeout=PRE_HELLO_WINDOW_S)
+        except (TimeoutError, WebSocketDisconnect):
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        try:
+            hello = decode(raw_hello)
+        except Exception as exc:
+            log.info("tunnel_hello_not_json", server_id=server.id, error=type(exc).__name__)
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        if not isinstance(hello, dict):
+            log.info("tunnel_hello_not_an_object", server_id=server.id, shape=type(hello).__name__)
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        if hello.get("type") != "hello":
+            await conn.send({"type": "error", "code": "expected_hello", "message": "expected hello"})
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+    finally:
+        _release_pre_hello(server.id)
 
     # Re-check the credential now that this coroutine has waited (#948). The lookup above ran before
     # `accept()`, and `revoke` / `regenerate-token` can land inside the up-to-10 s wait for `hello`: a
