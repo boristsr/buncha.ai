@@ -2357,8 +2357,9 @@ async def analytics_page(
     by_model = await analytics.usage_by_model(db, since=since, until=until, user_id=scope)
     by_user = await analytics.usage_by_user(db, since=since, until=until, user_id=scope)
     by_key = await analytics.usage_by_key(db, since=since, until=until, user_id=scope)
-    routing = await analytics.routing_report(db, since=since, until=until, user_id=scope)
-    routing_models = await analytics.routing_by_model(db, since=since, until=until, user_id=scope)
+    routing, routing_models = await analytics.routing_overview(
+        db, since=since, until=until, user_id=scope
+    )
     # #352: the pin-displacement shadow over the same period as every other table here, so the
     # cost of a flip can be read against the queue waits this page already quotes.
     flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
