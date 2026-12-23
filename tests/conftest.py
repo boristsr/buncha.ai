@@ -8,6 +8,7 @@ import asyncio
 import fcntl
 import glob
 import hashlib
+import logging
 import os
 import re
 import sqlite3
@@ -126,6 +127,38 @@ def _release_server_names():
         con.close()
 
 
+def _reset_runtime_settings() -> None:
+    """Put the live `Settings` object back to what a fresh boot would carry (#1019).
+
+    Runtime settings are stored rows applied with `setattr` to the one `lru_cache`d instance
+    (`config.get_settings`, `settings_runtime.apply_runtime_settings`), so a test that writes one
+    through `POST /settings` — or edits the object directly, which many suites do to set a timeout or
+    a limit — leaves that value in charge for every module that runs afterwards. #148 already rebuilds
+    the database per module, which deletes the stored row, but nothing reset the object, so the row
+    and the object disagreed while the next module ran.
+
+    Measured before this existed: `pytest tests/test_body_bounds.py tests/test_page_locale_gaps.py -p
+    no:randomly` fails on #546's page guard with `landing.html: … not in the catalog and no gap
+    declares them: Galloping` — the instance name that test posted, rendered into the landing page's
+    `h1` under the guard's fixture locale. Any ordering under `pytest-randomly` can produce that, on a
+    template nobody changed.
+
+    The values come from a fresh `Settings()`, i.e. the environment plus the field defaults, which is
+    what `settings_runtime.defaults()` answers for runtime keys and what `load_runtime_settings()`
+    would find with no stored rows. The logging stack is moved with the `log_level` field, because
+    that field alone is not the whole job (#781): the root logger and structlog's filter hold their own
+    levels.
+    """
+    from buncha_ai.logging_config import apply_log_level
+
+    fresh = Settings()
+    settings = get_settings()
+    for name in Settings.model_fields:
+        setattr(settings, name, getattr(fresh, name))
+    if logging.getLevelName(logging.getLogger().level) != fresh.log_level:
+        apply_log_level(fresh.log_level)
+
+
 @pytest.fixture(autouse=True, scope="module")
 def _isolate_module():
     """#148 per-file isolation: every test module starts with a fresh schema and fresh
@@ -176,6 +209,7 @@ async def _fresh_world() -> None:
     from buncha_ai.routing.scheduler import scheduler_registry
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
+    _reset_runtime_settings()  # #1019: stored rows go with the schema; the live object goes here
     engine = get_engine()
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.drop_all)
