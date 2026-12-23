@@ -413,9 +413,6 @@ by the app but has no page control and no runtime door (#685); the fifth is Comp
   below). Both published images bake it at `/app/build-info.json` and set nothing, so this name is only
   for a deployment that builds its own package and has to say where its stamp is. It is a path, not a
   setting: nothing about routing changes with it, and the Settings page does not show it.
-- `BUNCHA_AI_HOST_PORT` — read only by `docker-compose.yml` for the host-side published port
-  (`${BUNCHA_AI_HOST_PORT:-8000}:...`), never by the app; the app's own listen port field stays the
-  container-side port (#1100).
 - `BUNCHA_AI_TUNNEL_BUILD_INFO` — the same, for the tunnel agent's stamp (§ *Build identity* below).
   `Dockerfile.tunnel` bakes it at the same default path and `buncha_ai_tunnel/buildinfo.py` reads it; nothing
   on the router consults this name, and the router's name above does not point at the agent's file. It is
@@ -427,6 +424,9 @@ by the app but has no page control and no runtime door (#685); the fifth is Comp
   the settings surface exists — so a page control would promise a change nothing applies. This name is the
   router's own; every other variable in §10 is the standard `OTEL_*` one. It changes nothing about what the
   router *prints* — that remains `log_level` (#781).
+- `BUNCHA_AI_HOST_PORT` — read only by `docker-compose.yml` for the host-side published port
+  (`${BUNCHA_AI_HOST_PORT:-8000}:...`), never by the app; the app's own listen port field stays the
+  container-side port (#1100).
 - The landing page's repository link is the source-level constant `REPO_URL` (`config.py:21`),
   deliberately **not** an environment variable: it describes the codebase, so a fork repoints it in
   source and a running instance cannot be talked into pointing somewhere else.
