@@ -61,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -77,11 +78,12 @@ from ..engine_keys import EngineKeyUnreadable, misconfigured_error
 from ..logging_config import get_logger
 from ..models import UPSTREAM_TIMEOUT, KeyPriority
 from ..net import client_ip, ip_in_allowlist
+from ..routing.metrics import metrics_registry
 from ..routing.patience import RequestPatience
 from ..routing.priority import parse_request_priority, priority_rank
 from ..routing.scheduler import acquire_slot
 from ..tunnel.transport import TunnelHeadTimeout
-from .admission import GAP_MEMORY, REQUEST_TIMEOUT, AdmissionTrace
+from .admission import GAP_MEMORY, REQUEST_TIMEOUT, TRIPPED, AdmissionTrace
 from .body_limit import ANSWER_TOO_LARGE, read_answer
 from .eligibility import resolve_candidates_full
 from .errors import OpenAIAPIError, QueueDepthRefusal, fmt_cap, stream_failure_message
@@ -111,6 +113,7 @@ from .router import (
     _record_rejection,
     _route_answered,
     _transport_failure_error,
+    _trip_refusal,
 )
 from .upstream_clients import client_for
 
@@ -608,6 +611,10 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
     gap_skipped = False
     # #247: candidates whose stored engine credential this router cannot read (see router.py).
     unreadable_servers: list[str] = []
+    # #1111: candidates hard-excluded by their open engine trip on this door too.
+    tripped_servers: list[str] = []
+    tripped_retry_after: int | None = None
+    tripped_model: str | None = None
     attempts = 0
 
     for ch in choices:
@@ -635,6 +642,16 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             _patience_log(ctx, ch, patience, where="between_candidates", attempts=attempts)
             await _send_error(session, patience.refusal())
             return True
+        reach = metrics_registry.peek(ch.server.id)
+        if reach is not None and reach.engine_tripped():
+            remaining = max(1, math.ceil(reach.trip_remaining_s()))
+            if tripped_retry_after is None or remaining < tripped_retry_after:
+                tripped_retry_after = remaining
+            if tripped_model is None:
+                tripped_model = ch.model
+            tripped_servers.append(ch.server.name)
+            trace.exclude(ch.server.id, TRIPPED)
+            continue
         if route_gaps.has(ch.server.id, _CHAT_PATH):
             # Same contract as the HTTP walk: no slot, no round trip, no attempt row (#233).
             gap_skipped = True
@@ -1010,6 +1027,20 @@ async def _run_turn(session: _Session, msg: dict[str, Any]) -> bool:
             # attempt held it.
             await handle.release()
 
+    if tripped_servers and last_failure_status is None and last_error is None:
+        retry_after = max(1, int(tripped_retry_after or 1))
+        _record_refusal(
+            principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="model_unavailable", model_resolved=tripped_model,
+            request_priority=ctx.request_priority, streamed=True,
+            admission_note=_admission_note_of(trace),
+        )
+        get_logger("realtime").warning(
+            "engine_trip_all_candidates", servers=sorted(set(tripped_servers)),
+            model=tripped_model or named, key_id=principal.key_id, retry_after_s=retry_after,
+        )
+        await _send_error(session, _trip_refusal(retry_after))
+        return True
     if gap_skipped and not missing_endpoint and last_failure_status is None and last_error is None:
         # Every remaining candidate was skipped on remembered knowledge and nobody else said anything,
         # so no engine was contacted and no fault happened. The turn still gets the capability answer the

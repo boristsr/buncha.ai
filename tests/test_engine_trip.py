@@ -3,7 +3,9 @@
 The ordering half — a machine the router is avoiding sorts behind every candidate it is not — landed
 first (35242a2), for the one fact the health cycle writes: #32's offline-backoff window. This file covers
 the second fact the ruling asked for, the one the health cycle does not always produce, and the "rides
-along where free" half: a machine being avoided is not credited with free slots either.
+along where free" half: a machine being avoided is not credited with free slots either. Since #1111 the
+trip is also a hard dispatch exclusion (sole candidate included), while the ordering half still keeps the
+machine in the pool so reachability remains one reading for every consumer.
 
 The gap in one line: a machine that answers `GET /v1/models` and fails every inference request is
 **healthy by probe and useless by traffic**. #32's window never opens, the badge stays `online`, and
@@ -13,13 +15,14 @@ surviving the window fix.
 
 The trip's rules, each pinned below:
 
-* **Three consecutive counted failures**, and a counted success clears it. Fewer than three would exile a
-  healthy machine on one dropped stream; not clearing on success would keep one exiled after it recovered.
+* **Three consecutive counted failures**, and a counted success — or a successful discovery/health probe
+  — clears it. Fewer than three would exile a healthy machine on one dropped stream; not clearing on
+  success would keep one exiled after it recovered.
 * **`count=False` is not a fault** (§7). An upstream 4xx is the client's payload; letting it trip a
   machine would let one caller's typo move traffic off a healthy host.
 * **The hold is a deadline, and it escalates per trip rather than per failure.** An expired trip is a
-  machine nobody retried, and the next request's ranking *is* its re-test — so the trip must expire rather
-  than wait for a success a last-ranked machine may never receive.
+  machine nobody retried, and the next request's dispatch *is* its re-test — so the trip must expire
+  rather than wait for a success a hard-excluded machine would never receive (#1111).
 
 `routing/reachability.py` holds why this is not startability's `refused`.
 """
@@ -225,12 +228,12 @@ def test_the_hold_doubles_per_trip_and_caps():
 
 
 def test_an_expired_trip_is_a_machine_nobody_retried_not_a_clean_bill():
-    """Ranking yields to the deadline, and that expiry *is* the re-test.
+    """The hard exclusion yields to the deadline, and that expiry *is* the re-test.
 
-    Clearing the trip only on a success would exile a machine permanently: a tripped candidate is ranked
-    last, so on a pool with capacity elsewhere it may never be tried again, and nothing but its own
-    traffic would learn it recovered. Eligibility can afford a hard exclusion because its probe cycle
-    brings machines back; a ranking layer has no probe of its own.
+    Clearing the trip only on a success would exile a machine permanently: a tripped candidate is
+    skipped by dispatch, so on a pool with capacity elsewhere it may never be tried again, and nothing
+    but its own traffic would learn it recovered. A successful probe also clears it; the deadline is
+    what guarantees the re-test even when no probe arrives.
     """
     dead, _ = _mk(1)
     rt = metrics_registry.get(1)
@@ -285,11 +288,12 @@ def test_best_and_custom_step_over_a_tripped_machine():
 
 
 def test_a_tripped_machine_is_stepped_over_by_an_owners_order_and_not_dropped():
-    """The same demote-is-not-delete rule, on the strategy where dropping looks most tempting.
+    """The ordering keeps the tripped machine in the pool; dispatch does the hard exclusion (#1111).
 
-    A pool whose only machine has tripped comes back unchanged: it is still tried, it still serves, and
-    its own traffic stays the probe that learns it recovered. Removing it would turn "the router has a
-    bad feeling about the only machine that has this model" into a refusal.
+    A pool whose only machine has tripped still names it in ordering — reachability remains a ranking
+    fact for consumers like the shadow/step-over — while the dispatch walk refuses it before any
+    attempt, sole candidate included. That split keeps the pool shape stable and puts the breaker's
+    refusal in the one place that counts attempts.
     """
     dead, dead_sm = _mk(1)
     _fail(1, TRIP_FAILURES * 2)
@@ -298,15 +302,12 @@ def test_a_tripped_machine_is_stepped_over_by_an_owners_order_and_not_dropped():
 
 
 def test_the_trip_demotes_a_candidate_it_does_not_delete_it():
-    """The ruling's verification half, pinned rather than assumed.
+    """Ordering keeps a tripped machine in the pool; the #1111 hard skip happens at dispatch.
 
-    #553's ruling and this one answer the same outage at two different layers, and #556 asked for the
-    difference to be checked rather than trusted: eligibility's exclusion *removes* the candidate
-    (`proxy/eligibility.py::_is_live`, with
-    `tests/test_offline_backoff.py::test_degraded_tunnel_server_with_a_live_agent_backs_off_too` proving
-    a marked row stops being a candidate), which turns the request into the #32 refusal when nothing else
-    can serve it. This layer must not do that: a tripped machine stays in the pool, last, so a pool of one
-    still serves and the machine's own traffic remains the probe that learns it recovered.
+    #553's ruling and #556 answer an outage at two layers. Eligibility's exclusion *removes* the candidate
+    (`proxy/eligibility.py::_is_live`), while the ordering layer keeps it last so a pool shape stays
+    stable. Since #1111 dispatch refuses an open trip before its slot (sole candidate included), so the
+    ordering test below pins only what `order_pool` returns, not that a tripped machine will be tried.
     """
     dead, dead_sm = _mk(1)
     _fail(1, TRIP_FAILURES * 2)

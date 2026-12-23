@@ -48,6 +48,7 @@ from ..models import (
 )
 from ..notify import ServerStatusChanged, emit, restart
 from ..reasoning import SOURCE_DECLARED, levels_from_template_caps, levels_json, parse_levels
+from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
 from ..routing.warmth import invalidate_server, note_native_residency
 from ..tunnel.registry import registry
@@ -1094,6 +1095,11 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         else:
             emit(recovery)
 
+    # #1111: a successful discovery/health probe clears the dispatch-path engine trip. The probe
+    # proved the machine answers again; the next arrival is its retry, not a wait for the deadline.
+    runtime = metrics_registry.peek(server_id)
+    if runtime is not None:
+        runtime.clear_trip(reason="probe")
     log.info(
         "discovery_ok", server_id=server_id, models=len(seen),
         engine=engine_type or (server.engine_type if server else None),

@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import math
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -137,6 +138,7 @@ from .admission import (
     ROUTE,
     SERVER_OFFLINE,
     SWAP_COOLDOWN,
+    TRIPPED,
     WARMING,
     AdmissionTrace,
 )
@@ -3610,6 +3612,21 @@ def _patience_refusal(stream: bool, head_timeout_s: float | None, *, direct: boo
     )
 
 
+def _trip_refusal(retry_after_s: int) -> OpenAIAPIError:
+    """#1111: the fast refusal for a request whose every candidate is inside its engine trip.
+
+    Uses the same 503 `model_unavailable` shape #32 gives an offline/backoff-only model, with the
+    remaining trip window as `Retry-After`: the breaker's backoff is the retry hint, and the first
+    request after expiry is the re-test.
+    """
+    seconds = max(1, int(retry_after_s))
+    return OpenAIAPIError(
+        503, "The model's server is temporarily unavailable; retry later",
+        "server_error", code="model_unavailable", param="model",
+        headers={"Retry-After": str(seconds)},
+    )
+
+
 def _transport_failure_error(exc: httpx.HTTPError | None) -> OpenAIAPIError:
     """The caller's answer when a candidate could not be reached, or was reached and would not answer.
 
@@ -4124,6 +4141,11 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     swap_cooldown_servers: list[str] = []
     swap_cooldown_reasons: set[str] = set()
     swap_cooldown_retry = 0
+    # #1111: candidates hard-excluded because their dispatch-path engine trip is open. Unlike the
+    # swap/load skips above these are not attempted at all, sole candidate included.
+    tripped_servers: list[str] = []
+    tripped_retry_after: int | None = None
+    tripped_model: str | None = None
     # #344: the eviction verdict of the **first** candidate the shadow asked, kept for the refusal the
     # walk raises when every candidate was held on its model. The walk order is the router's own
     # preference order (#314 put a startable machine first), so the swap worth most making is the one
@@ -4208,6 +4230,21 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                         overdrawn_s=round(max(0.0, -patience.left_s()), 3), attempts=attempts,
                         key_id=ctx.principal.key_id)
             raise patience.refusal()
+        # #1111: a tripped server gets no dispatch attempt, even when it is the only candidate. The
+        # trip's deadline expiry is the re-test; a successful probe clears it too. The exclusion is
+        # recorded in the admission note so the fast refusal says which machine the breaker held out.
+        reach = metrics_registry.peek(ch.server.id)
+        if reach is not None and reach.engine_tripped():
+            remaining = max(1, math.ceil(reach.trip_remaining_s()))
+            if tripped_retry_after is None or remaining < tripped_retry_after:
+                tripped_retry_after = remaining
+            if tripped_model is None:
+                tripped_model = ch.model if requested is not None else None
+            tripped_servers.append(ch.server.name)
+            trace.exclude(ch.server.id, TRIPPED)
+            log.info("engine_trip_skip", server_id=ch.server.id, server=ch.server.name,
+                     model=ch.model, retry_after_s=remaining)
+            continue
         # #344: the eviction verdict belongs to *this* candidate's machine, so a previous candidate's
         # answer is cleared before anything here rules this one out. A candidate the shadow never
         # asked keeps all five NULL rather than inheriting a neighbour's verdict (#66).
@@ -5691,6 +5728,27 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             "server_error", code="model_swap_cooldown",
             headers={"retry-after": str(max(1, swap_cooldown_retry))},
         )
+    if tripped_servers and last_error is None and not warm_skipped:
+        # #1111: every candidate that could take this request is inside its engine trip. A sole
+        # tripped candidate is refused immediately rather than paying another transport failure;
+        # Retry-After is the soonest trip expiry (the breaker's own backoff), and the first request
+        # after it is the re-test.
+        retry_after = max(1, int(tripped_retry_after or 1))
+        _record_refusal(
+            ctx.principal, ctx.requested, ctx.virtual_profile, status=503,
+            error_class="model_unavailable",
+            model_resolved=tripped_model if requested is not None else None,
+            request_priority=ctx.request_priority, streamed=stream,
+            admission_note=_admission_note_of(ctx.trace),
+        )
+        log.warning(
+            "engine_trip_all_candidates",
+            servers=sorted(set(tripped_servers)),
+            model=tripped_model or ctx.requested,
+            key_id=ctx.principal.key_id,
+            retry_after_s=retry_after,
+        )
+        raise _trip_refusal(retry_after)
     if warm_skipped and last_error is None:
         # Every reachable candidate was held out by the warm gate (#103) and nothing ever
         # reached an engine: the model is loading (or its probe just failed). Say so, with

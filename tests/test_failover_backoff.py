@@ -203,6 +203,27 @@ async def _boot_two(model: str, spec_a: dict, spec_b: dict):
     }
 
 
+async def _boot_one(model: str, spec: dict):
+    """Router + one direct server hosting `model`; the sole-candidate shape #1111 refuses on."""
+    hits: list[dict] = []
+    engine = await _start(_make_engine(model, "A", hits, **spec))
+    router = await _start(router_app)
+    admin_id = await _admin_id()
+    key = await _create_key(admin_id)
+    server = await _create_server(admin_id, engine.port, name="fo-one")
+    assert await _wait_models(server)
+    client = httpx.AsyncClient(base_url=f"http://127.0.0.1:{router.port}", timeout=30)
+    return {
+        "client": client, "key": key, "server": server, "hits": hits,
+        "engine": engine, "router": router,
+    }
+
+
+async def _teardown_one(h) -> None:
+    await h["client"].aclose()
+    await _shutdown(h["engine"], h["router"])
+
+
 async def _teardown(h) -> None:
     await h["client"].aclose()
     await _shutdown(*h["engines"], h["router"])
@@ -507,5 +528,99 @@ async def test_an_engine_that_fails_every_completion_stops_being_the_first_attem
             assert len(hits_a) == _TRIP_FAILURES + 1, (
                 "A was still not attempted with its trip cleared: something other than the trip is moving "
                 "traffic off it, and this test has stopped proving anything")
+        finally:
+            await _teardown(h)
+
+
+async def test_a_sole_candidate_inside_its_trip_gets_a_fast_refusal_then_a_retest_after_expiry():
+    """#1111 amends #556: an open trip hard-excludes the machine, even when it is the only candidate.
+
+    Three 500s open the trip. The fourth request is refused with the #32 `model_unavailable` shape and
+    the trip's remaining time as `Retry-After`, writes a null-server refusal row naming the machine as
+    `tripped` in the admission note, and does not touch the engine at all. When the deadline expires the
+    next request is the re-test and reaches the engine again.
+    """
+    model = f"fo-sole-trip-{uuid.uuid4().hex[:8]}"
+    h = await _boot_one(model, {"fail": True})
+    try:
+        with _settings(score_w_tps=0.0, score_w_lat=0.0, score_w_err=0.0):
+            server_id = h["server"]
+            for _ in range(_TRIP_FAILURES):
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 500, resp.text
+            assert len(h["hits"]) == _TRIP_FAILURES
+            rt = metrics_registry.get(server_id)
+            assert rt.engine_tripped()
+
+            resp, elapsed = await _chat(h, model)
+            assert resp.status_code == 503, resp.text
+            body = resp.json()["error"]
+            assert body["code"] == "model_unavailable", body
+            retry_after = int(resp.headers["retry-after"])
+            assert 1 <= retry_after <= 30, retry_after
+            assert len(h["hits"]) == _TRIP_FAILURES, "a tripped sole candidate was dispatched anyway"
+            assert elapsed < 2.0, f"the fast refusal took {elapsed:.2f}s"
+
+            rows = await _log_rows(model)
+            refusal = [row for row in rows if row.error_class == "model_unavailable"]
+            assert len(refusal) == 1, [(row.status, row.error_class) for row in rows]
+            assert refusal[0].server_id is None and refusal[0].status == 503
+            assert refusal[0].admission_note == f"{server_id}:tripped"
+
+            # Expiry is the re-test: the next request reaches the engine, fails, and re-opens a
+            # doubled trip rather than refusing forever.
+            rt.trip_until = time.monotonic() - 1.0
+            resp, _ = await _chat(h, model)
+            assert resp.status_code == 500, resp.text
+            assert len(h["hits"]) == _TRIP_FAILURES + 1
+            assert rt.trip_cycles == 2
+    finally:
+        await _teardown_one(h)
+
+
+async def test_a_healthy_peer_still_serves_when_the_other_machine_is_tripped():
+    """The breaker drops the failing candidate before its slot; the healthy peer is served as before."""
+    model = f"fo-peer-trip-{uuid.uuid4().hex[:8]}"
+    with _settings(score_w_tps=0.0, score_w_lat=0.0, score_w_err=0.0):
+        h = await _boot_two(model, {"fail": True}, {})
+        try:
+            server_a = h["servers"][0]
+            for _ in range(_TRIP_FAILURES):
+                pin_table.clear()
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 200, resp.text
+            assert metrics_registry.get(server_a).engine_tripped()
+            assert len(h["hits"][0]) == _TRIP_FAILURES
+            pin_table.clear()
+            resp, _ = await _chat(h, model)
+            assert resp.status_code == 200 and resp.json()["served_by"] == "B", resp.text
+            assert len(h["hits"][0]) == _TRIP_FAILURES, "the tripped machine was attempted again"
+            assert len(h["hits"][1]) >= _TRIP_FAILURES + 1
+        finally:
+            await _teardown(h)
+
+
+async def test_a_successful_health_probe_clears_the_trip_so_the_machine_is_retried():
+    """A probe that answers models recovers the machine before the trip deadline (#1111)."""
+    model = f"fo-probe-trip-{uuid.uuid4().hex[:8]}"
+    with _settings(score_w_tps=0.0, score_w_lat=0.0, score_w_err=0.0):
+        h = await _boot_two(model, {"fail": True}, {})
+        try:
+            server_a = h["servers"][0]
+            for _ in range(_TRIP_FAILURES):
+                pin_table.clear()
+                resp, _ = await _chat(h, model)
+                assert resp.status_code == 200, resp.text
+            rt = metrics_registry.get(server_a)
+            assert rt.engine_tripped()
+
+            assert await discover_server(server_a)
+            assert not rt.engine_tripped(), "a successful probe did not clear the engine trip"
+
+            pin_table.clear()
+            resp, _ = await _chat(h, model)
+            assert resp.status_code == 200 and resp.json()["served_by"] == "B", resp.text
+            assert len(h["hits"][0]) == _TRIP_FAILURES + 1, (
+                "the machine was not retried after its probe cleared the trip")
         finally:
             await _teardown(h)
