@@ -2452,22 +2452,26 @@ msgid "Details"
 msgstr "The fine print"
 
 #: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "Cap'n's admin tokens"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "Yer parameters"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "Ghostly models"
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Models"
 msgstr "The models"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "Yer params"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "The booty"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "Ghostly"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -2871,6 +2875,7 @@ msgstr ""
 "href=\"/digest.txt?%(view_query)s\"><code>/digest.txt</code></a> — the "
 "same block, wi' no page chrome around it, for a script or a ticket."
 
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Request log"

@@ -2420,22 +2420,26 @@ msgid "Details"
 msgstr "Details"
 
 #: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "Admin tokens"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "Parameters"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "Virtual models"
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Models"
 msgstr "Models"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "Params"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "Costs"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "Virtual"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -2835,6 +2839,7 @@ msgstr ""
 "href=\"/digest.txt?%(view_query)s\"><code>/digest.txt</code></a> — the same"
 " block, with no page chrome around it, for a script or a ticket."
 
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Request log"
