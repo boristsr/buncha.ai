@@ -337,6 +337,7 @@ row that shows why a slash there has to mean a slash.
 | `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
 | `Total tokens: %(figure)s` | 总计 Tokens：%(figure)s | | the analytics tile's tooltip form of the same column (#1084) |
+| `Full figure: %(figure)s tokens` | 完整数字：%(figure)s Tokens | | the tile hover tooltip's unit figure (#1077): unit sense, like `Total tokens` |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
 | `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |

@@ -8303,7 +8303,7 @@ msgstr "公开注册已开启且没有邀请码限制"
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Full figure: %(figure)s tokens"
-msgstr "完整数字：%(figure)s 令牌"
+msgstr "完整数字：%(figure)s Tokens"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/analytics.html
