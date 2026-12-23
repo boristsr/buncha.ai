@@ -392,8 +392,8 @@ the image shows `org.opencontainers.image.revision` (the commit it was built fro
 rather than from the process, which is the half to reach for when the process will not answer or is
 crash-looping and so never serves that route. This deployment path does not give you a shell by
 default, which is the reason the recipe leads with the HTTP read. And the registry names the same build
-under the branch's own family: `dev-<sha>` and `dev-<UTC stamp>` for `devnext`, `prevstable-<sha>` and
-`prevstable-<UTC stamp>` for `dev-prevstable`.
+under the branch's own family: `dev-<sha>` and `dev-<UTC stamp>` for `dev`, `latest-<sha>` and
+`latest-<UTC stamp>` for `main`; `prevstable` names the previous gated `main` build.
 
 ## 8. Redeploying
 
@@ -428,10 +428,11 @@ hosts.
 
 ## 9. Rolling back to an older build
 
-A box pointing at `:dev` has no way *back*: every redeploy pulls whatever `devnext` last pushed to GitHub, so
-"the previous build" is not a thing you can name. That is why `dev-prevstable` exists — it publishes its own
-family (`prevstable`, `prevstable-<sha>`, `prevstable-<UTC stamp>Z`) from a build known to have served traffic,
-and never writes `dev`.
+A box pointing at `:dev` has no way *back*: every redeploy pulls whatever `dev` last pushed to GitHub, so
+"the previous build" is not a thing you can name. `main` publishes the gated `latest` family and moves the
+previous `latest` to `prevstable` before each new `main` build, so `:prevstable` names a known-good gated
+build rather than an ungated one. A box that needs a fixed rollback handle should pin a `<family>-<sha>` tag
+or use `:prevstable`.
 
 The one thing to know before you start: the older image **refuses to boot** against a database the newer build
 migrated, because its migration chain does not contain the stamped revision. Coolify reads that as a deploy
@@ -468,7 +469,7 @@ The short version, with the reasoning and the failure modes in [`deployment.md`]
    docker exec <router-container> alembic -c packages/router/alembic.ini stamp <older-head>
    ```
 
-   For `dev-prevstable` that head is `f2c8a4e6b7d1`. Finish the next step before that container restarts: a
+   For the previous `main` build that head is `f2c8a4e6b7d1`. Finish the next step before that container restarts: a
    restart of the *newer* build runs `upgrade head` and stamps the file forward again.
 
 3. **Change the tag and deploy.** *Docker Compose Empty*: **Edit Compose File**, set

@@ -240,7 +240,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 
 ## Status
 
-v1 feature-complete on branch `devnext`: scaffold, auth, tunnel, proxy core, streaming, routing,
+v1 feature-complete on branch `dev`: scaffold, auth, tunnel, proxy core, streaming, routing,
 monitoring, admin, deployment, hardening, and the extended OpenAI API surface (images / audio /
 moderations, Responses retrieve · cancel · delete · compact, multipart + binary passthrough) are
 all implemented and tracked under Gitea milestone **v1.0**. Post-v1 enhancements are tracked as

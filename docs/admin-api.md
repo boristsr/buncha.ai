@@ -2819,7 +2819,7 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/build"
 
 ```json
 {"product_version": "0.1.1", "source": "baked", "git_commit": "0c9c4ea1f2b3…", "git_commit_short": "0c9c4ea",
- "git_branch": "devnext", "image_version": "dev-0c9c4ea", "image_ref": "ghcr.io/…/buncha-ai:dev-0c9c4ea",
+ "git_branch": "dev", "image_version": "dev-0c9c4ea", "image_ref": "ghcr.io/…/buncha-ai:dev-0c9c4ea",
  "image_digest": null, "build_url": "https://github.com/…/actions/runs/49031012677",
  "built_at": "2026-12-13T21:04:11Z", "dirty": false, "db_revision": "f3b6d8a2c4e1",
  "commit_display": "0c9c4ea"}

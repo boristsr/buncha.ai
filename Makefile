@@ -42,7 +42,7 @@ check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 #
 # Do not read that as "mirroring builds nothing". Gitea runs no Actions runner, so the mirror is the
 # only place `images.yml` can run, and #420 made it trigger on **two** things: a `v*` tag publishes a
-# release, and a push to `devnext` publishes the `dev` family (`:dev`, `dev-<sha>`, `dev-<UTC stamp>Z`)
+# release, and a push to `dev` publishes the `dev` family (and `main` publishes `latest`) (`:dev`, `dev-<sha>`, `dev-<UTC stamp>Z`)
 # for the code the deployed router is meant to be able to pull. So this target is what produces every
 # `dev-*` tag in the registry — a mirror left behind means no image exists for current code at all,
 # which is the measured failure in #653 (28 commits, 3 migrations, no build). See docs/deployment.md §5,

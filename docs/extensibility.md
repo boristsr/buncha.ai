@@ -4,7 +4,7 @@
 > began as an assessment and a proposal (approved and closed as completed in issue **#90**). Seam A — the
 > pluggable engine-adapter registry, `proxy/engines/` — and Seam B — the protocol vocabulary
 > `proxy/protocols.py`, the wire adapter seam `proxy/wire.py`, and protocol-filtered eligibility — landed
-> on `devnext` as the three #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is
+> on `dev` as the three #192 commits. What landed is **same-protocol pass-through**: OpenAI traffic is
 > unchanged byte-for-byte, Anthropic-speaking engines are discovered and routable for Anthropic
 > requests, and a cross-protocol request resolves as "no route" (404). Cross-protocol *body translation*
 > remains a deliberately deferred, separate decision (`proxy/wire.py:33-34` says so in the code, not only
@@ -12,7 +12,7 @@
 > `POST /v1/messages/count_tokens` are mounted routes (`proxy/router.py:1744-1785`), so §4 and §5 below
 > describe the friction as it stood at assessment time and each item says what replaced it.
 
-Written against the code on `devnext` after #84 / #85 / #87 / #89 (engine fingerprinting, capability
+Written against the code on `dev` after #84 / #85 / #87 / #89 (engine fingerprinting, capability
 enrichment, engine surfacing, Strata / LM Studio / oMLX discovery); §6 records what has since landed
 from its proposals. Related: **#57** (hosted cloud providers — OpenAI/Anthropic/Vertex/Bedrock — as
 upstream servers), which this analysis informs.

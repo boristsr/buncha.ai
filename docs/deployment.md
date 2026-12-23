@@ -15,8 +15,8 @@ what the value decides, which is the table to read before changing one of them.
 ## 1. Build the images
 
 Nothing here is usually needed: GitHub Actions publishes both images from a release tag to GHCR — cutting the
-tag is the release — and from a branch push as that branch's own tag family, `:dev` for `devnext` and
-`:prevstable` for `dev-prevstable` (§4, §5, `.github/workflows/images.yml`, #418, #420 and #525). This section
+tag is the release — and from a branch push as that branch's own tag family, `:dev` for `dev` and
+`:latest` for `main` (`:prevstable` names the previous `main` build) (§4, §5, `.github/workflows/images.yml`, #418, #420 and #525). This section
 is for building locally — developing the image, or a deployment that cannot reach the registry.
 
 Both images are built from the repo root with the same uv workspace.
@@ -846,7 +846,7 @@ connection to the router — no inbound ports are opened. Its image has to be pu
 which makes publishing it part of the release rather than an afterthought.
 
 The images are published by GitHub Actions from a release tag (#418), and from a push to a branch named in
-the workflow's family table — `devnext` publishes `dev` (#420), `dev-prevstable` publishes `prevstable` (#525)
+the workflow's family table — `dev` publishes `dev` (#420), `main` publishes `latest` (#943), and the previous `main` build moves to `prevstable`
 — and live in **GHCR, private** for now; see `.github/workflows/images.yml`. There is no build step to run by
 hand; cutting the tag, or pushing the branch, is the release:
 
@@ -859,7 +859,7 @@ git tag vX.Y.Z && git push github vX.Y.Z
 `:dev` exists because the alternative was measured and is worse. A deployment that only ever pulls releases
 cannot see anything until somebody feels the ceremony of cutting one, so on an instance used for testing,
 fixes landed but were never visible — and `:latest` could not fix it, because `latest` is *whichever release
-was tagged last*. Three tags come from a branch push, and none is `latest`:
+was tagged last*. Three tags come from a `dev` branch push, and none is `latest`:
 
 * `dev` moves, which is what makes it usable as a permanent reference for a test box.
 * `dev-<sha>` is the immutable one, for the question "which build was that" asked after `dev` has moved on.
@@ -873,23 +873,23 @@ The same three shapes come from any branch in the table, under that branch's own
 
 | Branch | Tags it publishes | Why the branch exists |
 |---|---|---|
-| `devnext` | `dev`, `dev-<sha>`, `dev-<stamp>Z` | the development line; the moving tag is what a test box points at |
-| `dev-prevstable` | `prevstable`, `prevstable-<sha>`, `prevstable-<stamp>Z` | one build that is known to have served traffic, held so a running instance has an image to fall back to (§6's rollback) |
+| `dev` | `dev`, `dev-<sha>`, `dev-<stamp>Z` | the ungated bleeding-edge line; the moving tag is what a test box points at |
+| `main` | `latest`, `latest-<sha>`, `latest-<stamp>Z` (plus `prevstable` pointing at the previous `main` build) | the gated latest line; PR + required `checks / gates` + admin bypass off; only `main` cuts `v*` release tags |
 
 Two properties of that table are the point of it, and both are silent failures if they are lost:
 
-* **A branch writes its own family and no other.** `dev` belongs to `devnext` alone because a deployed router
+* **A branch writes its own family and no other.** `dev` belongs to `dev` alone because a deployed router
   reads `:dev` — a branch holding older code that wrote that name would roll production back through an Actions
   run nobody deployed. A branch missing from the table **fails the run** rather than defaulting to a family: the
   alternative is publishing somebody else's tags from a branch nobody meant to build.
 * **Nothing publishes until the ref reaches GitHub.** `origin` is Gitea and Gitea runs no Actions runner, so
-  `git push origin devnext` succeeds and publishes nothing, and a tag pushed only to `origin` looks like a
+  `git push origin dev` succeeds and publishes nothing, and a tag pushed only to `origin` looks like a
   release that does not exist. The push that builds is `git push github <branch>`. Ask the registry which tag
   it has (the `curl` below) rather than inferring it from the push that went green in your own terminal.
 
-A branch build deliberately does not take `latest`. If `latest` moved on every branch push, "this router is on
-`latest`" would stop meaning "this router is on a release" — and that string is the only one an operator can
-be handed without a qualification attached to it.
+A `dev` branch build deliberately does not take `latest`; only a gated `main` push or a release tag moves
+`latest`, so "this router is on `latest`" still means the checks-passed line — and that string is the only one
+an operator can be handed without a qualification attached to it.
 
 What `:dev` does **not** buy is a version number *in the running app*'s public surface. The version stamped into the package is
 whatever the tree carried when the build ran, so a `:dev` image of a tree whose last release was `0.1.1` answers
@@ -1322,7 +1322,7 @@ means it drops the residency-bound, displacement, chain and error-window measure
 from the gate's point of view ("upgrade the build, or downgrade the database"), not from the operator's. Run it
 against a copy of the §8 backup if you want to see what it does.
 
-The current worked instance of this: rolling `devnext` back to `dev-prevstable` stamps
+The current worked instance of this: rolling `main` back to its previous build stamps
 `f2c8a4e6b7d1` (that tree's chain head) and pulls `prevstable-<sha>`. Nine revisions sit between the two
 heads, and every one of them is additive. Eight add nullable measurement columns. #523's
 `servermodel.source` is the one that is **not** nullable — `NOT NULL` with a database-level default of
@@ -1339,7 +1339,7 @@ copy into the image (it copies `packages`, the venv, the alembic scripts and the
 `org.opencontainers.image.revision` names the workflow commit while the code in the image is Nov-24's.
 
 Which brings one caveat that would otherwise bite, because it is the exact judgement the stamp tag exists to
-support. The stamp is the **built commit's** time, and the commit Actions built on `dev-prevstable` was made the
+support. The stamp is the **built commit's** time, and the commit Actions built on `main` was made the
 day the branch was cut — so `prevstable-2026-11-29-…Z` is Nov-24 code, and it sorts *newer* than a
 `dev-2026-11-26-…Z` that really is newer code. The stamp orders builds, not what is in them. For a rollback,
 name the `<sha>` tag, and settle "what is actually in this image" against the commit — `GET
@@ -1351,8 +1351,8 @@ an image nobody has started (#464). Either answers the commit whose tree the ven
 running.** The live instance's container reads `org.opencontainers.image.revision = 4dd15d8`, and the run that
 built it published `dev` and `dev-4dd15d8` under the workflow that tree carried — `type=sha,prefix=dev-`, before
 this ticket added the stamp tag. So the pinned name for the build serving traffic today is `dev-4dd15d8`,
-available without waiting for `dev-prevstable`'s first successful run; confirm it with §5's registry read
-before deploying against it. `dev-prevstable` publishes `prevstable-88940eb`, and its two commits past
+available without waiting for `main`'s first successful run; confirm it with §5's registry read
+before deploying against it. the previous `main` build is named `prevstable`, and its two commits past
 `4dd15d8` touch only `.github/workflows/images.yml`, which `Dockerfile.router` does not copy into the image —
 so both names point at the same code, and naming either one is a rollback to exactly what is running now.
 
