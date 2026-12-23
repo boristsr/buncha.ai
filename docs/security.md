@@ -180,6 +180,10 @@ signs every other operator out too. A credential rotation therefore has its own,
 - `PATCH /admin/api/v1/users/{id}` with `password` (an administrator's reset — the path someone uses
   when they suspect a takeover of somebody else's account).
 
+- `POST /profile/sign-out-all` (the Profile page's **Sign out all browsers** button, #1021): the
+  same cut-off without changing the password, so every browser — and a copied cookie — is refused
+  from its next request; admin API tokens and client keys stay valid.
+
 Deactivating an account does **not** stamp it: since #292 a suspended account signs in and keeps
 managing what it owns, so signing it out would be the lockout the ticket removed. Reactivating it
 does stamp, for the mirror-image reason — a session may have been opened *during* the suspension,
@@ -609,12 +613,14 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   the origin floor in `admin/origin_guard.py` (#964), described in §10.
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
-* **Signing out is this browser only (#966).** `/logout` clears the cookie and writes nothing
-  server-side — there is no session store — so a copied `lr_session` stays valid until its 12 h expiry
-  or until one of the four revocations reaches it: a password change (#276), a deletion (#292), a
-  raised session epoch (#247), or a rotated `session_secret`. A per-account session generation checked
-  on every request is the alternative the review suggested; it is a policy choice and is #1021 rather
-  than a change made here.
+* **Signing out: this browser, or every browser (#966, #1021).** The top-bar **Sign out**
+  (`/logout`) clears this browser's cookie and writes nothing server-side; a copied `lr_session` stays
+  valid until its 12 h expiry or an account-wide revocation. The Profile page's **Sign out all
+  browsers** button stamps `user.sessions_invalidated_at` — the same cut-off a password change uses
+  (#276) — so every cookie issued before the click is refused from its next request, including a
+  copied one. The other account-wide revocations are a password change (#276), a deletion (#292), a
+  raised session epoch (#247), or a rotated `session_secret`. There is deliberately no server-side
+  session table / per-device list (#1021 rejected option C).
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
   own resources. An administrator editing a server they do **not** own is bounded the other way:
   they may reduce it, never re-point or re-credential it, and every accepted change is recorded

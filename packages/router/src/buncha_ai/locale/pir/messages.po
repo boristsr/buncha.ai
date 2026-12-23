@@ -4796,6 +4796,26 @@ msgstr ""
 "keep workin' unless ye tick the box above."
 
 #: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Browser voyages"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Scuttle every browser's session aboard this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"Arr, this scuttles every browser signed in to this account, includin' a "
+"copied session cookie. Admin API tokens and client keys keep a-workin'."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Scuttle every browser"
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
 msgstr "Scallywag tokens"
 

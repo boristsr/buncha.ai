@@ -4782,6 +4782,26 @@ msgstr ""
 " and client keys keep working unless you tick the box above."
 
 #: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Sessions"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Sign out every browser signed in to this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Sign out all browsers"
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
 msgstr "Agent tokens"
 

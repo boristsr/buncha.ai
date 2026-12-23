@@ -4091,6 +4091,25 @@ msgstr ""
 "API 令牌和客户端密钥将继续有效。"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Sessions"
+msgstr "浏览器会话"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
 msgstr "代理令牌"
 

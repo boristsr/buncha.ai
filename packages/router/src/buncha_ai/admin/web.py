@@ -1375,6 +1375,31 @@ async def profile_locale(
     return response
 
 
+@router.post("/profile/sign-out-all")
+async def profile_sign_out_all(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Sign out every browser on this account (#1021, ruled 2026-12-23).
+
+    Distinct from `/logout` (this browser only): this stamps the same per-account cut-off a password
+    change uses, so every cookie issued before this click is refused from its next request. Admin API
+    tokens and client keys are separate credentials and keep working.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    user.sessions_invalidated_at = utcnow()
+    db.add(user)
+    await db.commit()
+    response = await _redirect(request, "/login", category="info",
+                               message="Signed out of all browsers.")
+    clear_session_cookie(response)
+    return response
+
+
 @router.post("/profile/password")
 async def profile_password(
     request: Request,
