@@ -2221,6 +2221,7 @@ _PAGE_ID_SPACES: dict[str, tuple[str, str]] = {
     # id segments names). `/settings/reset/{key}` is deliberately absent: its segment is a setting name
     # the handler reads as a string and answers with its own flash, so nothing reaches this door.
     "/keys": ("/keys", "key"),
+    "/models": ("/models", "model"),
     "/model-costs": ("/model-costs", "model cost"),
     "/model-params": ("/model-params", "model parameter"),
     "/requests": ("/requests", "request"),
