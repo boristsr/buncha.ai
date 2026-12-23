@@ -6,7 +6,8 @@ from that same table at boot, so a deploy does not throw away the ranking the pr
 measure (SPEC-S1, #490).
 
 The same per-server record also holds the **engine trip** (#556): the consecutive-failure run and the
-deadline it opened, which `routing/reachability.py` reads to rank a machine last. It lives here because
+deadline it opened, which dispatch reads to hard-exclude a failing machine (#1111, amending #556's
+rank-last rule). It lives here because
 this is where every completion is already recorded, and the trip must see exactly the outcomes the error
 window sees — including the `count=False` ones it must not see. Unlike the EWMAs it is **not**
 snapshotted: its clock is monotonic, and a restart is a fresh chance to try a machine, not a memory of
@@ -31,13 +32,14 @@ _ALPHA = 0.2
 _ERROR_WINDOW_S = 3600.0
 
 # --- engine trip (#556 option A, the half the health cycle cannot see) --------------------------------
-# Consecutive counted engine-side failures that take the machine out of the front of every pool. Three
-# because a single failure is a normal event on a working fleet — a dropped stream, one 502 under memory
-# pressure — and exiling a healthy machine on one of those is a worse ranking than the one being fixed.
-# Three in a row with no success between is the shape #556 measured: 150 transport failures, each ~0.1 s,
-# each followed within a tenth of a second by another under the same key.
+# Consecutive counted engine-side failures that take the machine out of dispatch. Three because a single
+# failure is a normal event on a working fleet — a dropped stream, one 502 under memory pressure — and
+# exiling a healthy machine on one of those is worse than the outage being fixed. Three in a row with no
+# success between is the shape #556 measured: 150 transport failures, each ~0.1 s, each followed within
+# a tenth of a second by another under the same key. #1111 amends #556 so this hold is a hard dispatch
+# exclusion, sole candidate included; a successful probe also clears it.
 _TRIP_FAILURES = 3
-# How long a trip holds the machine last. Module constants rather than settings, like `_ERROR_WINDOW_S`
+# How long a trip holds the machine out of dispatch. Module constants rather than settings, like `_ERROR_WINDOW_S`
 # and `_SCORE_MAX_AGE_S` above: this is a heuristic with no measured optimum yet, and a settings key
 # implies an operator who knows which way to turn it. The first hold is short so a machine that recovered
 # is re-probed by real traffic quickly; each trip that opens *after* one has expired doubles the hold up to
@@ -78,8 +80,8 @@ class ServerRuntime:
     bad_count: int = 0
 
     # --- engine trip (#556) ----------------------------------------------------------------------------
-    # Consecutive counted failures, and the deadline until which this machine sorts behind every
-    # candidate it is not. These are *not* a second copy of the error window above seen another way:
+    # Consecutive counted failures, and the deadline until which this machine is excluded from
+    # dispatch by #1111's hard trip rule. These are *not* a second copy of the error window above seen another way:
     # `outcomes` answers "how much of the last hour failed", which is a rate with a denominator and no
     # memory of order, and an hour with 3 failures in 100 000 requests is a healthy machine. The streak
     # and the deadline answer the question the ordering asks — is this machine currently failing in a run
@@ -115,8 +117,8 @@ class ServerRuntime:
         response that says nothing about the server's health (an upstream 4xx rejection)
         neither rewards nor penalizes it (§7).
 
-        A counted outcome also feeds the engine trip (#556): three counted failures in a row take the
-        machine last in every pool, and a counted success clears it. So the same `count=False` that keeps
+        A counted outcome also feeds the engine trip (#556/#1111): three counted failures in a row take the
+        machine out of dispatch, and a counted success clears it. So the same `count=False` that keeps
         a client's 4xx out of the error rate keeps it out of the trip too — one call site, one decision
         about what counts as the machine's fault.
         """
@@ -132,16 +134,7 @@ class ServerRuntime:
         self.outcomes.append((now, ok))
         if ok:
             self.ok_count += 1
-            if self.trip_until is not None:
-                # Edge-triggered, like the open below: a machine that served again is not worth a line
-                # every request. Logging only the recovery of a machine that had been tripped keeps the
-                # pair bounded by outages, which is #672's lesson about a verdict-bearing line.
-                get_logger("metrics").info(
-                    "engine_trip_cleared", server_id=self.server_id, trip_cycles=self.trip_cycles,
-                )
-            self.fail_streak = 0
-            self.trip_until = None
-            self.trip_cycles = 0
+            self.clear_trip(reason="success")
         else:
             self.bad_count += 1
             self.fail_streak += 1
@@ -154,7 +147,9 @@ class ServerRuntime:
         Called for a counted failure only — §7's fault: a transport error, an upstream 5xx, a stream that
         died. An upstream 4xx is recorded with `count=False` and never reaches here, because a client's
         bad payload is not the machine being unreachable, and tripping on it would let one caller's typo
-        move traffic off a healthy host for five minutes.
+        move traffic off a healthy host for five minutes. Under #1111's amendment the open trip excludes
+        the machine from dispatch; the deadline still expires it so the first request after expiry is the
+        re-test, and a successful probe clears it through `clear_trip`.
         """
         if self.fail_streak < _TRIP_FAILURES:
             return
@@ -176,18 +171,37 @@ class ServerRuntime:
             hold_s=round(hold, 1),
         )
 
-    def engine_tripped(self) -> bool:
-        """Is this machine tripped by its own failure run right now?
+    def clear_trip(self, *, reason: str = "success") -> bool:
+        """Clear the trip and its failure streak (#1111); returns whether a trip was open.
 
-        Reads the deadline, not the streak: an expired trip is a machine that has not been tried since,
-        and the next request's ranking *is* its re-test. Clearing the trip only on a success would exile
-        a machine that sorted last and therefore never gets another attempt — the trap a hard exclusion
-        is allowed to have, because eligibility's own probe cycle brings it back, and this ranking layer
-        has no probe of its own.
+        A counted service success and a successful discovery probe both call this. The log is
+        edge-triggered: only a machine that had an open trip earns a recovery line (#672).
         """
+        cycles = self.trip_cycles
+        had_trip = self.trip_until is not None
+        self.fail_streak = 0
+        self.trip_until = None
+        self.trip_cycles = 0
+        if had_trip:
+            get_logger("metrics").info(
+                "engine_trip_cleared", server_id=self.server_id, trip_cycles=cycles, reason=reason,
+            )
+        return had_trip
+
+    def trip_remaining_s(self) -> float:
+        """Seconds left in an open trip, or 0.0 when none is open."""
         if self.trip_until is None:
-            return False
-        return self.trip_until > time.monotonic()
+            return 0.0
+        return max(0.0, self.trip_until - time.monotonic())
+
+    def engine_tripped(self) -> bool:
+        """Is this machine excluded from dispatch by its own failure run right now (#1111)?
+
+        Reads the deadline, not the streak: an expired trip is a machine nobody has retried since, and
+        the next request's dispatch *is* its re-test. A successful health/discovery probe also clears
+        the trip, so a machine that recovers between requests is not held out for the rest of the window.
+        """
+        return self.trip_remaining_s() > 0.0
 
     def _trim(self, now: float) -> None:
         cutoff = now - _ERROR_WINDOW_S

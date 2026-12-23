@@ -6,11 +6,13 @@ Two questions hide behind one word, and this module answers only the second.
   disabled row, the health loop's `degraded` mark, a tunnel whose agent is gone. It is a hard exclusion:
   the candidate is not in the pool, the request answers the #32 refusal instead, and nothing in this
   module changes that.
-* **Should it be tried before another candidate?** That is here. The answer is a ranking fact, not a
-  verdict: an unreachable machine stays in the pool, because none of these facts can prove the engine is
-  dead — only that the router has reason to think it will not answer — and dropping a candidate from a
-  short pool strands traffic that would otherwise be served by it. It goes behind every candidate it is
-  not, and real traffic stays its re-test.
+* **Should it be tried before another candidate?** That is here for the ordering half. `backoff` is a
+  ranking fact: the machine stays in the pool and goes behind every candidate it is not. Since **#1111**
+  (amending #556), a **`trip`** is also a hard dispatch exclusion, sole candidate included: no slot or
+  engine attempt is made while its deadline is open, a request whose only candidates are tripped gets a
+  fast `503 model_unavailable` with the remaining trip as `Retry-After` (admission note `tripped`), and
+  the first request after expiry — or any successful discovery/health probe, which clears the trip — is
+  its re-test.
 
 Why not `routing/startability.py`. Startability's `refused` is #312's load-failure memory: *this machine
 failed to bring this model up inside its window*, which ends when the load window does and says nothing
@@ -37,7 +39,9 @@ by traffic, and #32's window never opens for it. So the failures the request pat
 the 4xx a client caused, which is recorded with `count=False`) trip the machine on their own. Where and
 how long is `routing/metrics.py`'s to say; what is ruled here is that the trip is *reachability*, so the
 same one reading answers every strategy's ordering and every load measure that would otherwise credit a
-machine whose slots free themselves because attempts die in a tenth of a second.
+machine whose slots free themselves because attempts die in a tenth of a second. #1111's amendment moved
+the trip from a rank-last preference to a hard dispatch skip after three counted failures, because a
+sole-candidate machine had no other candidate to lose to and re-dialled a dead box on every request.
 """
 from __future__ import annotations
 

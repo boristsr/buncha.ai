@@ -112,8 +112,9 @@ keep their own order behind them; a pool that is unreachable all the way down co
 because then the owner's ranking is the only ranking there is and dropping a candidate would strand
 traffic the least-bad machine could have served. What this reads is `routing/reachability.py`, the same
 one reading `any`/`fastest` use — #32's window or a dispatch-path trip. It is not a verdict on the
-owner's judgement: the stepped-over machine is still tried when it is the only one left, and real
-traffic stays its re-test.
+owner's judgement for the **backoff** half: that machine still ranks and its own traffic is its probe.
+The **trip** half is a hard dispatch exclusion since #1111 (below), sole candidate included, so a pool
+that is tripped all the way down is refused with `503 model_unavailable` rather than tried.
 
 What this does **not** read is a status, and that is deliberate. The health loop's `degraded` mark —
 which #553 made routing-consequential for both connect modes — already removes the machine from
@@ -140,11 +141,15 @@ rather than judgements layered on top of its own measurements:
 
 A trip holds for 30 s and doubles on each subsequent trip up to 300 s, matching #32's
 `backoff_max_s` default; the hold escalates **per trip that opens**, not per failure, so a burst cannot
-sentence a machine in seven requests. A counted success clears it, and an expired hold admits it again
-without waiting for a success — which matters because a tripped candidate is ranked last and so may
-never be chosen on a pool with capacity elsewhere. Its own traffic is the re-test. The threshold and
-the two timings are module constants in `routing/metrics.py`, not settings: this is a heuristic with no
-measured optimum, and a settings key implies an operator who knows which way to turn it.
+sentence a machine in seven requests. Under **#1111** (amending #556's rank-last wording) the trip is a
+**hard dispatch exclusion**: an open trip gets no slot and no engine attempt, sole candidate included;
+other candidates are still walked and served. A request left with only tripped candidates is refused
+fast with `503 model_unavailable`, `Retry-After` set to the soonest remaining trip, and admission note
+`<server_id>:tripped` (null-server refusal row, no attempt row). A counted success **or a successful
+discovery/health probe** clears the trip; an expired hold admits the machine again without waiting for
+a success, and the first request after expiry is the re-test. The threshold and the two timings are
+module constants in `routing/metrics.py`, not settings: this is a heuristic with no measured optimum,
+and a settings key implies an operator who knows which way to turn it.
 
 The same fact also stops the load measures crediting a machine being avoided with free slots — neither
 `virtual.py`'s headroom nor `scoring.py`'s weighted load term counts room on a candidate that is failing
@@ -208,7 +213,8 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
 
 When the list comes back empty, the refusal is chosen in this precedence, because "retrying is
 honest" outranks "retrying is pointless", which outranks "nothing to do with you":
-`503 model_unavailable` (+ `Retry-After` from the offline backoff, #32) → `403 owner_disabled` when
+`503 model_unavailable` (+ `Retry-After` from the offline backoff, #32; or from the soonest open engine
+trip, #1111, with `tripped` in the admission note) → `403 owner_disabled` when
 every host is parked → `400 capability_not_supported` → `404 endpoint_not_supported`, naming which
 hosts were ruled out and by which kind of verdict (#330: a probe finding and a shipped table claim
 need the same fix but describe different facts) → `404 model_not_found`.
@@ -1547,7 +1553,7 @@ clients do not send.
 | Column | What it says |
 | --- | --- |
 | `error_class` | Why the request ended, in one of the router's own names — see below. |
-| `admission_note` | #341: which hosts were ruled out and under which rule (`route(origin-answer)`, `capability(tools,vision)`, `offline(disabled)`, `load_failed`, `swap_cooldown`, `queue_full`, `warming`, …), rendered in a fixed order so identical refusals collapse into one Analytics group. A rule may carry its evidence in parentheses, and the code before the `(` is what orders and groups it (#938: a machine the operator switched off reads `offline(disabled)` rather than the bare `offline` that #934 misread as a lost tunnel, so grouping is byte-for-byte what it was). Null means nothing was ruled out, which is a different fact from an empty string. |
+| `admission_note` | #341: which hosts were ruled out and under which rule (`route(origin-answer)`, `capability(tools,vision)`, `offline(disabled)`, `tripped`, `load_failed`, `swap_cooldown`, `queue_full`, `warming`, …), rendered in a fixed order so identical refusals collapse into one Analytics group. A rule may carry its evidence in parentheses, and the code before the `(` is what orders and groups it (#938: a machine the operator switched off reads `offline(disabled)` rather than the bare `offline` that #934 misread as a lost tunnel, so grouping is byte-for-byte what it was). Null means nothing was ruled out, which is a different fact from an empty string. |
 | `queue_full_skipped_ids` | #609: #314's hop on the row the hop **produced** — the `server_id`s this request's walk was refused at with `queue_full` and then walked past, in the order #341's note renders them, space-separated and bounded with `(+N more)`. Since #876 it also names a machine the walk **stepped past at the park point**, which refused nothing: its slot was gone and a candidate still ahead could begin the request, so the row's `queue_wait_ms` is 0 and the machine in this column is the one that could not take it. Written on dispatch rows only: the out-of-queue refusals already name the same machines inside `admission_note`, so writing them here too would count one admission twice. Null means no hop happened, or a router older than this column (#66: the two are not separable from the row). What it cannot say is stated with it: `queue_wait_ms` on the same row is the wait at the machine that **took** the request, so the failed admission at the other has no price here, and whether a hop costs the caller anything is still unmeasured. Masked on another account's row like `flip_pinned_server_id` (#206): the machines named are not that row's server. |
 | `queue_bound` | #642: **which depth bound refused this caller** — `fleet` for `queue_global_depth`, `per_key` for #342's `queue_per_key_depth`. Both bounds answer the one `503 queue_full` class #393 comment 13464 ruled them to, so the class cannot say what was full, and the two answers want different fixes from different people: the fleet's line is capacity, one credential's share is that key's `waiting_bound` exception. Written from the exception the scheduler raised (`proxy/errors.QueueDepthRefusal`), never inferred from the refusal's wording. Refusal rows only: #314's hop writes no refusal row, so a served row that walked past a full machine names nothing here — the queue that was deeper at a moment nobody sampled is not a fact this router asserts (#66). Null means the row is not a depth refusal, including the three refusals that *waited* (a queued caller was admitted past both bounds), or a router older than this column. Not masked: a rule is not an identity (#206). `routing_digest`'s `queue_bounds` and `scripts/queue_guard.py`'s SPEC-R1 check read it, and #642 is why the per-key refusal publishes no `Retry-After` at all. |
 | `queue_wait_ms` | Time waiting for a slot: 0 on a non-blocking grab, >0 when queued. Since #531 it is the **sum** of the waits on a request the residency re-ask sent back through the queue after a fleet award — the caller really did wait twice, and reporting only the last wait would hide the latency it paid. |
