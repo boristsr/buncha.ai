@@ -18,7 +18,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..auth.deps import require_active_account
+from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
 from ..models import NotifyChannel, User
 from ..notify.channels import channel_out, prepare_channel, rows_for, test_channel
@@ -90,10 +90,14 @@ async def add_channel(
 @router.delete("/{channel_id}", status_code=204)
 async def remove_channel(
     channel_id: RowId,
-    user: User = Depends(require_active_account),
+    user: User = Depends(require_user),
     db: AsyncSession = Depends(session_scope),
 ) -> Response:
     """Remove one of this account's channels (204, no body).
+
+    Removing is a recourse lever, not a create, so a parked account keeps it (#292, #1010): this
+    door takes `require_user` like the Profile page's remove and the blacklist delete, so a
+    suspended account can silence an outbound webhook the router would otherwise keep posting to.
 
     Deleted rather than tombstoned: nothing keys off a channel row, so there is no history whose
     attribution would break — which is the reason a client key is revoked rather than deleted (#168),

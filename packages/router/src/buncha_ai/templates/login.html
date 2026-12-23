@@ -6,7 +6,7 @@
   <form method="post" action="/login" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>{% trans %}Username{% endtrans %}
-      <input name="username" value="{{ username or '' }}" autocomplete="username" required>
+      <input name="username" value="{{ username or '' }}" autocomplete="username" required maxlength="{{ MAX_NAME_LEN }}">
     </label>
     <label>{% trans %}Password{% endtrans %}
       <input type="password" name="password" autocomplete="current-password" required>

@@ -120,6 +120,10 @@ class EngineType(str, enum.Enum):
     # shim) which models it holds — the shim never answers `GET /v1/models` at all.
     kokoro = "kokoro"
     parakeet = "parakeet"
+    # #1032: a gateway fronting several single-model machines behind one endpoint. A family rather
+    # than the `openai` floor because it says something the floor cannot read: the effort levels each
+    # model takes, forwarded on its own listing entry because reading a listing costs no model load.
+    llama_swap = "llama-swap"
     openai = "openai"
     # #139: the endpoint is not an engine at all but another buncha.ai instance (a
     # misconfigured engine_url, or an intentional nesting). Unsupported to route through;
@@ -583,6 +587,14 @@ class RouteVerdict(SQLModel, table=True):
     source: str = Field(
         default="origin-answer", sa_column=Column(Text, nullable=False, server_default="origin-answer")
     )
+    # What one of this route's own callers observed about this surface (#913), as one sentence for the
+    # card. Not a verdict and not evidence for one: the only writer is a caller's request that the engine
+    # refused in its own words, and `verdict`/`source` keep whatever the battery or the shipped table
+    # settled. A row whose only content is a note says `unmeasured`/`native-read`, which is #317's tier
+    # rule in stored form — `native-read` sits outside `ROUTING_TRUSTED_SOURCES`, so this column can
+    # explain a failure to an operator and cannot take a host out of candidacy. Empty for every row
+    # written before #913 and for every route with nothing to report.
+    note: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
 
 
 class ServerEdit(SQLModel, table=True):
@@ -1568,6 +1580,9 @@ class VirtualProfile(SQLModel, table=True):
     name: str = Field(index=True)  # unique per owner among live rows (see __table_args__)
     strategy: VirtualStrategy = VirtualStrategy.any
     entries_json: str = Field(default="[]", sa_column=Column(Text))  # ordered [{model, servers?}]
+    # #992: optional generation defaults for requests through this profile, merged field by field:
+    # request field > profile default > the answering model row's stored default.
+    params_json: str = Field(default="{}", sa_column=Column(Text))
     share_scope: ShareScope = ShareScope.owner
     deleted_at: datetime | None = Field(default=None, index=True)
 

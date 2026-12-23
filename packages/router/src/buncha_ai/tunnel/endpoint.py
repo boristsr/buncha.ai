@@ -7,6 +7,7 @@ marked offline after 45 s of silence (half-open detection).
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from collections.abc import Awaitable
 from typing import Any
@@ -174,6 +175,55 @@ def _pending_id(conn: TunnelConnection, msg: dict) -> int | None:
     return None
 
 
+# An HTTP header name, RFC 9110's token production and nothing else (#960). Anything outside it —
+# including the space, colon, CR and LF that a name may not hold — is a name no ASGI layer can write.
+_HEADER_NAME = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
+
+
+def _is_relayable_value(value: str) -> bool:
+    """A header value both layers of the relay accept: printable ASCII, plus HTAB (#960).
+
+    The pair is handed to `httpx.Response(status, headers=…)` in `TunnelTransport`, and httpx 0.28
+    encodes header values as ASCII, so a value carrying a non-ASCII character raises
+    `UnicodeEncodeError` out of `handle_async_request`. That is #264's failure class exactly — a
+    non-`httpx` error skips the dispatch loop's failure branch, so the slot is never released and the
+    caller gets uvicorn's plaintext 500 instead of the router's envelope.
+
+    What survives httpx is then written by uvicorn through h11, which rejects a value containing CR or
+    LF with `LocalProtocolError`. That is response splitting against whoever reads the relayed answer,
+    and it fails *while the response is being written*: #267 forwards only `content-type` and
+    `retry-after`, and both are refused here rather than half-sent there.
+    """
+    return all(ch == "\t" or 0x20 <= ord(ch) <= 0x7E for ch in value)
+
+
+def _is_header_pair(pair: object) -> bool:
+    """One `[name, value]` pair this router can put on a response (#960).
+
+    Shape was #265's find; this is the byte half of the same frame. The name is RFC 9110's token
+    production and nothing else — the space, colon, CR and LF a name may not hold are exactly the bytes
+    that let one frame become two responses.
+    """
+    if not (isinstance(pair, (list, tuple)) and len(pair) == 2):
+        return False
+    name, value = pair
+    if not isinstance(name, str) or not isinstance(value, str):
+        return False
+    return _HEADER_NAME.match(name) is not None and _is_relayable_value(value)
+
+
+def _is_response_status(value: object) -> bool:
+    """A status the router can put on the caller's response (#960).
+
+    `bool` is excluded because `isinstance(True, int)` is true and `True` is not a status: relayed, the
+    caller's response line reads `True`. The range is what the two relay layers agree on — h11 accepts a
+    response status of 200 to 999, and uvicorn looks the reason phrase up in a table that covers 100 to
+    599 — so 200 to 599 is what survives both. Outside it the fault is raised while the response is
+    being written, after the status line, rather than refused as the bad frame it is.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and 200 <= value <= 599
+
+
 def _is_header_pairs(value: object) -> bool:
     """The shape `resolve_head` unpacks: a list of two-element string pairs (#265).
 
@@ -182,11 +232,7 @@ def _is_header_pairs(value: object) -> bool:
     """
     if not isinstance(value, list):
         return False
-    return all(
-        isinstance(pair, (list, tuple)) and len(pair) == 2
-        and isinstance(pair[0], str) and isinstance(pair[1], str)
-        for pair in value
-    )
+    return all(_is_header_pair(pair) for pair in value)
 
 
 async def _refuse_frame(
@@ -287,8 +333,9 @@ async def _receive_loop(conn: TunnelConnection, log) -> None:
             rid = _pending_id(conn, msg)
             if rid is None:
                 _unattributed(conn, log, "res", msg)
-            elif not isinstance(msg.get("status"), int):
-                await _refuse_frame(conn, log, rid, "bad_head", "res 'status' must be an integer")
+            elif not _is_response_status(msg.get("status")):
+                await _refuse_frame(conn, log, rid, "bad_head",
+                                     "res 'status' must be an HTTP status between 200 and 599")
             elif not _is_header_pairs(msg.get("headers", [])):
                 await _refuse_frame(conn, log, rid, "bad_head",
                                      "res 'headers' must be a list of [name, value] pairs")
@@ -364,10 +411,25 @@ async def tunnel_ws(websocket: WebSocket) -> None:
     await websocket.accept()
     conn = TunnelConnection(websocket, server.id)
 
-    # Expect hello before welcome.
+    # Expect hello before welcome — and say so on the wire rather than by faulting. Every frame on the
+    # receive loop is validated because a raise there is charged as a disconnect (#265), and this first
+    # read predates the loop while holding the same contract: `decode` raises on text that is not JSON,
+    # and `hello.get` raises on a frame that is JSON but not an object (a list, a bare string). Both
+    # propagated out of the handler, which is the teardown path — so a peer that greeted with `hello
+    # there` was treated as a machine that had arrived and then vanished (#960).
     try:
-        hello = decode(await asyncio.wait_for(websocket.receive_text(), timeout=10))
+        raw_hello = await asyncio.wait_for(websocket.receive_text(), timeout=10)
     except (TimeoutError, WebSocketDisconnect):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    try:
+        hello = decode(raw_hello)
+    except Exception as exc:
+        log.info("tunnel_hello_not_json", server_id=server.id, error=type(exc).__name__)
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    if not isinstance(hello, dict):
+        log.info("tunnel_hello_not_an_object", server_id=server.id, shape=type(hello).__name__)
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     if hello.get("type") != "hello":
@@ -456,25 +518,49 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         registry.unregister(server.id, conn)
         conn.closed = True
         conn.fail_all(ConnectionError("tunnel closed"))
-        # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
-        scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
-        pin_table.invalidate_server(server.id)
-        # #529: and drop the per-server outbound client, which is the third of the close owners the
-        # ruling named (disabled, deleted, **link closed**). What closed here is the entry, not a socket:
-        # a tunnel row's client wraps `TunnelTransport`, whose connection is the WebSocket unregistered
-        # two lines above, so there is no pool underneath it. Asking again after the agent returns builds
-        # a fresh one, which is the point — this process should not be holding transport state for a
-        # machine it can no longer reach, and a reconnect is exactly when the row's facts move.
+        # Everything after this point is a verdict about the **machine**, and #692's replacement makes
+        # it possible for that verdict to be wrong. When a second tunnel presents the same token,
+        # `register` marks the older connection closed and that handler now runs this `finally` while a
+        # live newer link is serving the same row. Run unconditionally, the cleanup below took that row
+        # offline for a socket that had not gone anywhere, failed the queue its callers were parked in,
+        # dropped its conversation pins, and closed the outbound client the new connection is using: one
+        # agent restarting cost that machine every request in its queue (#960).
         #
-        # The two awaits below are the reason #999 exists: an interruption delivered at either one used to
-        # skip the rest, so the row kept reading `online` for a socket that was gone. Each runs through
-        # `_cleanup_step`, and the close is deliberately *before* the write only because that is the order
-        # this path has always had — the guard on each step is what means a stalled close can no longer
-        # cost the write.
-        await _cleanup_step(close_server_clients(server.id), name="close_server_clients",
-                            server_id=server.id, log=log)
-        await _cleanup_step(
-            _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code),
-            name="set_status_offline", server_id=server.id, log=log,
-        )
-        log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)
+        # `unregister` above deletes the entry only when this connection is the one held, so what it
+        # leaves behind answers the question exactly. A holder that is not this connection means the row
+        # is live and this handler has no verdict to make — it records the supersession and leaves. The
+        # replaced connection's own pending requests are already failed by `register`, with *"replaced by
+        # a newer connection"*, so the `fail_all` above is not what this branch protects.
+        holder = registry.get(server.id)
+        if holder is not None and holder is not conn:
+            log.info(
+                "tunnel_teardown_superseded",
+                server_id=server.id,
+                holder_open=not holder.closed,
+                close_code=closed_by_code,
+                rule="a link replaced by a newer one is not the machine going away (#960)",
+            )
+        else:
+            # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
+            scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
+            pin_table.invalidate_server(server.id)
+            # #529: and drop the per-server outbound client, which is the third of the close owners the
+            # ruling named (disabled, deleted, **link closed**). What closed here is the entry, not a
+            # socket: a tunnel row's client wraps `TunnelTransport`, whose connection is the WebSocket
+            # unregistered two lines above, so there is no pool underneath it. Asking again after the
+            # agent returns builds a fresh one, which is the point — this process should not be holding
+            # transport state for a machine it can no longer reach, and a reconnect is exactly when the
+            # row's facts move.
+            #
+            # The two awaits below are the reason #999 exists: an interruption delivered at either one
+            # used to skip the rest, so the row kept reading `online` for a socket that was gone. Each
+            # runs through `_cleanup_step`, and the close is deliberately *before* the write only because
+            # that is the order this path has always had — the guard on each step is what means a stalled
+            # close can no longer cost the write.
+            await _cleanup_step(close_server_clients(server.id), name="close_server_clients",
+                                server_id=server.id, log=log)
+            await _cleanup_step(
+                _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code),
+                name="set_status_offline", server_id=server.id, log=log,
+            )
+            log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)

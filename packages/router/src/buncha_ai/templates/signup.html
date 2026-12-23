@@ -34,7 +34,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>{% trans %}Username{% endtrans %}
       <input name="username" value="{{ username }}" autocomplete="username" required
-             minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
+             minlength="{{ MIN_USERNAME_LEN }}" maxlength="{{ MAX_NAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
              title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}"
              {% if fe.get('username') %}aria-invalid="true"{% endif %}>
       {# #391: only the sentence this page owns is a message. `SLUG_HINT` arrives from the handler, so it

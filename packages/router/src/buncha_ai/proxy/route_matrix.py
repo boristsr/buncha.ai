@@ -18,12 +18,13 @@ The vocabulary of routes is deliberately the router's own route table, not the e
 settled the question comment 6818 raised as option (a)): a badge means *the router can serve this
 surface here*, which is the only reading that is actionable. An engine-side capability the router cannot
 route would put a badge on a card that no request can ever reach — the misleading reading #230 and #238
-exist to prevent. Two routes are excluded, each for its own reason: **the two decision doors** (#913 does
-route `/v1/systemone` and `/v1/decisions`, but the battery does not dial them — that is two more `POST`s to
-every engine on every fingerprint cycle to settle a surface almost no engine mounts, and an unprobed door is
-settled by one caller's request and remembered under #233 either way, so the trade was asked on #913 rather
-than taken here), and **realtime** (a WebSocket upgrade, which needs its own probe shape rather than this JSON
-one; logged as its own ticket).
+exist to prevent. **Realtime** is the one surface excluded: a WebSocket upgrade needs its own probe shape
+rather than this JSON one, and it is logged as its own ticket. The **two decision doors** are in the battery
+(#913): the maintainer ruled first-class support for them on 2026-12-22 — *"I know there isn't much traffic on
+it, but that's because it's been poorly supported until recently, so lets make it first class support"* — so
+two more `POST`s per engine per fingerprint cycle is the price of a card that answers whether a machine
+mounts `/v1/systemone` before any caller has to find out, instead of learning it from the first request and
+remembering it under #233.
 
 Three verdicts, and the third is the important one (#66's discipline, #239's rule):
 
@@ -33,6 +34,15 @@ Three verdicts, and the third is the important one (#66's discipline, #239's rul
 * ``unmeasured`` — everything else, and the card says so rather than leaving a blank. An unprobed
   route must not read as "known not to support it": that is exactly the lie #239 removed for
   protocols, and it is what makes an unprobed route like a decision door legible as *not measured*.
+
+A fourth thing a row can carry, and it is none of the three: :attr:`buncha_ai.models.RouteVerdict.note`
+is one sentence about what one of this route's **own callers** saw (#913) — today, a structured-decision
+door refusing a request because the engine cannot produce the logprobs a decision answer is built from.
+The battery never writes it and precedence never overwrites it, and the row carrying it stays
+``unmeasured`` from ``native-read``, the one source with no routing authority (#317's tier rule, kept by
+#330). That is the whole policy the maintainer ruled on 2026-12-22: a caller's error sentence may explain
+a machine's failure on the card and may never exclude the machine, because a capability inferred from
+error wording is what #317 keeps out of routing.
 
 The probe body is ``{"model": "<one id this engine has loaded>"}`` and nothing else (#310). LM
 Studio refuses an empty body by complaining about the *model* — ``Missing required parameter:
@@ -93,7 +103,7 @@ and discovery applies that band before the battery runs, so the battery posts on
 cannot settle — and no control ``POST`` either, on a door whose every surface is settled. A verdict so
 settled carries ``source: known-by-version`` instead of ``origin-answer``, and precedence is the same
 bottom-tier, fill-only rule #318 chose for a known-model list: this origin's own recorded answer always
-outranks the shipped claim and survives the cycle, and *Refresh models* asks the engine all nine routes
+outranks the shipped claim and survives the cycle, and *Refresh models* asks the engine all eleven routes
 so the operator's recovery action is still the truth. What a shipped verdict may **do** is answered
 (**#330**, maintainer, 2026-11-04): it carries routing authority, so :func:`route_absence_source` accepts
 it beside the origin's own answer and a host the table rules out for a surface is not a candidate for that
@@ -139,6 +149,7 @@ from sqlalchemy import delete
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..db import get_session_factory
 from ..models import RouteVerdict
 from .engines import KnownBand, ProbeCache
 from .protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
@@ -166,6 +177,11 @@ MAX_SIGNALS_PER_ROUTE = 3
 # does not know a source yet reads it as unknown instead of failing to load (#66's rule).
 SOURCE_ORIGIN_ANSWER = "origin-answer"
 SOURCE_KNOWN_BY_VERSION = "known-by-version"
+# The name a row carries when what it records was **read off an error an engine sent to a caller** rather
+# than from any endpoint's answer: #317's tier-1 inference, and the one source with no routing authority.
+# #329 spelled it and nothing produced it; #913's caller-visible note is what does (#317's note), and the
+# row that carries it stays `unmeasured` so the tier rule holds in the data as well as in the code.
+SOURCE_NATIVE_READ = "native-read"
 # A row or a document that records no source is read as this. #332 prefilled every backfilled row with
 # `origin-answer` and a document written before the column existed can only have come from a probe, so
 # defaulting the other way would make eligibility stop trusting every verdict stored before #329 — the
@@ -182,6 +198,23 @@ DEFAULT_SOURCE = SOURCE_ORIGIN_ANSWER
 # claim about a route, so it never removes a host or skips a load. An unknown source is absent too — a
 # vocabulary this build does not know is not evidence of anything (#66).
 ROUTING_TRUSTED_SOURCES: frozenset[str] = frozenset({SOURCE_ORIGIN_ANSWER, SOURCE_KNOWN_BY_VERSION})
+
+# The two structured-decision doors (#913), as paths. Named here because this module is what has to know
+# which surfaces a caller's error sentence is worth recording about: the shapes are vLLM's, and a
+# `/v1/systemone` refusal that blames the engine's logprobs mode says something about *that door on that
+# machine* that no other route's refusal would.
+DECISION_DOOR_PATHS: frozenset[str] = frozenset({"/v1/systemone", "/v1/decisions"})
+
+# The one sentence a route's row may hold (#913). Bounded because it quotes an engine's error body, and an
+# engine's error body is not a length this router controls.
+MAX_NOTE_CHARS = 400
+
+# What a caller-visible complaint about a decision door has to contain to be worth recording: the engine's
+# own word for the thing a decision answer is built from. Deliberately literal rather than a learned
+# matcher, and two spellings because an engine uses both — `logprobs`/`logprobs_mode` in its request and
+# config sentences, `log_probs` in its field names. Recording a complaint is cheap and changes no routing;
+# inventing a paraphrase detector would be the thing that could be wrong.
+LOGPROBS_COMPLAINTS: tuple[str, ...] = ("logprob", "log_prob")
 
 
 class Route:
@@ -205,7 +238,9 @@ class Route:
 # known. #523 widened the cycles this battery runs on to the ones where a detected family supplied the
 # catalog instead, and such a cycle carries no construction proof of the chat floor; what bounds the
 # gap is #239's rule (an unread surface is dispatched on, not refused) plus the shipped bands, which
-# settle the other eight surfaces for both audio families.
+# settle every surface except the two decision doors for both audio families — those two are `None`
+# there because no audio box has been asked them (#913 added them to this registry after those bands
+# were measured, and #329's completeness rule makes that a gap on the card rather than a guess).
 ROUTES: tuple[Route, ...] = (
     Route("completions", "/v1/completions", OPENAI, "prompt"),
     Route("responses", "/v1/responses", OPENAI, "input"),
@@ -216,6 +251,11 @@ ROUTES: tuple[Route, ...] = (
     Route("audio_translations", "/v1/audio/translations", OPENAI, "file"),
     Route("moderations", "/v1/moderations", OPENAI, "input"),
     Route("count_tokens", "/v1/messages/count_tokens", ANTHROPIC, "messages"),
+    # #913's two doors, each keyed on the field only *its* shape demands: vLLM requires `state` on
+    # `/v1/systemone` and `input` on `/v1/decisions` (both also require `questions`, which the two
+    # shapes share, so naming it would let one door's validation sentence vouch for the other).
+    Route("systemone", "/v1/systemone", OPENAI, "state"),
+    Route("decisions", "/v1/decisions", OPENAI, "input"),
 )
 
 ROUTE_NAMES: tuple[str, ...] = tuple(r.name for r in ROUTES)
@@ -265,6 +305,11 @@ ROUTE_LABELS: dict[str, str] = {
     "audio_translations": "audio translation (/v1/audio/translations)",
     "moderations": "moderations (/v1/moderations)",
     "count_tokens": "Anthropic token counting (/v1/messages/count_tokens)",
+    # Named by their paths rather than by one shared capability word, because #913's ruling is that a
+    # deployment can mount either shape without the other and a badge called simply "decisions" would
+    # say which of the two doors a machine answers is unknowable from the card.
+    "systemone": "structured decisions, TypeSafe shape (/v1/systemone)",
+    "decisions": "structured decisions, OpenAI Decisions shape (/v1/decisions)",
 }
 
 
@@ -385,6 +430,11 @@ class VerdictRow:
     carries the band's provenance instead of signal names, while a route the battery asked carries a stamp
     and the signals that reached it. Carrying the five as one object is what stops the writer from taking
     five parallel dicts that can disagree about which routes they cover.
+
+    ``note`` is a sixth, and it is not the battery's: a cycle never has anything to say there, so no
+    constructor in this module passes it. It exists so :func:`record_route_note` can build the row that
+    carries a caller's observation for a route no cycle has answered, without inventing a verdict to put
+    beside it.
     """
 
     verdict: str
@@ -392,6 +442,7 @@ class VerdictRow:
     source: str
     probed_at: datetime | None
     authenticated: bool
+    note: str = ""
 
 
 def _capped(signals: Sequence[str]) -> tuple[str, ...]:
@@ -412,12 +463,12 @@ def probed_rows(
     A row exists for every route the battery **asked**, including the `unmeasured` ones it could not
     decide: that is #197's rule that a battery's answer replaces the routes it ran, so a surface the
     origin has since dropped cannot keep a stale ``supported`` from an earlier cycle. A battery that ran
-    its whole registry therefore still replaces all nine rows.
+    its whole registry therefore still replaces every row the server had.
 
     A route that is *absent* from ``verdicts`` gets no row (#329). Absent means the battery never asked
-    it, which is the case the shipped matrix exists for: padding a nine-route answer with `unmeasured`
-    rows for the settled routes would erase the shipped verdict at the merge, and invent a nine-question
-    probe that cost two requests (#239's rule for an absent fact). A word outside the three is stored as
+    it, which is the case the shipped matrix exists for: padding an answer with `unmeasured` rows for the
+    routes the table settled would erase the shipped verdict at the merge, and invent a full-registry probe
+    that cost two requests per surface (#239's rule for an absent fact). A word outside the three is stored as
     ``unmeasured`` rather than as a claim (#66).
     """
     return {
@@ -459,9 +510,9 @@ def settled_rows(
       with the band's provenance as its evidence and no stamp, because the battery has never answered
       this route on this machine.
 
-    Anything else gets **no row**. #332 could assume a cycle that ran answered all nine; with the table
-    that is no longer true, and nine ``unmeasured`` rows for questions nobody asked would be nine claims
-    (#239's rule for an absent fact). :func:`matrix_pending_note` still lists the missing routes, so an
+    Anything else gets **no row**. #332 could assume a cycle that ran answered the whole registry; with
+    the table that is no longer true, and an ``unmeasured`` row for every question nobody asked would be a
+    row of claims (#239's rule for an absent fact). :func:`matrix_pending_note` still lists the missing routes, so an
     unsettled surface reads on the card as *not measured* rather than as a blank.
 
     ``authenticated`` is this cycle's engine-key presence, written on the table's rows too: the column
@@ -525,6 +576,20 @@ async def store_matrix(db: AsyncSession, server_id: int, rows: Mapping[str, Verd
     Returns the assembled document, so a caller that also wants to log or report the matrix does not read
     the rows back.
     """
+    # A note is not the battery's answer, so a cycle that replaces every answer must not take it. Reading
+    # them back before the delete is what keeps a caller's observation of a broken engine surviving the
+    # fingerprint cycle that happens to run five minutes later (#913).
+    kept = {
+        str(route): str(note)
+        for route, note in (
+            await db.exec(
+                select(RouteVerdict.route, RouteVerdict.note).where(
+                    RouteVerdict.server_id == server_id, RouteVerdict.note != ""
+                )
+            )
+        ).all()
+        if note
+    }
     await db.exec(delete(RouteVerdict).where(RouteVerdict.server_id == server_id))
     written: list[RouteVerdict] = []
     for name in ROUTE_NAMES:
@@ -539,14 +604,84 @@ async def store_matrix(db: AsyncSession, server_id: int, rows: Mapping[str, Verd
             probed_at=row.probed_at,
             authenticated=row.authenticated,
             source=row.source or DEFAULT_SOURCE,
+            note=row.note or kept.get(name, ""),
         )
         db.add(record)
         written.append(record)
     # Assembled from the rows rather than from the input mapping, so the value returned here is the same
     # text `load_matrix` answers a moment later: an unsettled route is absent from both, and a caller that
-    # logs or reports this does not report a nine-route document the column cannot reproduce (#329 made
+    # logs or reports this does not report a full-registry document the column cannot reproduce (#329 made
     # a partial answer possible, where before a battery always covered the registry).
     return document_from_rows(written)
+
+
+
+# --------------------------------------------------------------------------- a caller's observation (#913)
+def logprobs_complaint(body: str | bytes | None) -> bool:
+    """Does this engine error body complain about **logprobs**, the thing a decision answer is built from?
+
+    A decision model returns typed answers with calibrated probabilities, so the per-option masses come
+    out of the engine's logprobs; a build started without a mode that can produce them refuses the door
+    with a sentence about exactly that. Nothing else an engine complains about is this fact, so the test is
+    the literal word (:data:`LOGPROBS_COMPLAINT`) and nothing is inferred about whether the door is
+    mounted, whether the model has a decision head, or whether anything else on this machine works.
+    """
+    if not body:
+        return False
+    text = body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)
+    folded = text.casefold()
+    return any(word in folded for word in LOGPROBS_COMPLAINTS)
+
+
+async def record_route_note(
+    server_id: int, route: str, note: str, *, db: AsyncSession | None = None
+) -> bool:
+    """Record one sentence about a route **from a caller's request**, and report whether it was new.
+
+    The only writer of :attr:`buncha_ai.models.RouteVerdict.note`, and deliberately not a
+    :func:`store_matrix` caller: a note is not this cycle's answer about what the engine mounts, so it
+    neither replaces a verdict nor is replaced by a cycle that does (:func:`store_matrix` carries notes
+    across its own delete). A route the battery has answered keeps its verdict and its source and gains a
+    sentence; a route nobody has answered gets a row that says ``unmeasured`` from
+    :data:`SOURCE_NATIVE_READ`, which is the one source routing is not allowed to act on (#317's tier
+    rule, kept through #330) — the reason this function can exist without any possibility of taking a host
+    out of candidacy for anything.
+
+    Writes in its own session unless the caller is already inside one, so a note outlives the request that
+    produced it: the dispatch path's transaction is the caller's, and a record of what an engine answered
+    should not depend on whether that request completed.
+
+    Returns True when this said something the card did not already say — the caller logs on that, because
+    the whole point of the record is that the next reader does not have to find the ledger row for the one
+    caller who saw it.
+    """
+    text = " ".join(note.split())[:MAX_NOTE_CHARS]
+    if not text or route not in ROUTE_LABELS:
+        return False
+
+    async def _write(session: AsyncSession) -> bool:
+        row = await session.get(RouteVerdict, (server_id, route))
+        if row is None:
+            session.add(RouteVerdict(
+                server_id=server_id, route=route, verdict=UNMEASURED, signals_json="[]",
+                probed_at=None, authenticated=False, source=SOURCE_NATIVE_READ, note=text,
+            ))
+            await session.flush()
+            return True
+        if row.note == text:
+            return False
+        row.note = text
+        session.add(row)
+        await session.flush()
+        return True
+
+    if db is not None:
+        return await _write(db)
+    factory = get_session_factory()
+    async with factory() as session:
+        written = await _write(session)
+        await session.commit()
+        return written
 
 
 def _signal_list(raw: str | None) -> list[str]:
@@ -592,6 +727,7 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
     verdicts: dict[str, str] = {}
     signals: dict[str, list[str]] = {}
     sources: dict[str, str] = {}
+    notes: dict[str, str] = {}
     authenticated = True
     probed_at: datetime | None = None
     for row in rows:
@@ -601,6 +737,8 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
         found = _signal_list(row.signals_json)
         if found:
             signals[row.route] = found
+        if getattr(row, "note", ""):
+            notes[row.route] = str(row.note)
         if row.source and row.source != DEFAULT_SOURCE:
             sources[row.route] = str(row.source)
         authenticated = authenticated and bool(row.authenticated)
@@ -615,6 +753,8 @@ def document_from_rows(rows: Sequence[RouteVerdict]) -> str:
     }
     if sources:
         blob["sources"] = sources
+    if notes:
+        blob["notes"] = notes
     return json.dumps(blob, sort_keys=True, separators=(",", ":"))
 
 
@@ -696,6 +836,26 @@ def matrix_evidence(raw: str | None) -> dict[str, list[str]]:
     }
 
 
+def matrix_notes(raw: str | None) -> dict[str, str]:
+    """What one of this server's own callers observed about each route (#913), keyed by route.
+
+    Not verdicts, not evidence for one: these are sentences an engine said to a caller in an error body,
+    recorded because the card is where an operator looks at a machine and because the alternative is one
+    ledger row among thousands. Nothing in this package reads them for a routing decision — the row that
+    carries one stays `unmeasured` from `native-read`, the source outside
+    :data:`ROUTING_TRUSTED_SOURCES` (#317's tier rule) — so an empty dict here means nothing was seen,
+    and a sentence here changes which candidate serves a request exactly as much as a tooltip does.
+    """
+    recorded = _blob(raw).get("notes")
+    if not isinstance(recorded, dict):
+        return {}
+    return {
+        str(name): str(note)
+        for name, note in recorded.items()
+        if name in ROUTE_NAMES and note
+    }
+
+
 def matrix_sources(raw: str | None) -> dict[str, str]:
     """Who decided each verdict, for the routes that record a non-default source (#329).
 
@@ -770,7 +930,7 @@ def matrix_badges(
     """The card's badge row: one badge per route the battery *decided*, in registry order.
 
     Deliberately not one badge per route. An engine that mounts three of these surfaces prints three
-    supported tags and leaves the rest to the pending tag beside them; nine tags would turn the card's
+    supported tags and leaves the rest to the pending tag beside them; eleven tags would turn the card's
     tag line into a second table, and the row's job is to answer "can this host do speech?" at a glance
     (#219's tablet discipline). Only the two decided words become badges — an `unmeasured` route is not a
     fact about the engine, so it gets no badge of its own.
@@ -901,9 +1061,26 @@ def matrix_settings_note(raw: str | None) -> str:
     )
     return (
         f"{matrix_summary(verdicts)}. {stamp} {key} Nothing pins any of it: discovery's probe is the only "
-        "writer, the Refresh models button replaces the whole answer, and an unmeasured route is not a "
-        f"refusal (#197, #239's rule).{shipped}"
+        "writer of the verdicts, the Refresh models button replaces the whole answer, and an unmeasured "
+        f"route is not a refusal (#197, #239's rule).{shipped}"
     )
+
+
+def matrix_notices(raw: str | None) -> list[str]:
+    """One line per route whose own callers saw something the verdicts do not say (#913).
+
+    Rendered beside the settings paragraph rather than as a badge, because a note is not a verdict and the
+    badge row's rule is that only `supported` and `unsupported` get a badge. Each line names the route,
+    what was seen, and the one thing that is explicitly *not* being claimed: that the router has excluded
+    anything over it. A caller-visible error sentence is the weakest evidence this router acts on, and the
+    sentence has to say so on the card or the next reader will assume it already moved routing.
+    """
+    return [
+        f"{ROUTE_LABELS.get(name, name)}: {note} A caller's own request is what showed this; the router "
+        "records it and still routes this surface here — a note never takes a host out of candidacy "
+        "(#317's tier rule, #913)."
+        for name, note in matrix_notes(raw).items()
+    ]
 
 
 def matrix_view(raw: str | None) -> dict[str, Any]:
@@ -930,6 +1107,7 @@ def matrix_view(raw: str | None) -> dict[str, Any]:
             verdicts, authenticated=authenticated, probed_at=probed_at, sources=sources
         ),
         "note": matrix_settings_note(raw),
+        "notices": matrix_notices(raw),
     }
 
 

@@ -62,7 +62,7 @@ an instance that had not been renamed yet booted on the values its operator tune
 defaults. #584 deleted that bridge once the swap had been proven on the live deployments; a leftover
 old-prefixed name is now ignored like any other unknown one.
 
-Of the 148 settings fields, 123 are runtime-editable — settable on the Settings page or through
+Of the 149 settings fields, 124 are runtime-editable — settable on the Settings page or through
 `PUT /admin/api/v1/settings` with no restart — and a key outside that set is refused with
 `422 Unknown setting: <key>` (`admin/api.py`, whitelist `settings_runtime.py`).
 `GET /admin/api/v1/settings` returns exactly the runtime-editable set, so it is also how you tell the
@@ -82,12 +82,12 @@ outage. That is how this machine's panel went to `500` for 3 h 43 m on 2026-11-0
 process when the code or templates move; leaving `auto_reload` on is deliberate, since it is what makes a
 template edit visible without a restart during development.
 
-The Settings page shows all 123 in cards grouped by what they govern (#205), with the rarely-tuned
+The Settings page shows all 124 in cards grouped by what they govern (#205), with the rarely-tuned
 ones — warm-guard timings, score weights, the residency planner and #344's eviction shadow, the
 pin-displacement shadow (#352), #315's shared-backlog shadow, upstream timeouts, retention cadence
 and the database compact interval (#716),
 `slow_response_log_ms`, the notification bus's cadence and spike thresholds and a few more (#251) —
-inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 123 stay
+inside one collapsed **Advanced** card at the bottom. That tier is presentation only: all 124 stay
 runtime-editable, stay
 listed by `GET /admin/api/v1/settings`, and keep their tooltip naming the key and the variable below,
 whether
@@ -132,7 +132,7 @@ Key variables:
 | `BUNCHA_AI_CONV_RESIDENCY_SLICE_FLOOR_REPLIES` | — | **Retired name of `BUNCHA_AI_CONV_RESIDENCY_MIN_REPLIES`** (#668). No longer runtime-editable and no card on the Settings page, but a value set under the old name is still honoured: startup folds it into `conv_residency_min_replies` and logs `setting_name_retired`, and a row stored under it is renamed by #668's migration on the first boot of the new build, so the override an operator chose survives the rename rather than reverting to the default. Rename the variable at the next deploy. |
 | `BUNCHA_AI_DATA_DIR` | `./data` | SQLite + `config.yaml` live here. Compose maps it to `/data`. |
 | `BUNCHA_AI_HOST` / `BUNCHA_AI_PORT` | empty (both families) / `8000` | The app always serves plain HTTP; TLS is terminated in front of it. The address also decides which protocol families answer: an empty value — the default — binds IPv4 **and** IPv6 on two sockets, `0.0.0.0` is the IPv4 wildcard and answers IPv4 only, and `::` answers IPv6 only — see "Which families the listener answers on" below (#349, #365). |
-| `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. |
+| `BUNCHA_AI_PUBLIC_URL` | (derived from request) | **Set this behind TLS** so generated agent commands advertise `wss://…/tunnel` instead of `ws://`. Behind a reverse proxy, set it because with it blank the generated agent command's `ROUTER_URL` derives from the request's `Host` header, whatever host arrives (#1004); the Servers card and `connect-instructions` warn when the printed address came from the request. |
 | `BUNCHA_AI_COOKIE_SECURE` | `false` | Set `true` behind TLS so session/CSRF cookies carry the `Secure` flag. |
 | `BUNCHA_AI_TUNNEL_IMAGE` | `ghcr.io/boristsr/buncha-ai-tunnel:latest` | **Runtime-editable.** Image reference used in the generated agent `docker run` command — `latest` on purpose, so a server owner never maintains a pin against somebody else's router; set a version if you want the command to name one. A deployment on its own registry points this at that registry (§5). |
 | `BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | — | Optional first-boot admin account (alternative to `data/config.yaml` seeding). Validated on first boot like every other account-creating path: a value that breaks the slug rule or the username (5) / password (8) minimums **refuses the boot** instead of creating a broken admin (#246, below). |
@@ -307,9 +307,9 @@ non-empty string, so `single_model_mode: "false"` in a seed file switched the fl
 it as human-owned, so inference no longer corrects it — and `model_selection: 5` raised `TypeError`
 out of the same drop helper, which is `Application startup failed. Exiting.` again one field later.
 A switch is therefore `true`/`false`, `0`, `1`, or empty; a model-name list must be a list of names.
-A `name` longer than the bound the typed route declares — 120 characters for a server, 80 for a pool
-— or a `display_name` over 120 is a third such value (#788): the seed skips that entry, so one
-over-long line in the file costs that row and not the boot.
+A `name` longer than the bound the typed route declares — 120 characters for a server or a pool
+(#1014) — or a `display_name` over 120 is a third such value (#788): the seed skips that entry, so
+one over-long line in the file costs that row and not the boot.
 
 A number that is not finite counts as one of those values too (#667), which is worth saying because
 the door's check *is* the applier's cast, and a cast is exactly what cannot see it: `float("inf")`
@@ -709,6 +709,12 @@ What that removes, in the order an operator notices it:
   `./certs`.
 * #426 (required profile-only variables were interpolated, and the whole file refused to parse, on a *no-TLS*
   deploy) disappears with the profile: there is nothing left to interpolate.
+
+### Engines that authenticate with cookies (#972)
+
+The router strips the browser's `Cookie` header from every outbound inference hop — on direct connections and through the tunnel agent, which drops it again on its leg to the local engine. There is no per-server opt-in: a cookie is the browser's credential for this router, not a credential an engine should receive, and forwarding the whole jar would hand a third party every cookie the browser holds for this origin.
+
+An engine that expects cookie-based authentication therefore needs a small front (for example a proxy that rewrites the intended `Cookie` value into a forwarded credential header the engine accepts, or the engine's own bearer/API-key auth). Put that rewrite at the engine boundary; the router deliberately does not offer a `forward_cookies` switch or a cookie allow-list.
 
 ## 4. Coolify (primary managed deployment)
 

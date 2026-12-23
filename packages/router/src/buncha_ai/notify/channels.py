@@ -30,18 +30,15 @@ which one holds the secret depends on the row's provider. Both use #247's envelo
 (`encrypt_credential`), the same home #325 approved for `notify_gotify_token`, and neither is ever
 returned by a read: every outward surface shows a masked target and a boolean for the token.
 
-**The URL policy, said plainly because authorship changed it.** A notification URL has always been
-exempt from the SSRF guard that governs engine targets, and the recorded reason
-(`settings_runtime.validate_notify_url`) is that **the author is the operator**: a Gotify on the LAN is
-the common deployment, and the person who typed the URL is the person who owns the LAN. This module
-puts ordinary accounts in that seat, which is exactly the situation the exemption did not contemplate.
-So a user-entered target gets the half of the engine guard that no policy permits crossing — the
-always-blocked tier (#260/#262: link-local, cloud metadata, reserved) — and keeps the private tier,
-because otherwise the common case breaks and because a multi-tenant deployment already lets an account
-dial private addresses through its own direct-mode servers under the shipped default
-(`allow_private_engine_urls=True`). That is the conjunction of two recorded rules, not a new
-exception to either; raising it further (say, putting user targets under #277's switch) is a ruling,
-not a default to pick here.
+**The URL policy, said plainly because authorship changed it.** #1011 (ruled 2026-12-23) governs
+account channel targets by `allow_private_engine_urls`, the same switch as engines: with it on (the
+default) a LAN or loopback Gotify keeps working; with it off neither engines nor webhooks may resolve
+to a private or loopback address. The always-blocked tier (#260/#262: link-local, cloud metadata,
+reserved bands) is refused whatever the switch says. Every account target is checked at save time
+(resolution included, so a typo'd host is refused while the person is on the form), and the delivery
+path resolves it again and checks the answer before opening the connection (#1011's DNS-rebinding
+half): a moved or failing lookup is recorded and refused rather than silently delivered or dropped.
+The operator's own `notify_gotify_url` remains #955's separate matter.
 """
 from __future__ import annotations
 
@@ -55,7 +52,7 @@ from ..db import get_session_factory
 from ..engine_keys import CredentialUnreadable, decrypt_credential, encrypt_credential
 from ..logging_config import get_logger
 from ..models import NotifyChannel, Server, User
-from ..proxy.ssrf import notification_target_verdict
+from ..proxy.ssrf import notification_delivery_verdict, notification_target_verdict
 from ..settings_runtime import validate_notify_url
 from .events import NotifyEvent
 from .manager import ProbeNotApplicable
@@ -136,7 +133,7 @@ async def owner_ids(event: NotifyEvent) -> tuple[int, ...]:
 
 
 # --------------------------------------------------------------------------- the target itself
-def validate_channel_target(raw: str) -> str:
+def validate_channel_target(raw: str, *, allow_private: bool | None = None) -> str:
     """A target URL an account just typed, validated as much as it can be without dialling it.
 
     Two halves, both borrowed rather than invented: `validate_notify_url` for the leak shape #274
@@ -148,7 +145,9 @@ def validate_channel_target(raw: str) -> str:
     url = validate_notify_url(raw)
     if not url:
         raise ValueError("a notification target URL is required")
-    problem = notification_target_verdict(url)
+    if allow_private is None:
+        allow_private = get_settings().allow_private_engine_urls
+    problem = notification_target_verdict(url, allow_private=allow_private)
     if problem is not None:
         raise ValueError(problem)
     return url
@@ -178,6 +177,14 @@ def masked_target(url: str) -> str:
         host = f"{host}:{parts.port}"
     tail = "/…" if (parts.path or "").strip("/") else "…"
     return f"{parts.scheme}://{host}{tail}" if parts.scheme else f"{host}{tail}"
+
+
+class NotificationDeliveryRefused(ValueError):
+    """A stored channel target failed the delivery-time address check (#1011)."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        self.kind = kind
+        super().__init__(message)
 
 
 class ChannelRefusal(ValueError):
@@ -358,6 +365,16 @@ async def deliver(
         )
         return False
     settings = get_settings()
+    refusal = notification_delivery_verdict(
+        target, allow_private=settings.allow_private_engine_urls
+    )
+    if refusal is not None:
+        kind, message = refusal
+        log.warning(
+            "notify_channel_refused", channel_id=row.id, provider=row.provider,
+            reason=kind, error=message,
+        )
+        raise NotificationDeliveryRefused(kind, message)
     if row.provider == "gotify":
         token = ""
         if row.token_enc:
@@ -536,6 +553,7 @@ __all__ = [
     "PROVIDERS",
     "AccountChannelsProvider",
     "ChannelRefusal",
+    "NotificationDeliveryRefused",
     "channel_out",
     "channels_for",
     "decrypt_channel_target",

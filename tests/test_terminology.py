@@ -48,7 +48,8 @@ PENDING_537 = {"degraded"}
 # admission reason codes, which the ledger prints as `server_id:reason` and a tooltip has to spell
 # exactly. Everything else that is both backquoted and a message id is a chip's own word, and quoting it
 # as a literal blocks translating the chip (#537 reworded those to typographic quotes).
-VERBATIM_LEDGER_CODES = {("analytics.html", "offline"), ("requests.html", "offline")}
+VERBATIM_LEDGER_CODES = {("analytics.html", "offline"), ("requests.html", "offline"),
+                         ("requests.html", "expired")}
 
 
 def _corpus_ids() -> list[str]:

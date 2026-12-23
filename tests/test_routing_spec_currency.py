@@ -59,7 +59,7 @@ IDLESS_POLICIES = (
     # residency is a rule about which requests the mechanism is ever asked of, not about how a queue
     # orders them, so it has no queue behaviour to prove. Its proof is
     # `tests/test_residency_stateless_endpoints.py`, and the principles file catalogues it the same way.
-    "* Conversation residency does not reach the stateless single-shot endpoints (#690, ruled by the",
+    "* Conversation residency does not reach the stateless single-shot endpoints (#690, extended to",
     # #630's ruling of 2026-12-13: what may leave admission answering from a cached read-set is a rule about
     # when an answer is allowed at all, not about how a queue orders candidates, so there is no queue
     # behaviour to prove. Its proof is `tests/test_admission_cache_invalidation.py` (every write in the
@@ -103,6 +103,11 @@ IDLESS_POLICIES = (
     # `tests/test_client_config.py::test_a_model_this_router_would_refuse_for_thinking_offers_no_menu` on
     # the half the ruling leaves alone: the `reasoning` capability is still a door the router answers.
     "* **A thinking level is the engine's to accept or refuse, never the router's to judge (#504, ruled by the",
+    # #980's ruling of 2026-12-23: the router exposes no mid-stream reasoning-control door because that
+    # call addresses one in-flight attempt on one machine, while the queue is fleet-wide (#393), a
+    # conversation can be displaced (#513), and a stream can be reassembled elsewhere (#434). It is a
+    # non-surface by decision, not a missing feature, so it has no queue behaviour to prove.
+    "* **A mid-stream reasoning-control door is a deliberate non-surface (#980, ruled by the maintainer",
 )
 # The concision budget for a principle: a rule that cannot be read in one breath is a status entry that
 # wandered into the wrong file. The measured budget today is 7 lines / 623 chars (SPEC-C1).

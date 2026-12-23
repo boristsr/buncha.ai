@@ -21,6 +21,7 @@ from buncha_ai.main import app as router_app
 from buncha_ai.models import (
     ConnectionPin,
     ConnectMode,
+    PendingSignup,
     RequestLog,
     ResponseState,
     Server,
@@ -207,6 +208,11 @@ async def test_retention_prunes_old_logs_and_expired_state():
             conversation_id="conv-retention-live", model="live-pin", server_id=sid,
             expires_at=now + timedelta(hours=1),
         ))
+        session.add(PendingSignup(
+            username="old-pending", password_hash="x",
+            requested_at=now - timedelta(days=settings.pending_signup_expiry_days + 1),
+        ))
+        session.add(PendingSignup(username="fresh-pending", password_hash="x", requested_at=now))
         await session.commit()
         pin_sid = sid
 
@@ -215,6 +221,7 @@ async def test_retention_prunes_old_logs_and_expired_state():
     assert counts["server_metrics"] >= 1
     assert counts["response_state"] >= 1
     assert counts["connection_pin"] >= 1
+    assert counts["pending_signup"] >= 1
 
     async with factory() as session:
         assert (await session.exec(
@@ -232,6 +239,27 @@ async def test_retention_prunes_old_logs_and_expired_state():
             f"#401: retention pruned or kept the wrong pins: "
             f"{[(p.model, p.server_id) for p in kept]} on server {pin_sid}"
         )
+        pending = (await session.exec(select(PendingSignup.username))).all()
+        assert "old-pending" not in pending and "fresh-pending" in pending
+
+
+async def test_retention_keeps_pending_signups_when_expiry_is_zero(monkeypatch):
+    """`pending_signup_expiry_days = 0` keeps today's keep-forever behaviour (#1023)."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "pending_signup_expiry_days", 0)
+    factory = get_session_factory()
+    async with factory() as session:
+        session.add(PendingSignup(
+            username="never-expired", password_hash="x",
+            requested_at=utcnow() - timedelta(days=999),
+        ))
+        await session.commit()
+    counts = await prune_expired()
+    assert counts["pending_signup"] == 0
+    async with factory() as session:
+        assert (await session.exec(
+            select(PendingSignup).where(PendingSignup.username == "never-expired")
+        )).first() is not None
 
 
 # --------------------------------------------------------------------------- dashboard / analytics
