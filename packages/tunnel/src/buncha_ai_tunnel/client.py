@@ -272,10 +272,11 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
             # Client disconnected upstream: abort the in-flight engine request so the
             # engine stops generating and the slot is released (§5 step 8, §7).
             rid = msg.get("id")
-            buffers.pop(rid, None)
-            pending = tasks.pop(rid) if rid in tasks else None
-            if pending is not None and not pending.done():
-                pending.cancel()
+            if isinstance(rid, int) and not isinstance(rid, bool):
+                buffers.pop(rid, None)
+                pending = tasks.pop(rid, None)
+                if pending is not None and not pending.done():
+                    pending.cancel()
         elif mtype == "error":
             log.warning("router_error", code=msg.get("code"), message=msg.get("message"))
 
