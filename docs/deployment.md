@@ -710,6 +710,12 @@ What that removes, in the order an operator notices it:
 * #426 (required profile-only variables were interpolated, and the whole file refused to parse, on a *no-TLS*
   deploy) disappears with the profile: there is nothing left to interpolate.
 
+### Engines that authenticate with cookies (#972)
+
+The router strips the browser's `Cookie` header from every outbound inference hop — on direct connections and through the tunnel agent, which drops it again on its leg to the local engine. There is no per-server opt-in: a cookie is the browser's credential for this router, not a credential an engine should receive, and forwarding the whole jar would hand a third party every cookie the browser holds for this origin.
+
+An engine that expects cookie-based authentication therefore needs a small front (for example a proxy that rewrites the intended `Cookie` value into a forwarded credential header the engine accepts, or the engine's own bearer/API-key auth). Put that rewrite at the engine boundary; the router deliberately does not offer a `forward_cookies` switch or a cookie allow-list.
+
 ## 4. Coolify (primary managed deployment)
 
 > Walking this through in Coolify's UI, one screen at a time? [`deploy-coolify.md`](deploy-coolify.md) is that
