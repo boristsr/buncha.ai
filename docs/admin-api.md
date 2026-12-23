@@ -3060,7 +3060,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   id — `capability(flags)` (#64), `route(source)` (#327/#330, where `source` is `origin-answer` for the
   engine's own verdict or `known-by-version` for the shipped support matrix), `gap_memory` (#233),
   `load_failed` (#312), `swap_cooldown` (#333), `availability` (#99), `protocol` (#192),
-  `not_advertised`, `offline` (#32/#33), `owner_parked` (#292), `not_shared`, `queue_full` (#314),
+  `not_advertised`, `offline` (#32/#33 — #938: a machine the operator switched off writes
+  `offline(disabled)`, the same code with the gate in parentheses, because a bare `offline` beside a row
+  whose `status` reads `online` was read as a lost tunnel on #934), `owner_parked` (#292), `not_shared`,
+  `queue_full` (#314),
   `warming` (#103), `queue_timeout`, `server_offline` and `client_cancelled` (#169/#322). Pairs are
   ordered and deduplicated so an identical admission writes an identical string — that is what lets a
   storm of thousands of refusals group into one Analytics row instead of thousands of near-identical

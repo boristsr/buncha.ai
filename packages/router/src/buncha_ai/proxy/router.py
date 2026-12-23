@@ -148,6 +148,7 @@ from .advertised import (
 )
 from .body_limit import ANSWER_TOO_LARGE, answer_too_large, read_answer
 from .eligibility import (
+    admission_offline_reason,
     authorized_servers,
     candidates_for_model,
     capability_denied,
@@ -3220,8 +3221,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             # Two causes of the same 503, named apart because the fix is different: the machine is
             # down (#32/#33) or its owner's account is parked (#292). A chain whose server row is gone
             # has no id to name, so nothing is recorded.
-            gone_cause = OWNER_PARKED if server.owner_id in inactive else OFFLINE
-            trace.exclude(server.id, gone_cause)
+            owner_active = server.owner_id not in inactive
+            gone_cause = OWNER_PARKED if not owner_active else OFFLINE
+            # #938: the *note* names the switch (`offline(disabled)`) — a chained turn refused by a
+            # machine the operator switched off is the same misleading string #934 read on a fresh
+            # request. `cause` above stays one of the three bare names #355's `chain_rehome_reason`
+            # documents, so that column's vocabulary is unchanged.
+            trace.exclude(server.id, admission_offline_reason(server, owner_active=owner_active))
         raise ChainHolderUnavailable(
             503, "The server that produced this response is currently unavailable",
             "server_error", cause=gone_cause, code="sticky_target_unavailable",

@@ -117,6 +117,29 @@ def _is_live(server: Server, *, owner_active: bool) -> bool:
     return liveness_reason(server, owner_active=owner_active) is None
 
 
+def admission_offline_reason(server: Server, *, owner_active: bool) -> str:
+    """The note's `offline` code, with the switch named when the switch is what stopped the machine (#938).
+
+    Three gates collapse into one code here on purpose (#32/#33): a per-request note answers "why was
+    there no candidate", and to that question degraded, link-down and switched-off are the same answer.
+    The collapse is also what misled on #934 — an operator read `1:offline` against a row whose `status`
+    said `online`, whose `online` said `true` and whose `enabled` said `false`, and concluded the tunnel
+    was lost. Ruling B keeps the one code and appends the gate as evidence, in the form
+    `capability(tools,vision)` and `route(origin-answer)` already use: `_rank`, `reason_codes` and
+    `parse_note` all read the code before the first `(`, so ordering, the Analytics group-by and every
+    saved filter keep grouping exactly as they did, and no historical row changes meaning.
+
+    Only the hand switch grows a suffix today. `degraded` and `link_down` are already legible from the
+    row's own `status` and `online`; a suffix on those would split the note's `offline` bucket for a
+    cause an operator can read elsewhere, and the switch was the one fact no field beside it named.
+    """
+    if not owner_active:
+        return OWNER_PARKED
+    if liveness_reason(server, owner_active=True) == LIVE_DISABLED:
+        return f"{OFFLINE}({LIVE_DISABLED})"
+    return OFFLINE
+
+
 def is_live(server: Server, *, owner_active: bool) -> bool:
     """Public liveness check (used by sticky routing).
 
@@ -453,8 +476,11 @@ async def authorized_servers(
             if trace is not None:
                 # Two different reasons look the same here: an owner who is gone parks the whole
                 # account (#292), while a green row that serves nothing is the server's own state
-                # (#32/#33). Naming them apart is what makes the note actionable.
-                trace.exclude(server.id, OWNER_PARKED if not live else OFFLINE)
+                # (#32/#33). Naming them apart is what makes the note actionable, and #938 names the
+                # switch inside the code as `offline(disabled)` for the same reason: `offline` alone,
+                # read against a row whose `status` says `online`, is how #934's machine was mistaken
+                # for a lost tunnel.
+                trace.exclude(server.id, admission_offline_reason(server, owner_active=live))
             continue
         # #693: *when* a share is in force. `share_scope` says who may use a machine; its schedule says
         # at which minutes that answer applies, and this is the one place the minute is read — the
