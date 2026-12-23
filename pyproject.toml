@@ -19,6 +19,9 @@ dependencies = [
 # in uv.lock), so the window moves with the clock instead of pinning a date that silently rots.
 [tool.uv]
 exclude-newer = "3 days"
+# #1039: pin the build backend (hatchling, declared by every workspace package) inside the lock so a
+# frozen install builds with the locked version rather than resolving whatever the index serves.
+build-constraint-dependencies = ["hatchling>=1.27.0"]
 
 [tool.uv.workspace]
 members = ["packages/router", "packages/tunnel", "packages/mcp"]
@@ -30,6 +33,8 @@ buncha-ai-mcp = { workspace = true }
 
 [dependency-groups]
 dev = [
+    # #1039: the workspace build backend, pinned in uv.lock as a constraint for the workspace builds.
+    "hatchling>=1.27.0",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
     "httpx>=0.27",

@@ -157,15 +157,20 @@ Register the server in the admin panel (tunnel mode) and the UI prints a copy-pa
 # The generated name is <tunnel_container_name>-<server name>-<id> (command.py:38-55),
 # so two servers reusing a friendly name still get distinct containers.
 docker run -d --name buncha-ai-tunnel-gpu1-7 --restart unless-stopped \
-  --network host \
+  --read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 \
+  -m 1g --cpus 1.0 \
+  --add-host=host.docker.internal:host-gateway \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
-  -e ENGINE_URL="http://127.0.0.1:8000" \
+  -e ENGINE_URL="http://host.docker.internal:8000" \
   <registry>/buncha-ai-tunnel:latest
 ```
 
-Run it on the inference host. The agent connects outbound, the server flips online, models are
-discovered automatically, and nothing on that machine is exposed to the internet.
+Run it on the inference host. The generated command uses Docker's bridge network, rewriting a loopback
+engine URL to `host.docker.internal` (an engine bound only to loopback needs the documented `--network host`
+fallback), and it carries hardening flags, resource caps and a warning about the token on the command line.
+The agent connects outbound, the server flips online, models are discovered automatically, and nothing on
+that machine is exposed to the internet.
 
 ## How it works (technical overview)
 

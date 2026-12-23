@@ -6103,6 +6103,14 @@ msgstr ""
 "proxy."
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+msgstr ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "Register a server"
 
@@ -6537,6 +6545,18 @@ msgstr "not measured"
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "routes not probed"
 msgstr "routes not probed"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
+msgstr ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

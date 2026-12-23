@@ -171,7 +171,8 @@ def test_an_ordinary_url_is_left_as_readable_text() -> None:
     `tests/test_servers.py`, and an operator copies this string by eye.
     """
     command = generate_docker_command(Settings(), "tun-abc", HARMLESS, None, "gpu1", 7)
-    assert "-e ENGINE_URL=http://127.0.0.1:59999" in command
+    # #1039: a loopback ENGINE_URL is rewritten to host.docker.internal for the default bridge network.
+    assert "-e ENGINE_URL=http://host.docker.internal:59999" in command
     assert "'" not in command
 
 

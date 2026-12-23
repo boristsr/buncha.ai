@@ -101,7 +101,7 @@ Open the router's **Servers** page and expand *Register a server*.
 | --- | --- |
 | **Name** | A slug — `[A-Za-z0-9_.-]` only — unique among live servers and usernames. This is not decoration: clients address your models as **`<name>/<model>`**, so the name is part of whatever you put in a client config. Leave it blank and the router invents one. |
 | **Connection type** | **Tunnel.** |
-| **Engine URL** | The URL the **agent** will dial on *your* machine — usually `http://127.0.0.1:8000`. The router never dials it; it only records it and prints it into the command you are about to run. |
+| **Engine URL** | The URL the **agent** will dial on *your* machine — usually `http://127.0.0.1:8000`. The router never dials it; it only records it and prints it into the command you are about to run. A loopback URL (`127.0.0.1` / `localhost` / `::1`) is rewritten to `host.docker.internal` in the generated command so the bridge-networked container reaches your host; a same-host engine must therefore listen on a bridge-reachable interface (`0.0.0.0` or the docker0 address), or you opt into `--network host` (§4). |
 | **Max concurrent** | How many requests your engine should be given at once. Start under what it can truly handle; the router admits no more than this and refuses the rest with `503`. **`0` means the router sets no limit at all** (#697) — it admits whatever the engine answers for, so the provider's own ceiling (deepseek's 2500 is the example this rule came from) is left to the provider rather than guessed here. |
 | Sharing | Whether your server is visible to nobody but you, to named people, or to everyone. Narrowing is always allowed; only you can widen it. |
 
@@ -127,47 +127,59 @@ After creating, the page shows two things **once**: the `tunnel_token` (`tun-…
 ## 4. Run the agent on your inference host
 
 ```bash
+# WARNING: TUNNEL_TOKEN is passed on the docker command line: it stays in shell history,
+# process args, docker inspect and /proc/<pid>/environ. Regenerate it if this host is shared.
 docker run -d --name buncha-ai-tunnel --restart unless-stopped \
-  --network host \
+  --read-only --tmpfs /tmp \
+  --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 \
+  -m 1g --cpus 1.0 \
+  --add-host=host.docker.internal:host-gateway \
   -e ROUTER_URL="wss://router.example.com/tunnel" \
   -e TUNNEL_TOKEN="tun-…" \
-  -e ENGINE_URL="http://127.0.0.1:8000" \
+  -e ENGINE_URL="http://host.docker.internal:8000" \
   ghcr.io/OWNER/buncha-ai-tunnel:latest
 ```
 
-* `--network host` is there so the agent can reach `127.0.0.1:8000` — **your** host's loopback. On a
-  default bridge network, `127.0.0.1` inside the container is the container, so the agent connects to
-  the router fine and then cannot reach your engine. If you would rather not use host networking, join
-  the engine's network or resolve the host from inside the container:
+* The command runs on Docker's default **bridge** network, not host networking. A loopback `ENGINE_URL`
+  (`127.0.0.1` / `localhost` / `::1`) is rewritten to `host.docker.internal`, and
+  `--add-host=host.docker.internal:host-gateway` makes that name resolve to your host on Linux as well as
+  Docker Desktop. A same-host engine must listen on a bridge-reachable interface (`0.0.0.0` or the docker0
+  address). If your engine only listens on loopback, opt into host networking and keep the hardening flags:
 
   ```bash
   docker run -d --name buncha-ai-tunnel --restart unless-stopped \
+    --network host \
+    --read-only --tmpfs /tmp \
+    --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 \
+    -m 1g --cpus 1.0 \
     -e ROUTER_URL="wss://router.example.com/tunnel" \
     -e TUNNEL_TOKEN="tun-…" \
-    -e ENGINE_URL="http://host.docker.internal:8000" \
-    --add-host=host.docker.internal:host-gateway \
+    -e ENGINE_URL="http://127.0.0.1:8000" \
     ghcr.io/OWNER/buncha-ai-tunnel:latest
   ```
 
-**On macOS and Windows, do not use the first command.** `--network host` joins the network namespace of
-the Linux VM Docker Desktop runs containers in, not your machine's — and the containers are not on your
-kernel at all on those platforms. So `127.0.0.1` inside the container is the VM's loopback, your engine is
-listening on your own loopback, and host networking does not close the gap the way it does on Linux.
-Measured on a Mac with Docker Desktop 29.6.1 (linuxkit 6.12.76) against an engine on macOS loopback
-(#428):
+  The bridge default matters most on macOS and Windows: `--network host` there reaches the Linux VM's
+  loopback, not your machine's, so `127.0.0.1` inside the container fails. Measured on a Mac with Docker
+  Desktop 29.6.1 (linuxkit 6.12.76) against an engine on macOS loopback (#428):
 
-| Run | Result |
-| --- | --- |
-| bridge network, `http://127.0.0.1:1235/v1/models` | `Connection refused` — the trap the first command is there to avoid |
-| `--network host`, `http://127.0.0.1:1235/v1/models` | `Connection refused` — host networking reaches the **VM's** loopback, not yours |
-| bridge network, `http://host.docker.internal:1235/v1/models` | `200`, model list returned |
+  | Run | Result |
+  | --- | --- |
+  | bridge network, `http://127.0.0.1:1235/v1/models` | `Connection refused` |
+  | `--network host`, `http://127.0.0.1:1235/v1/models` | `Connection refused` — host networking reaches the **VM's** loopback, not yours |
+  | bridge network, `http://host.docker.internal:1235/v1/models` | `200`, model list returned |
 
-Use the second command on those platforms, with `ENGINE_URL=http://host.docker.internal:8000`.
-`--add-host=host.docker.internal:host-gateway` is harmless there — Docker Desktop's own DNS already
-provides the name — and it is what makes the same command work on Linux, so keeping it is the portable
-choice. The symptom of getting this wrong is the router's own side: the agent connects, registers and
-looks routable, and then every request to it fails on the engine hop (§6), because the failure is one hop
-*after* the tunnel.
+* The hardening flags (`--read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges
+  --pids-limit=64`) and resource caps (`-m`, `--cpus`) are stamped into every generated command. The
+  defaults come from the router's `tunnel_memory_limit` and `tunnel_cpus` settings, so an operator can
+  raise them on the Settings page (*Tunnel command & deployment*).
+* `-e TUNNEL_TOKEN` stays on the command line, so the token is visible in shell history, process args,
+  `docker inspect` and `/proc/<pid>/environ` to anyone who can inspect this host. Treat it like a
+  credential: regenerate it from the Servers page if the host is shared, and never commit it.
+* If the generated command starts with `ws://`, the router is not behind TLS: the tunnel token crosses
+  the network unencrypted. Set `public_url` to an `https://` address and serve the router over TLS.
+* The symptom of getting the network wrong is on the router's own side: the agent connects, registers and
+  looks routable, and then every request to it fails on the engine hop (§6), because the failure is one
+  hop *after* the tunnel.
 
 * The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the
   right one without being told.
@@ -227,7 +239,7 @@ your hardware rather than on whatever else can serve that model.
 | `unauthorized` or `denied` while pulling | Not logged in, the token cannot see the package, or the token is fine-grained | `docker login ghcr.io -u <you>` with a **classic** `read:packages` token; have the owner confirm your name is on the package's access list |
 | The agent logs `connected`, then drops, and repeats with a growing `reconnect_in_s` | The token is wrong or has been rotated | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. Note this drops the running agent as its whole point |
 | The agent logs `handshake_refused` with `token_may_need_regenerating: true` and keeps retrying | The router refused the upgrade itself — 401/403/404, which is the token, not the network | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. The agent backs off instead of exiting, so a container restarted by `--restart unless-stopped` does not hammer a router that will keep refusing it (#960) |
-| `proxy_error` in the agent's log | The agent reached the router but cannot reach your engine | `ENGINE_URL` is the address *the agent dials*. On a bridge network that cannot be `127.0.0.1`; see §4 |
+| `proxy_error` in the agent's log | The agent reached the router but cannot reach your engine | `ENGINE_URL` is the address *the agent dials*. On a bridge network that cannot be `127.0.0.1`; use `host.docker.internal` or opt into `--network host`; see §4 |
 | Online, `model_count: 0`, not routable | Your engine answers nothing at `/v1/models`, or the first probe has not run yet | `curl -s <ENGINE_URL>/v1/models` on the host; then wait one health cycle and reload |
 | The card reads online but carries a second badge — `disabled`, `guard off`, `address off` | Someone switched routing off, or a guard decided | Those are deliberate verdicts, not bugs: ask whoever operates the router. `disabled` in particular is an owner's switch and only your own account can flip it back |
 | Requests to your model answer `503 queue_full`, with a `Retry-After` header | Normal admission control while your engine is full | Honour the header. A loop that ignores it is not load, it is an attack on your own machine, and the router will record every one of those refusals |
@@ -238,9 +250,10 @@ your hardware rather than on whatever else can serve that model.
 
 Worth reading before you point a machine at somebody else's router.
 
-* **It stores no secrets and listens on nothing.** The tunnel token is in the container's environment;
-  there is no engine key in the agent at all — if the server row carries an engine key, the router
-  relays it on each request.
+* **It stores no secrets and listens on nothing.** The tunnel token is in the container's environment
+  (and on its command line, so it is visible to `docker inspect`, process args and, on some hosts,
+  `/proc/<pid>/environ`); there is no engine key in the agent at all — if the server row carries an
+  engine key, the router relays it on each request.
 * **It proxies whatever `ENGINE_URL` answers.** That is the job, and it is the whole blast radius:
   anything reachable from your host at that URL becomes reachable *through your machine* to the router's
   traffic. Point it at the inference endpoint. If `ENGINE_URL` names an admin console, a model store, or

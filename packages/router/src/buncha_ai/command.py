@@ -14,9 +14,10 @@ still cannot become a second command.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import shlex
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from fastapi import Request
 
@@ -42,6 +43,58 @@ _CLEAN_NETLOC = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})
 PUBLIC_URL_DERIVED_WARNING = (
     "This address came from your request; set public_url if you are behind a proxy."
 )
+
+# #1039: warnings carried beside every generated tunnel command and in connect-instructions.
+TUNNEL_TOKEN_WARNING = (
+    "TUNNEL_TOKEN is passed on the docker command line: it stays in shell history, process args, "
+    "docker inspect and /proc/<pid>/environ. Regenerate it if this host is shared."
+)
+TUNNEL_WS_WARNING = (
+    "This command uses ws://, so it carries your tunnel token in the clear on the network. "
+    "Serve the router over https:// to get wss://."
+)
+BRIDGE_ENGINE_NOTE = (
+    "Bridge network: a same-host engine must listen on a bridge-reachable interface (0.0.0.0 or "
+    "the docker0 IP). If it only listens on loopback, replace the bridge flags with --network host "
+    "(documented fallback in docs/tunnel-agent.md)."
+)
+
+
+def rewrite_engine_url_for_bridge(engine_url: str) -> str:
+    """Rewrite a loopback ENGINE_URL to ``host.docker.internal`` for the default bridge network (#1039).
+
+    A loopback URL (``127.0.0.1`` / ``localhost`` / ``::1``) means the engine on the inference host
+    itself; inside a bridge-networked container that loopback is the container, not the host. The
+    generated command therefore points at Docker's host-gateway name; a non-loopback URL is unchanged.
+    """
+    try:
+        parsed = urlsplit(engine_url)
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return engine_url
+    if parsed.scheme not in ("http", "https") or not host:
+        return engine_url
+    loopback = host.lower() == "localhost"
+    if not loopback:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+    if not loopback:
+        return engine_url
+    netloc = "host.docker.internal" + (f":{port}" if port is not None else "")
+    return parsed._replace(netloc=netloc).geturl()
+
+
+def tunnel_command_warnings(router_url: str, engine_url: str) -> list[str]:
+    """Operator-facing warnings for a generated tunnel command (#1039)."""
+    warnings = [TUNNEL_TOKEN_WARNING]
+    if router_url.startswith("ws://"):
+        warnings.append(TUNNEL_WS_WARNING)
+    if rewrite_engine_url_for_bridge(engine_url) != engine_url:
+        warnings.append(BRIDGE_ENGINE_NOTE)
+    return warnings
 
 
 def tunnel_ws_url_with_source(
@@ -79,6 +132,11 @@ def tunnel_ws_url_with_source(
 def tunnel_ws_url(settings: Settings, request: Request | None = None) -> str:
     """Public wss://…/tunnel URL for the agent's ROUTER_URL."""
     return tunnel_ws_url_with_source(settings, request)[0]
+
+
+def tunnel_router_url_insecure(settings: Settings, request: Request | None = None) -> bool:
+    """True when the generated tunnel command dials ``ws://`` (token in the clear) (#1039)."""
+    return tunnel_ws_url(settings, request).startswith("ws://")
 
 
 def _sanitize_container_part(value: str) -> str:
@@ -129,13 +187,33 @@ def generate_docker_command(
 ) -> str:
     router_url = tunnel_ws_url(settings, request)
     name = container_name(settings, server_name, server_id)
+    bridged_engine_url = rewrite_engine_url_for_bridge(engine_url)
     # `--name` needs no quoting: `container_name` can only produce docker-legal characters. The three
     # `-e` values and the image are the caller's or the operator's text, so each is one quoted word.
+    # #1039: bridge networking by default (no --network host); hardening flags and the resource caps
+    # from Settings; warning comments are valid shell and copy-paste with the command.
+    warnings = [
+        "# WARNING: TUNNEL_TOKEN is passed on the docker command line: it stays in shell history,",
+        "# process args, docker inspect and /proc/<pid>/environ. Regenerate it if this host is shared.",
+        "# Bridge network default; see docs/tunnel-agent.md if a same-host engine is loopback-only.",
+    ]
+    if router_url.startswith("ws://"):
+        warnings.append(
+            "# WARNING: ROUTER_URL uses ws://, so this command carries your tunnel token in the clear."
+        )
+    if bridged_engine_url != engine_url:
+        warnings.append(
+            "# ENGINE_URL loopback was rewritten to host.docker.internal for bridge networking."
+        )
     return (
+        "\n".join(warnings) + "\n"
         f"docker run -d --name {name} --restart unless-stopped \\\n"
-        "  --network host \\\n"
+        "  --read-only --tmpfs /tmp \\\n"
+        "  --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64 \\\n"
+        f"  -m {shlex.quote(settings.tunnel_memory_limit)} --cpus {shlex.quote(settings.tunnel_cpus)} \\\n"
+        "  --add-host=host.docker.internal:host-gateway \\\n"
         f"  -e ROUTER_URL={shlex.quote(router_url)} \\\n"
         f"  -e TUNNEL_TOKEN={shlex.quote(tunnel_token)} \\\n"
-        f"  -e ENGINE_URL={shlex.quote(engine_url)} \\\n"
+        f"  -e ENGINE_URL={shlex.quote(bridged_engine_url)} \\\n"
         f"  {shlex.quote(settings.tunnel_image)}"
     )

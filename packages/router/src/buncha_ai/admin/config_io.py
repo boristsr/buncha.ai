@@ -43,6 +43,7 @@ from ..capabilities import (
     validate_flags,
     validate_protocol_map,
 )
+from ..command import tunnel_router_url_insecure
 from ..config import get_settings
 from ..db import get_session_factory
 from ..genparams import ParamsError, parse_params_json, stored_params
@@ -1437,8 +1438,9 @@ async def _apply_servers(
                 result["servers_skipped"] += 1
                 continue
             engine_url = str(entry.get("engine_url") or "http://127.0.0.1:8000")
-            # #284: the entry's transport verdict is stored with the row, so an imported fleet shows
-            # the same badge as one registered through the API or the form.
+            # #284/#1039: the entry's transport verdict is stored with the row, so an imported fleet
+            # shows the same badge as one registered through the API or the form. A tunnel row's badge
+            # tracks whether the generated command dials ws:// with the token in the clear.
             entry_verdict: EngineUrlVerdict | None = None
             if connect_mode == ConnectMode.direct:
                 try:
@@ -1465,9 +1467,14 @@ async def _apply_servers(
                 display_name=_display_name_entry(entry),
                 connect_mode=connect_mode,
                 engine_url=engine_url,
-                # #284: warning state from the guard above; an exported entry carries no engine key,
-                # so the log line says the row has none rather than implying a leaked credential.
-                insecure_transport=bool(entry_verdict and entry_verdict.insecure_transport),
+                # #284/#1039: warning state from the guard above (direct) or the generated
+                # router URL's scheme (tunnel); an exported entry carries no engine key, so the log
+                # line says the row has none rather than implying a leaked credential.
+                insecure_transport=(
+                    tunnel_router_url_insecure(get_settings())
+                    if connect_mode == ConnectMode.tunnel
+                    else bool(entry_verdict and entry_verdict.insecure_transport)
+                ),
                 # `if not None`, not `or 8`: #697 made 0 a value with meaning (**no ceiling**), and
                 # `entry.get("max_concurrent") or 8` would turn an operator's deliberate 0 into 8.
                 max_concurrent=(int(entry["max_concurrent"])
@@ -1582,6 +1589,9 @@ async def _apply_servers(
                         result["servers_skipped"] += 1
                         continue
                 existing.engine_url = allowed.engine_url
+            if existing.connect_mode == ConnectMode.tunnel:
+                # #1039: a tunnel row's badge tracks the current generated router URL scheme.
+                existing.insecure_transport = tunnel_router_url_insecure(get_settings())
             if allowed.max_concurrent is not None:
                 existing.max_concurrent = allowed.max_concurrent
             if allowed.node_type is not None:

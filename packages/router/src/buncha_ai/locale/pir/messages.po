@@ -6171,6 +6171,14 @@ msgstr ""
 "Arr, this address came sailin' in with yer request; set public_url if ye be behind a proxy."
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This command uses ws://, so it carries your tunnel token in the clear on "
+"the network. Serve the router over https:// to get wss://."
+msgstr ""
+"This command sails on ws://, so it carries yer tunnel token in plain sight "
+"across the network. Serve the router over https:// to get wss://."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "Register a hull"
 
@@ -6614,6 +6622,18 @@ msgstr "no reckonin' done"
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "routes not probed"
 msgstr "routes not scouted"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Tunnel agent command over plain ws://: this server's tunnel token travels "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Nothing "
+"is refused — the row keeps routing."
+msgstr ""
+"Tunnel agent command over plain ws://: this vessel's tunnel token sails "
+"unencrypted across the network to the router. Serve the router over "
+"https:// and set public_url so the generated command uses wss://. Naught "
+"be refused — the row keeps sailin'."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""

@@ -229,8 +229,8 @@ def test_the_gate_names_no_tool_version_anywhere():
 
     #599 rejects exact-version pinning in the workflow for the same reason it rejects an unpinned resolve:
     `pyproject.toml` sets floors, `uv.lock` resolves them, and a second copy of a number has to be
-    remembered. Actions are still `@v4`/`@v5` — those are not the toolchain, and nothing else in the repo
-    states them.
+    remembered. Actions are pinned by full commit SHA (#1039), not by tool version, so the rule stays
+    about tool versions and the action pin is checked separately.
     """
     for number, line in enumerate(GATES.read_text(encoding="utf-8").splitlines(), 1):
         for tool in ("ruff", "mypy", "ty"):

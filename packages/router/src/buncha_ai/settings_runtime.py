@@ -332,6 +332,8 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "public_url": (str, None, None),
     "tunnel_image": (str, None, None),
     "tunnel_container_name": (str, None, None),
+    "tunnel_memory_limit": (str, None, None),
+    "tunnel_cpus": (str, None, None),
     # Direct-mode SSRF guard (§11): read per request, so toggling it live takes effect at once.
     "allow_private_engine_urls": (bool, None, None),
     # Account signup gate (§10.4): read per signup request, so toggling it live takes effect at once.
@@ -701,6 +703,28 @@ def validate_tunnel_container_name(value: Any) -> str:
     return name
 
 
+_DOCKER_MEMORY_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?(?:[bB]|[kKmMgGtTpP][bB]?)?$")
+_DOCKER_CPUS_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
+
+
+def validate_tunnel_memory_limit(value: Any) -> str:
+    """Validate the Docker `-m` memory limit for generated tunnel commands (#1039)."""
+    text = str(value).strip()
+    match = _DOCKER_MEMORY_RE.match(text)
+    numeric = re.match(r"[0-9]+(?:\.[0-9]+)?", text)
+    if not match or numeric is None or float(numeric.group(0)) <= 0:
+        raise ValueError("tunnel_memory_limit must be a positive Docker memory size such as 512m or 1g")
+    return text
+
+
+def validate_tunnel_cpus(value: Any) -> str:
+    """Validate the Docker `--cpus` limit for generated tunnel commands (#1039)."""
+    text = str(value).strip()
+    if not _DOCKER_CPUS_RE.match(text) or float(text) <= 0:
+        raise ValueError("tunnel_cpus must be a positive number of CPUs such as 1 or 1.5")
+    return text
+
+
 
 # --------------------------------------------------------------------------- security posture (#279)
 # Three of these keys are not tuning: their value decides what the router accepts from a client or
@@ -1056,6 +1080,10 @@ def _coerce(key: str, value: Any) -> Any:
             return validate_tunnel_image(value)
         if key == "tunnel_container_name":
             return validate_tunnel_container_name(value)
+        if key == "tunnel_memory_limit":
+            return validate_tunnel_memory_limit(value)
+        if key == "tunnel_cpus":
+            return validate_tunnel_cpus(value)
         if key == "server_name":
             # Branding (#45): strip whitespace but allow blank — blank server_name falls back to
             # the project name.

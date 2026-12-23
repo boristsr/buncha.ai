@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     # than fatal: the box boots on the default below, `PUT /settings` refuses the old name as an unknown
     # setting, and the stale row is deleted with the one line in `docs/deployment.md` §2.
     tunnel_container_name: str = "buncha-ai-tunnel"
+    # #1039: hardening resource limits stamped into every generated tunnel command (`-m` / `--cpus`).
+    tunnel_memory_limit: str = "1g"
+    tunnel_cpus: str = "1.0"
 
     # Branding (#45): shown on the public landing page and in the header. ``server_name`` is
     # displayed before the project name so an operator can brand the instance as their own;

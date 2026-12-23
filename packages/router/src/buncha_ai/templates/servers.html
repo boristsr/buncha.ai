@@ -30,6 +30,11 @@
         {% trans %}This address came from your request; set public_url if you are behind a proxy.{% endtrans %}
       </div>
     {% endif %}
+    {% if router_url_insecure %}
+      <div class="flash flash-warn" role="status">
+        {% trans %}This command uses ws://, so it carries your tunnel token in the clear on the network. Serve the router over https:// to get wss://.{% endtrans %}
+      </div>
+    {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
@@ -385,7 +390,7 @@
                normally, and an operator who terminates TLS on their own leg has chosen this. Only the
                owner and an admin see it — a grantee is not told how someone else's machine is wired
                (#194), and the exposure is the owner's to fix. #}
-            {% if s.insecure_transport %}<span class="tag tag-warn" title="{% if s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. The engine URL should use https://, or the server should be registered in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. The engine URL should use https://, or the server should be registered in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
+            {% if s.insecure_transport or (router_url_insecure and s.connect_mode.value == 'tunnel') %}<span class="tag tag-warn" title="{% if s.connect_mode.value == 'tunnel' %}{% trans %}Tunnel agent command over plain ws://: this server's tunnel token travels unencrypted across the network to the router. Serve the router over https:// and set public_url so the generated command uses wss://. Nothing is refused — the row keeps routing.{% endtrans %}{% elif s.engine_api_key_enc %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer and this server's engine API key travel unencrypted across the public internet to the address in its engine URL. The engine URL should use https://, or the server should be registered in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% else %}{% trans %}Direct engine URL over plain HTTP: the prompt, the answer travel unencrypted across the public internet to the address in its engine URL. The engine URL should use https://, or the server should be registered in tunnel mode so its agent dials the engine on the engine's own machine. Nothing is refused — the row keeps routing, and an engine on your LAN or on localhost is never warned about, because this router terminates TLS for its own clients.{% endtrans %}{% endif %}">{% trans %}insecure transport{% endtrans %}</span>{% endif %}
           {% else %}
             {# #489 reversed #206's clause about the owner's name on this branch as well: a grantee
                may know whose machine they are routing to, and an account that would rather not be

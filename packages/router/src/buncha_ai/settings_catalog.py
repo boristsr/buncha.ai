@@ -197,6 +197,8 @@ SETTING_LABELS: dict[str, str] = {
     "public_url": "Public URL",
     "tunnel_image": "Tunnel image",
     "tunnel_container_name": "Tunnel container name",
+    "tunnel_memory_limit": "Tunnel memory limit",
+    "tunnel_cpus": "Tunnel CPUs",
     "allow_private_engine_urls": "Allow private engine URLs",
     "allow_public_signup": "Allow public signup",
     "signup_auto_approve": "Auto-approve signups",
@@ -211,6 +213,8 @@ SETTING_LABELS: dict[str, str] = {
 DEPLOYMENT_HELP: dict[str, str] = {
     "tunnel_container_name": "Base container name in the generated tunnel command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes. A value Docker would not accept at all is refused when you save it: an alphanumeric first character, then letters, digits, `_`, `.` or `-`.",
     "tunnel_image": "Docker image the tunnel agent runs (docker run … <image>). Validated as an image reference when you save it, because that command is handed to you to paste: spaces and shell metacharacters are refused rather than stored.",
+    "tunnel_memory_limit": "Docker memory cap stamped into every generated tunnel command as `-m <value>`. A size such as `512m` or `1g`; the container runs read-only with dropped capabilities, so the cap bounds a runaway agent without touching the engine itself.",
+    "tunnel_cpus": "Docker CPU cap stamped into every generated tunnel command as `--cpus <value>`. A positive number such as `1` or `1.5`, matching Docker's own spelling.",
     "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused, and so is anything a shell would act on — spaces, quotes, backticks, dollar signs, semicolons, pipes, ampersands or parentheses — because the Claude Code card prints this value unquoted as a command argument and the person who pastes it is whoever owns a key. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
 }
 

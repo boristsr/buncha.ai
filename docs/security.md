@@ -2226,14 +2226,17 @@ For a hostile-admin or multi-tenant deployment:
     a workflow that starts only from a tag, holds `packages: write`, and uses **no repository secret at
     all** — the push authenticates with the run's own token. So the control that decides whether a
     published image is trustworthy is *who may create a tag*, and GitHub's defaults (allow all actions,
-    unpinned third-party actions, no tag or branch protection) do not constrain that. Before going public:
-    a tag-protection rule for `v*`, no direct pushes to `main`, an Actions allowlist narrowed to
-    `actions/*` and `docker/*` with the `uses:` lines pinned to full-length SHAs and Dependabot keeping
-    those pins live, secret scanning with push protection for contributors, and a deliberate decision about
-    package visibility — **a public repository does not publish its images**, and images staying private is
-    precisely why an inference host cannot pull the agent without a **classic** `read:packages` token
-    (fine-grained tokens cannot authorise a GHCR pull). #418's
-    "Actions settings recorded" comment lists each item with what it closes.
+    unpinned third-party actions, no tag or branch protection) do not constrain that. The repository-side
+    supply-chain half is in place as of #1039: every `uses:` line in both workflows is pinned to a
+    full-length commit SHA, `images.yml` publishes provenance attestations (`provenance: true`), and the
+    workspace build backend (`hatchling`) is pinned in `uv.lock` as a build constraint. Still to do before
+    going public: a tag-protection rule for `v*`, no direct pushes to `main`, an Actions allowlist narrowed
+    to `actions/*` and `docker/*` with Dependabot keeping the SHA pins live, secret scanning with push
+    protection for contributors, and a deliberate decision about package visibility — **a public repository
+    does not publish its images**, and images staying private is precisely why an inference host cannot pull
+    the agent without a **classic** `read:packages` token (fine-grained tokens cannot authorise a GHCR
+    pull). #418's "Actions settings recorded" comment lists each item with what it closes. Base-image
+    digests remain unpinned until a digest refresh job is decided (#1039).
 
 ---
 

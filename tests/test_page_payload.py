@@ -195,7 +195,12 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 296 * KB,  # #1023 raised this 294 → 296 KB. Measured 302,080 bytes on this fixture
+    "/settings": 298 * KB,  # #1039 raised this 296 → 298 KB. Measured 304,300 bytes on this fixture
+    # against 302,080 for #1023 (+2,220): two new runtime fields on the tunnel card, `tunnel_memory_limit`
+    # and `tunnel_cpus`, each with its label, control and help string (rendered twice, #543). Nothing
+    # was shortened to fit; 298 KB = 305,152 leaves ~850 bytes.
+    #
+    # #1023 raised this 294 → 296 KB. Measured 302,080 bytes on this fixture
     # against the 300,253 #955 recorded (+1,827): one new runtime field on the retention card,
     # `pending_signup_expiry_days`, with its label, control and help string (rendered twice, #543).
     # The growth is the knob itself rather than markup, so the budget moves to 296 KB and nothing was
