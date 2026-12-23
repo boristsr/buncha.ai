@@ -1025,3 +1025,72 @@ def test_a_folded_prefix_still_counts_as_the_caller_naming_its_machine():
     assert not _caller_named_server("nosuch/llama", None, choices)
     assert not _caller_named_server("llama", None, choices), "a bare id names no machine"
     assert not _caller_named_server("box-d/llama", object(), choices), "a pool pin is the owner's choice"
+
+
+# --------------------------------------------------------------------------- #981: leading slash fallback
+def _resolve_error(requested: str, user_id: int) -> OpenAIAPIError:
+    async def _go() -> OpenAIAPIError:
+        principal = KeyPrincipal(
+            key_id=0, user_id=user_id, priority=KeyPriority.medium,
+            privacy_mode=False, is_admin=True,
+        )
+        async with get_session_factory()() as s:
+            try:
+                await resolve_candidates_full(s, principal, requested)
+            except OpenAIAPIError as exc:
+                return exc
+        raise AssertionError(f"{requested} resolved")
+
+    return asyncio.run(_go())
+
+
+def test_a_leading_slash_is_a_last_chance_fallback_for_models_servers_and_profiles():
+    """#981 A: try the string as sent, then retry once with one leading `/` removed."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    srv = _seed_server(f"slashsrv-{tag}", admin)
+    model = f"gemma-{tag}"
+    hf_model = f"google/model-{tag}"
+    _seed_model(srv, model)
+    _seed_model(srv, hf_model)
+    pid = _seed_profile(admin, f"slashpool-{tag}", [model])
+    try:
+        # Bare model id and an org-qualified engine id both resolve through the fallback.
+        assert _resolve(f"/{model}", admin, is_admin=True)[0] == [f"slashsrv-{tag}"]
+        assert _resolve(f"/{hf_model}", admin, is_admin=True)[0] == [f"slashsrv-{tag}"]
+        # A server-prefixed id and a bare profile name resolve after stripping.
+        assert _resolve(f"/slashsrv-{tag}/{hf_model}", admin, is_admin=True)[0] == [f"slashsrv-{tag}"]
+        _, profile = _resolve(f"/slashpool-{tag}", admin, is_admin=True)
+        assert profile == f"slashpool-{tag}"
+        # Interior doubled slashes are never collapsed.
+        assert _resolve_status(f"google//model-{tag}", admin) == 404
+    finally:
+        _cleanup([srv], [pid])
+
+
+def test_a_literal_leading_slash_model_row_is_never_moved_by_the_fallback():
+    """#981 A's rule: a normalisation may only rescue a 404, never move a row named byte-for-byte."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    literal_srv = _seed_server(f"literal-{tag}", admin)
+    plain_srv = _seed_server(f"plain-{tag}", admin)
+    model = f"weird-{tag}"
+    _seed_model(literal_srv, f"/{model}")
+    _seed_model(plain_srv, model)
+    try:
+        names, profile = _resolve(f"/{model}", admin, is_admin=True)
+        assert names == [f"literal-{tag}"], "the literal `/model` row must win, not the stripped row"
+        assert profile is None
+        assert _resolve(model, admin, is_admin=True)[0] == [f"plain-{tag}"]
+    finally:
+        _cleanup([literal_srv, plain_srv], [])
+
+
+def test_a_leading_slash_miss_refuses_with_the_stripped_spelling_as_a_hint():
+    """#981 C: a miss keeps the caller's spelling and names the stripped spelling."""
+    admin = _admin_id()
+    tag = uuid.uuid4().hex[:8]
+    err = _resolve_error(f"/no-such-model-{tag}", admin)
+    assert err.status == 404 and err.code == "model_not_found"
+    assert f"The model '/no-such-model-{tag}' is not available to this key" in err.message
+    assert f"did you mean 'no-such-model-{tag}'?" in err.message

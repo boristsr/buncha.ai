@@ -44,7 +44,8 @@ wire shape. What it models:
    the invented half stays silent. The machine's engine kind is named too (#899): these three quantities
    are the costs of a machine that brings weights into memory, and the ledger has rows for machines that
    are not one — a relay's time-to-first-token is not a prefill rate. Whether such a calibration may be
-   applied at all is #900's; what ships here is saying it.
+   applied at all is ruled: #900 option A (comment 29355) says yes, from any machine — the flagging below
+   is the response, and there is no kind-based refusal to add.
 8. **Three cost tiers (#898).** ``cost_tier = "plausible"`` in a fleet spec — or ``--cost-tier`` on one
    engine — scales the modelled *load*, *prefill* and *generation* costs of whatever the profile says,
    **after** calibration, so a calibrated box can be asked to be somebody else's silicon, or one where a
@@ -207,7 +208,8 @@ class Profile:
     # into memory, and a relay (kind `openai`, or `llm_router` — another buncha.ai instance) has rows that are
     # honest and mean something else: its `prefill_ms` is the endpoint's time-to-first-token, and dividing
     # that by a token count is not a prefill rate. The field is where a run says whose figures it is
-    # reasoning over; #900 decides whether an engine may be built from them at all. None means the
+    # reasoning over; #900 ruled such an engine may be built (option A, 29355) — the field informs the
+    # reader, it blocks nothing. None means the
     # calibration said nothing — an unfingerprinted machine, or an in-process fixture with no kind.
     calibration_engine_type: str | None = None
     # #930: whether that machine's warm gate can run at all, in one phrase. `warm_gate_ms` is stamped only
@@ -771,9 +773,24 @@ def apply_calibration(
                          f"(n={entry.swap_samples})")
         if entry.prefill_ms_per_1k_p50 is not None:
             prefill[name] = entry.prefill_ms_per_1k_p50
+            if entry.prefill_prompt_token_samples:
+                # #928 E: the denominator was the whole prompt because this engine reports no cached count,
+                # so a silent cache hit is charged as work. The figure is usable and it reads slow, and a
+                # run that prices a hand-over should know which of the two it is holding.
+                notes.append(f"{name}: prefill {entry.prefill_ms_per_1k_p50:.0f} ms/1k on {machine} over "
+                             f"the **whole prompt** ({entry.prefill_prompt_token_samples} of "
+                             f"{entry.prefill_samples} rows), because that engine reports no cached count "
+                             f"(#486) — a silent cache hit reads as work")
         else:
-            notes.append(f"{name}: UNMEASURED prefill on {machine} — keeping authored "
-                         f"{profile.prefill_ms_per_1k:.0f} ms/1k")
+            if entry.prefill_gateless_rows:
+                # #928 D: rows existed and were refused, so this is not a window too short.
+                notes.append(f"{name}: UNMEASURED prefill on {machine} — {entry.prefill_gateless_rows} "
+                             f"row(s) refused: this machine has no warm gate, so its time-to-first-token "
+                             f"may be a model load with nowhere else to be recorded (#928 D). Keeping "
+                             f"authored {profile.prefill_ms_per_1k:.0f} ms/1k")
+            else:
+                notes.append(f"{name}: UNMEASURED prefill on {machine} — keeping authored "
+                             f"{profile.prefill_ms_per_1k:.0f} ms/1k")
         if entry.decode_ms_per_token_p50 is not None:
             decode[name] = entry.decode_ms_per_token_p50
         else:
@@ -784,7 +801,7 @@ def apply_calibration(
     # Whose figures these are (#899). Three quantities describe a machine that brings weights into memory,
     # and the ledger has rows for machines that are not one, so the kind is said here rather than assumed:
     # a relay's `prefill_ms` divided by its tokens is not a prefill rate, and its `warm_gate_ms` is not a
-    # load. This is the warning half; whether such a calibration may be applied at all is #900's to answer.
+    # load. This is the whole response: #900 ruled warn, not refuse (option A, 29355).
     engine_type = _machine_engine_type(models)
     single_model_mode, single_model_inferred = _machine_gate(models)
     from .calibration import (  # one source for the fact, restated nowhere
@@ -805,12 +822,12 @@ def apply_calibration(
     if single_model_mode is False:
         notes.append(f"warm gate off on {machine}: no load window can exist in its rows, so an "
                      f"UNMEASURED load here is not its loads being cheap, and a model load has no column "
-                     f"of its own — it sits inside `ttft_ms`, which the prefill rate then divides by "
-                     f"tokens (#928)")
+                     f"of its own — it sits inside `ttft_ms`, so #928 D refuses its prefill rows rather "
+                     f"than pricing a load as a prefill rate")
     elif single_model_mode is None:
         notes.append(f"warm gate state unknown on {machine}: nothing in the calibration says a model load "
-                     f"is visible in its rows, so its load window is unverified and its prefill rate may "
-                     f"be a load wearing a prefill unit (#930)")
+                     f"is visible in its rows, so its load window is unverified and #928 D refused its "
+                     f"prefill rows rather than assume one (#930)")
     elif single_model_inferred:
         notes.append(f"warm gate on {machine} by inference rather than by anybody's word (#255): "
                      f"inference never turns it off, so this is an earlier verdict standing")

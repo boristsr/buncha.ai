@@ -46,7 +46,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from math import inf
 from typing import Any, Literal, cast
 
@@ -66,6 +66,7 @@ from ..models import (
     ShareScope,
     User,
     edit_source_label,
+    utcnow,
 )
 from ..notify import ServerEditedByAdmin, emit
 from ..proxy.eligibility import model_is_available
@@ -879,6 +880,44 @@ def params_applied_summary(model: str, moved: list[str]) -> list[str]:
         return []
     listed = ", ".join(moved[:5]) + (f" (+{len(moved) - 5} more)" if len(moved) > 5 else "")
     return [f"applied model '{model}' defaults to {len(moved)} other model(s): {listed}"]
+
+
+BENCHMARK_ACTION_PREFIX = "benchmarked model"
+
+
+async def record_benchmark_press(
+    db: AsyncSession, server: Server, actor: User, model: str, *, source: str,
+    now: datetime | None = None,
+) -> bool:
+    """Record a foreign administrator's benchmark press and batch the owner notification (#1038).
+
+    An admin may benchmark a machine they do not own, and #243's shape applies: every press writes a
+    durable `serveredit` row naming the actor and the model (an owner's own press writes nothing, as
+    with any other edit), while the `server_edited_by_admin` announcement is batched to **one per
+    server per rolling 24 hours** so a calibration sweep is not a notification storm. Returns whether
+    this press emitted the announcement.
+    """
+    if server.owner_id == actor.id:
+        return False
+    from ..models import ServerEdit
+
+    current = now or utcnow()
+    since = current - timedelta(hours=24)
+    recent = (
+        await db.exec(
+            select(ServerEdit.id).where(
+                ServerEdit.server_id == server.id,
+                ServerEdit.at >= since,
+                ServerEdit.changes_json.like(f"%{BENCHMARK_ACTION_PREFIX}%"),
+            ).limit(1)
+        )
+    ).first()
+    announce = recent is None
+    await record_edit(
+        db, server, actor, [], source=source,
+        action=f"{BENCHMARK_ACTION_PREFIX} '{model}'", announce=announce,
+    )
+    return announce
 
 
 async def record_edit(

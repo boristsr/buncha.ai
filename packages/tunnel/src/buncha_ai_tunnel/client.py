@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import random
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -81,6 +82,34 @@ DROP_TO_ENGINE = HOP_BY_HOP | {"cookie"}
 ENGINE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 ENGINE_PATH_MAX = 2048
 
+# What one request may make this client hold (#960). The router caps a request body at 64 MiB, so a
+# larger one is not something the router forwarded; overridable for an operator whose engine really
+# takes bigger multimodal uploads. Before this, `buf["body"] +=` grew for as long as the peer kept
+# sending frames, so a router that had been taken over — or one with a bug — could empty the
+# inference host's RAM with frames alone, without the engine being asked anything.
+MAX_REQUEST_BODY_BYTES = int(os.environ.get("TUNNEL_MAX_REQUEST_BODY_BYTES", str(64 * 1024 * 1024)))
+# How many requests may be open at once, counting the ones whose body has arrived and are answering as
+# well as the ones still accumulating. Legitimate per-server concurrency is bounded by the router's own
+# slots for this row, so nobody serving real traffic reaches this; it is the ceiling that stops a peer
+# opening request ids forever, each one holding a buffer or a task. Counting only the buffers was the
+# bypass: `req` + `fin` moves a request into `tasks`, so an engine that never answered cost nothing.
+MAX_OPEN_REQUESTS = 512
+
+
+def _frame_id(value: Any) -> int | None:
+    """The request id a frame may name, or None when it names something that is not one (#960).
+
+    A list or dict id is unhashable, so `buffers[rid]` raised inside the receive loop, and a raise here
+    is #265's cost on the agent's side: the multiplexed connection ends with every other request on it.
+    A string or float id was accepted, then never matched by the integer ids the router really sends, so
+    the request hung holding a buffer nothing could close. `bool` is excluded because Python counts
+    `True` as the integer 1, and a peer greeting with `{"id": true}` should be refused, not served as
+    request 1.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
 
 def engine_request_path(path: Any) -> str | None:
     """The engine path a frame may name, or None when it names anything else (#960).
@@ -148,7 +177,27 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
     tasks: dict[int, asyncio.Task[None]] = {}  # rid -> in-flight proxy task (for cancellation)
 
     async for raw in ws:
-        msg = json.loads(raw)
+        # Every frame is checked before it is acted on (#960), for the reason #265 found on the
+        # router's side: an exception raised inside this loop ends the multiplexed connection, and
+        # with it every other request riding on it. `json.loads` faults on text that is not JSON, and
+        # `.get` faults on JSON that is not an object — both were reachable, because the router is not
+        # the only thing that can write this socket.
+        try:
+            msg = json.loads(raw)
+        except Exception as exc:
+            log.warning("frame_refused", reason="not_json", error=type(exc).__name__)
+            await ws.send(json.dumps({
+                "type": "error", "code": "bad_frame", "id": None,
+                "message": "frame is not JSON",
+            }))
+            continue
+        if not isinstance(msg, dict):
+            log.warning("frame_refused", reason="not_an_object", shape=type(msg).__name__)
+            await ws.send(json.dumps({
+                "type": "error", "code": "bad_frame", "id": None,
+                "message": "expected a JSON object",
+            }))
+            continue
         mtype = msg.get("type")
         if mtype == "welcome":
             log.info("welcome", server_id=msg.get("server_id"),
@@ -158,7 +207,7 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
         elif mtype == "pong":
             pass
         elif mtype == "req":
-            rid = msg.get("id")
+            rid = _frame_id(msg.get("id"))
             method = msg.get("method")
             path = msg.get("path")
             if (
@@ -171,7 +220,35 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
                 # whole multiplexed connection and fails every other request riding on it (#960).
                 await ws.send(json.dumps({
                     "type": "error", "id": rid, "code": "bad_request_frame",
-                    "message": "req must carry an id, an allowed method, and a relative engine path",
+                    "message": "req must carry an integer id, an allowed method, and a relative "
+                               "engine path",
+                }))
+                continue
+            if rid in buffers or rid in tasks:
+                # One id, one request. The router takes these ids from a per-connection counter and does
+                # not reissue one while its request is open, so a second `req` for an open id is not a
+                # retry: accepting it re-opened work that was already counted. `fin` would then overwrite
+                # `tasks[rid]`, leaving the first proxy task running with nothing pointing at it, and that
+                # task's done-callback popped the *newer* entry — work the ceiling stopped counting and
+                # `cancel` could no longer reach. Re-opening a still-buffering id was the other half: it
+                # reset the body counter, so `MAX_REQUEST_BODY_BYTES` restarted for that id (#960).
+                log.warning("frame_refused", reason="duplicate_id", id=rid,
+                            open=len(buffers) + len(tasks))
+                await ws.send(json.dumps({
+                    "type": "error", "id": rid, "code": "bad_request_frame",
+                    "message": f"req id {rid} is already open on this connection",
+                }))
+                continue
+            if len(buffers) + len(tasks) >= MAX_OPEN_REQUESTS:
+                # Refused rather than queued: an id opened here is a buffer held until its `fin`, and
+                # then a task until the engine has answered (#960). Accepting frame after frame is how
+                # this client ran out of memory, and the router sees its own request fail and retries
+                # like any other engine refusal.
+                open_requests = len(buffers) + len(tasks)
+                log.warning("frame_refused", reason="too_many_open", id=rid, open=open_requests)
+                await ws.send(json.dumps({
+                    "type": "error", "id": rid, "code": "too_many_requests",
+                    "message": f"this agent is already holding {MAX_OPEN_REQUESTS} requests",
                 }))
                 continue
             buffers[rid] = {
@@ -179,12 +256,41 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
                 "headers": msg.get("headers", []), "body": bytearray(),
             }
         elif mtype == "req_data":
-            rid = msg["id"]
+            rid = _frame_id(msg.get("id"))
+            if rid is None:
+                await ws.send(json.dumps({
+                    "type": "error", "code": "bad_frame", "id": None,
+                    "message": "req_data 'id' must be an integer",
+                }))
+                continue
             buf = buffers.get(rid)
             if buf is None:
+                # The router's rule for a frame naming no request of this connection: log it and carry
+                # on. A refusal would answer something the agent cannot correlate with work it has.
+                log.warning("frame_unattributed", frame_type="req_data", request_id=rid,
+                            open=len(buffers))
                 continue
             if msg.get("data"):
-                buf["body"] += base64.b64decode(msg["data"])
+                try:
+                    payload = base64.b64decode(msg["data"])
+                except Exception as exc:
+                    await ws.send(json.dumps({
+                        "type": "error", "id": rid, "code": "bad_frame",
+                        "message": f"req_data 'data' is not base64: {type(exc).__name__}",
+                    }))
+                    continue
+                buf["body"] += payload
+                if len(buf["body"]) > MAX_REQUEST_BODY_BYTES:
+                    # The request is dropped, not truncated: an engine handed half a body would answer
+                    # something nobody asked for, and the bytes are already costing the host (#960).
+                    buffers.pop(rid, None)
+                    log.warning("frame_refused", reason="body_too_large", id=rid,
+                                limit_bytes=MAX_REQUEST_BODY_BYTES)
+                    await ws.send(json.dumps({
+                        "type": "error", "id": rid, "code": "body_too_large",
+                        "message": f"request body exceeds {MAX_REQUEST_BODY_BYTES} bytes",
+                    }))
+                    continue
             if msg.get("fin"):
                 task = asyncio.create_task(
                     _proxy(ws, engine, rid, buf["method"], buf["path"],
@@ -200,9 +306,19 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
         elif mtype == "cancel":
             # Client disconnected upstream: abort the in-flight engine request so the
             # engine stops generating and the slot is released (§5 step 8, §7).
-            rid = msg.get("id")
+            rid = _frame_id(msg.get("id"))
+            if rid is None:
+                # Same rule as `req_data`: an id that is not an integer is refused, not looked up.
+                # `buffers.pop([])` raised `TypeError` here, which is the raise this loop exists to
+                # avoid (#960). Refused with an answer rather than skipped, so the peer's malformed
+                # frame is not silently indistinguishable from one that named nothing.
+                await ws.send(json.dumps({
+                    "type": "error", "code": "bad_frame", "id": None,
+                    "message": "cancel 'id' must be an integer",
+                }))
+                continue
             buffers.pop(rid, None)
-            pending = tasks.pop(rid) if rid in tasks else None
+            pending = tasks.pop(rid, None)
             if pending is not None and not pending.done():
                 pending.cancel()
         elif mtype == "error":

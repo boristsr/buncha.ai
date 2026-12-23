@@ -148,6 +148,7 @@ from .advertised import (
 )
 from .body_limit import ANSWER_TOO_LARGE, answer_too_large, read_answer
 from .eligibility import (
+    admission_offline_reason,
     authorized_servers,
     candidates_for_model,
     capability_denied,
@@ -155,6 +156,7 @@ from .eligibility import (
     inactive_owner_ids,
     is_live,
     model_is_available,
+    normalise_requested_model,
     resolve_candidates_full,
     route_absent_servers,
 )
@@ -343,8 +345,9 @@ class _Endpoint:
     # upload already answers that way because a file body carries no chain; what this closes is a
     # JSON body on these routes that happens to carry `messages` — a shape a client can send and the
     # router forwards verbatim (§2), which until now became a resident conversation.
-    # Embeddings and moderations are single-shot for the same reason and are **not** exempted: #690's
-    # ruling is about speech and image endpoints, so widening it is the maintainer's call, not this one.
+    # #984 (ruled 2026-12-23, "for now", reopened on evidence): embeddings and the structured-decision
+    # doors are single-shot for the same reason and are exempted too; moderations remains on the
+    # conversation-turn default because the ruling did not name it.
     conversation_turn: bool = True
 
 
@@ -353,7 +356,9 @@ _ENDPOINTS: dict[str, _Endpoint] = {
     ep.path: ep for ep in (
         _Endpoint("/v1/chat/completions", gen_params=True),
         _Endpoint("/v1/completions", gen_params=True),
-        _Endpoint("/v1/embeddings"),
+        # #984: embeddings are stateless single-shot like speech/image — no conversation identity,
+        # no residency ask (the warm gate stays: #154 still gates on model warmth).
+        _Endpoint("/v1/embeddings", conversation_turn=False),
         _Endpoint("/v1/responses", gen_params=True),
         _Endpoint("/v1/responses/compact", gen_params=True),
         # #690: the six routes below are the stateless single-shot surface — one answer per request,
@@ -384,8 +389,10 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
         # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
         # decision engine pays its swap inside the caller's request rather than inside a probe.
-        _Endpoint("/v1/systemone"),
-        _Endpoint("/v1/decisions"),
+        # #984: decision doors are stateless single-shot — no conversation identity, no residency
+        # ask; their exclusion from the warm gate stays (#913).
+        _Endpoint("/v1/systemone", conversation_turn=False),
+        _Endpoint("/v1/decisions", conversation_turn=False),
         # #192 (Seam B): the Anthropic Messages route, mounted by #163's front door
         # (`@router.post("/messages")` below). The full machinery applies to it: protocol-filtered
         # eligibility, warm gate, queue/slots, failover, and Anthropic-shaped usage accounting.
@@ -2868,6 +2875,29 @@ def _held_for_this_pair(conv: ConvIdentity | None, ch: Choice) -> bool:
     return residency_planner.resident_conv(ch.server.id, ch.model) == conv.conversation_id
 
 
+def _could_wait_for(ch: Choice, engine_path: str | None) -> bool:
+    """#922's ruling B: is this machine worth *waiting* on, when nothing can begin now?
+
+    The same reads `_can_start_now` makes, minus its two counter checks — `queued` and `headroom` are what
+    say "not yet", and a machine that is merely not yet is exactly the queue worth joining. What stays is
+    the part of #314 that is not about capacity, because a wait there buys nothing the claim is for:
+
+    * **not resident** — a model the router has not proven resident does not hold this conversation's
+      prefix, so parking here re-prefills on someone else's box while wearing the warm machine's slot;
+    * **a remembered route gap** (#233) — the caller would take a slot and be answered with a 404, and the
+      walk would then move on having spent its queue turn for nothing;
+    * **a closed scheduler, or a probe in flight for this model** (#103) — the box is not going to start
+      this model soon; the probe is the load, and a prefix evicted for that load is not the bytes the aim
+      is steering toward.
+    """
+    if route_gaps.has(ch.server.id, engine_path):
+        return False
+    sched = scheduler_registry.peek(ch.server.id)
+    if sched is not None and (sched.closed or ch.model in sched.probing):
+        return False
+    return ch.sm is None or ch.sm.status == ModelStatus.ready
+
+
 def _aim_resident_claim(choices: list[Choice], engine_path: str | None,
                         conv: ConvIdentity | None, pinned_id: int | None) -> list[Choice]:
     """#535's ruling (comment 27380): aim a conversation at the machine its prefix is warm on.
@@ -2879,6 +2909,20 @@ def _aim_resident_claim(choices: list[Choice], engine_path: str | None,
     begin this request now**, and nothing else about the walk moves: it is one more input to the order,
     not a mechanism, not a second per-conversation pin (Q3-C asked for exactly that), and not an
     exclusion — when the claimed machine cannot take the request, the request goes where #314 sends it.
+
+    **When nothing can begin now, the aim ranks home inside the queue-only group** (#922, ruled option B,
+    comment 29350: *"when a request can start now, it'll go to a free box, but when it has to wait anyway,
+    it'll try and wait for the 'home' box"*). Ruling ¶4 said the claim *"persists as a ranking input when the
+    box has waiters — it ranks, and the request queues normally behind them"*, and #314's `queued > 0`
+    clause made it silent in exactly that case: a warm machine with waiters is not startable, so the aim
+    returned the list unchanged and the go-home signal disappeared. The ruling keeps ¶1's word *"now"* where
+    it has meaning — anything startable still wins, SPEC-Q2's "never parked where another candidate could
+    start it" is untouched, and #475's unpriced trade stays unpriced — and adds the second range where the
+    caller is going to wait whatever the order says: then the choice in front of them is **where to wait**,
+    and home is first among the machines that could only queue. The list here is already split by
+    `_prefer_startable`, so "first among the queue-only group" is position 0 of a list with no startable
+    entry, and the caller joins the back of home's own line behind its own waiters — overtaking nobody,
+    because there is nobody ahead of them who was not already there.
 
     Two reads it reuses rather than re-derives:
 
@@ -2908,14 +2952,25 @@ def _aim_resident_claim(choices: list[Choice], engine_path: str | None,
         return choices
     startable = _startable_flags(choices, engine_path)
     ranked = list(zip(choices, startable, strict=True))
+    # #922 B: which group the aim may reorder depends on whether anything can begin now. Both ranges leave
+    # #122's no-overtake true by construction — the startable range promotes inside the group that has no
+    # waiters in it, and the queue-only range moves a candidate no earlier than the front of the list the
+    # score already built, where the walk parks rather than starts.
+    queue_only = not any(startable)
     target = next((i for i, (ch, ok) in enumerate(ranked)
                    if ok and _held_for_this_pair(conv, ch)), None)
+    if target is None and queue_only:
+        target = next((i for i, (ch, _) in enumerate(ranked)
+                       if _held_for_this_pair(conv, ch) and _could_wait_for(ch, engine_path)), None)
     if target is None:
         return choices
     home = 0
     if pinned_id is not None:
+        # A pinned machine keeps the front when it is startable. In a fleet where nothing is, §6.4's gate
+        # already stopped it jumping, so it holds the front only if it is standing there — and the aim
+        # ranks beside it rather than over it, as ¶5 rules.
         pinned_at = next((i for i, (ch, ok) in enumerate(ranked)
-                          if ok and ch.server.id == pinned_id), None)
+                          if ch.server.id == pinned_id and (ok or (queue_only and i == 0))), None)
         if pinned_at is not None:
             home = pinned_at + 1
     if target <= home:
@@ -3214,8 +3269,13 @@ async def _sticky_choices(db: AsyncSession, state: ResponseState, principal: Key
             # Two causes of the same 503, named apart because the fix is different: the machine is
             # down (#32/#33) or its owner's account is parked (#292). A chain whose server row is gone
             # has no id to name, so nothing is recorded.
-            gone_cause = OWNER_PARKED if server.owner_id in inactive else OFFLINE
-            trace.exclude(server.id, gone_cause)
+            owner_active = server.owner_id not in inactive
+            gone_cause = OWNER_PARKED if not owner_active else OFFLINE
+            # #938: the *note* names the switch (`offline(disabled)`) — a chained turn refused by a
+            # machine the operator switched off is the same misleading string #934 read on a fresh
+            # request. `cause` above stays one of the three bare names #355's `chain_rehome_reason`
+            # documents, so that column's vocabulary is unchanged.
+            trace.exclude(server.id, admission_offline_reason(server, owner_active=owner_active))
         raise ChainHolderUnavailable(
             503, "The server that produced this response is currently unavailable",
             "server_error", cause=gone_cause, code="sticky_target_unavailable",
@@ -3596,8 +3656,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     payload: dict | None = None
     conv: ConvIdentity | None = None
+    raw_requested: str | None = None
     if is_multipart:
         requested = multipart.form_model(raw_body)
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup (#439), and remember the body spelling so the wire still rewrites the model.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = False  # upload endpoints do not stream
     else:
         try:
@@ -3609,6 +3675,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         payload = parsed
         model = payload.get("model")
         requested = model if isinstance(model, str) and model else None
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup below (#439); the wire still gets `raw_requested` so the engine body is
+            # rewritten from `/model` to the resolved concrete id.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = bool(payload.get("stream"))
         # #165 Phase 1: conversation identity telemetry, computed from the client's own
         # `messages` right here — before any later body rewrite (#150 stored defaults, the
@@ -3919,7 +3991,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
     # this turn now is aimed at that machine, so the walk does not spend the turn rebuilding bytes the
     # machine already holds. It reorders inside the group above and nothing else — no candidate is added,
     # dropped or held back, and a machine with waiters on it is not startable, so this cannot place a
-    # request in front of anyone (#122). `_aim_resident_claim` holds the two rules that keep it a
+    # request in front of anyone (#122). #922 (comment 29350) adds the second range: when no candidate can
+    # begin now the caller waits anyway, so the aim ranks home first among the queue-only group and the
+    # wait is spent behind that machine's own prefix. `_aim_resident_claim` holds the rules that keep it a
     # steering signal rather than a second pin.
     choices = _aim_resident_claim(choices, engine_path, conv, pinned_id)
 
@@ -4238,7 +4312,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Extracted into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different
         # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
         lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-        forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
+        forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body, payload,
                                                        endpoint, path, stream, ignore_prev, lever_on,
                                                        profile)
 
@@ -4813,7 +4887,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # stored defaults are: the machine that holds the slot is the one being asked to stream, and
                 # the machine the walk queued on may not be it.
                 lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-                forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
+                forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body,
                                                                payload, endpoint, path, stream,
                                                                ignore_prev, lever_on, profile)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
