@@ -1052,7 +1052,10 @@ what is waited for is only ever capacity, never a route the engine refused or a 
 generation. It asks `conv_residency_enabled` and never #446's
 pair table, because that table is filled by two shadows that decide nothing (#446, #344) and #66's rule is
 that a measurement may not choose which machine a caller lands on. No knob of its own: enforcement already
-owns the switch, which is what makes the control leg of the proof below a single setting.
+owns the switch, which is what makes the control leg of the proof below a single setting. #535's affinity
+scope is closed here: no separate per-conversation pin was added (Q3 chose this claim-aim) and #648 ruling A
+declined the per-model waiting bound, so the connection pin's §6.4 preference and this aim are the whole
+conversation-affinity surface.
 **Proves it.** Witness: `tests/test_claim_aim.py`, which is the ordering's own file rather than a rig — the
 three rules are predicates over a candidate list and each has its own mutation.
 `tests/test_claim_aim.py::test_a_live_claim_moves_its_machine_to_the_front_of_the_candidates_that_can_start`
