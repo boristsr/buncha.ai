@@ -6,7 +6,7 @@ request routes through a virtual model, generation parameters merge field by fie
 profile > answering model row. ``server_default`` backfills every existing row with "no defaults".
 
 Revision ID: c4f2a8b6d1e3
-Revises: b6d1f3a9c2e4
+Revises: c7e2f4a0b3d5
 Create Date: 2026-12-23 11:00:00.000000
 
 """
@@ -20,7 +20,7 @@ from buncha_ai.schema_migrations import (
 )
 
 revision = 'c4f2a8b6d1e3'
-down_revision = 'b6d1f3a9c2e4'
+down_revision = 'c7e2f4a0b3d5'
 branch_labels = None
 depends_on = None
 
