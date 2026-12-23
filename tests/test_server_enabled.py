@@ -723,10 +723,13 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
     """#245's adopted answer, pinned from both ends.
 
     Disabling changes routing eligibility and nothing else: the handshake goes through, the socket
-    stays open, the row reads online, discovery keeps refreshing the model list — and the server is
-    neither a candidate nor listed. A plain restart of the switch then makes it routable again with
-    no agent restart and no forced re-probe, and the operator's own edit to the row is not churned
-    by the discovery cycles that keep running while it is off.
+    stays open, the row reads online — and the server is neither a candidate nor listed. Its model row
+    exists because discovery ran over the agent's **connect**; #937 ruled that nothing else asks this
+    engine while the switch is off, so no periodic cycle refreshes it — see
+    `tests/test_disabled_server_is_asked_nothing.py`. A plain restart of the switch then makes it
+    routable again with no agent restart,
+    and the operator's own edit to the row is not churned by anything, because nothing re-discovers a
+    machine that is off.
     """
     model = f"off-{uuid.uuid4().hex[:8]}"
     engine_app = FastAPI()
@@ -775,7 +778,8 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
             await _wait(lambda: registry.is_online(server_id), "disabled agent never connected")
             assert await _server_status(server_id) is ServerStatus.online
 
-            # Discovery ran over that live tunnel and wrote the model row: information keeps flowing.
+            # Discovery ran over that live tunnel and wrote the model row: the connect is what asks,
+            # and nothing periodic does while the switch is off (#937).
             await _wait(lambda: _model_row(server_id, model),
                         "a disabled server's discovery never wrote its model row")
 
@@ -785,11 +789,13 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
             assert server_id not in await _eligible_ids(admin.id)
             assert advertised not in await _listed_models(router_port, key)
 
-            # An operator's edit to the discovered row must survive the cycles that keep running
-            # while the server is off (discovery enriches unseen models; it does not rewrite this).
+            # An operator's edit to the discovered row must survive the switch: nothing re-discovers a
+            # disabled machine (#937), so there is no cycle here that could rewrite it.
             await _set_context_length(server_id, model, 6111)
 
-            # Re-enabling is the whole recovery: routable again, no agent restart, no re-probe.
+            # Re-enabling is the whole recovery: routable again with no agent restart. A tunnel row is
+            # not re-asked by the enable — #1044 is the open question of whether it should be — so the
+            # row this agent wrote at its connect is what routing reads.
             r = await client.post(f"/admin/api/v1/servers/{server_id}/enable", headers=bearer)
             assert r.status_code == 200, r.text
             assert r.json()["enabled"] is True

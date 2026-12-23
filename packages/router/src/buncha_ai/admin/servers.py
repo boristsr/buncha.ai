@@ -1181,10 +1181,12 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # that sat disabled got no fresh answer while it was off — its models, context lengths and route
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
     # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
-    # would spend engine time (and on a single-model-mode card, a model swap) for nothing. Tunnel
-    # servers ask nothing in either direction, and that is not #636's bug: while a tunnel row is
-    # disabled its agent's discovery cycles keep running and keep the model rows current (#245), so
-    # an enable has nothing left to learn, and with the agent away there is nobody to ask.
+    # would spend engine time (and on a single-model-mode card, a model swap) for nothing. A tunnel row
+    # asks nothing in either direction, and #937's ruling is why that is not #636's bug: the health loop
+    # probes only an enabled server and is the router's only periodic discovery caller, so a tunnel row
+    # gets no discovery while it is off — its model rows are what the agent's last connect wrote, or the
+    # last *Refresh models*. Whether the enable itself should ask, when the agent is connected and could
+    # answer, is #1044's open question rather than a behaviour to change here.
     if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
@@ -1238,7 +1240,10 @@ async def disable_server(
     released — awarded another server where one can serve them, refused with `503 server_offline` where
     none can — and its conversation residency ends. The one thing preserved is the request already
     running: it keeps its slot and finishes without an error. A tunnel agent stays connected (#245 — the
-    switch is about routing, not about the socket; `revoke` is the one that severs it). An admin may disable a server they
+    switch is about routing, not about the socket; `revoke` is the one that severs it), while the router
+    asks that engine nothing while the switch is off: no health probe and no discovery pass, so its
+    status, its `last_seen_at` and its model rows stop moving until something else asks (#937, ruling A).
+    An admin may disable a server they
     do not own and cannot re-enable it, and the change is recorded as a server edit so the owner can read
     who did it and when (#243 D). Repeated disables of an already-disabled server change and announce
     nothing. Owner-or-admin to reach the row at all, 410 on a tombstone.

@@ -18,9 +18,12 @@ Three things follow, and they live in three different stores, which is why this 
 * **the request already running** — touched by none of this. No slot is taken away, no stream cancelled,
   no refusal written on its way out. That narrow protection is the whole of what the disable preserves.
 
-What this door deliberately does **not** do is sever the connection. #245 stands: a tunnel agent stays
-connected while its row is disabled, keeps reporting health and keeps its model rows current, because
-`disable` is a routing switch and `revoke` is the connection one. Nor does it touch pins, route verdicts,
+What this door deliberately does **not** do is sever the connection or cancel anything. #245 stands: a
+tunnel agent keeps its socket while its row is disabled, because `disable` is a routing switch and
+`revoke` is the connection one. What the switch does stop is **asking** (#937, ruling A): the health loop
+probes only an enabled server and is the router's only periodic discovery caller, so a disabled machine
+receives no request, no probe and no model refresh, and its status, `last_seen_at` and model rows stop
+moving rather than staying current. Nor does it touch pins, route verdicts,
 or `warmth`'s engine facts: those describe the machine, and a reversible switch is not a reason to forget
 what is loaded in it.
 

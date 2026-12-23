@@ -301,16 +301,20 @@ a copy of personal data with no end date is the thing this table must not become
 heading here (#406, reversing #124): parked callers are released (awarded another server where one can
 serve them, ended with `503 server_offline` where none is) and the machine's conversation residency ends,
 while the one request already running keeps its slot and finishes untouched. It does **not** revoke
-anything: the server's tunnel agent keeps its connection, keeps
-reporting health, and keeps refreshing its model rows, so its status still reads online while disabled
-and re-enabling needs no agent restart or forced re-probe. Because the status stays put, the admin UI
+anything: the server's tunnel agent keeps its connection. It does stop **asking** (#937, ruling A) — the
+health loop probes only an enabled server and is the router's only periodic discovery caller, so a
+disabled machine receives no request, no health check and no model refresh. That silence is the point: an
+operator may be keeping a room quiet, and a probe would spin the engine up. Its status therefore stays
+put, its `last_seen_at` stops moving, and its model rows are whatever discovery last wrote before the
+switch. Because the status stays put, the admin UI
 says the stop separately: a second badge beside it reads `disabled`, `guard off` (#277) or
 `address off` (#289), on the Servers card and on the Dashboard, Servers and Analytics stats tables
 (#348), and the dashboard's live poll refreshes it rather than painting the row back to online
 (#120). A scripted caller reads the same fact from `enabled` on the server row and the analytics rows.
-That is the adopted answer, deliberately consistent
-with the switch being about routing rather than about the socket: a server turned off for an hour should
-come back with an accurate model list, not a re-learn from scratch.
+That is the adopted answer, deliberately consistent with the switch being about routing rather than about
+the socket. What it does **not** promise is an accurate model list on the way back: a direct row is
+re-probed by its enable (#328), a tunnel row is re-asked only when its agent next connects, and #1044 is
+the open question of whether the enable should ask as well.
 
 A deactivated **account** is a different control, and since #292 it is not this one applied en masse:
 it used to cascade `enabled = False` onto every live server of the account (#142), which meant a
