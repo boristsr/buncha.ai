@@ -154,6 +154,23 @@ msgstr[1] "%(count)d unsupported routes"
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "More about %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "Default"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "Custom fields"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "engine extras, JSON"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -3817,23 +3834,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "More about %(key)s"
-msgstr "More about %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "Default"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "Custom fields"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "engine extras, JSON"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
@@ -7611,6 +7611,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "run incomplete"
 msgstr "run incomplete"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "asked by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format

@@ -24,7 +24,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.19.0\n"
+"Generated-By: Babel 2.17.0\n"
 
 #: packages/router/src/buncha_ai/admin/display.py
 msgid "unreachable"
@@ -161,6 +161,23 @@ msgstr[1] "%(count)d routes this ship can't sail"
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "waitin' %(ms)s ms for a word back"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "More lore on %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "The usual"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "Custom markings"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "engine scraps, JSON, arrr"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -3866,23 +3883,6 @@ msgstr "Filtered to one hull — <a href=\"/model-params\">show all hulls</a>."
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
-msgid "More about %(key)s"
-msgstr "More lore on %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "The usual"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "Custom markings"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "engine scraps, JSON, arrr"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "Plunder params into %(model)s from another hull on %(server)s"
 
@@ -4849,8 +4849,8 @@ msgstr "Scuttle every browser's session aboard this account?"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
-"This signs out every browser signed in to this account, including a copied "
-"session cookie. Admin API tokens and client keys keep working."
+"This signs out every browser signed in to this account, including a "
+"copied session cookie. Admin API tokens and client keys keep working."
 msgstr ""
 "Arr, this scuttles every browser signed in to this account, includin' a "
 "copied session cookie. Admin API tokens and client keys keep a-workin'."
@@ -6168,7 +6168,8 @@ msgid ""
 "This address came from your request; set public_url if you are behind a "
 "proxy."
 msgstr ""
-"Arr, this address came sailin' in with yer request; set public_url if ye be behind a proxy."
+"Arr, this address came sailin' in with yer request; set public_url if ye "
+"be behind a proxy."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
@@ -7726,6 +7727,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "run incomplete"
 msgstr "sailin' incomplete"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "sought by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format

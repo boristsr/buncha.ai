@@ -1269,6 +1269,13 @@ whole window, and this call's own response. The web surface is
 `POST /servers/{server_id}/benchmark` with `model` and `csrf_token` as form fields, and its button sits
 in that same column.
 
+**An administrator may benchmark a foreign server, recorded and announced (#1038).** The existing
+refusals stay (422, 409, 429, 403 for a deactivated owner). Every accepted foreign press writes a durable
+`serveredit` row naming the actor and the model, and the owner gets a `server_edited_by_admin`
+notification batched to at most one per server per rolling 24 hours so a calibration sweep is not a
+storm; owner presses write no edit row. The owner's server card shows the requester's username beside
+the latest Measured figure (`requested_by` on the benchmark row, named in `_benchmark_cells`).
+
 ### 4.4h Conversation residency enforcement (`residency_enabled`, #439, bounded by #441)
 
 #165's residency planner answers a question at every dispatch: *would letting this request take this

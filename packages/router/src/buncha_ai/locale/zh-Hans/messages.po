@@ -149,6 +149,23 @@ msgstr[0] "%(count)d 个路由缺失"
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "更多关于 %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "默认"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "自定义字段"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "引擎额外项，JSON"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -3313,23 +3330,6 @@ msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所�
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
-msgid "More about %(key)s"
-msgstr "更多关于 %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "默认"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "自定义字段"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "引擎额外项，JSON"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "将 %(model)s 的参数从 %(server)s 上的另一个模型复制过来"
 
@@ -4135,8 +4135,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
-"This signs out every browser signed in to this account, including a copied "
-"session cookie. Admin API tokens and client keys keep working."
+"This signs out every browser signed in to this account, including a "
+"copied session cookie. Admin API tokens and client keys keep working."
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
@@ -6539,6 +6539,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "run incomplete"
 msgstr "本次测量未完成"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "由 %(name)s 请求"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format

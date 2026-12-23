@@ -94,6 +94,7 @@ from .server_authority import (
     edit_history,
     engine_answers_may_have_moved,
     foreign_edit_refusal,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -1394,6 +1395,7 @@ async def benchmark_server_model(
         # The status code is the refusal's own, because the three answers differ: wait and ask again,
         # raise the bound, or stop asking about a model this machine does not serve.
         raise HTTPException(status_code=refused.status_code, detail=refused.message) from None
+    await record_benchmark_press(db, server, user, body.model, source=EDIT_SOURCE_REST)
     return BenchmarkOut(
         id=row.id, requested_by=row.requested_by,
         server_id=row.server_id, model_id=row.model_id, at=row.at, ok=row.ok, status=row.status,

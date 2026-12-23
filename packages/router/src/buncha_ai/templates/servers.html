@@ -1121,6 +1121,9 @@
                         {% else %}
                           <span class="muted">—</span>
                         {% endif %}
+                        {% if bm and bm.requested_by_name %}
+                          <div><small class="muted">{% trans name=bm.requested_by_name %}asked by {{ name }}{% endtrans %}</small></div>
+                        {% endif %}
                         {% if not m.deleted_at %}
                           <form method="post" action="/servers/{{ s.id }}/benchmark">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

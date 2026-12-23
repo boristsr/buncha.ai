@@ -222,6 +222,7 @@ from .server_authority import (
     foreign_edit_refusal,
     latest_edits,
     params_applied_summary,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -1779,10 +1780,19 @@ async def _benchmark_cells(db: AsyncSession, server_ids: list[int]) -> dict[tupl
     English in Python would put untranslatable prose into a translated surface (#353).
     """
     rows = await benchmark.latest_benchmarks(db, server_ids)
+    requester_ids = {row.requested_by for row in rows.values() if row.requested_by is not None}
+    requester_names = (
+        {u.id: u.username for u in (
+            await db.exec(select(User).where(User.id.in_(requester_ids)))
+        ).all()}
+        if requester_ids else {}
+    )
     out: dict[tuple[int, str], dict[str, Any]] = {}
     for (server_id, model_id), row in rows.items():
         cell = {
             "at": row.at,
+            "requested_by": row.requested_by,
+            "requested_by_name": requester_names.get(row.requested_by),
             "ok": row.ok,
             "status": row.status,
             "note": row.note,
@@ -4546,6 +4556,7 @@ async def servers_benchmark(
         # Every refusal says which one it was, because the four have different answers: wait and press
         # again, raise the bound, or stop asking for a model this machine does not have.
         return await _redirect(request, "/servers", category="error", message=refused.message)
+    await record_benchmark_press(db, server, user, model, source=EDIT_SOURCE_WEB)
     if row.ok:
         # The flash names one figure and points at the column. A flash is read while the page reloads, so
         # the card is where the three figures belong — and a gap there prints as `—`, which a flash
