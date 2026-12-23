@@ -17,11 +17,11 @@ Only matching folds. The slug rule (`names.py`) keeps every name in ``[A-Za-z0-9
 ``lower()`` and Python ``str.lower()`` agree exactly — there is no non-ASCII case mapping to
 disagree about.
 
-Enforced at the application layer (web forms + REST API) rather than a hard DB index, so
-existing tombstoned duplicates (which legitimately share a name with an active row) do not
-violate it. The partial unique indexes behind these checks still compare bytes, so they backstop
-exact duplicates; the case-insensitive invariant is this module's, and a concurrent create of two
-case variants is why it stays a check rather than an index.
+Enforced at the application layer (web forms + REST API) for the friendly field error, and backed
+by the database for active usernames: the folded partial unique index
+`ix_user_username_fold_active` refuses a second active case variant even under a concurrent create,
+a second worker or a hand-edited row (#1015). Tombstoned rows stay excluded by the partial predicate,
+so a deleted account's name remains reusable.
 
 The two tables share ONE prefix namespace, because a public model id is split on its first
 slash: ``<server-name>/<model>`` and ``<username>/<profile>``. So a server name is unavailable

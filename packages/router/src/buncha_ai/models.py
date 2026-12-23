@@ -4,7 +4,7 @@ from __future__ import annotations
 import enum
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, Index, Text, text
+from sqlalchemy import Column, Index, Text, column, func, text
 from sqlmodel import Field, SQLModel
 
 
@@ -144,6 +144,13 @@ class User(SQLModel, table=True):
     __table_args__ = (
         Index(
             "ix_user_username_active", "username", unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+        # #1015: case-folded uniqueness among live accounts. The byte-exact index above backstops
+        # only exact duplicates; this expression index makes the database refuse `Alice` beside `alice`,
+        # covering concurrent signups, a second worker and a hand-edited row.
+        Index(
+            "ix_user_username_fold_active", func.lower(column("username")), unique=True,
             sqlite_where=text("deleted_at IS NULL"),
         ),
         # Email is unique among live accounts too (§10.4 signup). NULL emails are excluded, so

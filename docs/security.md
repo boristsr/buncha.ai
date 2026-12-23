@@ -1262,11 +1262,10 @@ open signup makes against pending requests was byte-exact, so `alice` could queu
 rows on the Users page that read as one account, and the second could never be approved because the
 approve door asks `account_name_taken()`, which is folded. `name_checks.pending_signup_by_name()` is
 that comparison now. How long a parked request may live, and what an operator can do with a queue of
-them, is a separate ruling (#1023). What remains open is the storage half of the same finding — the
-check is application-level over byte-exact indexes, so two concurrent case variants can both commit and
-the later one can never sign in, because login resolves a name case-insensitively with
-`order_by(User.id)`. A folded constraint needs a ruling about case-variant rows that already exist on a
-live deployment, so it is its own ticket rather than part of this fix.
+them, is a separate ruling (#1023). The storage half is closed too (#1015): the database carries
+a folded partial unique index `ix_user_username_fold_active` on `lower(username)` where
+`deleted_at IS NULL`, so two concurrent case variants cannot both commit, and a tombstoned name stays
+reusable. The application check still runs first to give the friendly field error.
 
 <!-- copy keep 0226c #431 -->
 **The MCP port is a third surface and now has its own credential (#272).** `buncha-ai-mcp` presents
