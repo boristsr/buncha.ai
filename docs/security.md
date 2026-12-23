@@ -601,8 +601,9 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   the shape of that answer depends on the door (§9). The realtime socket re-checks the key on each
   turn, so revoking a key closes a socket that was already upgraded.
 * The admin **REST** API (`/admin/api/v1/…`) authenticates with a session cookie or an
-  `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE), so it does not
-  rely on CSRF.
+  `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE) and carries no CSRF
+  field — its bodies are documents an agent builds, not forms — so what stops a cross-site write is
+  the origin floor in `admin/origin_guard.py` (#964), described in §10.
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
