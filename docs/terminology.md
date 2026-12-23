@@ -353,12 +353,14 @@ row that shows why a slash there has to mean a slash.
 | `Keys` | 密钥 | | [kimi-key] |
 | `Models` | 模型列表 | | [bailian-list] |
 | `Costs` | 费用 | | [aliyun-billing] |
-| `Params` | 参数 | | universal |
+| `Parameters` | 参数 | | the nav item for the model-params page (#1074), replacing `Params` |
+| `Admin tokens` | 管理员令牌 | `token` | the nav item for the admin-API tokens page (#1074): the credential sense of token, distinct from inference keys |
+| `Request log` | 请求日志 | | the nav item and heading for the request log (#1074) |
 | `Users` | 用户 | | universal |
 | `Digest` | 摘要 | | the email digest |
 | `Leaderboard` | 排行榜 | | the nav item for the leaderboard page; a ranking of accounts, servers, keys and models by usage |
 | `Leaders` | 领先者 | | #990's heading over the ranked bars, which names the top entries of the board a reader is already on rather than the page. It must not be 排行榜: that is `Leaderboard`, the nav item, so a heading repeating it says nothing about which part of the page it is, and MT folds the two together. 领先者 is what Chinese league and sales tables write for the entries at the top of a ranking. |
-| `Virtual` | 虚拟档案 | `virtual profile` | the nav item for the virtual-profiles page; the ruled coinage, not shortened to something that collides with 设置 |
+| `Virtual models` | 虚拟模型 | `virtual profile` | the nav item for the virtual-models page (#1074), using the #1006 coinage rather than the old `虚拟档案` |
 | `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
 | `Language` | 语言 | | the top bar's language control |
 | `Automatic` | 自动 | | that control's default: follow the browser, which is not the same as choosing 英语 |

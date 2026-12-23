@@ -15,7 +15,7 @@ reason to leave it out of the walk. — #573
 
 Maintainer ruling 23319 (2026-12-13) chose Option 4 — *"leave it to the engine — today's behaviour
 stands. No router-side context-fit check is built."* — with the cost named rather than shaved down: 29
-turns of one conversation were refused in one day on `router.example` by `box-anon` after crossing its
+turns of one conversation were refused in one day on `router.example` by `box-b` after crossing its
 131,072-token window, while wider-window machines served that same conversation 144 times. A ruling to
 build nothing still needs a proof, because the thing it rules out is a plausible-looking feature
 contribution: one `if` in the eligibility walk, reviewed as code, with nothing in the corpus to say it

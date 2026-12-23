@@ -299,7 +299,7 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     LM Studio answers `cache_read_input_tokens` on the Messages door and
     `input_tokens_details.cached_tokens` on the Responses door, and nothing on Chat Completions —
     which is where nearly all of its traffic arrives (#210's measured table: 4 cached rows out of
-    79,599 on `box-anon`). A verdict built only on that field is therefore blind per door, and the
+    79,599 on `box-d-lms`). A verdict built only on that field is therefore blind per door, and the
     old boolean made that blindness look like a benign cache.
 
     The router does not need the engine to confess anything: Phase-1 telemetry records the canonical
@@ -340,7 +340,7 @@ def _prefix_evidence(rows: list[tuple]) -> dict:
     grown = 0           # of those, the ones whose chain got longer at residency size
     # #621's ruling in one line: a residency-sized return that had an interrupter is a rebuilt prefix,
     # whether or not its chain grew. Before it the count asked for growth *and* an interruption while the
-    # rate below priced every interrupted return, and the live `box-anon` read showed what two populations
+    # rate below priced every interrupted return, and the live `box-e` read showed what two populations
     # cost a reader — a 1,721x rebuild price printed beside `rebuilt_turns: 0`, on the one machine whose
     # whole regime verdict rests on that count.
     rebuilt = 0

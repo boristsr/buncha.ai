@@ -2502,8 +2502,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", default=_setting("LOCALE_AUTHOR_MODEL", "DOCWRITER_MODEL")
                         or gemma.DEFAULT_MODEL,
                         help="'auto' picks this endpoint's Gemma, as the docwriter does")
-    parser.add_argument("--base-url", default=_setting("LOCALE_AUTHOR_BASE_URL", "DOCWRITER_BASE_URL")
-                        or gemma.DEFAULT_BASE_URL, help="the OpenAI-compatible endpoint to ask")
+    parser.add_argument("--base-url",
+                        default=gemma.configured_base_url(("LOCALE_AUTHOR_BASE_URL",)),
+                        help="the OpenAI-compatible endpoint to ask (or LOCALE_AUTHOR_BASE_URL / "
+                             "DOCWRITER_BASE_URL / BUNCHA_AI_BASE_URL)")
     parser.add_argument("--api-key", default=_setting("LOCALE_AUTHOR_API_KEY", "DOCWRITER_API_KEY"),
                         help="a client key for the proxy surface, never an admin token")
     parser.add_argument("--key-file", default=_setting("LOCALE_AUTHOR_KEY_FILE", "DOCWRITER_KEY_FILE"),
@@ -2537,6 +2539,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="also write an english/translation/refused table here, for reading the run over")
     args = parser.parse_args(argv)
 
+    if not args.base_url:
+        parser.error(gemma.missing_base_url_message(("LOCALE_AUTHOR_BASE_URL",)))
     api_key = args.api_key
     if not api_key and args.key_file:
         try:

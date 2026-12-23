@@ -1016,15 +1016,15 @@ def test_a_folded_prefix_still_counts_as_the_caller_naming_its_machine():
     A rule applied by the caller's capitalisation would be a different rule, and the exemption decides
     whether the engine or the router answers a missing model.
     """
-    big = Server(owner_id=1, name="box-anon", connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
+    big = Server(owner_id=1, name="Box-D", connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
     other = Server(owner_id=1, name="other", connect_mode=ConnectMode.direct, engine_url=DEAD_ENGINE)
     choices = [Choice(server=big, model="llama", sm=None), Choice(server=other, model="llama", sm=None)]
-    assert _caller_named_server("box-anon/llama", None, choices)
-    assert _caller_named_server("box-anon/llama", None, choices)
-    assert _caller_named_server("box-anon/llama", None, choices)
+    assert _caller_named_server("Box-D/llama", None, choices)
+    assert _caller_named_server("box-d/llama", None, choices)
+    assert _caller_named_server("BOX-D/llama", None, choices)
     assert not _caller_named_server("nosuch/llama", None, choices)
     assert not _caller_named_server("llama", None, choices), "a bare id names no machine"
-    assert not _caller_named_server("box-anon/llama", object(), choices), "a pool pin is the owner's choice"
+    assert not _caller_named_server("box-d/llama", object(), choices), "a pool pin is the owner's choice"
 
 
 # --------------------------------------------------------------------------- #981: leading slash fallback

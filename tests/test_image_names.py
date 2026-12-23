@@ -297,21 +297,12 @@ BRAND_HISTORY: dict[str, dict[str, int]] = {
         "packages/router/src/buncha_ai/locale/zh-Hans/messages.po": 1,
     },
     "repo name": {
-        # `config.REPO_URL`, and the clone/issue URLs the docs and the bundled skill print. #583.
-        "packages/router/src/buncha_ai/config.py": 1,
-        "docs/mcp.md": 2,
-        "docs/routing-spec.md": 2,
-        "docs/routing-principles.md": 1,
-        "docs/development.md": 1,
-        ".opencode/skills/buncha-ai-configure/SKILL.md": 1,
         # #586 ruling 5 again: the measurement record, verbatim.
         "throughput test.md": 1,
-        # #908's build block shows the Actions run that produced the image, and this is its fixture's
-        # URL: a path on this repository's forge page, which is still spelled the pre-rename way until
-        # #583 lands. The real stamp the release job writes carries the same path, so a fixture that
-        # invented a different one would stop resembling what the page renders. Joins the ledger for the
-        # same reason as the two above, and leaves with them when #583 renames the repository.
-        "tests/test_settings_build_block.py": 1,
+        # #971: the local secret directory the docwriter names as one of its endpoint-file locations. The
+        # maintainer's checkout keeps that path, so it stays the one live reference to the old spelling.
+        "scripts/docwriter/gemma.py": 1,
+        "scripts/docwriter/README.md": 1,
     },
     "retired database file": {
         # §5 and §8 of the deployment guide, and `config.py`'s DB_NAME comment, all name the old file to say

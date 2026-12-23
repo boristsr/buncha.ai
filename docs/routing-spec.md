@@ -265,7 +265,7 @@ population that cap has to be measured against, and until it is built a green ru
 "owner-blind" from drifting back into "owner first".
 **Measured:** 120,178 rows to 2026-12-13: the shadow evaluated 25,229 awards and the owner rung decided
 **453** of them. Comparing each winner's band with the rival's, **450 lifted inside their own band** — the
-ruling as written — and **3** (rows 105884, 105912, 106970, all one model on `box-anon`) name a
+ruling as written — and **3** (rows 105884, 105912, 106970, all one model on `box-a`) name a
 rival in the upper band. Those three are the instrument's first output rather than proof of a lift across a
 rung: `_pick_reason` reports that the winner *is* the owner (#405), and the screens the pop applies and the
 counterfactual does not (#98's in-flight order, #103's probe window, #473's stand) are the other candidates.
@@ -353,7 +353,7 @@ already were — three records kept, one primitive shared — so the split is no
 rather than an open argument. The numbers are
 the maintainer's, not an implementation's.
 **Proves it.** `tests/test_design_thrash.py::test_a_model_slice_keeps_its_model_loaded_long_enough_to_be_worth_loading` — **green**: 12 agent turns on one box took **4** model loads, **3.00 turns per load**, every agent's four turns served, no refusals; the same rig with `model_lease_s: 0` is the control that still measures **12 loads for 12 turns**. `test_a_one_model_machine_gives_every_waiting_model_its_turn` — **green control** (a slice must not become a starvation machine); `test_the_waiting_an_agent_pays_does_not_depend_on_which_model_it_wants` — **green** (the rotation keeps the *wait* fair while the residence test above pays for the loads); `test_a_wanted_model_is_not_handed_over_inside_its_lease` — **green**: on a one-slot box with two continuously-wanted models the box served **20 turns of `m1`, then 20 of `m2`** — one hand-over, at **1.970 s** against a lease scaled to **1.80 s** (180 s at 1/100) — for **2 loads across 40 turns**. The floor that proof applies is the lease **less a stated 10 %** (#887, 2026-12-17): the interval is read load-start to load-start while the lease runs from the residency grant, so the two clocks differ by the router's own dispatch phase, and that phase moves with the request path (#529 shifted it 5–9 ms and put a zero-tolerance bound red 2 runs in 8); `test_a_model_nobody_is_asking_for_is_yielded_before_its_lease_ends` — **green control** (the silence release must stay a release: a lease bounds a *wanted* model and must not become a floor under a quiet one). Live: `scripts/queue_guard.py` SPEC-M1 reads each residence's wall clock and each hand-over's justification — `handovers_after_silence` against `handovers_under_lease` — plus `warm_gate_ms` as the price of the changes (#211); its live half has to be re-read once a build with this in it is deployed.
-**Measured:** **nodata** (24 h to 2026-11-26 04:50 UTC, this instance, 4,174 rows, 8 machines with traffic) — only `box-anon` runs in the ruled shape, and it served 4 turns in the window, below the guard's 5-turn floor; the seven machines carrying real traffic have `single_model_mode` off (`discovery_single_model_verdict`, #255), which is #470. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur — `box-anon` changed resident model **104** times in those 24 h, and the guard does not read it: it is not a single-model machine, so it is not the shape the ruling is about.
+**Measured:** **nodata** (24 h to 2026-11-26 04:50 UTC, this instance, 4,174 rows, 8 machines with traffic) — only `box-e` runs in the ruled shape, and it served 4 turns in the window, below the guard's 5-turn floor; the seven machines carrying real traffic have `single_model_mode` off (`discovery_single_model_verdict`, #255), which is #470. `scripts/thrash_report.py` prices the warm-gate loads that *do* occur — `box-d` changed resident model **104** times in those 24 h, and the guard does not read it: it is not a single-model machine, so it is not the shape the ruling is about.
 
 ## SPEC-M2 — a load is paid because a waiter is standing there
 
@@ -759,7 +759,7 @@ the ruling's scope by its three siblings:
 not reach, and `test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace` keeps #66 on the new
 predicate; `test_the_owner_s_gap_still_pays_at_the_hold_cap` is the arrival's side of the bargain, and
 `test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody` is what the knob's 0 means.
-**And by the slots the machine has (#896)**, at the shape `box-anon` runs and no residency test used to:
+**And by the slots the machine has (#896)**, at the shape `box-b` runs and no residency test used to:
 `tests/test_design_residency_slots.py::test_the_spare_slots_of_a_box_are_used_while_a_pair_is_defended` is
 the ruling itself — a three-slot box with a resident generating, a stranger on the defended pair, and a
 request for another pair, all three generating at once (`_peak_concurrency() == 3`), the stranger's row
@@ -872,14 +872,14 @@ re-prefill a box does not pay and the output it makes per unit of busy time. Two
 follow, one of them now closed. (i) It was not consulted at all for the most expensive class of hold until
 this ticket's ruling (comment 22866, 2026-12-13, ¶4) was built on 2026-12-16: the test sat in the grace branch,
 so a hold asked while the resident's own turn was running was granted whatever it cost — #466 measured
-**71,679 ms of wait bought for 8,400 ms of credit, 8.5×**, on `box-anon` for exactly that class. Both
+**71,679 ms of wait bought for 8,400 ms of credit, 8.5×**, on `box-a` for exactly that class. Both
 classes are now weighed by one `_price_gate`, and refuse as `price` / `price-in-flight`; the ratio still
 defaults to 0, so what is built is a gate that *can* be asked, not one that has been given a price. #438 is
 the companion — the shadow charges a hold for three turns and credits one re-prefill, so the ratio is
 unreachable on a decode-dominated fleet. (ii) The constant that turns work into time is not calibrated to the
 box it prices:
 `conv_prefill_ms_per_kchar` ships at **250 ms per 1,000 characters**, against a measured **8 ms** on
-`box-anon` and **40 ms** on `box-anon` (extra time-to-first-token of cold continuation turns over
+`box-a` and **40 ms** on `box-b` (extra time-to-first-token of cold continuation turns over
 warm ones on the same box, model loads excluded, 2026-12-08 — a difference of whole turns, since #436 is the
 reason there is no independent prefill figure to read instead), while #438's controlled run measured ~10 ms on
 one box and called the constant 4.7× too cheap for another. One fleet-wide number cannot hold both. #610 rules
@@ -905,7 +905,7 @@ milliseconds against milliseconds until #610 re-bases it.
 re-prefill avoided (the same rows carry both), against **0** `price` declines, with
 `conv_residency_enabled` true and `conv_residency_enforce_ratio` **0.0**: 2.8 s of someone's wait per 1 s of
 prefix saved, under a gate configured never to refuse anything. The same mechanism read in engine units on
-`router.example`, 2026-12-08 — one box (`box-anon`, one model, one slot), 33 minutes each side of the operator
+`router.example`, 2026-12-08 — one box (`box-a`, one model, one slot), 33 minutes each side of the operator
 clearing its `residency_enabled` flag (#610): residency **on** served **102 turns and 2,531 output
 tokens/min** while re-prefilling **44,419 uncached tokens/min** at **88 %** busy — **18.6 tokens processed per
 token produced**; residency **off** served **35 turns and 1,702 output tokens/min** while re-prefilling
@@ -915,10 +915,10 @@ Read again after the flag went back on, over **3 h to 2026-12-08 12:55 UTC** (3,
 traffic, `conv_residency_enabled` true, ratio **0.0**, **229** holds costing **6,655 s** and **0** `price`
 declines): **59.3 M** uncached prefill tokens for **1.18 M** output tokens fleet-wide — **51.2 per token
 produced** — with **45 %** of turns continuing the conversation their box had just served. Per box:
-`box-anon` **41.7** at continuity **0.335**, and the split the mechanism is made of — same-chain
-turns paid **95,127** uncached tokens against **14.4 M** for chain-changing ones; `box-anon` **6.1** at
-**0.393**; `box-anon` **7.8** at **0.241**, the four-slot box the ruling says needs no hold; and
-`box-anon` at **353.5**, a figure that measures its engine's silence rather than its work — it reported no
+`box-a` **41.7** at continuity **0.335**, and the split the mechanism is made of — same-chain
+turns paid **95,127** uncached tokens against **14.4 M** for chain-changing ones; `box-b` **6.1** at
+**0.393**; `box-d` **7.8** at **0.241**, the four-slot box the ruling says needs no hold; and
+`box-e` at **353.5**, a figure that measures its engine's silence rather than its work — it reported no
 prompt-cache field for any of its **646** measured rows, and carries **40.7 M** of the fleet's **59.3 M**
 uncached tokens, so the fleet number is read against the per-box line and not on its own.
 
@@ -1097,8 +1097,8 @@ queue, ahead of the owner's next turn (#446's yield, unchanged). No reply count 
 a fast conversation keeps the whole window it was given. Where the clock has fired and the floor has not
 been reached the run keeps the pair and the arrival is bounded by the owner's turn (in flight) or its
 remaining grace (finished), never by `conv_residency_hold_cap_s`. It acts only where `conv_residency_enabled`
-**and** the server's `residency_enabled` are both on. Both are on for **`box-anon` and
-`box-anon`** as of 2026-12-11 (`GET /admin/api/v1/servers`), and off on the other eight machines
+**and** the server's `residency_enabled` are both on. Both are on for **`box-a` and
+`box-b`** as of 2026-12-11 (`GET /admin/api/v1/servers`), and off on the other eight machines
 carrying traffic — which is why the 96 runs in the 2026-11-26 read below were unbounded, and why the
 read above is the first one where the bound is acting on live traffic rather than only in code.
 The queue's own key (rank, then the owner flag, then arrival,
@@ -1127,7 +1127,7 @@ is the only bound that can fire, so the check reports how far past the clock a m
 than which of two halves did it. The same check also carries the **monopoly read** (#473 item 3):
 `run_length_histogram` buckets every run by reply count, and `biggest_engine_share` names the one
 conversation taking the most machine time on a pair. It exists because a pin monopoly had no instrument
-at all — on `box-anon` (residency **off**, 1 slot, 1 model, 2,129 turns, 26 conversations) one
+at all — on `box-b` (residency **off**, 1 slot, 1 model, 2,129 turns, 26 conversations) one
 conversation held the machine for **98 replies in a row**, and nothing the router records said so: no
 hold is written where residency is off, and no read asked how long one conversation keeps a box. That
 run-length shape — 625 single-reply runs beside runs of 98, 83, 67, 57, 53 and 49 — is now visible from
@@ -1155,11 +1155,11 @@ and it is precisely the read that speaks on the machines this check now declines
 **What that changed on the live fleet, measured (#749):** 7 d to 2026-12-11 13:27 UTC on this instance,
 94,597 rows, slices read from the router (90 s / 5 replies) — `secure_content/probe_fairness_7d_rerun.py`.
 The verdict is still **gap**, and that is the honest answer rather than the fix failing: **1 of 33 pairs**
-is a contended overrun on a governed box (the same `box-anon` pair), **0** moved to
+is a contended overrun on a governed box (the same `box-b` pair), **0** moved to
 `out_of_reach_pairs`, and **0** landed in `unproven_pairs`. What the read gained is the part the old one
 left to the reader: `residency_off_machines_in_window` names the **8** boxes this window never governed
-— and those are exactly the pairs the monopoly read is loudest on, a **392-reply** run on `box-anon` x
-qwen3.5-2b and one conversation holding **94.8 %** of `box-anon` x google/gemma-3-4b — so the report now
+— and those are exactly the pairs the monopoly read is loudest on, a **392-reply** run on `box-e` x
+qwen3.5-2b and one conversation holding **94.8 %** of `box-i` x google/gemma-3-4b — so the report now
 says which machines it is *not* blaming while it blames one it can. Of the 1,180 overrun runs,
 `bound_fired` is `{"wall clock": 1180}`: one key, which is what #664's AND leaves it.
 
@@ -1169,7 +1169,7 @@ carried two or more conversations, and **no run kept the machine past its slice 
 conversation was waiting** (`pairs_over_while_waited: 0`). **4 overrun runs had nobody else asking**, and
 the wall clock was the only thing that fired on them (`bound_fired: {"wall clock": 4}`) — under the AND
 that is the only value that key can now take, so the check is asking the ruled question. Longest sliceable
-run **32 replies / 484.1 s** on `box-anon` x qwen3.8-flash-next-u…; **26 runs** ran past the clock
+run **32 replies / 484.1 s** on `box-b` x qwen3.8-flash-next-u…; **26 runs** ran past the clock
 while still under the floor, held open by the AND exactly as ruled. Both bounds came from the router
 (`clock_source`/`reply_source`), and this instance is tuned away from the defaults quoted above: **90 s**
 and **5 replies**, not 60 and 3. SPEC-F3 on the same rows: **3 of 3 pairs** can reach 90 s of ownership
@@ -1180,11 +1180,11 @@ that window is the clean one is on SPEC-H1's entry and on #669): **info** — 18
 conversations, and **no run kept the machine past its boundary while another conversation was refused or
 waiting**. **34 overrun runs had nobody else asking**, and the wall clock was the bound on every one of them;
 **132 runs** ran past 90 s still under the 5-reply floor, held open by the AND exactly as ruled. Longest
-sliceable run **2 replies / 1,884.2 s** on `box-anon` x qwen3.5-4b — a pair whose replies run in
-minutes, which is the shape the floor exists for — longest single run 88 replies on `box-anon` x
-qwen3.5-9b, and one conversation holding **94.8 %** of the machine time on `box-anon` x google/gemma-3-4b.
+sliceable run **2 replies / 1,884.2 s** on `box-g` x qwen3.5-4b — a pair whose replies run in
+minutes, which is the shape the floor exists for — longest single run 88 replies on `box-h` x
+qwen3.5-9b, and one conversation holding **94.8 %** of the machine time on `box-i` x google/gemma-3-4b.
 **The 7 d window on the same instance reads `gap`, and what it adds is a queue rather than a new rule**: 1 of
-33 pairs let a run go past its boundary while another conversation was refused or waiting — `box-anon` x
+33 pairs let a run go past its boundary while another conversation was refused or waiting — `box-b` x
 qwen3.8-flash-next-iq3_xxs, **51 replies past the boundary over 969.3 s**, 1 refusal for that model inside the
 run, 10 such contended runs on that pair among 1,163 overruns fleet-wide. It is not in the last 24 h (that
 window reads 0 too), so it was written by a build before the one being measured. What #749 then asked —
@@ -1205,8 +1205,8 @@ time inside a 60 s window is the overrun, and no reply count is needed to name i
 waiting for that model. Which half fired: **wall clock 81, replies 4, both 11** — on this fleet the 60 s clock
 is the binding number nearly always. The floor is doing real work: **291 runs** passed 60 s without reaching 3
 replies, so a clock-only bound would have called those monopolies. Worst overrun is **104 replies** past its
-boundary on `box-anon` x qwen3.8-flash-next-unsloth-ud-iq2_xs (112 replies, 1,230 s of engine time
-inside a 1,412 s span, on a pair shared by 67 conversations), and `box-anon` x
+boundary on `box-a` x qwen3.8-flash-next-unsloth-ud-iq2_xs (112 replies, 1,230 s of engine time
+inside a 1,412 s span, on a pair shared by 67 conversations), and `box-b` x
 qwen3.8-flash-next-iq3_xxs runs **97 replies** past its own (84 replies, 948 s of engine time). One held
 caller watched **11 turns from 2 other conversations** served while it waited. Runs of five replies or more
 still hold **50 %** of machine time on both strata boxes. The reply half was **assumed rather than read**:
@@ -1214,10 +1214,10 @@ this instance runs pre-#480 code and publishes no `conv_residency_slice_replies`
 ruling's 8 and 3 and said so in `reply_source`; after deploy it measures against the router's own values.
 **Measured** (the earlier reading, 48 h to 2026-11-25 13:46 UTC, 6,125 rows, #472 comment 14263): **gap** —
 2 of 8 pairs held one conversation two turns or more past 60 s of *engine* time **while another conversation
-was refused or waiting**: 112 turns / 1,230 s on `box-anon` x
+was refused or waiting**: 112 turns / 1,230 s on `box-a` x
 qwen3.8-flash-next-unsloth-ud-iq2_xs, and the loneliest held caller watched 19 other turns from 14
 conversations. A run of **one** turn past the bound was kept apart: a message is never preempted
-(`SPEC-Q4`), and on `box-anon` x Qwen3.5-4B-MLX-8bit, where a turn's p50 is 75 s, 58 of 443 turns exceed 60 s
+(`SPEC-Q4`), and on `box-d` x Qwen3.5-4B-MLX-8bit, where a turn's p50 is 75 s, 58 of 443 turns exceed 60 s
 by themselves — the measurement that made the slice's unit a decision (`SPEC-F3`). That verdict came from
 the borrowed `conv_residency_window_s` bound read in **engine seconds**; the same fleet re-read against the
 ruled slice is the `info` above. The monopoly #472 was opened about is real in the run lengths — what this
@@ -1299,21 +1299,21 @@ read, still**: per (machine, model), the reply-duration distribution and the ear
 **configured** reply floor permits a cut — `conv_residency_min_replies`, read from the router since
 #664 rather than quoted as the ruling's 3. It stays a pre-flight read rather than a compliance one because
 the boundary has no price: `residency_enabled` is on for only two of this instance's machines
-(`box-anon`, `box-anon`, read 2026-12-11), so most of the window's runs have no boundary to
+(`box-a`, `box-b`, read 2026-12-11), so most of the window's runs have no boundary to
 compare with the ruling at all, and the check prices what it can — `residency_saved_ms` is the same money for
 the opposite action (a prefix *kept*), and no column prices the prefix a cut discards (#438, #466).
 **Measured** (24 h to 2026-11-26 07:31 UTC, this instance, 4,448 rows, 11 pairs carrying two or more
 conversations): **info** — the ruled clock can bind on **4 of 11** pairs, where 60 s of ownership arrives
-before 3 replies do (median earliest cut 47–48 s on the strata boxes, 39 s on the 3090, 50 s on `box-anon`). On
-**1** pair the floor alone is the bound: `box-anon` x inkling-2-mini-sq-10 has a 24.2 s p50
+before 3 replies do (median earliest cut 47–48 s on the strata boxes, 39 s on the 3090, 50 s on `box-d`). On
+**1** pair the floor alone is the bound: `box-f-strata` x inkling-2-mini-sq-10 has a 24.2 s p50
 reply but a 143.9 s p95, so its earliest permitted cut is 336 s — **5.6x** the 60 s window. On **6** pairs no run
 in the window ever reached 3 replies, so a boundary would never have fired there at all. **350 of 4,299**
 served replies individually exceed 60 s, and on that same pair 5 of its 14 replies do, which is the shape #472
-comment 14263 measured on `box-anon` x Qwen3.5-4B-MLX-8bit: where a reply is longer than the clock, the floor is
+comment 14263 measured on `box-d` x Qwen3.5-4B-MLX-8bit: where a reply is longer than the clock, the floor is
 the only number that can hold the run open. The router credits **2,607,191 ms** of prefix value across 36 rows in the window,
 and prices none of the cuts.
 **Measured** (48 h to 2026-11-25, this instance; #472 comment 14263) — the numbers the ruling was made from:
-a 5-reply slice is 41 s of machine time at the median on the strata boxes and 375 s on `box-anon` x
+a 5-reply slice is 41 s of machine time at the median on the strata boxes and 375 s on `box-d` x
 Qwen3.5-4B-MLX-8bit, while **95 %** of that pair's turns already exceed 60 s and nothing preempts a message
 in flight (`SPEC-Q4`). The third unit considered, engine busy-seconds, measured 930 s busy inside a 1,174 s
 span; the maintainer dropped it as unconvincing.
@@ -1882,7 +1882,7 @@ makes it `nodata`:
 
 | Check | Verdict | Measured |
 |---|---|---|
-| SPEC-M1 | nodata | only `box-anon` is a single-model machine and it served 4 turns, under the guard's 5-turn floor (#470); `box-anon` changed resident model 104 times with the flag off |
+| SPEC-M1 | nodata | only `box-e` is a single-model machine and it served 4 turns, under the guard's 5-turn floor (#470); `box-d` changed resident model 104 times with the flag off |
 | SPEC-F1 | info | 96 runs went past the ruled slice (60 s with the 3-reply floor spent), none while another conversation was refused or waiting; read under #480's two halves the clock bound 81, the reply cap 4 and both 11 — that reply half is retired by #664, so a re-read counts one bound (read 2026-11-26, pre-#664) |
 | SPEC-F3 | info | the ruled clock can bind on 4 of 11 pairs; on 1 the floor alone is the bound (earliest cut 336 s = 5.6x the bound); on 6 no run reached 3 replies at all |
 

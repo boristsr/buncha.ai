@@ -53,6 +53,7 @@ from sqlmodel import select
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ConnectMode, InviteCode, NodeType, Server, ShareScope, User
+from buncha_ai.schemas.admin import MAX_CONCURRENT_CEILING
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -207,6 +208,37 @@ def test_zero_is_a_cap_that_saves_rather_than_a_value_that_becomes_one():
         assert _server_cap(sid) == 0
 
 
+def test_a_cloud_provider_s_concurrency_is_a_cap_the_card_stores():
+    """#995: with the ceiling at 64, "cap it at what my provider allows" had no answer.
+
+    The maintainer's question named a cloud provider that answers ~2500 at once. Under the old bound that
+    operator had two wrong choices: 64, which is a quarter of the machine and refuses the rest of the
+    allowance the router itself was given, or 0, which #697 rules means *no ceiling at all* — so the
+    provider's 429s arrive and the ledger blames the engine. The bound is 4096 now (`schemas/admin.py`
+    says why that number and what it actually protects), and this pins the middle it opens: the number
+    types, the page accepts it, the row stores it, and the REST door agrees.
+
+    Asserted on the row and on the box, like every case here. The `max=` attribute matters as much as the
+    schema: #745's whole point was that the card and the door must refuse the same values, and a bound
+    that moves in one and not the other is that bug wearing the opposite face.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        sid = _seed_server("box-cloud", _admin_id(), slots=4)
+        code, loc = _card(sid, c, "2500")
+        assert code == 303
+        assert "Server updated" in _success_flash(c, loc)
+        assert _server_cap(sid) == 2500
+
+        page = c.get("/servers").text
+        assert f'max="{MAX_CONCURRENT_CEILING}"' in page, "the number box still refuses what the door takes"
+        assert 'max="64"' not in page, "a second copy of the old ceiling is back in the markup"
+
+        r = c.patch(f"/admin/api/v1/servers/{sid}", json={"max_concurrent": MAX_CONCURRENT_CEILING})
+        assert r.status_code == 200, r.text
+        assert _server_cap(sid) == MAX_CONCURRENT_CEILING
+
+
 @pytest.mark.parametrize("bad", ["1e2", "1.5", "abc", "NaN", "0x4", "٤"])
 def test_a_cap_the_box_cannot_mean_flashes_instead_of_showing_json(bad: str):
     """Every one of these was `{"detail":[{"type":"int_parsing"…}]}` rendered as a page.
@@ -263,8 +295,8 @@ def test_a_card_that_posts_no_cap_at_all_is_still_refused():
 
 @pytest.mark.parametrize(("bad", "bound"), [
     ("-5", "greater than or equal to 0"),
-    ("65", "less than or equal to 64"),
-    ("9" * 30, "less than or equal to 64"),
+    (str(MAX_CONCURRENT_CEILING + 1), f"less than or equal to {MAX_CONCURRENT_CEILING}"),
+    ("9" * 30, f"less than or equal to {MAX_CONCURRENT_CEILING}"),
 ])
 def test_a_cap_outside_the_rest_door_s_range_is_refused_not_clamped(bad: str, bound: str):
     """The headline: a cap the door refuses used to answer **"Server updated."** and store something else.

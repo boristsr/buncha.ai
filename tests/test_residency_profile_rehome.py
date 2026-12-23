@@ -1,7 +1,7 @@
 """Residency is asked of the machine the fleet award moves the turn onto (#531).
 
 Written as the reproduction for the 2026-11-30 report on `router.example`: the one residency-enabled box in
-that fleet (`box-anon`) spent 21:31–21:40 Sydney re-prefilling chains it had the model
+that fleet (`box-a`) spent 21:31–21:40 Sydney re-prefilling chains it had the model
 resident for, with `residency_wait_ms` NULL on almost every row in the window — not `0`, which is
 "asked and owed nothing", but NULL, which means the acting path was never consulted. The maintainer's
 observation that sharpened it: **the same model answered properly when asked by its direct
@@ -788,8 +788,8 @@ def _moved_off_box_rig() -> dict:
     """Residency on the box the caller parks at, **off** on the box that serves it: `router.example`'s shape.
 
     Every other rig in this file lands the request on the residency box, which is the case #531 was written
-    for. On the live fleet the ratio runs the other way: `box-anon` is the only residency-enabled
-    box, and the requests it holds are served by `box-anon` and the 3090, which run no residency at all.
+    for. On the live fleet the ratio runs the other way: `box-a` is the only residency-enabled
+    box, and the requests it holds are served by `box-b` and the 3090, which run no residency at all.
     Over the 24 h of the new build (2026-12-04) that was 76 of 163 held rows and 4,562 s of 8,909 s of hold,
     37 rows of them never re-asked because there was no residency on the box that granted them. A row in
     this rig has to carry the whole story with one ask behind it.

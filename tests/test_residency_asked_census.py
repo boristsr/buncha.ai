@@ -2,7 +2,7 @@
 
 SPEC-H4 is the ruling #531 was: the residency question belongs to the machine that will dispatch, not to
 the machine the candidate walk happened to try first. It was found by reading a ledger by hand — the
-`box-anon` window of 2026-11-30, where almost every row in a ten-minute slice had
+`box-a` window of 2026-11-30, where almost every row in a ten-minute slice had
 `residency_wait_ms` **NULL**, not `0`, meaning the acting path had never been consulted about the box that
 served. `scripts/queue_guard.py` now checks that shape on a live fleet (`check_residency_asked`, #541),
 and `tests/test_queue_guard_residency_asked.py` pins the *reading* against rows written by hand. What

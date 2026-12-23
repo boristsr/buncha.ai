@@ -293,7 +293,7 @@ def test_a_blank_instance_name_yields_the_bare_label():
 
 
 def test_the_instance_name_is_appended_to_the_label():
-    assert provider_label("router.example") == "buncha-ai-router.example"
+    assert provider_label("Box-A") == "buncha-ai-Box-A"
 
 
 def test_every_character_a_toml_bare_key_cannot_hold_becomes_a_hyphen():
@@ -311,13 +311,13 @@ def test_every_character_a_toml_bare_key_cannot_hold_becomes_a_hyphen():
 def test_a_dot_in_the_instance_name_cannot_nest_the_toml_table():
     """The one case a slug rule would have let through, and the reason this transform is stricter.
 
-    `names.SLUG_RE` allows a dot. TOML reads `[model_providers.buncha.ai-router.example]` as table nesting — a
-    table `buncha` containing `ai-router.example` — so Codex sees no provider and no error, only a config that
+    `names.SLUG_RE` allows a dot. TOML reads `[model_providers.buncha.ai-box]` as table nesting — a
+    table `buncha` containing `ai-box` — so Codex sees no provider and no error, only a config that
     does not exist. Dots therefore become hyphens, and the test checks what the parser actually built
     rather than what the string looks like.
     """
-    label = provider_label("buncha.ai-router.example")
-    assert label == "buncha-ai-buncha-ai-router.example", label
+    label = provider_label("buncha.ai-box")
+    assert label == "buncha-ai-buncha-ai-box", label
 
     codex = _codex_toml(_snippets(provider=label)["codex"])
     assert list(codex["model_providers"]) == [label], "one provider table, not a nested pair"

@@ -2418,16 +2418,8 @@ msgid "Models"
 msgstr "Models"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "Params"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "Costs"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "Virtual"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -9738,6 +9730,64 @@ msgstr "Model speed details"
 msgid "asked by %(name)s"
 msgstr "asked by %(name)s"
 
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "Admin tokens"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "Parameters"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "Virtual models"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid "Public address <code>%(host)s</code>: this box has lax production posture —"
+msgstr "Public address <code>%(host)s</code>: this box has lax production posture —"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "Secure cookies are off while public_url is https://"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "BUNCHA_AI_ENGINE_SECRET is unset"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "public signup is open with no invite gate"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "Full figure: %(figure)s tokens"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "Full figure: %(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "Full figure: %(figure)s requests"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "Full figure: %(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "Full figure: %(figure)s"
+
 #~ msgid "No account?"
 #~ msgstr "No account?"
 
@@ -10683,3 +10733,4 @@ msgstr "asked by %(name)s"
 
 #~ msgid "Enable: routable again; its pins and discovered models are unchanged."
 #~ msgstr "Enable: routable again; its pins and discovered models are unchanged."
+

@@ -200,6 +200,15 @@
         router exists to dial your own engines, while cookies are not marked Secure until you serve
         over HTTPS, and no front proxy is believed until you name it.
       {% endtrans %}</p>
+      {% if public_lax.any %}
+        <p class="flash flash-warn" role="status">
+          {% trans host=public_lax.host %}Public address <code>{{ host }}</code>: this box has lax production posture —{% endtrans %}
+          {% if public_lax.cookie_secure_off %}{% trans %}Secure cookies are off while public_url is https://{% endtrans %}. {% endif %}
+          {% if public_lax.engine_secret_unset %}{% trans %}BUNCHA_AI_ENGINE_SECRET is unset{% endtrans %}. {% endif %}
+          {% if public_lax.session_secret_unset %}{% trans %}BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart){% endtrans %}. {% endif %}
+          {% if public_lax.public_signup_open %}{% trans %}public signup is open with no invite gate{% endtrans %}.{% endif %}
+        </p>
+      {% endif %}
       {# #719: the pointer an operator reads before moving one of these keys. The link's visible text is
          the document's own path inside a `<code>` element, which `docs/terminology.md` keeps verbatim
          (#353: never translate a backquoted literal), so this line carries prose only in its five words
