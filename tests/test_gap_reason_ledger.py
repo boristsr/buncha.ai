@@ -15,6 +15,7 @@ Two honesty rules the tests exist to hold (#66):
 from __future__ import annotations
 
 import asyncio
+import html
 import importlib.util
 import os
 import uuid
@@ -249,7 +250,7 @@ def test_a_shared_server_owner_keeps_the_reason_but_not_the_tenant():
         page = c.get("/requests?window=1").text
         rows = c.get("/admin/api/v1/analytics/requests?window=1&limit=500").json()
 
-    assert "another user's key" in page  # the identity behind the row is masked
+    assert "another user's key" in html.unescape(page)  # the identity behind the row is masked
     foreign = next(r for r in rows if r["model"] == named)
     assert foreign["masked"] is True and foreign["key_id"] is None
     assert foreign["username"] != seed["grant"] and foreign["key_name"] != seed["key"]
