@@ -59,7 +59,7 @@ class PeerAddressGuard(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         stream = await self._inner.connect_tcp(
             host=host, port=port, timeout=timeout, local_address=local_address,
-            socket_options=socket_options,  # type: ignore[arg-type]
+            socket_options=socket_options,
         )
         reason = _peer_violation(stream, allow_private=self._allow_private)
         if reason is None:
@@ -83,7 +83,7 @@ class PeerAddressGuard(httpcore.AsyncNetworkBackend):
         # No IP to classify, and notification targets are HTTP URLs: the transport is never built with
         # `uds=`, so this exists to keep the backend complete rather than to permit anything.
         return await self._inner.connect_unix_socket(
-            path=path, timeout=timeout, socket_options=socket_options,  # type: ignore[arg-type]
+            path=path, timeout=timeout, socket_options=socket_options,
         )
 
     async def sleep(self, seconds: float) -> None:
