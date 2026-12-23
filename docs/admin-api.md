@@ -2186,8 +2186,12 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
 `embeddings_probe_names_a_model`, `embeddings_probe_offline`).
 
 - `GET /model-capabilities` → `ModelCapabilitiesOut` rows `{id, server_id, server, model, reported,
-  declared, protocols, reasoning_levels, reasoning_default, reasoning_rejected, reasoning_source}`:
-  every live model on servers you own (all servers for an admin). The last four are #502's thinking
+  declared, protocols, reasoning_levels, reasoning_default, reasoning_rejected, reasoning_source,
+  reported_context_length, declared_context_length, context_length}`:
+  every live model on servers you own (all servers for an admin). The context fields carry #1071's
+  precedence: `reported_context_length` is the engine's answer, `declared_context_length` is the
+  operator's word, and `context_length` is the effective value (declared > engine-read > absent; null
+  is unknown, never zero). The last four reasoning fields are #502's thinking
   levels, reported apart from the three boolean layers because a level list carries its own provenance:
   `reasoning_source` is `declared` when the operator's word is what the list shows, `engine-read` when it
   came from that model's own `chat_template_caps`, and `null` when nothing has ever said — which is
@@ -2203,6 +2207,10 @@ Anthropic door is `false` by wire rule: the Messages API has no embeddings endpo
 - `PATCH /model-capabilities/{row_id}` `{declared: {"tools": true, "structured_output": false}}`
   **replaces** that scope. `{}` clears it back to "inherit the engine's answer"; omitting the key, or
   sending `null`, leaves it alone. `{protocols: {"anthropic": {"tools": false}}}` writes one door.
+  The same route accepts `declared_context_length`: a positive integer declares the model's context
+  window (outranking an engine-published value), `null` clears the declaration back to engine-read or
+  absent, and omitting it leaves the stored declaration alone (#1071). A zero, negative or non-integer
+  value is a `400`.
   A value must be a real boolean and a name must be in the vocabulary — a typo is a `400`, not a
   silently dropped fact, because `{"structured_ouput": true}` would store something nobody can read
   back. A scope that is not an object at all is a `422` (schema error).
@@ -2258,7 +2266,7 @@ that *applies* a capability entry naming it (#243's strict answer vs #273's) —
 
 ### Model catalog & capacity (`/model-catalog`, `/model-capacity`) — agent-facing model intelligence
 - `GET /model-catalog` → `ModelCatalogOut` rows: the concrete models you can route to, with the exact
-  `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length`, normalized
+  `public_id` (`<server>/<model_id>`) to send to `/v1`, plus `context_length` (effective, declared > engine-read > absent) and `declared_context_length` (#1071), normalized
   `capabilities` (#85 — the engine's floor), `declared_capabilities` (#64 — the operator's word, which
   outranks it), `protocol_capabilities` (#64 — what a single wire was observed to do, keyed by
   protocol), `effective_capabilities` (#64 — the map routing acts on: declared > that door's

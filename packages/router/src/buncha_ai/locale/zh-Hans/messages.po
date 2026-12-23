@@ -3558,6 +3558,10 @@ msgid "Declared / observed"
 msgstr "声明 / 观测"
 
 #: packages/router/src/buncha_ai/templates/models.html
+msgid "Declared context length"
+msgstr "声明的上下文长度"
+
+#: packages/router/src/buncha_ai/templates/models.html
 msgid ""
 "Which thinking levels this model's chat template accepts, and who said "
 "so. An operator's declaration outranks what an engine answered, and the "

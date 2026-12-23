@@ -511,7 +511,9 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # context length for the rest of its life. LM Studio publishes `max_context_length` on
         # /api/v0/models and nothing on /v1/models, which is exactly the dash the Models page
         # showed for every model on both LM Studio hosts.
-        missing_context = {sm.model_id for sm in cached_rows if sm.context_length is None}
+        missing_context = {
+            sm.model_id for sm in cached_rows if sm.effective_context_length() is None
+        }
         # #132: a server that was not online has a possibly restarted engine behind it.
         # Whatever it now advertises is unproven until the engine's native load state (or
         # a warm probe) says otherwise — recovery must not manufacture `ready` from the

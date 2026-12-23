@@ -4109,6 +4109,10 @@ msgid "Declared / observed"
 msgstr "Declared / observed"
 
 #: packages/router/src/buncha_ai/templates/models.html
+msgid "Declared context length"
+msgstr "Declared context length"
+
+#: packages/router/src/buncha_ai/templates/models.html
 msgid ""
 "Which thinking levels this model's chat template accepts, and who said so. "
 "An operator's declaration outranks what an engine answered, and the source "

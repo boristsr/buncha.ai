@@ -489,6 +489,10 @@ class ServerModel(SQLModel, table=True):
     model_id: str
     meta_json: str = Field(default="{}", sa_column=Column(Text))
     context_length: int | None = None
+    # #1071: an operator-declared context window, for engines whose listing publishes none (DeepSeek's
+    # API is the measured case). Precedence declared > engine-read > absent, like capability tags (#64);
+    # absent stays unknown, never zero, and discovery never writes this column.
+    declared_context_length: int | None = None
     # Normalized capability flags read from the engine's native endpoint (#85): a JSON object of
     # {flag: bool} where a present key means the engine reported it and an absent key means
     # "unknown". Engines that expose nothing keep this "{}".
@@ -536,6 +540,12 @@ class ServerModel(SQLModel, table=True):
     # Set when it disappears; cleared when the engine advertises it again ("may be available later").
     deleted_at: datetime | None = None
     updated_at: datetime = Field(default_factory=utcnow)
+
+    def effective_context_length(self) -> int | None:
+        """The context window routing and clients should use: declared > engine-read > absent (#1071)."""
+        if self.declared_context_length is not None:
+            return self.declared_context_length
+        return self.context_length
 
 
 class RouteVerdict(SQLModel, table=True):

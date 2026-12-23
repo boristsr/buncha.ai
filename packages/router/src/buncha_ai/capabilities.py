@@ -40,6 +40,7 @@ from typing import Any
 from .models import ServerModel
 from .proxy.engines import CAP_KEYS
 from .proxy.protocols import KNOWN_PROTOCOLS
+from .storage_range import SQLITE_INT_MAX
 
 # The overlay's two scopes. Both are optional; a stored object may carry either, both, or neither.
 DECLARED_SCOPE = "declared"
@@ -52,6 +53,18 @@ MAX_OVERLAY_JSON_CHARS = 4096
 
 class CapabilitiesError(ValueError):
     """A submitted capability blob cannot be stored; the message is user-facing."""
+
+
+def validate_declared_context_length(value: object) -> int | None:
+    """Validate an operator-declared context length (#1071): positive int, or None to clear."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > SQLITE_INT_MAX:
+        raise CapabilitiesError(
+            "declared_context_length must be a positive integer within the storable range "
+            f"1…{SQLITE_INT_MAX}, or null to clear the declaration"
+        )
+    return value
 
 
 @dataclass(frozen=True)

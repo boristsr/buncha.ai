@@ -4515,7 +4515,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                     # has no warm KV to defend, so holding here would spend this caller's wait for a
                     # benefit that physically cannot exist. None stays "the engine said nothing" and
                     # declines nothing.
-                    context_length=getattr(asked.sm, "context_length", None),
+                    context_length=asked.sm.effective_context_length(),
                     # #446: whose claim this is being contested. Counted again on every re-ask, since
                     # the line behind a pair is not the same line it was 250 ms ago.
                     pair_waiters=_pair_waiters(),
@@ -4641,7 +4641,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                                 asked.server.id,
                                 asked.model,
                                 conv,
-                                context_length=getattr(asked.sm, "context_length", None),
+                                context_length=asked.sm.effective_context_length(),
                                 # #446: re-counted every slice. This is where the ruling bites — a pair
                                 # that was uncontested when the wait began is not necessarily uncontested
                                 # 100 s later, and "while another conversation waits, the claim ends at

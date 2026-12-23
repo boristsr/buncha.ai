@@ -86,7 +86,7 @@ def advertised_view(rows: list[ServerModel], protocol: str) -> tuple[dict[str, b
     """
     views = [capability_view(sm, protocol) for sm in rows]
     caps = merge_views(views) if len(rows) > 1 else (views[0] if views else {})
-    windows = [sm.context_length for sm in rows if sm.context_length is not None]
+    windows = [ctx for sm in rows if (ctx := sm.effective_context_length()) is not None]
     return caps, min(windows) if windows else None
 
 

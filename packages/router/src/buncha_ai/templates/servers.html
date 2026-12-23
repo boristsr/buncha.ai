@@ -1102,7 +1102,7 @@
                           <span class="status status-offline" title="{% if m.model_id in (model_selections.get(s.id) or []) %}{% trans mode=s.model_access_mode.value %}Blocked by this server's model availability control ({{ mode }}; selected). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.{% endtrans %}{% else %}{% trans mode=s.model_access_mode.value %}Blocked by this server's model availability control ({{ mode }}). It stays on the engine; toggle its checkbox (or the mode) to re-enable it.{% endtrans %}{% endif %}">{% trans %}blocked{% endtrans %}</span>
                         {% endif %}
                       </td>
-                      <td>{{ m.context_length if m.context_length else '—' }}</td>
+                      <td>{{ m.effective_context_length() if m.effective_context_length() else '—' }}</td>
                       <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
                       <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
                       {# #203: the same separator rule as every other token/price surface (#112);

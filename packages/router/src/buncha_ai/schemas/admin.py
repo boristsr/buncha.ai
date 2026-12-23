@@ -662,7 +662,8 @@ class ModelCatalogOut(BaseModel):
     server: str
     model_id: str  # bare engine id (no server prefix)
     status: str
-    context_length: int | None = None
+    context_length: int | None = None  # effective: declared > engine-read > absent (#1071)
+    declared_context_length: int | None = None
     # Normalized engine capability flags (#85): a present key means the engine reported it, an
     # absent key means "unknown". Empty when the engine exposes nothing.
     capabilities: dict[str, bool] = {}
@@ -1499,6 +1500,12 @@ class ModelCapabilitiesOut(BaseModel):
     reported: dict[str, bool] = Field(default_factory=dict)
     declared: dict[str, bool] = Field(default_factory=dict)
     protocols: dict[str, dict[str, bool]] = Field(default_factory=dict)
+    # #1071: context window layers. `context_length` is the effective value (declared > engine-read
+    # > absent); `reported_context_length` is what the engine published and `declared_context_length`
+    # is the operator's word. Null means unknown, never zero.
+    reported_context_length: int | None = None
+    declared_context_length: int | None = None
+    context_length: int | None = None
     # Which thinking levels this model takes, and who said so (#502). Reported apart from the three
     # capability layers above because it is a list with its own provenance, not another boolean:
     # ``reasoning_source`` is ``declared`` when the operator's word is what ``reasoning_levels`` shows,
@@ -1524,6 +1531,9 @@ class ModelCapabilitiesUpdate(BaseModel):
 
     declared: dict[str, Any] | None = None
     protocols: dict[str, Any] | None = None
+    # #1071: a positive integer declares the context window (outranking the engine's answer); null
+    # clears the declaration back to engine-read/absent; omitted leaves the stored value alone.
+    declared_context_length: Any = None
     # Thinking levels (#502), on the same card because an operator's word is the only path that works on
     # the engines that advertise nothing. Shape is ``{"levels": [...], "default": "...",
     # "rejected": [...]}``; a present key **replaces** the whole blob, ``{}`` clears it back to unknown,

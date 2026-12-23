@@ -40,6 +40,7 @@ from ..capabilities import (
     overlay_scopes,
     overlay_size_ok,
     parse_overlay,
+    validate_declared_context_length,
     validate_flags,
     validate_protocol_map,
 )
@@ -1029,9 +1030,11 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
         levels = parse_levels(row.reasoning_levels_json)
         if levels.source != SOURCE_DECLARED:
             levels = ReasoningLevels()
-        if not declared and not protocols and not levels.known:
+        if not declared and not protocols and not levels.known and row.declared_context_length is None:
             continue
         cap_entry: dict[str, Any] = {"server": name, "model": row.model_id}
+        if row.declared_context_length is not None:
+            cap_entry["declared_context_length"] = row.declared_context_length
         if declared:
             cap_entry["declared"] = declared
         if protocols:
@@ -2036,6 +2039,9 @@ async def _apply_capabilities(
             # the entry like an unknown flag does, leaving the row's stored menu untouched.
             levels_stored = (declared_levels_json(entry["reasoning"])
                              if entry.get("reasoning") is not None else None)
+            context_supplied = "declared_context_length" in entry
+            context_length = (validate_declared_context_length(entry.get("declared_context_length"))
+                              if context_supplied else None)
         except (CapabilitiesError, ReasoningError) as exc:
             log.warning("config_model_capabilities_skipped", server=server_name, model=model,
                         reason=str(exc))
@@ -2066,6 +2072,13 @@ async def _apply_capabilities(
         summary: list[str] = []
         for row, before, stored in staged:
             row.capability_overlay_json = stored
+            if context_supplied and row.declared_context_length != context_length:
+                summary.append(
+                    f"{model}: declared context length changed from "
+                    f"{row.declared_context_length if row.declared_context_length is not None else 'unset'} "
+                    f"to {context_length if context_length is not None else 'unset'}"
+                )
+                row.declared_context_length = context_length
             db.add(row)
             if levels_stored is not None:
                 # Diffed per row like the flags beside it: two rows for one model id on one server are
