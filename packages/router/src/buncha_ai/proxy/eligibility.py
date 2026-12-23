@@ -897,7 +897,7 @@ def _view_hint(principal: KeyPrincipal, live_in_view: int) -> str:
     )
 
 
-def _not_found(requested: str, principal: KeyPrincipal) -> OpenAIAPIError:
+def _not_found(requested: str, principal: KeyPrincipal, *, suggestion: str | None = None) -> OpenAIAPIError:
     """404 for a model this key cannot resolve, naming the caller's restriction when there is one.
 
     Reached only after :func:`_unavailable_error` found no authorized host of the model — live,
@@ -905,10 +905,16 @@ def _not_found(requested: str, principal: KeyPrincipal) -> OpenAIAPIError:
     a guess. For a privacy-mode key that is the whole answer, and the one #699's reporter needed: the
     pool pointed at models its owner's machines do not serve, and the bare 404 read like the router
     had failed to look.
+
+    #981 C: when a leading-slash spelling matched nothing (even after the fallback), the refusal
+    offers the stripped spelling as the nearest candidate so a client that glued a slash on can fix
+    its config from the error.
     """
     message = f"The model '{requested}' is not available to this key"
     if principal.privacy_mode:
         message += f": this key is restricted to {_caller_view_phrase(principal)}, and none of them serves it"
+    if suggestion is not None:
+        message += f" — did you mean '{suggestion}'?"
     return OpenAIAPIError(
         404, message,
         "invalid_request_error", code="model_not_found", param="model",
@@ -1094,7 +1100,7 @@ async def _every_route_absent(
     )
 
 
-async def resolve_candidates_full(
+async def _resolve_candidates_exact(
     db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
     client_path: str | None = None, trace: AdmissionTrace | None = None,
@@ -1221,6 +1227,84 @@ async def resolve_candidates_full(
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen
+
+
+async def normalise_requested_model(
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
+) -> str:
+    """#981 A: the last-chance leading-slash normalisation, once, before the pin lookup.
+
+    A caller's string is tried exactly as sent first. A leading-slash string can only ever name a
+    literal engine row (the prefix before its first slash is empty, so it names no server and no
+    profile); if no authorized server literally advertises that exact id, the slash is removed so
+    the ordinary matching (server prefix, profile prefix, bare engine id) can run. Interior doubled
+    slashes are never collapsed, and a literal row named `/something` is never moved.
+
+    Returning the caller's string when even the stripped spelling matches nothing keeps the original
+    spelling for #981 C's refusal hint (`did you mean '...'?`). When the stripped spelling does name
+    something — even a refusal such as 503/400 rather than a candidate — that normalised spelling is
+    returned so conversation identity and the connection pin are keyed on one spelling whichever way
+    the caller typed it (#439).
+    """
+    if not requested.startswith("/") or len(requested) < 2:
+        return requested
+    servers = await authorized_servers(db, principal)
+    if servers:
+        literal = (await db.exec(
+            select(ServerModel.id).where(
+                ServerModel.model_id == requested,
+                ServerModel.server_id.in_([s.id for s in servers]),
+                ServerModel.deleted_at.is_(None),
+            )
+        )).first()
+        if literal is not None:
+            return requested
+    stripped = requested[1:]
+    try:
+        await _resolve_candidates_exact(db, principal, stripped, protocol)
+    except OpenAIAPIError as exc:
+        if exc.status == 404 and exc.code == "model_not_found":
+            return requested
+    return stripped
+
+
+async def resolve_candidates_full(
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
+    client_path: str | None = None, trace: AdmissionTrace | None = None,
+) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
+    """Resolve candidates, with #981 A's leading-slash fallback as the last chance.
+
+    The exact string is tried first (``_resolve_candidates_exact``); only a plain 404
+    ``model_not_found`` — meaning the raw spelling named nothing at all — retries once with one
+    leading ``/`` removed. Any other answer (candidates, a profile, 503 unavailable, a capability or
+    route refusal) belongs to the raw string and is returned unchanged. When the stripped spelling
+    also matches nothing, the refusal keeps the caller's original spelling and names the stripped
+    one as the nearest candidate (#981 C).
+    """
+    if requested.startswith("/") and len(requested) > 1:
+        try:
+            return await _resolve_candidates_exact(
+                db, principal, requested, protocol, requirements, engine_path=engine_path,
+                client_path=client_path, trace=trace,
+            )
+        except OpenAIAPIError as exc:
+            if exc.status != 404 or exc.code != "model_not_found":
+                raise
+            stripped = requested[1:]
+            try:
+                return await _resolve_candidates_exact(
+                    db, principal, stripped, protocol, requirements, engine_path=engine_path,
+                    client_path=client_path, trace=trace,
+                )
+            except OpenAIAPIError as exc2:
+                if exc2.status == 404 and exc2.code == "model_not_found":
+                    raise _not_found(requested, principal, suggestion=stripped) from None
+                raise
+    return await _resolve_candidates_exact(
+        db, principal, requested, protocol, requirements, engine_path=engine_path,
+        client_path=client_path, trace=trace,
+    )
 
 
 async def resolve_candidates(

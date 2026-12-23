@@ -155,6 +155,7 @@ from .eligibility import (
     inactive_owner_ids,
     is_live,
     model_is_available,
+    normalise_requested_model,
     resolve_candidates_full,
     route_absent_servers,
 )
@@ -3596,8 +3597,14 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
 
     payload: dict | None = None
     conv: ConvIdentity | None = None
+    raw_requested: str | None = None
     if is_multipart:
         requested = multipart.form_model(raw_body)
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup (#439), and remember the body spelling so the wire still rewrites the model.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = False  # upload endpoints do not stream
     else:
         try:
@@ -3609,6 +3616,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         payload = parsed
         model = payload.get("model")
         requested = model if isinstance(model, str) and model else None
+        raw_requested = requested
+        if requested is not None:
+            # #981 A: normalise a leading slash once, before conversation identity and the pin
+            # lookup below (#439); the wire still gets `raw_requested` so the engine body is
+            # rewritten from `/model` to the resolved concrete id.
+            requested = await normalise_requested_model(db, principal, requested, endpoint.protocol)
         stream = bool(payload.get("stream"))
         # #165 Phase 1: conversation identity telemetry, computed from the client's own
         # `messages` right here — before any later body rewrite (#150 stored defaults, the
@@ -4238,7 +4251,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # Extracted into `_forward_body_for` because SPEC-Q1 (#497) can hand the request to a different
         # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
         lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-        forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
+        forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body, payload,
                                                        endpoint, path, stream, ignore_prev, lever_on,
                                                        profile)
 
@@ -4813,7 +4826,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 # stored defaults are: the machine that holds the slot is the one being asked to stream, and
                 # the machine the walk queued on may not be it.
                 lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
-                forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
+                forward_body, inject_usage = _forward_body_for(ch, resolved, raw_requested, raw_body,
                                                                payload, endpoint, path, stream,
                                                                ignore_prev, lever_on, profile)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
