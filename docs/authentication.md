@@ -44,17 +44,25 @@ replacement and revoke the old row.
     reactivating the account stamps the #276 cut-off so a session opened during the suspension ends
     there instead of carrying on unnoticed.
     What *is* revocable is everyone at once: the session epoch (#247).
-  - Changing a password does **not** sign existing sessions out; they age out on their own. Sign
-    everyone out (`POST /admin/api/v1/session-epoch`, or the Settings page) if you want them gone.
+  - Changing a password **does** sign every existing session out: the write stamps the #276 cut-off,
+    and `auth/deps.py` refuses a cookie issued before it. The account you changed it on is signed out
+    too — the page says so, and signing in again with the new password is the expected flow — so
+    rotating a password is the recovery step for an account someone else has reached. An
+    administrator resetting someone else's password cuts the same way (`admin/users.py`). To end
+    sessions without changing any credential, raise the epoch instead
+    (`POST /admin/api/v1/session-epoch`, or the Settings page): that is the everyone-at-once lever.
   - Lifetime is absolute: 12 h from login, no sliding renewal, no idle timeout. A panel left open
     past that returns you to `/login`.
   - Rotating `session_secret` invalidates every session at once, by signature; raising the epoch does
     it by payload, which is the half that survives a rotation done the safe way — see §6 and #247.
   - The **salt** is part of what a signature covers, so changing it has the same effect as rotating
-    the secret. #580 renamed all three salts with the product (`buncha-ai.session`, `buncha-ai.flash`,
-    `buncha-ai.csrf`), which signs every browser out on that build's first boot even with an unchanged
-    `BUNCHA_AI_SESSION_SECRET`. That cost is paid once, on an upgrade nobody is mid-way through; the
-    salt strings are not expected to move again.
+    the secret. #580 renamed both salts with the product, which signs every browser out on that
+    build's first boot even with an unchanged `BUNCHA_AI_SESSION_SECRET` (the old strings are
+    recorded in `auth/serializers.py`). That cost is paid once, on an upgrade nobody is mid-way
+    through; the salt strings are not expected to move again. There are **two** salts. The CSRF cookie
+    is never signed — `auth/csrf.py` issues an opaque random token and compares the cookie with the
+    submitted field, so a signature would cover a comparison that never consults one (#804), and there
+    is no third salt to rename or rotate.
 - Login always writes a **freshly generated** cookie value (`admin/web.py`), so a value an
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
   no cookie at all and now counts against the failed-sign-in guard (#244), which slows further

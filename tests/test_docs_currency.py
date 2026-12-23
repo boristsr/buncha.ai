@@ -42,6 +42,7 @@ import httpx
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from buncha_ai import __version__, cli, settings_catalog
+from buncha_ai.auth.serializers import FLASH_SALT, SESSION_SALT
 from buncha_ai.config import Settings
 from buncha_ai.main import app
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
@@ -56,6 +57,7 @@ DEPLOYMENT = REPO / "docs" / "deployment.md"
 REFERENCE = REPO / "docs" / "settings.md"
 SECURITY = REPO / "docs" / "security.md"
 DEVELOPMENT = REPO / "docs" / "development.md"
+AUTHENTICATION = REPO / "docs" / "authentication.md"
 ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
 AGENTS = REPO / "AGENTS.md"
@@ -604,6 +606,35 @@ def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
         "deleting every mention of the vault secret left it looking documented"
     )
     assert undocumented_boot_only() == [], "the real guide should not trip it"
+
+
+# --------------------------------------------------------------------------- the session guide (#969)
+def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
+    """#969: the guide told incident response the opposite of what #276 does.
+
+    `admin/web.py` stamps `sessions_invalidated_at` when a password is written and `admin/users.py`
+    stamps it for an administrator's reset, and `auth/deps.py` refuses a cookie issued before the stamp.
+    A responder following the old sentence would rotate a compromised account's password and leave every
+    other browser of that account signed in, because the sentence said they age out on their own.
+    """
+    text = AUTHENTICATION.read_text(encoding="utf-8")
+    assert "Changing a password does **not** sign existing sessions out" not in text
+    bullets = [line for line in text.splitlines() if "Changing a password" in line]
+    assert len(bullets) == 1, f"the rule is stated {len(bullets)} times, not once"
+    assert "#276" in bullets[0], "the bullet no longer names the ruling it describes"
+
+
+def test_the_session_guide_names_no_salt_the_code_lacks() -> None:
+    """#969: the guide named three salts, and the code signs cookies with two.
+
+    The third was `buncha-ai.csrf`, which stopped existing in #804: the CSRF cookie is an opaque random
+    token compared field-to-cookie, so it has no serializer and no salt. A doc that promises a salt an
+    operator can rotate is worse than silence — rotating a string that is not in a signature signs
+    nobody out and reads as having done something.
+    """
+    named = set(re.findall(r"`(buncha-ai\.[a-z]+)`", AUTHENTICATION.read_text(encoding="utf-8")))
+    missing = named - {SESSION_SALT, FLASH_SALT}
+    assert missing == set(), f"the guide names salts the serializers do not use: {sorted(missing)}"
 
 
 # --------------------------------------------------------------------------- security settings reference
