@@ -1263,8 +1263,9 @@ releases its name to an account, and it is **folded**, so `Alice` cannot be sign
 open signup makes against pending requests was byte-exact, so `alice` could queue beside `Alice` — two
 rows on the Users page that read as one account, and the second could never be approved because the
 approve door asks `account_name_taken()`, which is folded. `name_checks.pending_signup_by_name()` is
-that comparison now. How long a parked request may live, and what an operator can do with a queue of
-them, is a separate ruling (#1023). What remains open is the storage half of the same finding — the
+that comparison now. How long a parked request may live is `pending_signup_expiry_days` (#1023, default
+14 days, `0` = keep forever): the retention job deletes an older row and so frees a squatted username.
+What remains open is the storage half of the same finding — the
 check is application-level over byte-exact indexes, so two concurrent case variants can both commit and
 the later one can never sign in, because login resolves a name case-insensitively with
 `order_by(User.id)`. A folded constraint needs a ruling about case-variant rows that already exist on a

@@ -245,6 +245,7 @@ RUNTIME_SETTINGS: dict[str, tuple[type, float | None, float | None]] = {
     "benchmark_max_runs_per_day": (int, 0, 96),
     "failover_backoff_s": (float, 0.0, 30.0),
     "request_log_retention_days": (int, 1, 3650),
+    "pending_signup_expiry_days": (int, 0, 3650),
     # #293: `0` disables the vault (erasure stays immediate), and the ceiling is the ticket's rule
     # rather than a tuning limit — an unlimited or very long window recreates the problem the vault
     # exists to avoid. `BOUND_HELP` below is what makes the refusal say that instead of a bare number.

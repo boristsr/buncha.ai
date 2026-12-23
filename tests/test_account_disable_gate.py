@@ -1257,8 +1257,9 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # live counts). The numbers are current again here so the long set's copy stays worth reading.
     # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on
     # the three doors that ask a signed-in account for its password again — keyed per account like
-    # #793's, because those doors are already authenticated.
-    assert (fields, runtime) == (148, 123)
+    # #793's, because those doors are already authenticated. #1023's pending-signup expiry adds one
+    # runtime field on the retention card, moving it to (149, 124).
+    assert (fields, runtime) == (149, 124)
     repo = Path(__file__).resolve().parents[1]
     assert f"Of the {fields} settings fields, {runtime} are runtime-editable" in \
         (repo / "docs" / "deployment.md").read_text(encoding="utf-8")
