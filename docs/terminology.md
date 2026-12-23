@@ -125,6 +125,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | public / private | 公开 / 私有 | | universal |
 | timeout | 超时 | 超时时间 | [volc-queue] |
 | priority | 优先级 | 优先权 | universal |
+| preferred order | 优先顺序 | 最佳 | #988 naming ruling 2026-12-23: the virtual-model strategy formerly called `best` means the owner's pool order; `best` is the rejected spelling (accepted only as a temporary write-path alias) |
 | health | 健康状态 | 健康度 | universal |
 | window / windowed | 窗口 / 按窗口 | 时间窗 | the analytics window; [k8s-topology] writes 拓扑感知路由 for routing |
 | average / avg | 平均 / 平均值 | 均值 | universal; 平均值 is the noun form of the same ruling, and the guide's own accepted answer for the windowed-average sentence writes it |

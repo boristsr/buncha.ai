@@ -1,4 +1,4 @@
-"""#557 option B on live traffic: an owner's `best`/`custom` order steps over an avoided machine.
+"""#557 option B on live traffic: an owner's `preferred_order`/`custom` order steps over an avoided machine.
 
 The unit proofs are `test_routing_units.py` and `test_engine_trip.py`, and they show the sort. This
 shows the consequence the ruling was written for. #556's measured outage had a `custom` profile whose

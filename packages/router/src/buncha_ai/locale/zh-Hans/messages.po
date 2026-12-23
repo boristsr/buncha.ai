@@ -3735,14 +3735,14 @@ msgstr ""
 msgid ""
 "How the pool ranks its members before it dispatches: `any` prefers a model "
 "already loaded, then free capacity, then the cheapest; `fastest` prefers a "
-"loaded model, then the highest throughput, then cost; `best` and `custom` "
-"take the order you set in the pool itself, because there the list order is "
-"the ranking (§8). No strategy puts a machine the router is currently "
-"avoiding first, so your order chooses who is tried first among the machines"
-" that can answer."
+"loaded model, then the highest throughput, then cost; `preferred_order` and"
+" `custom` take the order you set in the pool itself, because there the list"
+" order is the ranking (§8). No strategy puts a machine the router is "
+"currently avoiding first, so your order chooses who is tried first among "
+"the machines that can answer."
 msgstr ""
 "资源池在调度前的成员排序方式：`any` 优先选择已加载的模型，其次是空闲容量，最后是价格最低的模型；`fastest` "
-"优先选择已加载的模型，其次是吞吐量最高的模型，最后是费用最低的模型；`best` 和 `custom` "
+"优先选择已加载的模型，其次是吞吐量最高的模型，最后是费用最低的模型；`preferred_order` 和 `custom` "
 "则遵循你在资源池本身设置的顺序，因为那里的列表顺序即为排序顺序（§8）。任何策略都不会把路由器当前正在避开的机器放在第一位，所以你的顺序决定的是：在能够响应的机器中，谁先被尝试。"
 
 #: packages/router/src/buncha_ai/templates/models.html
@@ -8063,7 +8063,7 @@ msgid "any (least loaded)"
 msgstr "任意（负载最低）"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "best (pool order)"
+msgid "preferred order (pool order)"
 msgstr "最优（按资源池顺序）"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
@@ -8077,9 +8077,9 @@ msgstr "自定义（按资源池顺序）"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
 "Add models below, then drag to reorder — that order is the routing ranking "
-"only for the best and custom strategies, which step over a machine the "
-"router is currently avoiding."
-msgstr "在下方添加模型，然后拖动以重新排序 —— 该顺序仅作为「最优」和「自定义」策略下的路由优先级，这两种策略会跳过路由器当前正在避开的机器。"
+"only for the preferred order and custom strategies, which step over a "
+"machine the router is currently avoiding."
+msgstr "在下方添加模型，然后拖动以重新排序 —— 该顺序仅作为「preferred_order」和「自定义」策略下的路由优先级，这两种策略会跳过路由器当前正在避开的机器。"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Search models…"
@@ -8172,12 +8172,12 @@ msgstr "移除 %(model)s"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid ""
-"Pool order decides the first choice for the `best` and `custom` strategies;"
-" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
-" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
-" dragging is awkward; ✕ removes just that model."
+"Pool order decides the first choice for the `preferred_order` and `custom` "
+"strategies; `any` and `fastest` re-rank the pool, and a machine the router "
+"is avoiding goes last whichever strategy you pick. Drag to reorder, or use "
+"↑ / ↓ where dragging is awkward; ✕ removes just that model."
 msgstr ""
-"资源池顺序仅对 `best` 和 `custom` 策略决定首选；`any` 和 `fastest` "
+"资源池顺序仅对 `preferred_order` 和 `custom` 策略决定首选；`any` 和 `fastest` "
 "会重新对资源池进行排序，而无论选择哪种策略，路由器当前正在避开的机器都会排在其他机器之后。通过拖动进行排序，或在不便拖动时使用 ↑ / ↓；✕ "
 "仅移除该模型。"
 

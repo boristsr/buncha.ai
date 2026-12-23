@@ -285,9 +285,9 @@ def test_virtual_profiles_api():
         assert created.json()["public_id"] == f"{ADMIN_USER}/{name}"
         assert created.json()["share_scope"] == "owner"
 
-        patched = c.patch(f"/admin/api/v1/virtual/{pid}", json={"strategy": "best", "entries": ["m3", "m1"]})
+        patched = c.patch(f"/admin/api/v1/virtual/{pid}", json={"strategy": "preferred_order", "entries": ["m3", "m1"]})
         assert patched.status_code == 200
-        assert patched.json()["strategy"] == "best"
+        assert patched.json()["strategy"] == "preferred_order"
         assert patched.json()["entries"] == ["m3", "m1"]
 
         assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
@@ -321,11 +321,11 @@ def test_virtual_profiles_are_per_user():
 
         # ...but cannot read, edit, or delete the admin's private (owner-scope) profile.
         assert u.get(f"/admin/api/v1/virtual/{admin_only['id']}").status_code == 404
-        assert u.patch(f"/admin/api/v1/virtual/{admin_only['id']}", json={"strategy": "best"}).status_code == 403
+        assert u.patch(f"/admin/api/v1/virtual/{admin_only['id']}", json={"strategy": "preferred_order"}).status_code == 403
         assert u.delete(f"/admin/api/v1/virtual/{admin_only['id']}").status_code == 403
 
         # Their own profile is editable, and the per-user page is reachable.
-        assert u.patch(f"/admin/api/v1/virtual/{own_id}", json={"strategy": "best"}).status_code == 200
+        assert u.patch(f"/admin/api/v1/virtual/{own_id}", json={"strategy": "preferred_order"}).status_code == 200
         assert u.get("/virtual").status_code == 200
         # Client keys remain self-service for non-admins.
         assert u.get("/keys").status_code == 200
@@ -410,7 +410,7 @@ def test_config_export_import_json_and_yaml():
         new_profile = f"cfgvp2-{uuid.uuid4().hex[:8]}"
         payload = yaml.safe_dump({
             "settings": {"queue_per_key_depth": 12},
-            "virtual_profiles": [{"name": new_profile, "strategy": "best", "entries": ["x"]}],
+            "virtual_profiles": [{"name": new_profile, "strategy": "preferred_order", "entries": ["x"]}],
         })
         imported = c.post("/admin/api/v1/config?format=yaml",
                           content=payload, headers={"content-type": "application/x-yaml"})

@@ -267,6 +267,17 @@ def drop_index_if_present(index: str, table: str) -> None:
     op.drop_index(index, table_name=table)
 
 
+def execute_data_update(target: str, *statements: str) -> None:
+    """Run a data-only migration statement through Alembic's guarded conventions (#988).
+
+    A data migration rewrites rows rather than objects, so it cannot collide with a schema that
+    already exists; it still goes through a helper so every revision states its change through this
+    module and `test_no_revision_applies_an_unguarded_schema_change` can read it.
+    """
+    for statement in statements:
+        op.execute(sa.text(statement))
+
+
 # --------------------------------------------------------------------------- constraints
 def create_unique_constraint_if_missing(name: str, table: str, columns: Sequence[str]) -> None:
     if not table_exists(table):
