@@ -495,7 +495,7 @@ def test_the_pool_hint_is_two_sentences_and_the_re_ranking_moves_behind_a_disclo
     stays on two sentences and the rest moves behind the #144 disclosure shape.
 
     The cut is re-pinned where it now lives (#815's rule, so a cut is not a deletion): the core
-    still says order decides the first choice for best/custom, that any/fastest re-rank and that an
+    still says order decides the first choice for preferred_order/custom, that any/fastest re-rank and that an
     avoided machine goes last whatever the strategy, and how to reorder and remove; the disclosure
     body still says the warm-model / free-slots / live-Tok/s mechanism and the ruling that order
     chooses who is tried first among the machines that can answer.
@@ -513,7 +513,7 @@ def test_the_pool_hint_is_two_sentences_and_the_re_ranking_moves_behind_a_disclo
         hint = m.group(1)
         sentences = [s for s in re.split(r"(?<=[.!?])\s+", hint.strip()) if s]
         assert len(sentences) <= 2, f"the pool hint is {len(sentences)} sentences: {hint!r}"
-        for kept in ("first choice", "`best` and `custom`", "re-rank", "avoiding",
+        for kept in ("first choice", "`preferred_order` and `custom`", "re-rank", "avoiding",
                      "Drag to reorder", "removes just that model"):
             assert kept in hint, f"the cut dropped the core point {kept!r}"
 

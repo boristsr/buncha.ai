@@ -46,7 +46,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # is what `all` sounds like in English.
 BAD_STRATEGY = "roundrobin"
 BAD_SCOPE = "everyone"
-STRATEGY_SET = "'any' or 'best' or 'fastest' or 'custom'"
+STRATEGY_SET = "'any' or 'preferred_order' or 'fastest' or 'custom'"
 SCOPE_SET = "'owner' or 'specific' or 'all'"
 
 
@@ -206,7 +206,7 @@ def test_a_refused_update_changes_nothing_it_was_not_asked_about():
     with TestClient(app) as client:
         _login(client)
         status, _loc, flashes = _post(client, f"/virtual/{pid}", {
-            "strategy": "best", "entries": "some-model\nother-model", "share_scope": BAD_SCOPE})
+            "strategy": "preferred_order", "entries": "some-model\nother-model", "share_scope": BAD_SCOPE})
         assert status == 303
         _error_flash(flashes)
         row = _row(name)
@@ -334,7 +334,7 @@ def test_a_blank_field_means_the_default_on_create_and_the_page_refuses_it_on_up
     scope on update still leaves the column be — the no-quiet-narrowing half this test keeps.
     """
     created, held = f"blank-new-{uuid.uuid4().hex[:8]}", f"blank-held-{uuid.uuid4().hex[:8]}"
-    pid = _seed_profile(held, ShareScope.all, _admin_id(), strategy=VirtualStrategy.best)
+    pid = _seed_profile(held, ShareScope.all, _admin_id(), strategy=VirtualStrategy.preferred_order)
     with TestClient(app) as client:
         _login(client)
         try:
@@ -351,7 +351,7 @@ def test_a_blank_field_means_the_default_on_create_and_the_page_refuses_it_on_up
             assert status == 303
             assert _error_flash(flashes) == "strategy: Field required"
             row = _row(held)
-            assert row.strategy == VirtualStrategy.best, "the refusal rewrote the strategy"
+            assert row.strategy == VirtualStrategy.preferred_order, "the refusal rewrote the strategy"
             assert row.share_scope == ShareScope.all, "the refusal touched the sharing"
 
             status, _loc, flashes = _post(client, f"/virtual/{pid}", {

@@ -279,7 +279,7 @@ def test_best_and_custom_step_over_a_tripped_machine():
     dead, dead_sm = _mk(1)
     live, live_sm = _mk(2)
     _fail(1, TRIP_FAILURES)
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         assert order_pool([(dead, dead_sm), (live, live_sm)], strategy) == [
             (live, live_sm), (dead, dead_sm)]
 
@@ -293,7 +293,7 @@ def test_a_tripped_machine_is_stepped_over_by_an_owners_order_and_not_dropped():
     """
     dead, dead_sm = _mk(1)
     _fail(1, TRIP_FAILURES * 2)
-    for strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    for strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         assert order_pool([(dead, dead_sm)], strategy) == [(dead, dead_sm)]
 
 

@@ -16,6 +16,7 @@ grant and the only legitimate caller is the operator investigating them.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -105,7 +106,11 @@ async def approve_pending(
     )
     db.add(user)
     await db.delete(pending)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="That username is already taken") from None
     await db.refresh(user)
     return _to_out(user)
 
@@ -189,7 +194,11 @@ async def create_user(
         is_admin=payload.is_admin,
     )
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="That username is already taken") from None
     await db.refresh(user)
     return _to_out(user)
 

@@ -277,7 +277,7 @@ def test_replaying_an_entry_cannot_reshare_a_pool_that_was_narrowed():
 
             # Replay the document that once shared it: refused, named, and the rest still applies.
             with capture_logs() as logs:
-                result = _import(c, {"virtual_profiles": [{"name": name, "strategy": "best",
+                result = _import(c, {"virtual_profiles": [{"name": name, "strategy": "preferred_order",
                                                           "share_scope": "all", "entries": ["z"]}]})
             assert result["profiles_updated"] >= 1, \
                 "the entry still counts as applied — only the scope was refused"
@@ -289,7 +289,7 @@ def test_replaying_an_entry_cannot_reshare_a_pool_that_was_narrowed():
             assert row is not None and row.share_scope is ShareScope.owner
             assert name not in _routable_by(other), \
                 "the audience is what must not move, whatever the document says"
-            assert row.strategy.value == "best"
+            assert row.strategy.value == "preferred_order"
     finally:
         _delete(name)
 
