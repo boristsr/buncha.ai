@@ -20,7 +20,7 @@ The three quantities, and why each one is read the way it is
 |---|---|---|
 | **Swap / load** | `warm_gate_ms` on served rows where it is **non-zero** | #211's column is the gate's own load window: NULL means no gate ran, 0 means the model was already resident. A median over zeros would report a free swap on a machine that has never loaded anything — so `monitor/analytics.median_warm_gate_ms` (#334) filters the same way, and calibration has to agree with it or the two numbers would price one fact differently. p50 **and** p90: a lease ceiling has to survive the slow load, not the average one. |
 | **Generation speed** | `decode_ms` against `completion_tokens` | `decode_ms` is the first-token→last-token window (`monitor/analytics._derived`), which is generation and nothing else. It only exists on a stream that reported usage, so a row without it leaves the rate unmeasured rather than charging the whole request to generation. The completion-token floor is #216's (`SPEED_MIN_TEXT_TOKENS`): a probe reply of one token measures scheduling, not a 26 B model's decode throughput. |
-| **Prefill cost** | `prefill_ms` **less `warm_gate_ms`**, against **uncached** tokens — or against the whole prompt where that engine reports no cached count (#928) | The cost a hand-over actually pays is rebuilding what the discarded cache held, so the denominator is the tokens the engine did *not* hit, and the numerator is what is left of the first-token wait once the load that same turn paid is subtracted (#211). #928 D refuses the row outright on a machine whose ledger cannot record a load separately. `prefill_ms` is TTFT; the router measures it separately from queue wait, so a warm row's small number is a real warm number and would understate a cold replay. |
+| **Prefill cost** | `prefill_ms` whole — never less `warm_gate_ms` (#928 amendment, comment 30515) — against **uncached** tokens, or against the whole prompt where that engine reports no cached count (#928 E) | The cost a hand-over actually pays is rebuilding what the discarded cache held, so the denominator is the tokens the engine did *not* hit, and the numerator is what is left of the first-token wait once the load that same turn paid is subtracted (#211). #928 D refuses the row outright on a machine whose ledger cannot record a load separately. `prefill_ms` is TTFT; the router measures it separately from queue wait, so a warm row's small number is a real warm number and would understate a cold replay. |
 | **Which machines these figures can describe** | `engine_type` and `single_model_mode` on the Server record, not the ledger | Neither is a quantity, and both decide whether the three above are what their names say: the kind says whether weights come into memory where the router is looking (#899), the flag says whether a model load has a column of its own at all (#930). They are read from the Server record because the ledger never writes either. |
 
 A quantity with no rows is **None**, never a zero (#66). The sidecar carries the sample counts beside the
@@ -89,10 +89,11 @@ The ruling is two rules on the reader (#928 comment 29339, options D and E):
 
 * **D — provenance.** A sample is accepted only from a machine whose fact says `single_model_mode` is on,
   because that is the only shape under which `warm_gate_ms` is stamped at all; an unknown flag is not "on"
-  (#66). The load window is asked off the numerator where a row carries both — and #211 restarts the attempt
-  clock after stamping it, so a subtraction that would delete the prefill is answered by keeping the row's
-  own first-token wait. Refused rows are counted on the pair, so `prefill=UNMEASURED` can say "this ledger
-  cannot see loads" instead of "the window was short".
+  (#66). The numerator is the row's own first-token wait, **never reduced by `warm_gate_ms`**: #211 stamps
+  the gate and then restarts the attempt clock (`proxy/router.py:5046`), so a row whose load column is
+  non-zero never contained that load in its wait, and subtracting under-reported the rate (the amendment,
+  comment 30515: a 500 ms load followed by a 1 000 ms prefill priced as 500). Refused rows are counted on
+  the pair, so `prefill=UNMEASURED` can say "this ledger cannot see loads" instead of "the window was short".
 * **E — a missing cache count means zero cached.** A machine that reports no cached count at all (#437) has
   no `uncached_tokens` on any row, and #931's answer was to call it unsamplable. The rate is taken over
   `prompt_tokens` instead, the same rule `monitor/analytics._uncached_prompt` already applies to every rate
@@ -185,12 +186,18 @@ NON_LOADING_ENGINE_KINDS = frozenset({"openai", "llm_router"})
 # the machine changed between the two and the sidecar had recorded only its kind.
 #
 # Schema 4 changes what `prefill_ms_per_1k` *means* (#928 ruling A-now): a sample is accepted only from a
-# machine whose ledger can see a model load separately, and the load window is subtracted from the
-# numerator where both exist. A schema-3 file priced time-to-first-token whole, on any machine, so its
-# number is not the same quantity under the same name — exactly the failure this version exists to stop.
-# It also records which denominator each pair used, because ruling E divides by the whole prompt when the
-# engine reports no cached count, and that estimate reads slow whenever the engine cached silently.
-CALIBRATION_SCHEMA = 4
+# machine whose ledger can see a model load separately. A schema-3 file priced time-to-first-token whole,
+# on any machine, so its number is not the same quantity under the same name — exactly the failure this
+# version exists to stop. It also records which denominator each pair used, because ruling E divides by the
+# whole prompt when the engine reports no cached count, and that estimate reads slow whenever the engine
+# cached silently.
+#
+# Schema 5 removes the numerator subtraction schema 4 added (#928 amendment, comment 30515). #211 stamps
+# the gate and then restarts the attempt clock (`proxy/router.py:5046`), so on this router's wire a row
+# whose `warm_gate_ms` is non-zero reports a first-token wait that never contained the load; subtracting
+# priced a 1 000 ms prefill behind a 500 ms load as 500. A schema-4 file's `prefill_ms_per_1k` is a
+# different, smaller quantity under the same name on exactly the rows that paid a load.
+CALIBRATION_SCHEMA = 5
 
 # The admin pages take a window as `7d` / `36h` / `45m`; the same vocabulary here keeps a caller
 # typing the number they already see on the dashboard.
@@ -362,12 +369,13 @@ def summarise(rows: list[dict[str, Any]], *,
     (`proxy/router.py:5022`, `:5051`), so on a machine without the flag a model load has no column of its
     own and arrives inside `ttft_ms` → `prefill_ms`, and the rate below would divide a 10-second load by a
     prompt's tokens and print it as milliseconds per 1k. Ruling D therefore accepts a sample only from a
-    machine whose fact says the gate is **on** — an unknown flag is not "on" (#66) — and asks the row's load
-    window off the numerator where both are stamped. #211 restarts the attempt clock after stamping the
-    gate (`proxy/router.py:5046`), so on this router's wire a row that paid a load has already excluded it;
-    a subtraction that would take the numerator away is answered by keeping the row's own first-token wait
-    rather than by deleting the sample. Rows refused are counted on the pair, so an `UNMEASURED` can say the
-    ledger cannot see loads rather than the window was short.
+    machine whose fact says the gate is **on** — an unknown flag is not "on" (#66) — and takes the "subtract
+    the load window where both exist" of the ruling's wording as already paid by the router: #211 restarts
+    the attempt clock after stamping the gate (`proxy/router.py:5046`), so a row whose `warm_gate_ms` is
+    non-zero reports a first-token wait that never contained the load, and subtracting under-reported the
+    rate (#928's amendment, comment 30515: gate 500, prefill 1 000 priced as 500). The numerator is the
+    row's own wait, whole. Rows refused are counted on the pair, so an `UNMEASURED` can say the ledger
+    cannot see loads rather than the window was short.
 
     Ruling E is the denominator: a machine that reports no cached count at all (#437) has no
     `uncached_tokens` on any row, and #931's answer was to call it unsamplable. The ruling is that missing
@@ -404,17 +412,13 @@ def summarise(rows: list[dict[str, Any]], *,
             bucket["prefill_refused"].append(1.0)
             continue
         # #211 stamps the gate's window and then **restarts the attempt clock** (`proxy/router.py:5046`), so
-        # on a row that paid a load the first-token wait already excludes it and subtracting would delete
-        # the prefill itself. The subtraction is therefore asked as the ruling words it and answered two
-        # ways: where the row's own numbers make it true (a load inside a longer first-token wait, the shape
-        # a gate-less machine's ledger produces and D refuses anyway) it is applied, and where the result
-        # says the clock was already reset the row keeps its own first-token wait.
-        net = int(prefill) - int(gate or 0)
-        if net <= 0:
-            net = int(prefill)
+        # on a row whose `warm_gate_ms` is non-zero the first-token wait never contained that load, and the
+        # ruling's "subtract the gate where both exist" applied anyway would under-report exactly the rows
+        # the gate proves (#928 amendment, comment 30515). The numerator is the row's own wait, whole; the
+        # shape subtraction was written for — a load hidden inside TTFT — only exists on gate-less
+        # machines, whose rows D refuses above.
+        net = int(prefill)
         uncached, prompt = row.get("uncached_tokens"), row.get("prompt_tokens")
-        if net <= 0:
-            continue
         if uncached is not None:
             # A `0` here is an answer, not a missing column: the prompt came from cache and the engine
             # computed nothing, so the row measured a cache lookup and prices no prefill (#66).
@@ -454,10 +458,12 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
     A calibration file whose schema this reader does not know would silently mean *different numbers
     with the same names* — the failure mode #66 is about, and the reason the version is checked rather
     than trusted. Schema 2 specifically carries which kind of engine each machine is (#899), schema 3
-    whether its warm gate can run at all (#930), and schema 4 which rows were allowed to be a prefill
-    sample and over what denominator (#928). An older file is not merely missing fields: it cannot say
-    whether its figures are a box's costs or a remote API's turn timings, nor whether its load column was
-    ever writable, nor whether its `prefill_ms_per_1k` is a prefill at all.
+    whether its warm gate can run at all (#930), schema 4 which rows were allowed to be a prefill sample
+    and over what denominator (#928), and schema 5 that the prefill numerator is the row's own
+    first-token wait, never less `warm_gate_ms` (#928's amendment). An older file is not merely missing
+    fields: it cannot say whether its figures are a box's costs or a remote API's turn timings, nor
+    whether its load column was ever writable, nor whether its `prefill_ms_per_1k` is a prefill at all
+    rather than a wait with a load taken off it that never contained one.
     """
     raw = json.loads(path.read_text(encoding="utf-8"))
     schema = raw.get("schema")
@@ -465,11 +471,13 @@ def load(path: Path) -> dict[str, dict[str, MeasuredModel]]:
         raise ValueError(
             f"{path}: calibration schema {schema!r}, this reader wants {CALIBRATION_SCHEMA}. Schema "
             f"{CALIBRATION_SCHEMA} records each machine's engine kind (#899), whether its warm gate can "
-            f"run at all (#930), and under #928 which machine's rows were allowed to be a prefill sample "
-            f"and what denominator it was divided by — the three facts that say whether its load window is "
-            f"a box bringing weights in, and whether its prefill rate is a prefill rather than a load the "
-            f"router measured nowhere else. Re-read the ledger: `python -m scripts.loadtest.calibration "
-            f"--base-url ... --token-file ... --out {path.name}`."
+            f"run at all (#930), under #928 which machine's rows were allowed to be a prefill sample and "
+            f"what denominator it was divided by, and under #928's amendment that the numerator is the "
+            f"row's own first-token wait, never less `warm_gate_ms` (#211 restarts the attempt clock, so "
+            f"the load was never inside it) — the facts that say whether its load window is a box bringing "
+            f"weights in, and whether its prefill rate is a prefill rather than a load the router measured "
+            f"nowhere else or a subtraction that deleted it. Re-read the ledger: "
+            f"`python -m scripts.loadtest.calibration --base-url ... --token-file ... --out {path.name}`."
         )
     machines = raw.get("machines") or {}
     return {
@@ -890,7 +898,7 @@ def main() -> None:
               f"their prefill rows are refused rather than read: {', '.join(gateless)}", flush=True)
         print("    Absence, not cheapness (#411): their empty load column is not evidence they never "
               "swap. #928 D is the ruling that refuses their time-to-first-token as a prefill, because a "
-              "load has no column of its own there to subtract from it.", flush=True)
+              "load has no column of its own there to tell it apart from the wait.", flush=True)
     unseen = gate_unknown_machines(machines)
     if unseen:
         print(f"  {len(unseen)} machine(s) have no gate state recorded (server not in this token's "

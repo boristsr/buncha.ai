@@ -206,21 +206,20 @@ def test_an_unknown_gate_state_refuses_a_prefill_rather_than_assuming_one() -> N
     assert measured.prefill_gateless_rows == 1
 
 
-def test_a_gate_on_machine_keeps_its_first_token_wait_when_the_load_is_already_outside_it() -> None:
-    """D's subtraction, answered against #211's clock rather than applied blindly.
+def test_a_gate_on_row_is_priced_on_its_own_first_token_wait_never_minus_the_load() -> None:
+    """The amendment (#928 comment 30515): `warm_gate_ms` is never subtracted from the numerator.
 
-    `warm_gate_ms` is stamped and then the attempt clock is restarted (`proxy/router.py:5046`), so a row
-    that paid a 4-second load reports a first-token wait that never contained it. Subtracting anyway would
-    take the prefill away and print `UNMEASURED` on the fleet's cleanest rows — the opposite of what the
-    ruling was for (`box-anon`'s 897 rows come back at 38–124 ms/1k). A row whose own numbers *do* make the
-    subtraction true is answered by it, which is the shape a load hidden inside TTFT has.
+    #211 stamps the gate and then restarts the attempt clock (`proxy/router.py:5046`), so a row that paid
+    a load reports a first-token wait that never contained it — subtracting anyway under-reported every
+    row the gate proves: gate 500 ms, prefill 1 000 ms priced as 500. The row's own wait is the numerator
+    whole, whichever way the two columns compare.
     """
-    already_clean = _one([_row(id=1, prefill_ms=400, warm_gate_ms=4_000, uncached_tokens=400)])
-    assert already_clean.prefill_ms_per_1k_p50 == pytest.approx(1000.0)
+    paid_then_prefilled = _one([_row(id=1, prefill_ms=1_000, warm_gate_ms=500, uncached_tokens=400)])
+    assert paid_then_prefilled.prefill_ms_per_1k_p50 == pytest.approx(2_500.0)  # 1 000 ms over 400 tokens
+    assert paid_then_prefilled.prefill_samples == 1
 
-    load_inside = _one([_row(id=1, prefill_ms=10_400, warm_gate_ms=10_000, uncached_tokens=400)])
-    assert load_inside.prefill_ms_per_1k_p50 == pytest.approx(1000.0)   # 400 ms over 400 tokens
-    assert load_inside.prefill_samples == 1
+    wait_shorter_than_load = _one([_row(id=1, prefill_ms=400, warm_gate_ms=4_000, uncached_tokens=400)])
+    assert wait_shorter_than_load.prefill_ms_per_1k_p50 == pytest.approx(1_000.0)
 
 
 def test_a_missing_cache_count_divides_by_the_prompt_and_says_so() -> None:
@@ -356,7 +355,12 @@ def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) 
     before_rules.write_text(json.dumps({"schema": 3, "machines": {}}), encoding="utf-8")
     with pytest.raises(ValueError, match="prefill sample"):
         cal.load(before_rules)
-    assert cal.CALIBRATION_SCHEMA == 4
+
+    before_numerator = tmp_path / "schema-4.json"
+    before_numerator.write_text(json.dumps({"schema": 4, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="never less"):
+        cal.load(before_numerator)
+    assert cal.CALIBRATION_SCHEMA == 5
 
 
 def test_the_swap_accessor_takes_only_the_percentiles_the_sidecar_stores() -> None:

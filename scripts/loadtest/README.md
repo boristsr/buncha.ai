@@ -1330,12 +1330,12 @@ so the paragraph above is no longer only the field that says when the question a
 * **D — provenance.** A prefill sample is accepted only from a machine whose own record says
   `single_model_mode` is on, because that is the only shape under which `warm_gate_ms` is stamped at all.
   An unknown flag is not "on" (#66): a narrower admin token must not silently price loads as prefills.
-  Where a row carries both columns the load window is asked off the numerator — and #211 restarts the
-  attempt clock after stamping it (`proxy/router.py:5046`), so on this router's wire a row that paid a load
-  has already excluded it from its first-token wait. A subtraction that would take the numerator away is
-  therefore answered by keeping the row's own wait rather than by deleting the sample. Refused rows are
-  counted on the pair, so `prefill=UNMEASURED` can say "this ledger cannot see loads" instead of "the
-  window was short", and `sim_engine` says the same in its notes.
+  The numerator is the row's own first-token wait, **never reduced by `warm_gate_ms`** (#928's amendment,
+  comment 30515): #211 stamps the gate and then restarts the attempt clock (`proxy/router.py:5046`), so a
+  row whose load column is non-zero never contained that load in its wait — subtracting priced a 1 000 ms
+  prefill behind a 500 ms load as 500. Refused rows are counted on the pair, so `prefill=UNMEASURED` can
+  say "this ledger cannot see loads" instead of "the window was short", and `sim_engine` says the same in
+  its notes.
 * **E — a missing cache count means zero cached.** A machine that reports no cached count at all (#437's
   LM Studio shape) has no `uncached_tokens` on any row; #931 called that unsamplable. It is now divided by
   `prompt_tokens`, the same rule `monitor/analytics._uncached_prompt` already applies to every rate the
@@ -1451,8 +1451,10 @@ beside it. So the reader prints the comparison and leaves the judgement with the
 lease off the column, which is what #381's ceiling is.
 
 **Schema bumps are not optional fields.** Schema 2 added the kind; schema 3 added the warm gate (#930);
-schema 4 records which rows were allowed to be a prefill sample and over what denominator (#928). A
-sidecar without any of them does not merely lack a column: it answers "whose costs are these?", "can this
+schema 4 records which rows were allowed to be a prefill sample and over what denominator (#928); schema 5
+makes the prefill numerator the row's own first-token wait, never less `warm_gate_ms` (#928's amendment —
+#211 restarts the attempt clock, so the load was never inside that wait and subtracting under-reported it).
+A sidecar without any of them does not merely lack a column: it answers "whose costs are these?", "can this
 machine's ledger show a load at all?" and "is this `ms/1k` a prefill or a load wearing a prefill unit?" with
 silence, and those are the questions that decide whether the numbers mean anything. Re-reading a window takes
 a few minutes and asks nothing of the fleet beyond two admin `GET`s, so `load()` refuses an older file and
