@@ -1582,6 +1582,14 @@ generated name is coerced as well. `public_url` is held to the same character se
 it is printed as a command argument in the client configs, where the Claude Code card quotes nothing, so
 a value that names an address and still splits a shell used to store and be shown as if it worked.
 
+**A tunnel's destination is fixed at deploy, not by the server row (#993).** The agent reads
+`ENGINE_URL` / `--engine-url` once at runtime and `packages/tunnel/src/buncha_ai_tunnel/client.py`
+builds its engine client from that value. The tunnel protocol
+(`packages/router/src/buncha_ai/tunnel/protocol.py`) carries no message that changes a destination, and
+the `engine_url` an agent reports in its `hello` is logged redacted and never obeyed. A server-side
+`engine_url` change therefore cannot retarget a running agent; changing the destination requires
+recreating the agent container. Any future server-driven retarget must reopen this ruling (#993).
+
 All four doors check it: REST create and PATCH, the register and edit forms, and both config-import
 doors on create and on update. A refusal is `422` on the REST API, an error flash on the page, a skipped
 entry with a warning on import. `tests/test_docker_command_injection.py` reads the generated command the

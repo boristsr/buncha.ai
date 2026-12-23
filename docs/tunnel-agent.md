@@ -254,6 +254,12 @@ Worth reading before you point a machine at somebody else's router.
   the same way rather than raised: an exception in the receive loop would end the tunnel and fail every
   other request riding on it. Answer bodies are framed in 4 MiB pieces so an oversized answer cannot push a
   frame past the size limit the connection is read with and take the whole tunnel down with it.
+* **The destination is fixed at deploy.** The agent reads `ENGINE_URL` once from its runtime
+  environment; the tunnel wire protocol carries no frame that changes a destination, and the
+  `engine_url` the agent reports in its `hello` is never obeyed by the router (it is logged redacted
+  for display only). Changing a server row's `engine_url` on the router therefore cannot retarget a
+  running agent — changing where the agent dials means recreating the container. Any future
+  server-driven retargeting must reopen this ruling (#993).
 * **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
   image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
   measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow
