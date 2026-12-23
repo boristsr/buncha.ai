@@ -1936,7 +1936,10 @@ stored one, and a read of it returns only the marker.
   header splitting), and a leading slash that is not doubled, decided through `urlsplit` rather than a
   prefix test. The referer fallback is judged by the same predicate, because a referer is
   caller-supplied too and its path can carry either shape. With nothing usable the answer is `/`; the
-  switch still happens, and the viewer lands on this origin.
+  switch still happens, and the viewer lands on this origin. A value the predicate cannot parse —
+  `//[::1`, `http://[::1`, a referer of `http://[::1/x` — is one of those unusable shapes rather than a
+  failure: `urlsplit` raises on an unclosed IPv6 literal, and that raise was a `500` on the page whose
+  only job is to set a language (#963's amendment, same class as #964's).
 * **This project ships no certificate provisioning (#807).** The router serves plain HTTP and whatever
   fronts it holds the key — no front-end image, no ACME service, and no variable naming a domain or a
   Let's Encrypt address. For a box with no managed proxy in front of it,

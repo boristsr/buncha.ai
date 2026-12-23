@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from buncha_ai.admin.web import _locale_return_path
+from buncha_ai.admin.web import _locale_return_path, _on_this_origin
 from buncha_ai.main import app
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -132,3 +132,29 @@ def test_the_switch_is_documented_as_origin_local():
     docs = Path("docs").resolve()
     text = "\n".join(f.read_text(encoding="utf-8") for f in docs.glob("*.md"))
     assert "#963" in text
+
+
+# --------------------------------------------------------------------------- #964's amendment (#963)
+def test_a_target_urlsplit_cannot_parse_returns_home_rather_than_fifty() -> None:
+    """`//[::1` is neither a path nor a host: `urlsplit` raises, and the page must answer.
+
+    Before this, `POST /locale` with that value failed with `ValueError: Invalid IPv6 URL` inside
+    `_on_this_origin`, so a language switch answered 500 on the panel. The answer is the one the guard
+    already gives a value it cannot read: the viewer lands on `/`.
+    """
+    for target in ("//[::1", "http://[::1", "//[::1]:bad"):
+        with TestClient(app) as client:
+            r = _post_locale(client, return_to=target)
+            assert r.status_code == 303, f"{target!r} answered {r.status_code}: {r.text[:120]}"
+            assert r.headers["location"] == "/", f"{target!r} redirected to {r.headers['location']!r}"
+
+
+def test_an_unparseable_referer_is_no_page_to_return_to() -> None:
+    """The referer half of the same helper is the other place `urlsplit` was called unguarded."""
+    assert _path("", referer="http://[::1/some/page") == "/"
+
+
+def test_the_guard_itself_answers_a_value_it_cannot_parse_with_false() -> None:
+    """The predicate is the mechanism: a value it cannot parse is not this origin."""
+    for value in ("//[::1", "http://[::1", "//[::1]:bad"):
+        assert _on_this_origin(value) is False, value

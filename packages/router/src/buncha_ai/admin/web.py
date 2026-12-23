@@ -682,7 +682,15 @@ def _on_this_origin(value: str) -> bool:
     if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
         return False
     value = value.strip()
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # `//[::1` and `http://[::1` are neither a path nor a whole host: `urlsplit` raises rather than
+        # answering, and a raise here is a 500 on a page whose only job is to set a language. Refusing
+        # is the answer the guard already gives a value it cannot read, and it is the safe one — the
+        # caller goes to `/`, not somewhere the router never decided on (#964's amendment names the
+        # same hole in the origin floor).
+        return False
     if parts.scheme or parts.netloc:
         return False
     # `//host` reaches here with no scheme, and a browser turns it into one.
@@ -703,7 +711,10 @@ def _locale_return_path(request: Request, candidate: str) -> str:
         return candidate.strip()
     referer = request.headers.get("referer", "")
     if referer:
-        path = urlsplit(referer).path
+        try:
+            path = urlsplit(referer).path
+        except ValueError:
+            return "/"          # an unparseable referer is no evidence of a page to return to
         if _on_this_origin(path):
             return path
     return "/"
