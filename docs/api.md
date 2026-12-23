@@ -27,8 +27,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) and the engine's own `architecture` modality lists (#800); a profile's entry says what every member offers — §4, §10. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
-| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. Engine-reported fields ride through; `capabilities`, `context_length` and `architecture` are written by the same read the listing uses, so the two never disagree (#800). |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) and the engine's own `architecture` modality lists (#800); an OpenAI-shaped entry also carries `reasoning_levels`, the thinking levels this id takes (#1031) — §5. A profile's entry says what every member offers — §4, §10. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
+| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. Engine-reported fields ride through; `capabilities`, `context_length`, `architecture` and `reasoning_levels` are written by the same read the listing uses, so the two never disagree (#800, #1031). |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
 | `POST /v1/images/edits` | multipart | File part forwarded byte-for-byte. |
@@ -89,14 +89,15 @@ engine did not say (#66). The relay is untouched either way: `response.completed
 byte-for-byte and no usage event is stripped from a Responses stream, because nothing was injected into
 it.
 
-**Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
-stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
-JSON object is added to the body — but only for fields the request did **not** set. A value your
-request sent is never overwritten. This applies to chat completions, completions, and responses
-requests; embeddings, image, audio, moderation and **decision** (#913) bodies are forwarded with no
-injection, and
-warm-up probes never carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`,
-`stream`, `previous_response_id`) cannot carry a default at all.
+**Per-model generation defaults (#150)** and **virtual-model defaults (#992)** are then filled in:
+each field resolves **request > virtual model > answering model row** — a value the request sent is
+never overwritten; a field it left unset takes the profile's `params` when the request named a virtual
+model; anything still unset takes the stored default on the row of the model that answers (the
+**Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`). This applies to chat completions,
+completions, and responses requests (and compact); embeddings, image, audio, moderation, **decision**
+(#913) and Anthropic `/v1/messages` bodies are forwarded with no injection, and warm-up probes never
+carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`, `stream`,
+`previous_response_id`) cannot carry a default at all.
 
 **Nothing judges what one of those fields says (#504).** The router treats the values as opaque: a stored
 `reasoning_effort` is not checked against the model's declared thinking levels (#502) or against anything
@@ -287,20 +288,30 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   registers a server whose name is that org in some case, which is the cost the ruling accepted.
   Everything after the first slash is the engine's identifier and is compared byte-for-byte, the catalog
   keeps offering the stored spelling, and the request log records the string the client sent.
+- **A leading slash is a last-chance fallback (#981).** The caller's string is tried exactly as sent
+  first; only when nothing matches is one leading `/` removed and the matching retried (so `/gemma`
+  and `/google/gemma` reach `gemma` and `google/gemma`, while a model literally advertised as
+  `/something` stays reachable and is never moved). Interior doubled slashes are never collapsed, the
+  prefix still folds and the engine half still stays byte-for-byte, and a successful normalisation
+  happens once before conversation identity and the connection pin are looked up so changing spelling
+  does not lose residency. When even the stripped spelling matches nothing the 404 keeps the caller's
+  original spelling and names the stripped one as the nearest candidate: *"The model '/gemma-4-12b' is
+  not available to this key — did you mean 'gemma-4-12b'?"*.
 - **Virtual profiles prefer the model last used on a server** (#82). Models unload on engines over
   time, so when a profile resolves to a concrete model on a given server, the router biases toward the
   model that most recently served a request successfully there (a short-lived signal, TTL
   `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
   to normal pool order when the signal is absent, aged out, or not part of the server's offering. This
   reduces failed/unload surprises without overriding the profile's strategy across servers.
-- **A profile name carries no generation defaults of its own (#701).** A pool decides *which models* may
-  answer the name; *how* a model generates stays with the model. A request that names a profile is filled
-  from the generation defaults stored for the model that actually answers it, each one applied only where
-  your request left that field unset — the same rule, and the same values, as calling that model directly.
-  Two pool entries with different stored defaults therefore answer the same profile request differently,
-  and that is the rule rather than an inconsistency to fix: the pointer has nothing to contribute. Send the
-  field yourself if you want one value every time; a value you sent is never overwritten. Where defaults
-  live and who may write them is `docs/admin-api.md` § *Model generation params*.
+- **A virtual model can carry generation defaults, merged field by field (#992).** A request naming a
+  profile resolves each generation parameter in the order **request > profile > answering model row**: a
+  value your request sent always wins; a field you left unset takes the profile's `params`; one neither
+  names takes the stored default on the row of the model that actually answers it. A profile default is a
+  pool-wide override, so the same profile name answers with the same value whichever entry serves it,
+  while unset fields still inherit from that entry's row. This reverses #701's earlier "a profile carries
+  none" wording. Profile defaults apply on the OpenAI-shaped generation doors only — not Anthropic
+  `/v1/messages`, embeddings, images, audio, moderation or realtime. Where defaults live and who may write
+  them is `docs/admin-api.md` § *Model generation params* and *Virtual profiles*.
 - **A virtual profile never widens a private key (#712).** A pool chooses *which models* a request is
   asked for, never *which machines* are allowed to answer: the entries are resolved inside the caller's
   authorization envelope, so a key with `privacy_mode` sees only its own servers serving them and gets
@@ -432,6 +443,37 @@ measuring before suspecting the thing standing in front of the engine.
 It is not a size limit either. §3's request-body cap and this section's `response_too_large` ceiling both
 **refuse** an oversized body instead of trimming an answer, so a `null` in the middle of a served 200 is
 not what either of them produces.
+
+### Which thinking levels a model takes — `reasoning_levels` (#1031)
+
+An OpenAI-shaped `GET /v1/models` entry and an OpenAI-shaped retrieve body carry one more key:
+
+```json
+{"id": "box-anon/gemma-4B-it", "object": "model", "owned_by": "box-anon", "created": 1766300000,
+ "capabilities": {"reasoning": true}, "context_length": 8192, "architecture": null,
+ "reasoning_levels": {"levels": ["low", "medium", "high"], "off": true, "default": "medium",
+                      "rejected": ["minimal"]}}
+```
+
+It is the router's own answer, not the engine's: #501 reads the menu from the engine's `/props`
+`chat_template_caps`, #502 stores it per model row with an operator's declaration outranking that read,
+and until now only `GET /admin/api/v1/models` showed it. A client therefore had to hardcode an effort
+vocabulary or guess one, and `reasoning_effort` is never checked against the menu on the way through (§3),
+so the guess ended as the engine's 400 naming the level its template rejects.
+
+`levels` is in the engine's own spellings and order, lowest → highest, with the off-spelling removed;
+`off` says whether `reasoning_effort: "none"` is evidenced on **every** host serving the id; `default` is
+the level every host that spoke names, or `null` when they name different ones; `rejected` is what any
+host's template raises on. An id several machines answer for — a bare id, or a virtual profile's pool —
+reports the menu every host accepts, which is the rule the admin snippet picker already uses (#503):
+routing does not ask the caller which machine answers, so a menu naming a level one host rejects is a
+refusal this router advertised. `null` means nobody has said — an unprobed engine, or one host in the set
+that has not answered — and is kept distinct from `"levels": []`, which is an engine that said "this
+template takes none". Press *Refresh models* to ask an engine again.
+
+Nothing else changes: `reasoning_effort` is still forwarded as the caller wrote it, and the router still
+does not rewrite, reject or default it. The key is absent from the Anthropic shape (§10), where the
+thinking knob is `thinking` with a budget rather than an effort name.
 
 If every candidate reports a capability gap, the client gets:
 

@@ -11,10 +11,10 @@ over-long value next to the same value on the door that owns the field:
 | Register server | `name` (200) | created, no flash | 422 `…at most 120 characters` | 200 |
 | Server card | `name` (200) | `Server updated.` | 422 same words | 200 |
 | Keys | `name` (201) | `New key created…` | 422 `…at most 80` | 201 |
-| Users | `username` (120) | `User qqqq… created.` | 422 `…at most 64` | created |
-| Sign-up | `username` (120) | account created | 422 `…at most 64` | created |
+| Users | `username` (121) | `User qqqq… created.` | 422 `…at most 120` | created |
+| Sign-up | `username` (121) | account created | 422 `…at most 120` | created |
 | Invites | `name` (200) | created, **truncated to 120** | 422 same words | 120 |
-| Virtual profile | `name` (201) | `Profile probe-admin/qqqq…` | 422 `…at most 80` | 201 |
+| Virtual profile | `name` (121) | `Profile probe-admin/qqqq…` | 422 `…at most 120` | 201 |
 
 Only the Tokens form read its bound through the door (`_parse_token_name`, #60) — which is the proof
 this was a wiring gap rather than a decision.
@@ -41,6 +41,7 @@ import re
 
 from fastapi.testclient import TestClient
 
+from buncha_ai.account_rules import USERNAME_TOO_LONG
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import (
@@ -298,13 +299,13 @@ def test_a_username_past_the_bound_is_refused_by_the_users_page():
     with TestClient(app) as client:
         _login(client)
         before = _count(User)
-        value, sentence = _too_long("username", 64)
+        value, _sentence = _too_long("username", 120)
         r = client.post("/users", data={"username": value, "password": "bounds-pass-999",
                                         "email": "bounds-long@example.com",
                                         "csrf_token": _csrf(client, "/users")},
                         follow_redirects=False)
         assert r.status_code == 303, r.text
-        assert _error_flash(client, r.headers["location"]) == f"username: {sentence}"
+        assert _error_flash(client, r.headers["location"]) == USERNAME_TOO_LONG
         assert _count(User) == before
 
 
@@ -316,14 +317,14 @@ def test_a_username_past_the_bound_is_an_inline_hint_on_sign_up():
     """
     with TestClient(app) as client:
         before = _count(User)
-        value, sentence = _too_long("username", 64)
+        value, _sentence = _too_long("username", 120)
         r = client.post("/signup", data={"username": value, "password": "bounds-pass-999",
                                          "email": "bounds-signup@example.com",
                                          "csrf_token": _csrf(client, "/signup")},
                         follow_redirects=False)
         assert r.status_code == 422, r.status_code
         assert not r.text.lstrip().startswith("{"), "the answer was a page of JSON"
-        assert sentence in r.text, sentence
+        assert USERNAME_TOO_LONG in r.text
         assert _count(User) == before
 
 
@@ -358,11 +359,11 @@ def test_an_invite_label_past_the_bound_is_refused_rather_than_truncated():
 
 # --------------------------------------------------------------------------- virtual profiles
 def test_a_pool_name_past_the_bound_creates_nothing():
-    """80 is `VirtualProfileCreate.name`'s bound, and a pool name is what every caller types."""
+    """120 is `VirtualProfileCreate.name`'s bound (#1014), and a pool name is what every caller types."""
     with TestClient(app) as client:
         _login(client)
         before = _count(VirtualProfile)
-        value, sentence = _too_long("name", 80)
+        value, sentence = _too_long("name", 120)
         r = client.post("/virtual", data={"name": value, "strategy": "any", "entries": "",
                                           "share_scope": "owner",
                                           "csrf_token": _csrf(client, "/virtual")},
@@ -371,7 +372,7 @@ def test_a_pool_name_past_the_bound_creates_nothing():
         assert _error_flash(client, r.headers["location"]) == f"name: {sentence}"
         assert _count(VirtualProfile) == before
 
-        r = client.post("/virtual", data={"name": "v" * 80, "strategy": "any",
+        r = client.post("/virtual", data={"name": "v" * 120, "strategy": "any",
                                           "entries": "", "share_scope": "owner",
                                           "csrf_token": _csrf(client, "/virtual")},
                         follow_redirects=False)

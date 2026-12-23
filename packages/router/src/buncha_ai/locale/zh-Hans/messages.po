@@ -4746,17 +4746,6 @@ msgstr "请求日志仅记录元数据（模型、状态、延迟、令牌数）
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings"
-" and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: "
-"it is how you diagnose a server, and it identifies a network source, not "
-"an account here."
-msgstr ""
-"来自其他账户但在你拥有的服务器上运行的行，会保留其耗时和令牌数 —— 这属于你的负载 —— "
-"并且显示为「另一个用户」/「另一个用户的密钥」而非具体名称。客户端地址保持可见：这是你诊断服务器的方式，它标识的是网络源而非此处账户。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one "
@@ -5029,29 +5018,6 @@ msgid ""
 "Another account ran this on your server: you see the load it caused, not "
 "who they are."
 msgstr "另一个账号在你的服务器上运行了此操作：你只能看到它造成的加载，而无法看到具体身份。"
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
-"Why this host was asked for a route it does not mount. `never_tried` — it"
-" has never answered &#8220;no such route&#8221; on this path, so this "
-"attempt is what taught the router. `route_answered` — its last answer "
-"here was not a gap, so the route existed and has gone away again. "
-"`forgotten_version` — a re-probe found a different engine family or "
-"version, so the engine&#8217;s route table may have moved. "
-"`forgotten_refresh` — a forced re-probe found the same engine, so the "
-"memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with "
-"it. `known` — the answer arrived while this attempt was already in "
-"flight. No reason here means the row is older than this record, so the "
-"router's state at dispatch is not recorded."
-msgstr ""
-"为什么此主机被请求了它未挂载的路由。`never_tried` —— 它从未在此路径上回答过 "
-"&#8220;无此路由&#8221;，因此本次尝试让路由器知道了该情况。`route_answered` —— "
-"它在此处的最后一次回答并非空缺，说明该路由曾经存在，但现已消失。`forgotten_version` —— "
-"重新探测发现不同的引擎系列或版本，因此引擎&#8217;的路由表可能已发生变动。`forgotten_refresh` —— "
-"强制重新探测找到了相同的引擎，因此因为有人要求重新检查而清除了记忆。`forgotten_reset` —— "
-"服务器行已被删除，记忆也随之消失。`known` —— "
-"在本次尝试进行中收到了回答。此处无原因意味着该行数据早于此记录，因此未记录分发时路由器的状态。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -8312,6 +8278,86 @@ msgstr "· 所有者 %(name)s"
 msgid "· owner deleted user"
 msgstr "· 所有者已删除的用户"
 
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "总计 Tokens：%(figure)s"
+
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "详情"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Sessions"
+msgstr "浏览器会话"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a "
+"copied session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/requests.html
+msgid ""
+"Why this host was asked for a route it does not mount. `never_tried` — it"
+" has never answered &#8220;no such route&#8221; on this path, so this "
+"attempt is what taught the router. `route_answered` — its last answer "
+"here was not a gap, so the route existed and has gone away again. "
+"`forgotten_version` — a re-probe found a different engine family or "
+"version, so the engine&#8217;s route table may have moved. "
+"`forgotten_refresh` — a forced re-probe found the same engine, so the "
+"memory was cleared because someone asked for a fresh look. "
+"`forgotten_reset` — the server row was deleted, so the memory went with "
+"it. `expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so "
+"the host is tried again. `known` — the answer arrived while this attempt "
+"was already in flight. No reason here means the row is older than this record, so the "
+"router's state at dispatch is not recorded."
+msgstr ""
+"为什么此主机被请求了它未挂载的路由。`never_tried` —— 它从未在此路径上回答过 "
+"&#8220;无此路由&#8221;，因此本次尝试让路由器知道了该情况。`route_answered` —— "
+"它在此处的最后一次回答并非空缺，说明该路由曾经存在，但现已消失。`forgotten_version` —— "
+"重新探测发现不同的引擎系列或版本，因此引擎&#8217;的路由表可能已发生变动。`forgotten_refresh` —— "
+"强制重新探测找到了相同的引擎，因此因为有人要求重新检查而清除了记忆。`forgotten_reset` —— "
+"服务器行已被删除，记忆也随之消失。`expired` —— 带有错误正文的 200 响应所留下的 15 分钟记忆已过期&#8217;，因此会再次尝试该主机。`known` —— "
+"在本次尝试进行中收到了回答。此处无原因意味着该行数据早于此记录，因此未记录分发时路由器的状态。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "模型速度详情"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "由 %(name)s 请求"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live "
+"accounts are not affected."
+msgstr "拒绝所有早于这么多天的待处理注册请求？现有账户不受影响。"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "拒绝早于以下天数的待处理请求（天）"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "拒绝旧的待处理请求"
+
 #~ msgid ""
 #~ "nested router: allowed — you have "
 #~ "told the router this server's engine "
@@ -9040,4 +9086,3 @@ msgstr "· 所有者已删除的用户"
 #~ " that gave it the slot after "
 #~ "the fleet award moved it."
 #~ msgstr ""
-

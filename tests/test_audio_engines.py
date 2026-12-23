@@ -64,8 +64,12 @@ from buncha_ai.proxy.single_model import single_model_verdict
 
 KOKORO_IDS = ["tts-1", "tts-1-hd", "kokoro", "gpt-4o-mini-tts"]
 # #197's registry as paths, so a test can say "the battery asked nothing on a routed surface"
-# without naming nine paths by hand and drifting from the registry itself.
+# without naming eleven paths by hand and drifting from the registry itself.
 ROUTE_PATHS = {route.path for route in ROUTES}
+# The two decision doors (#913) are in the registry and in neither audio band: this battery ran before
+# either was dialled, so a fingerprint cycle still asks them, and this file's "asked nothing" assertions
+# hold for the nine surfaces these machines' bands actually measured.
+DECISION_DOOR_PATHS = ["/v1/systemone", "/v1/decisions"]  # registry order, which is dialling order
 PARAKEET_IDS = [
     "parakeet-tdt-0.6b-v3",
     "istupakov/parakeet-tdt-0.6b-v3-onnx",
@@ -265,7 +269,8 @@ def test_kokoro_is_still_caught_when_it_hides_its_schema():
 
 def test_kokoro_settles_its_whole_route_matrix_from_the_shipped_band():
     """Kokoro 0.10.0 mounts one surface and nothing else, and that is what this router's own battery
-    recorded on the live server — so a fingerprint cycle asks it no route question at all."""
+    recorded on the live server — so a fingerprint cycle asks it no route question about the nine it
+    measured, and only the two decision doors #913 added after that measurement exists."""
     app = _kokoro_app()
     calls: list[tuple[str, str]] = []
 
@@ -282,7 +287,7 @@ def test_kokoro_settles_its_whole_route_matrix_from_the_shipped_band():
             line["settled_without_probe"] for line in logs
             if line["event"] == "discovery_route_matrix"
         )
-        assert set(settled) == set(ROUTE_NAMES), (
+        assert set(settled) == set(ROUTE_NAMES) - {"systemone", "decisions"}, (
             f"the band settled {sorted(settled)}; the battery dialled the rest"
         )
         matrix = json.loads(await _matrix(sid))
@@ -293,10 +298,13 @@ def test_kokoro_settles_its_whole_route_matrix_from_the_shipped_band():
 
     _with_server(app, check)
     # `OPTIONS` is what #197's battery spends on a surface it has to ask, so a cycle that settled the
-    # whole table opens none of them. The embeddings POST the cycle *did* send is #64's door-capability
+    # band's nine opens none of them. The embeddings POST the cycle *did* send is #64's door-capability
     # probe — a different question, on a different cadence, and not what a band can settle.
     asked = [path for method, path in calls if method == "OPTIONS" and path in ROUTE_PATHS]
-    assert asked == [], f"the battery dialled {asked} despite the shipped band"
+    assert asked == DECISION_DOOR_PATHS, (
+        f"the battery dialled {asked} despite the shipped band; only the two doors no band measures "
+        "should be open"
+    )
 
 
 def test_kokoro_advertises_what_the_engine_listed_and_claims_no_residency():

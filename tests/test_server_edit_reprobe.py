@@ -18,11 +18,10 @@ Everything here is about that condition and nothing else:
   `upstream_api_key` in the payload is not the same statement as `upstream_api_key` *changed*;
 * **the same path on both surfaces** — the REST PATCH, the web settings form and the enable switch
   all call `discover_server(..., force_reprobe=True)`, and the MCP tool reaches the REST one;
-* **what gates a probe is reachability, not `connect_mode`** (#636) — a tunnel engine is asked from
-  a save while its agent is connected, because the probe travels the tunnel the *Refresh models*
-  button already uses, and nothing is dialled while the agent is away because nobody is there to
-  answer. The enable switch keeps asking nothing of a tunnel row: its agent's cycles keep the rows
-  fresh while it is disabled (#245), so the switch has nothing left to learn;
+* **what gates a probe is reachability, not `connect_mode`** (#636, extended to enables by #1044) —
+  a tunnel engine is asked from a save or an enable while its agent is connected, because the probe
+  travels the tunnel the *Refresh models* button already uses, and nothing is dialled while the
+  agent is away because nobody is there to answer;
 * **answers are re-asked, never written from the form** (#239): a save that re-probes replaces the
   matrix from the origin's replies, and `protocols` still has no writer but discovery.
 """
@@ -389,11 +388,17 @@ def test_a_tunnel_save_re_probes_while_its_agent_is_connected(monkeypatch):
             _form(c, sid, "http://127.0.0.1:59994/", max_concurrent="6")
             assert recorder.forced_for(sid) == 2, recorder.calls
 
-            # The switch is the one save that still asks nothing of a tunnel row (#245): its agent's
-            # cycles keep the model rows current while the row is off, so an enable learns nothing.
+            # #1044: an enable of a connected tunnel row re-probes too. A disabled row gets no
+            # periodic probes, so the enable is when the stale list is refreshed.
             _switch(c, sid, "false")
-            _switch(c, sid, "true")
             assert recorder.forced_for(sid) == 2, recorder.calls
+            _switch(c, sid, "true")
+            assert recorder.forced_for(sid) == 3, recorder.calls
+
+            # The REST enable route obeys the same connected-agent rule as the panel switch.
+            assert c.post(f"/admin/api/v1/servers/{sid}/disable").status_code == 200
+            assert c.post(f"/admin/api/v1/servers/{sid}/enable").status_code == 200
+            assert recorder.forced_for(sid) == 4, recorder.calls
         finally:
             registry.unregister(sid, conn)
 

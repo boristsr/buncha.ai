@@ -8,6 +8,12 @@ nothing on this surface touches another account's state).
 
 The evaluation lives in `proxy/eligibility.py::authorized_servers`, inside the share-scope
 envelope and after the private-key confinement, per the ruling (ticket #691, comment 23293).
+
+#1017 amended #691's target rule for servers: a server can be excluded only when the caller can see it
+(`analytics.server_is_visible()` — own, `share_scope: all`, or a grant), so a missing id and an
+invisible one answer the same `404` and the endpoint cannot be used to enumerate the fleet. The owner
+half is unchanged: every username is public on the Leaderboard (#645), so an owner id is not a secret.
+Entries written before the amendment still resolve their targets with #962's withholding rule.
 """
 from __future__ import annotations
 
@@ -88,13 +94,13 @@ async def create_blacklist_entry(
 ) -> BlacklistEntryOut:
     """Add one exclusion. Exactly one of `server_id` / `owner_id`; a duplicate answers 409.
 
-    The target must exist and not be tombstoned: an exclusion of a row that no longer exists
-    would be a row nothing can ever act on, and the account deserves the refusal rather than a
-    silent no-op. Blacklisting *yourself* as an owner is refused — the ruling's ask is excluding
-    another account's fleet, and a row excluding one's own servers wholesale would take the
-    account's own traffic down with no one to tell it why. Blacklisting one of your own servers
-    is allowed: the ruling says "independent of who owns them", and an account that wants its
-    own machine out of its own rotation has said so in as many words.
+    The target must exist and not be tombstoned, and a server target must be visible to the caller
+    (#1017): an invisible server and a missing id both answer `404`, so ids cannot be walked to
+    enumerate the fleet. Blacklisting *yourself* as an owner is refused — the ruling's ask is
+    excluding another account's fleet, and a row excluding one's own servers wholesale would take
+    the account's own traffic down with no one to tell it why. Blacklisting one of your own servers
+    is allowed: an account that wants its own machine out of its own rotation has said so in as many
+    words.
     """
     if (body.server_id is None) == (body.owner_id is None):
         raise HTTPException(
@@ -111,7 +117,9 @@ async def create_blacklist_entry(
         )
     if body.server_id is not None:
         server = await db.get(Server, body.server_id)
-        if server is None or server.deleted_at is not None:
+        if server is None or server.deleted_at is not None or not await server_is_visible(
+            db, server.id, user_id=user.id, is_admin=admin_authority_holds(user)
+        ):
             raise HTTPException(status_code=404, detail="Server not found")
         existing = (
             await db.exec(

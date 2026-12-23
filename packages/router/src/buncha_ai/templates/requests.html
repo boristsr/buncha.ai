@@ -23,35 +23,29 @@
       <a href="{{ range_url }}">{% trans %}Back to the last {{ window }} hours{% endtrans %}</a>
     </p>
   {% else %}
-    <p class="muted">
-      {% trans %}Window:{% endtrans %}
+    <div class="filter-buttons" role="group" aria-label="{% trans %}Window:{% endtrans %}">
+      <span class="muted">{% trans %}Window:{% endtrans %}</span>
       {# The range chips are unit abbreviations (`1h`, `30d`), not words a locale would reorder, so
          they stay as the page wrote them — #353's rule is a catalog holds copy, not every glyph. #}
-      <a class="{{ 'active' if window == 1 else '' }}" href="/requests?window=1">1h</a> ·
-      <a class="{{ 'active' if window == 24 else '' }}" href="/requests?window=24">24h</a> ·
-      <a class="{{ 'active' if window == 168 else '' }}" href="/requests?window=168">7d</a> ·
-      <a class="{{ 'active' if window == 720 else '' }}" href="/requests?window=720">30d</a>
-      {# #391: the corpus's first real plural site. `{{ 's' if window != 1 else '' }}` is English's
-         one-form rule written by hand in the template, and no other language honours it, so this uses
-         `{% pluralize %}` — which extracts as the `(singular, plural)` pair `ngettext` needs and is
-         the reason `i18n` installs `ngettext` at all. Byte-identical English in both cases: the two
-         forms are the two strings the conditional was producing. #}
+      <a class="btn btn-secondary{{ ' active' if window == 1 else '' }}"{% if window == 1 %} aria-current="page"{% endif %} href="/requests?window=1">1h</a>
+      <a class="btn btn-secondary{{ ' active' if window == 24 else '' }}"{% if window == 24 %} aria-current="page"{% endif %} href="/requests?window=24">24h</a>
+      <a class="btn btn-secondary{{ ' active' if window == 168 else '' }}"{% if window == 168 %} aria-current="page"{% endif %} href="/requests?window=168">7d</a>
+      <a class="btn btn-secondary{{ ' active' if window == 720 else '' }}"{% if window == 720 %} aria-current="page"{% endif %} href="/requests?window=720">30d</a>
+      {% set window_note %}
       {% if admin_view %}
-        — {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
+        {% trans n=window %}last {{ n }} hour{% pluralize %}last {{ n }} hours{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
       {% else %}
-        — {% trans n=window %}last {{ n }} hour for your requests and the requests that ran on servers you own{% pluralize %}last {{ n }} hours for your requests and the requests that ran on servers you own{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
+        {% trans n=window %}last {{ n }} hour for your requests and the requests that ran on servers you own{% pluralize %}last {{ n }} hours for your requests and the requests that ran on servers you own{% endtrans %}. {% trans %}Latest 100 requests.{% endtrans %}
       {% endif %}
-    </p>
+      {% endset %}
+      <span class="muted" title="{{ window_note | striptags | trim }}">{{ window_note | striptags | trim }}</span>
+    </div>
   {% endif %}
-  <p class="muted">
-    {% trans %}View:{% endtrans %}
-    <a class="{{ 'active' if not errors_only else '' }}" href="/requests?{{ view_query }}">{% trans %}All requests{% endtrans %}</a> ·
-    <a class="{{ 'active' if errors_only else '' }}" href="/requests?{{ view_query }}&errors_only=1">{% trans %}Errors only{% endtrans %}</a>
-    {# #391: the whole definition of "failed" is one message, including the ticket references and the
-       wire words inside backticks. Splitting it at the colon would let a translator reorder halves of
-       a single definition. #}
-    — {% trans trimmed %}every row the router counts as failed: an engine 4xx or 5xx, a transport failure, and the router's own admission refusals. A refusal row names no server, because the router answered it before choosing one.{% endtrans %}
-  </p>
+  <div class="filter-buttons" role="group" aria-label="{% trans %}View:{% endtrans %}">
+    <span class="muted">{% trans %}View:{% endtrans %}</span>
+    <a class="btn btn-secondary{{ ' active' if not errors_only else '' }}"{% if not errors_only %} aria-current="page"{% endif %} href="/requests?{{ view_query }}">{% trans %}All requests{% endtrans %}</a>
+    <a class="btn btn-secondary{{ ' active' if errors_only else '' }}"{% if errors_only %} aria-current="page"{% endif %} href="/requests?{{ view_query }}&errors_only=1" title="{% trans trimmed %}every row the router counts as failed: an engine 4xx or 5xx, a transport failure, and the router's own admission refusals. A refusal row names no server, because the router answered it before choosing one.{% endtrans %}">{% trans %}Errors only{% endtrans %}</a>
+  </div>
   {% if error_class %}
     <p class="muted">
       {% trans %}Filtered by error class:{% endtrans %} <code>{{ error_class }}</code>
@@ -125,12 +119,6 @@
   <p class="muted">
     {% trans %}Request logs record metadata only (model, status, latency, token counts) — never prompt or completion text.{% endtrans %}
   </p>
-  {% if not admin_view %}
-    <p class="muted">
-      {% trans trimmed %}A row from another account that ran on a server you own keeps its timings and token counts — that is your load — and reads "another user" / "another user's key" instead of naming them. The client address stays: it is how you diagnose a server, and it identifies a network source, not an account here.{% endtrans %}
-    </p>
-  {% endif %}
-
   {% if requests %}
     <div class="table-scroll">
     <table class="data request-log">
@@ -194,7 +182,7 @@
             <td>{% if r.server_name or r.server_id is not none %}{% if r.server_display_name %}<span title="{{ r.server_name }}">{{ r.server_display_name }}</span>{% else %}{{ r.server_name or '' }}{% endif %} <span class="muted">#{{ r.server_id }}</span>{% elif r.relay_server_id is not none %}<span class="muted">relay ·</span> {% if r.relay_server_display_name %}<span title="{{ r.relay_server_name }}">{{ r.relay_server_display_name }}</span>{% else %}{{ r.relay_server_name or '' }}{% endif %} <span class="muted">#{{ r.relay_server_id }}</span>{% else %}—{% endif %}</td>
             <td class="{{ 'badge-err' if r.status >= 400 else 'badge-ok' }}">{{ r.status }}</td>
             {# #125: why the attempt failed (transport_error rows show status 0 here) #}
-            <td>{% if r.error_class %}{{ r.error_class }}{% if r.gap_reason %} <span class="muted" title="{{ _('Why this host was asked for a route it does not mount. `never_tried` — it has never answered &#8220;no such route&#8221; on this path, so this attempt is what taught the router. `route_answered` — its last answer here was not a gap, so the route existed and has gone away again. `forgotten_version` — a re-probe found a different engine family or version, so the engine&#8217;s route table may have moved. `forgotten_refresh` — a forced re-probe found the same engine, so the memory was cleared because someone asked for a fresh look. `forgotten_reset` — the server row was deleted, so the memory went with it. `known` — the answer arrived while this attempt was already in flight. No reason here means the row is older than this record, so the router\'s state at dispatch is not recorded.') }}">{{ r.gap_reason }}</span>{% endif %}{% if r.admission_note %} <span class="muted" title="{{ _('Which hosts admission ruled out on the way to this refusal, as `server_id:reason`. `capability(flags)` &#8212; the host answered false to a capability this request needs. `route(source)` &#8212; a trusted verdict rules this surface out on that host: `origin-answer` is the engine&#8217;s own answer, `known-by-version` the shipped support matrix at its exact family and version. `gap_memory` &#8212; this router already knows that host has no such route. `load_failed` &#8212; its last load failed and the window is still running. `swap_cooldown` &#8212; serving it would mean a swap the cooldown forbids. `availability` &#8212; the server&#8217;s availability mode blocks that model. `protocol` &#8212; that server&#8217;s wires do not speak this door&#8217;s dialect. `not_advertised` &#8212; nothing advertises that model id. `offline` &#8212; degraded, disconnected or switched off. `owner_parked` &#8212; its owner&#8217;s account is deactivated. `not_shared` &#8212; this key is not granted that server. `blacklisted` &#8212; the caller&#8217;s routing blacklist rules it out. `queue_full` &#8212; at its cap and its queue. `warming` &#8212; held out by the warm gate. `queue_timeout` &#8212; the wait on that host ran out. `server_offline` &#8212; it died while this request waited on it. `client_cancelled` &#8212; the caller hung up. A long list is cut with `(+N more)`. No note means nothing was ruled out, or the row is older than this record.') }}">{{ r.admission_note }}</span>{% endif %}{% else %}—{% endif %}</td>
+            <td>{% if r.error_class %}{{ r.error_class }}{% if r.gap_reason %} <span class="muted" title="{{ _('Why this host was asked for a route it does not mount. `never_tried` — it has never answered &#8220;no such route&#8221; on this path, so this attempt is what taught the router. `route_answered` — its last answer here was not a gap, so the route existed and has gone away again. `forgotten_version` — a re-probe found a different engine family or version, so the engine&#8217;s route table may have moved. `forgotten_refresh` — a forced re-probe found the same engine, so the memory was cleared because someone asked for a fresh look. `forgotten_reset` — the server row was deleted, so the memory went with it. `expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host is tried again. `known` — the answer arrived while this attempt was already in flight. No reason here means the row is older than this record, so the router\'s state at dispatch is not recorded.') }}">{{ r.gap_reason }}</span>{% endif %}{% if r.admission_note %} <span class="muted" title="{{ _('Which hosts admission ruled out on the way to this refusal, as `server_id:reason`. `capability(flags)` &#8212; the host answered false to a capability this request needs. `route(source)` &#8212; a trusted verdict rules this surface out on that host: `origin-answer` is the engine&#8217;s own answer, `known-by-version` the shipped support matrix at its exact family and version. `gap_memory` &#8212; this router already knows that host has no such route. `load_failed` &#8212; its last load failed and the window is still running. `swap_cooldown` &#8212; serving it would mean a swap the cooldown forbids. `availability` &#8212; the server&#8217;s availability mode blocks that model. `protocol` &#8212; that server&#8217;s wires do not speak this door&#8217;s dialect. `not_advertised` &#8212; nothing advertises that model id. `offline` &#8212; degraded, disconnected or switched off. `owner_parked` &#8212; its owner&#8217;s account is deactivated. `not_shared` &#8212; this key is not granted that server. `blacklisted` &#8212; the caller&#8217;s routing blacklist rules it out. `queue_full` &#8212; at its cap and its queue. `warming` &#8212; held out by the warm gate. `queue_timeout` &#8212; the wait on that host ran out. `server_offline` &#8212; it died while this request waited on it. `client_cancelled` &#8212; the caller hung up. A long list is cut with `(+N more)`. No note means nothing was ruled out, or the row is older than this record.') }}">{{ r.admission_note }}</span>{% endif %}{% else %}—{% endif %}</td>
             <td>{{ r.queue_wait_ms | nsep }}</td>
             <td>{{ r.warm_gate_ms | nsep }}</td>
             <td>{{ r.ttft_ms | nsep }}</td>

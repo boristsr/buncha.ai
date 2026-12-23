@@ -8,8 +8,8 @@ rows still has every day the router has served. The fold is additive, because th
 continuously and a day's rows can be folded by several runs before the day is gone.
 
 #293 added the deletion vault to the same loop rather than giving it its own scheduler: one cadence
-owns every retention rule, so a row's age is decided in one place and the report shows all five tables
-together. The vault's own module supplies the rule (`pii_vault.purge_expired`), because the vault has a
+owns every retention rule, so a row's age is decided in one place and the report shows all six tables
+together. #1023 added `pending_signup` expiry to the same pass, so a squatted username has a deadline. The vault's own module supplies the rule (`pii_vault.purge_expired`), because the vault has a
 condition the other tables do not — a held row is not purged however old it is — and its cutoff clamps
 to the 90-day ceiling rather than trusting the setting alone.
 
@@ -36,6 +36,7 @@ from ..db import get_engine, get_session_factory
 from ..logging_config import get_logger
 from ..models import (
     ConnectionPin,
+    PendingSignup,
     RequestDayStats,
     RequestLog,
     ResponseState,
@@ -178,6 +179,15 @@ async def prune_expired() -> dict[str, int]:
         ):
             result = await session.exec(stmt)
             counts[name] = int(result.rowcount or 0)
+        pending_days = int(settings.pending_signup_expiry_days)
+        if pending_days > 0:
+            pending_cutoff = now - timedelta(days=pending_days)
+            pending_result = await session.exec(
+                delete(PendingSignup).where(PendingSignup.requested_at < pending_cutoff)
+            )
+            counts["pending_signup"] = int(pending_result.rowcount or 0)
+        else:
+            counts["pending_signup"] = 0
         await session.commit()
         counts["deletion_vault"] = await purge_vault_rows(session, now=now)
     return counts

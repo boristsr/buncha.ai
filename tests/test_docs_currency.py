@@ -632,26 +632,18 @@ def test_every_per_minute_guard_is_named_in_the_multi_worker_paragraph() -> None
 
 
 # --------------------------------------------------------------------------- logout semantics (#966)
-def test_both_guides_say_signing_out_is_this_browser_only() -> None:
-    """#966: a user who signs out on a shared machine must be told what that did not do.
-
-    There is no server-side session store, so `/logout` clears this browser's cookie and leaves a
-    copied `lr_session` valid until it expires or one of the four revocations reaches it. The review's
-    alternative (a per-account generation checked per request) is #1021, so the honest shipped answer
-    is the plain statement — and a guard, because "Logout deletes the cookie locally" reads like a
-    revocation to anyone doing incident response.
-    """
+def test_both_guides_describe_both_sign_out_operations() -> None:
+    """#966, #1021: current-browser sign-out and all-browsers sign-out are two distinct operations."""
     auth_text = AUTHENTICATION.read_text(encoding="utf-8")
     sec_text = SECURITY.read_text(encoding="utf-8")
-    assert "Signing out ends this browser, not the account" in auth_text
-    assert "Signing out is this browser only" in sec_text
+    assert "There are two sign-out operations" in auth_text
+    assert "Sign out all browsers" in auth_text and "Sign out all browsers" in sec_text
+    assert "sessions_invalidated_at" in auth_text and "sessions_invalidated_at" in sec_text
     assert "Logout deletes the cookie locally." not in auth_text
-    # The four acts that really do revoke, named beside the statement, or the sentence leaves the
-    # reader with no recovery path at all.
-    bullet = auth_text[auth_text.index("Signing out ends this browser"):][:900]
+    bullet = auth_text[auth_text.index("There are two sign-out operations"):][:1200]
     for revocation in ("password change", "deletion", "session epoch", "session_secret"):
         assert revocation in bullet, f"{revocation} is not named in the logout statement"
-    assert "#1021" in bullet, "the open question is not pointed at"
+    assert "#1021" in bullet
 
 
 
@@ -674,7 +666,8 @@ def test_the_agent_guide_says_what_a_frame_may_name() -> None:
     assert listed == set(ENGINE_METHODS), (
         f"the guide's verb set differs from the client's: {sorted(listed ^ set(ENGINE_METHODS))}"
     )
-    for code in ("bad_request_frame", "handshake_refused"):
+    for code in ("bad_request_frame", "handshake_refused", "bad_frame", "body_too_large",
+                 "too_many_requests"):
         assert code in text, f"the guide does not name {code}"
         assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
 
