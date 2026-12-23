@@ -5581,12 +5581,23 @@ msgstr "由 %(name)s 所有，并与你共享。你可以将其路由至此；�
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Disable: no new requests are admitted. Anything still waiting for this "
-"server goes to another server that can serve it, or is refused where none"
-" can, and only the request already running finishes on its own. Its "
-"tunnel agent stays connected and keeps refreshing the model list, so this"
-" card still reads online while disabled. Disconnecting or deleting the "
-"server is what ends that."
-msgstr "禁用：不再接收新请求。任何仍在等待此服务器的请求都会转至其他可服务的服务器，若无可用服务器则会被拒绝，只有正在运行的请求会自行运行完毕。其代理进程保持连接并持续刷新模型列表，因此在禁用状态下，此卡片仍显示为在线。断开连接或删除服务器将终止此状态。"
+"server goes to another server that can serve it, or is refused where none "
+"can, and only the request already running finishes on its own. Its tunnel "
+"agent stays connected, but the router asks this engine nothing while it is "
+"off — no request, no health check, no model refresh — so this card keeps "
+"the status the last probe left and its last-seen time stops moving. "
+"Disconnecting or deleting the server is what ends that connection."
+msgstr "禁用：不再接收新请求。任何仍在等待此服务器的请求都会转至其他可服务的服务器，若无可用服务器则会被拒绝，只有正在运行的请求会自行运行完毕。其代理进程保持连接，但在关闭期间路由器不会询问该引擎——没有请求、没有健康检查、没有模型刷新——因此此卡片保留上次探测留下的状态，其最后可见时间也停止移动。断开连接或删除服务器才会终止该连接。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
+msgstr "启用：重新可路由，其固定项与已存储的模型行保持不变。只要引擎能够回答，此刻就会再次询问它——直连服务器总是如此，隧道服务器则在其代理进程已连接时——因此长时间关闭的机器会以最新的模型列表恢复。代理进程不在时无人可问，此行将按其上次报告的内容应答，直到它重新连接，或你点击「刷新模型」。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -5601,10 +5612,6 @@ msgid ""
 "URL of this server aims at a private or loopback address. Turn that "
 "switch back on in Settings, and this server returns by itself."
 msgstr "当私有引擎 URL 开关关闭时，无法启用：此服务器的引擎 URL 指向私有或回环地址。请在设置中重新开启该开关，此服务器将自动恢复。"
-
-#: packages/router/src/buncha_ai/templates/servers.html
-msgid "Enable: routable again; its pins and discovered models are unchanged."
-msgstr "启用：恢复可路由状态；其固定内容和已发现的模型保持不变。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "(an administrator) changed this server"

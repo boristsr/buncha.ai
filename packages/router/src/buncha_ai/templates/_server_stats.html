@@ -264,8 +264,9 @@
                  dashboard poll (#120) refreshes without a reload. Health status is deliberately
                  never withheld — a grantee must know whether a server they route to is reachable.
                  #348: the enable badge beside it, because #245 settled that a disable leaves the
-                 health status alone — a parked engine's agent stays connected and keeps listing its
-                 models — so `online` on this column is not a claim that the machine takes requests.
+                 health status alone — the agent's socket stays up while the router asks that engine
+                 nothing at all, which is #937's ruling rather than a probe the switch skipped — so
+                 `online` on this column is not a claim that the machine takes requests.
                  The badge is the page's own answer to that, and the badge's id is a poll hook for
                  the same reason the status span's is: an engine the operator stops while the page is
                  open has to stop reading as routable without a reload. #}

@@ -231,10 +231,17 @@ replacement and revoke the old row.
 - The handshake checks only that the server is not tombstoned — it does not check `enabled` or the
   owner's account state. **That is the decision, not a gap** (#245): disabling is a routing switch, not
   a connection cut. The switch does reach the queue — #406 releases the callers parked on the machine,
-  it does not drain them — but not the socket. A disabled server's agent stays connected, keeps
-  reporting the engine's health, and keeps refreshing its model rows, so its status still reads `online`
-  while disabled and
-  re-enabling needs no agent restart and no forced re-probe. What says it is parked is a **second
+  it does not drain them — but not the socket. It does stop **asking** (#937, ruling A): the health loop
+  probes only an enabled server (`monitor/health.py`), and that loop is the router's only periodic
+  discovery caller, so a disabled machine receives nothing from the router at all — no request, no probe,
+  no model refresh. That is what the switch is for: an operator may be keeping a room quiet, and a health
+  check would spin the engine up. Its `status` therefore keeps whatever the last probe said, its
+  `last_seen_at` stops moving, and its model rows are what discovery last wrote — at the agent's connect,
+  or at the last *Refresh models*. Re-enabling needs no agent restart, and it re-asks the engine the
+  questions *Refresh models* asks whenever the engine can answer (#328, #636, #1044): always for a direct
+  row, and for a tunnel row while its agent is connected. With a tunnel agent away nobody can be asked, so
+  that enable succeeds and the row answers from what its agent last reported until it reconnects or someone
+  presses *Refresh models*. What says it is parked is a **second
   badge** beside that status, on every page that lists the server: `disabled` for the owner's switch,
   `guard off` for #277's revocation switch, `address off` for #289's address guard, with a tooltip
   naming which stop is in effect and who can end it (#194). It was the Servers card alone until

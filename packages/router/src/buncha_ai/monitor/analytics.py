@@ -1349,10 +1349,11 @@ async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool
             "status_label": status_display(s.status),
             "status_note": status_note(s.status),
             # #348: the enable flag travels beside the health status, and it is deliberately **not**
-            # in `OWNER_ONLY_SERVER_FIELDS`. #245 settled that disabling leaves `status` alone — a
-            # disabled engine's agent stays connected and keeps refreshing its model list — so a row
-            # that carries only `status` reads `online` for a machine the owner took out of rotation,
-            # and the Servers page had to be the only place that said otherwise. A grantee already
+            # in `OWNER_ONLY_SERVER_FIELDS`. #245 settled that disabling leaves `status` alone, and #937
+            # ruled what else the switch stops: a disabled machine is not probed and not discovered, so
+            # the status here is the last probe's answer rather than a current one, and a row that
+            # carries only `status` reads `online` for a machine the owner took out of rotation.
+            # The Servers page had to be the only place that said otherwise. A grantee already
             # sees this badge on the Servers page, so withholding it here would be the leak's mirror:
             # the one fact a grantee needs to know about a server they route to.
             "enabled": s.enabled,
