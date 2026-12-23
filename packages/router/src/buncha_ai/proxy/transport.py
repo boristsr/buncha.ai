@@ -212,7 +212,7 @@ class _EngineAddressGuardedBackend(httpcore.AsyncNetworkBackend):
             )
         return await self._inner.connect_tcp(
             host=host, port=port, timeout=timeout, local_address=local_address,
-            socket_options=socket_options,  # type: ignore[arg-type]
+            socket_options=socket_options,
         )
 
     async def connect_unix_socket(
@@ -224,7 +224,7 @@ class _EngineAddressGuardedBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         return await self._inner.connect_unix_socket(
             path=path, timeout=timeout,
-            socket_options=socket_options,  # type: ignore[arg-type]
+            socket_options=socket_options,
         )
 
     async def sleep(self, seconds: float) -> None:
