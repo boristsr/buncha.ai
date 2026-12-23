@@ -49,7 +49,7 @@ quick set. `make mirror` is not part of any gate: it pushes every branch to the 
 and it never pushes tags, because a **release** tag is a deliberate act and the repository carries stray
 tags that must not reach the mirror by accident. That is not to say mirroring builds nothing — Gitea runs
 no Actions runner, so the mirror is the only place `images.yml` can run, and #420 made it trigger on a
-`v*` tag **or** a push to `devnext`, which publishes the `dev` family the deployed router is meant to pull
+`v*` tag **or** a push to `dev` (or `main`), which publishes the `dev` / `latest` family the deployed router is meant to pull
 (`docs/deployment.md` §5). A mirror left behind therefore means no image exists for current code: #653
 measured 28 commits and 3 migrations with no build at all.
 
@@ -113,7 +113,7 @@ credential: a trigger a stranger can fire is only harmless if the job behind it 
 `pull_request_target`, which runs the base branch's workflow with base-level access, is asserted absent in
 `tests/test_ci_gates.py` for the same reason. They run **on the mirror**: Gitea has no
 Actions runner and none will be provisioned (ruling 27366: the question is moot at go-live, when this repo
-goes public on GitHub and the pull requests that occur are GitHub PRs), so a push to `origin devnext`
+goes public on GitHub and the pull requests that occur are GitHub PRs), so a push to `origin dev`
 reaches Gitea only and `make mirror` is what moves the ref
 that GitHub gates — the same property `images.yml` needs to publish an image at all (the `make mirror`
 paragraph above, and `docs/deployment.md` §5). Pre-go-live that means the gate fires after the merge, which
@@ -141,7 +141,7 @@ trigger, with a `workflow_dispatch` escape so an older ref can be re-checked by 
 sockets and real clocks (residency holds, queue timeouts, backoff windows) and contains the suite's two
 intermittent members, so per merge it would gate every commit on its flakiest test; per day it still gets
 run. The two sets are disjoint, so together they are the whole suite. The gate workflow's concurrency key
-carries `github.event_name` for one reason: without it, a push to `devnext` during the nightly shares the
+carries `github.event_name` for one reason: without it, a push to `main` during the nightly shares the
 run's cancellation key and kills the slow set halfway through.
 
 ### Dependency refreshes
@@ -422,7 +422,7 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   as test modules (`tests/sim_fleet.py` was #939's last offender), and `tests/test_live_server_ports.py`
   checks the sequence rather than a helper's name: a socket bound to `0` and then closed, in a module that
   builds a uvicorn server.
-  `tests/test_live_server_ports.py` is the fence: nothing pre-picks on `devnext`, and a module that starts
+  `tests/test_live_server_ports.py` is the fence: nothing pre-picks on `dev`, and a module that starts
   again fails with its own name. Where a harness module owns the picking for others, its borrowers are
   guarded with it — #939's first conversion of `test_engine_adapters.py` broke nine tests in
   `test_audio_engines.py`, which had been calling the host's helpers from outside.

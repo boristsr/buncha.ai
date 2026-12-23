@@ -1,7 +1,7 @@
 """#599: the cheap gates run in CI, and the shape of that run is pinned here.
 
 `make lint`, `make typecheck` and `make tycheck` existed only on a developer machine, so a change ruff
-would have caught reached `devnext` silently. #422 is the measured cost: four dead `# type: ignore`
+would have caught reached the integration branch silently. #422 is the measured cost: four dead `# type: ignore`
 comments accumulated precisely because nothing read them, each one hiding a real annotation lie.
 
 `.github/workflows/checks.yml` is the fix. What this file guards is the way a CI gate fails, which is not
@@ -79,7 +79,7 @@ PUBLISH = WORKFLOWS / "images.yml"
 # The three cheap gates #599 names, plus the quick test set ruling 27371 ¶1 added to the same run. Kept as
 # two lists rather than one, because the two halves answer different questions here: the cheap gates are
 # "seconds each", and the quick set is the part whose absence from CI was the whole cost of #422's class of
-# bug reaching `devnext` un-noticed. The slow target is **not** in either list — `SLOW_TARGET` is a thing to
+# bug reaching the integration branch un-noticed. The slow target is **not** in either list — `SLOW_TARGET` is a thing to
 # assert *absent* from the per-merge run.
 GATE_TARGETS = ("lint", "typecheck", "tycheck")
 QUICK_TARGET = "test-quick"
@@ -432,15 +432,34 @@ def test_the_gate_runs_for_the_branches_the_publish_job_builds():
     """Gating a branch that publishes nothing is a run nobody acts on; skipping one that ships is the gap.
 
     The branch list is derived from the publish job's own family table rather than restated, so the two
-    files cannot drift: a new shipping branch has to join the family table to build an image, and the gate
-    follows it there.
+    files cannot drift; `dev` is deliberately ungated (it publishes `:dev`), while `main` publishes the
+    gated `:latest` family (#943).
     """
     families = publish_families()
     branches = triggers(workflow(GATES)).get("push", {}).get("branches", [])
-    assert set(branches) == set(families), (
-        f"gate branches {sorted(branches)} do not match the publishing branches {sorted(families)}"
+    gated = {branch for branch, family in families.items() if family != "dev"}
+    assert set(branches) == gated, (
+        f"gate branches {sorted(branches)} do not match the gated publishing branches {sorted(gated)}"
     )
-    assert families.get("devnext") == "dev", families
+    assert families.get("dev") == "dev" and families.get("main") == "latest", families
+
+
+def test_the_publish_workflow_keeps_no_checks_gate_because_option_3_was_ruled_skipped():
+    """#933 ruled option 3 skipped: the publish path is gated by the branch invariant, not by a re-run.
+
+    Option 2 put required `checks / gates` on `main` with administrator bypass off, so anything mergeable
+    passed the checks before it could publish `:latest`; `dev` is the accepted bleeding-edge path and
+    publishes `:dev` without a checks gate. Option 3 (a redundant verify step inside `images.yml`) was
+    ruled skipped on the record, and option 4 never was. This guard keeps a later "just add the gates to
+    the publish job" edit from quietly returning to the pre-#933 shape (#943).
+    """
+    publish = workflow(PUBLISH)
+    commands = " ".join(str(step.get("run", "")) for step in steps(publish))
+    for target in PER_MERGE_TARGETS:
+        assert f"make {target}" not in commands, (
+            f"images.yml now runs `make {target}`: #933 ruled option 3 skipped, so the checks gate belongs "
+            "on main's branch protection, not inside the publish workflow"
+        )
 
 
 # ------------------------------------------------------------- the tags that get published ---------

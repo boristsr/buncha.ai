@@ -9,7 +9,7 @@
 # `origin` stays Gitea. This workflow lives here so the mirror carries it and can build from it. The
 # consequence is worth stating plainly, because both triggers are affected and the failure is silent: **nothing
 # is published until the ref reaches the mirror**, because Gitea runs no Actions runner. `git push origin
-# devnext` and `git push origin v0.1.2` both succeed and publish nothing; a tag pushed only to `origin` is the
+# dev` and `git push origin v0.1.2` both succeed and publish nothing; a tag pushed only to `origin` is the
 # worst version of this, since it looks like a release and is not one.
 #
 # No registry secret is configured anywhere, on purpose. Actions' built-in `GITHUB_TOKEN` can push to
@@ -36,26 +36,26 @@ name: publish images
 # the image a deployment pulls. Keeping every pull-request trigger off this file is what keeps that grant
 # unreachable from outside, whatever the other workflow is asked to run.
 #
-# A **release tag** is the auditable one and the only one that publishes `latest`. A **push to a branch**
-# publishes that branch's own tag family (#420 ruled `:dev` for the development branch; #525 added
-# `:prevstable` for the rollback branch): the alternative was measured and is worse — an instance used for
+# A **release tag** is the auditable one (cut only from `main`, #933/#943). A **push to a branch**
+# publishes that branch's own tag family: `dev` publishes `:dev`, `main` publishes `:latest`, and the
+# previous `main` build is tagged `:prevstable` before the new one is pushed: the alternative was measured and is worse — an instance used for
 # testing has nothing newer than the last release to pull, so a fix that landed ten commits ago is invisible
 # to it for as long as nobody feels the ceremony of cutting a tag.
 #
-# **This branch is `devnext`, and it publishes `dev`.** It never publishes another branch's family, and no
-# other branch publishes `dev`: the family table in the job below decides, and a branch that is not in it
-# **fails the run** rather than defaulting to somebody else's tag. The reason that is a hard rule and not a
-# convention is one direction of travel — the deployed router pulls `:dev`, so a branch holding older code
-# that wrote `dev` would roll production back through an Actions run nobody deployed.
+# **The branch families are `dev` -> `:dev` and `main` -> `:latest` (#943).** A branch never publishes
+# another branch's family, and a branch that is not in the table **fails the run** rather than defaulting
+# to somebody else's tag: the deployed router pulls `:dev`, so a branch holding older code that wrote
+# `dev` would roll production back through an Actions run nobody deployed.
 on:
   push:
     tags:
       - "v*"
     branches:
       # GitHub evaluates this list from the file on the ref that was pushed, so a run always comes from that
-      # branch's own copy of this file and can never write a family from the wrong branch's copy. `devnext`
-      # here builds `dev`; `dev-prevstable`'s copy lists itself and builds `prevstable`.
-      - "devnext"
+      # branch's own copy of this file and can never write a family from the wrong branch's copy. `dev`
+      # builds `dev`; `main` builds `latest`.
+      - "dev"
+      - "main"
 
 # `contents: read` is the default checkout grant; `packages: write` is the whole point, and it is scoped
 # to this job's token, which expires when the run ends.
@@ -241,10 +241,10 @@ jobs:
       # Which tag family this ref publishes (#525). A branch decides the family, and the family decides every
       # tag name below it.
       #
-      # The table is the safety property in one place: `dev` belongs to `devnext` alone, because the deployed
+      # The table is the safety property in one place: `dev` belongs to `dev` alone, because the deployed
       # router reads `:dev` — a branch holding an older build that wrote `dev` would roll production back
-      # through an Actions run nobody deployed. `dev-prevstable` gets its own family so the known-good build
-      # is pullable without anyone having to move a name to get at it.
+      # through an Actions run nobody deployed. `main` publishes `latest` (gated latest, #933/#943), and
+      # the previous `latest` is moved to `prevstable` before a new main build lands.
       #
       # A branch that is not in the table is an error rather than a default: a default would publish a family
       # some other branch owns, which is the same class of silent failure as the empty-expression bug the
@@ -266,8 +266,8 @@ jobs:
           import os, sys
 
           FAMILIES = {
-              "devnext": "dev",
-              "dev-prevstable": "prevstable",
+              "dev": "dev",
+              "main": "latest",
           }
           ref = os.environ["REF"]
           family = FAMILIES.get(ref)
@@ -284,11 +284,11 @@ jobs:
       # A branch build publishes three tags and none of them is `latest`.
       #
       # The family's moving tag is what makes a permanent reference possible: an instance can point at
-      # `dev` — or at `prevstable` — and never need editing again. That is the whole point of #420: an
+      # `dev` — or at `latest` — and never need editing again. That is the whole point of #420: an
       # instance used for testing could only ever pull the last release, so a fix that landed days ago was
       # invisible to it, and the only way to make it visible was the ceremony of a release — which is
-      # precisely the ceremony that keeps getting skipped. On `dev-prevstable` the same shape serves the
-      # other direction: a box that has to be put back on the build that was known to work.
+      # precisely the ceremony that keeps getting skipped. `prevstable` keeps one previous gated `main`
+      # build for rollback.
       #
       # `<family>-<sha>` exists because the moving tag moves. It is the tag to name when the question
       # "which build was that" is asked after the fact, and it is cheap: same build, second tag. It is also
@@ -334,10 +334,19 @@ jobs:
       # provenance pointer is none of them. Nothing is commented *inside* a `labels: |` block — block scalars
       # have no comment syntax, so a `#` line there is content and reaches the action as a label entry.
       #
-      # Not publishing `latest` from a branch is the load-bearing part of this step. If `latest` moved on every
-      # `devnext` push, then "the router is on `latest`" would stop meaning "the router is on a release", and
-      # the one string an operator can be told without qualification would become the string that cannot be
-      # trusted.
+      # A `dev` push never publishes `latest`; only a gated `main` push or a release tag moves `latest`.
+      - name: Remember the previous main build as prevstable
+        if: github.ref_type != 'tag' && github.ref_name == 'main'
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:latest" >/dev/null 2>&1; then
+            docker buildx imagetools create --tag "$IMAGE:prevstable" "$IMAGE:latest"
+            echo "prevstable now points at the previous latest build"
+          else
+            echo "no previous latest build; first main publish"
+          fi
+
       - name: Metadata (branch)
         if: github.ref_type != 'tag'
         id: meta-dev
@@ -568,7 +577,7 @@ jobs:
           # The family table above, copied for the reason in the job's comment. Do not "fix" this by importing
           # it from there: the file has no module to import from, and keeping the copy is what keeps this job's
           # dependency graph out of the build job's. The test that compares the two is the anti-drift.
-          FAMILY_BY_BRANCH = {"devnext": "dev", "dev-prevstable": "prevstable"}
+          FAMILY_BY_BRANCH = {"dev": "dev", "main": "latest"}
 
           # Which spellings of this run's tags prove the push landed. The release triple is what every document
           # and compose file names; on a branch the moving tag proves the family moved and `<family>-<sha>` is the

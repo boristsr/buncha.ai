@@ -2,7 +2,7 @@
 # ships, and the slow set once a night, on the toolchain `uv.lock` names (#599, ruling 27371).
 #
 # Why a workflow at all: `make lint`, `make typecheck` and `make tycheck` existed only on a developer
-# machine, so a change ruff would have caught reached `devnext` silently. #422 is the cost measured — four
+# machine, so a change ruff would have caught reached the integration branch silently. #422 is the cost measured — four
 # dead `# type: ignore` comments accumulated precisely because nothing read them, each hiding a real
 # annotation lie.
 #
@@ -15,7 +15,7 @@
 # runner ever appears, moving this file is a move, not a new decision.
 #
 # The consequence of the mirror, stated because it is silent: this run happens when the ref reaches
-# **GitHub**. `git push origin devnext` alone reaches Gitea only, so a gate here is a gate on what the
+# **GitHub**. `git push origin <branch>` alone reaches Gitea only, so a gate here is a gate on what the
 # mirror carries — which is also what publishes images. `make mirror` is what moves the ref.
 
 name: checks
@@ -26,15 +26,13 @@ on:
       # The same branch families `images.yml` publishes: a branch that ships is a branch worth gating.
       # GitHub evaluates this from the file on the ref that was pushed, so a run always uses that branch's
       # own copy.
-      - "devnext"
-      - "dev-prevstable"
+      - "main"
   pull_request:
     branches:
       # The gate on a pull request, not just on the push that follows it (#599, maintainer comment 25660):
       # the ruling asks for these checks "on a push or a PR", and gating only after the merge means the
-      # first run that can fail is the one where the change is already on `devnext`. Same two families as
-      # `push:` — `tests/test_ci_gates.py` derives both lists from the publish job's family table, so the
-      # two triggers cannot drift apart.
+      # first run that can fail is the one where the change is already on `main`. `main` is the gated
+      # latest branch; `dev` is the ungated bleeding-edge branch (#943), so only `main` is listed here.
       #
       # `pull_request`, and never `pull_request_target`. The difference is the whole reason the earlier
       # version of this file declined the trigger: `pull_request` checks a fork's merge commit with a
@@ -45,21 +43,20 @@ on:
       # artifact) and why `tests/test_ci_gates.py` asserts `pull_request_target` never appears. The publish
       # workflow keeps taking neither: its `packages: write` grant is a different question, and a fork's
       # pull request still runs nothing there.
-      - "devnext"
-      - "dev-prevstable"
+      - "main"
   schedule:
     # The slow set, once a night, and not on a merge (#599's ruling 27371 ¶2): ~20 min of real sockets and
     # real clocks — residency holds, queue timeouts, backoff windows — plus the two intermittent tests the
     # ruling names (#884's lease tolerance, the MCP auth load flake). Per merge, that class would gate every
     # commit on its flakiest member; per night, it still gets run every day.
     #
-    # `devnext` only, not every shipping family. GitHub fires a scheduled workflow from the file as it sits on
-    # the branch it schedules, so a nightly over `dev-prevstable` would spend twenty minutes re-testing a
-    # branch nothing merged into today.
+    # `main` only, not every shipping branch. GitHub fires a scheduled workflow from the file as it sits on
+    # the branch it schedules, so a nightly over `dev` would spend twenty minutes re-testing a branch
+    # nothing merged into today.
     #
     # Off the hour: every cron on `:00` starts at once, and the free-tier runner pool is busiest then.
     - cron: "23 15 * * *"
-      branches: ["devnext"]
+      branches: ["main"]
   workflow_dispatch:
 
 # Where a pull request actually happens, measured on 2026-12-16 rather than assumed, because it limits what
@@ -147,7 +144,7 @@ jobs:
         run: make tycheck
 
       # The quick set (#354's `-m "not slow"`), added by #599's ruling 27371 ¶1: the cheap gates are seconds
-      # each and catch style, the suite catches behaviour, and a regression that reaches `devnext` because
+      # each and catch style, the suite catches behaviour, and a regression that reaches `main` because
       # nobody ran the suite locally is the hole this closes. Measured here rather than quoted from the
       # ticket: the set is ~4,000 tests and roughly seven minutes, against ~20 for `-m slow` — which is the
       # half the same ruling keeps out of this job (¶2, and the `slow-suite` job below).

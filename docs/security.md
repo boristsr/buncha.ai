@@ -2270,6 +2270,14 @@ For a hostile-admin or multi-tenant deployment:
     the agent without a **classic** `read:packages` token (fine-grained tokens cannot authorise a GHCR
     pull). #418's "Actions settings recorded" comment lists each item with what it closes. Base-image
     digests remain unpinned until a digest refresh job is decided (#1039).
+16. Know what each image family proves (#933, #943). `:dev` is unverified bleeding edge: `dev` takes direct
+    pushes with no PR or checks gate, and publishes the `dev`, `dev-<sha>` and `dev-<stamp>Z` tags for the
+    fast test loop. `:latest` and the `v*` release tags are checks-passed by branch invariant: `main`
+    requires a pull request and the `checks / gates` status check with admin bypass off, publishes `latest`
+    (+ `latest-<sha>` / `latest-<stamp>Z`) on a push, and only `main` cuts `v*` release tags (a recorded
+    convention, since branch protection does not cover tags). Before a new `main` build is pushed, the
+    previous `latest` is retagged `:prevstable`, so `:prevstable` names the previous gated `main` build, not
+    a build from an ungated branch. `devnext` is retired as the integration branch.
 
 ---
 
