@@ -2,7 +2,7 @@
 {# #391: every user-visible string here is a message id, including the ones in `title`,
    `placeholder` and `aria-label`. Three kinds of thing on this page decided the shape:
 
-   - The `<option>` labels carry a **wire word** (`any`, `best`, `owner`, `specific`) with
+   - The `<option>` labels carry a **wire word** (`any`, `preferred_order`, `owner`, `specific`) with
      the page's gloss beside it, and the wire word itself is printed **untranslated** by the
      enum everywhere else on the card (`{{ p.strategy.value }}`, `{{ sc }}`). So a label that
      renamed `any` would make one page name one strategy two ways, and the option labels keep
@@ -59,7 +59,7 @@
     <label>{% trans %}Strategy{% endtrans %} 
       <select name="strategy">
         <option value="any">{% trans %}any (least loaded){% endtrans %}</option>
-        <option value="best">{% trans %}best (pool order){% endtrans %}</option>
+        <option value="preferred_order">{% trans %}preferred order (pool order){% endtrans %}</option>
         <option value="fastest">{% trans %}fastest (EWMA tok/s){% endtrans %}</option>
         <option value="custom">{% trans %}custom (pool order){% endtrans %}</option>
       </select>
@@ -67,7 +67,7 @@
     <div class="pool">
       <ol class="pool-list" data-pool-list></ol>
       <textarea name="entries" class="pool-data" hidden></textarea>
-      <small class="hint">{% trans trimmed %}Add models below, then drag to reorder — that order is the routing ranking only for the best and custom strategies, which step over a machine the router is currently avoiding.{% endtrans %}</small>
+      <small class="hint">{% trans trimmed %}Add models below, then drag to reorder — that order is the routing ranking only for the preferred order and custom strategies, which step over a machine the router is currently avoiding.{% endtrans %}</small>
       {# #711: the picker is searchable. The catalogue is already fully server-rendered here, so the
          search is a client-side filter over the options below — no endpoint, and the page costs one
          pass over a list the browser already has. The `<select>` stays the control of record: it is
@@ -189,7 +189,7 @@
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <label>{% trans %}Strategy{% endtrans %} 
               <select name="strategy">
-                {% for st in ['any', 'best', 'fastest', 'custom'] %}
+                {% for st in ['any', 'preferred_order', 'fastest', 'custom'] %}
                   <option value="{{ st }}" {% if p.strategy.value == st %}selected{% endif %}>{{ st }}</option>
                 {% endfor %}
               </select>
@@ -217,7 +217,7 @@
               {# #916: the maintainer's ruling is that the cards carry too much prose. The actionable
                  core stays on two lines; what re-ranking means moves behind the #144 disclosure
                  shape the Settings page and the server stats rows already use. #}
-              <small class="hint">{% trans trimmed %}Pool order decides the first choice for the `best` and `custom` strategies; `any` and `fastest` re-rank the pool, and a machine the router is avoiding goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
+              <small class="hint">{% trans trimmed %}Pool order decides the first choice for the `preferred_order` and `custom` strategies; `any` and `fastest` re-rank the pool, and a machine the router is avoiding goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where dragging is awkward; ✕ removes just that model.{% endtrans %}</small>
               <details class="stats-more">
                 <summary>{% trans %}How pool re-ranking works{% endtrans %}</summary>
                 <p class="stats-more-hint">{% trans trimmed %}Re-ranking orders the pool by what the router measures: `any` and `fastest` both prefer a warm model, then free slots for `any` and live tokens per second for `fastest`. Your order chooses who is tried first among the machines that can answer.{% endtrans %}</p>

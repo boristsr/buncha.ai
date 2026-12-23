@@ -320,7 +320,7 @@ def test_tombstoned_profile_stops_resolving():
             # REST view of the tombstone: 404 on read, 410 on mutation, idempotent delete.
             assert c.get(f"/admin/api/v1/virtual/{pid}").status_code == 404
             assert c.patch(f"/admin/api/v1/virtual/{pid}",
-                           json={"strategy": "best"}).status_code == 410
+                           json={"strategy": "preferred_order"}).status_code == 410
             assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
 
         # Routing: both resolution paths 404 — for the granted outsider and the owner alike.
@@ -351,7 +351,7 @@ def test_profile_name_unique_among_active_reusable_after_tombstone():
             # Tombstone via REST delete…
             assert c.delete(f"/admin/api/v1/virtual/{pid}").status_code == 204
             # …then the same name recreates live: the tombstone released its slot.
-            r = c.post("/admin/api/v1/virtual", json={"name": name, "strategy": "best",
+            r = c.post("/admin/api/v1/virtual", json={"name": name, "strategy": "preferred_order",
                                                       "entries": ["g2m-c"]})
             assert r.status_code == 201
             new_id = r.json()["id"]

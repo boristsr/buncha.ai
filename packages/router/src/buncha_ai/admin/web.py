@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import case, delete, func, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -1283,7 +1284,15 @@ async def signup_submit(
 
     if invite is not None:
         # The code is claimed by the database, not by this request's copy of the row (#947).
-        user = await _redeem_invite_for_account(invite.code, username, email, password_hash)
+        try:
+            user = await _redeem_invite_for_account(invite.code, username, email, password_hash)
+        except IntegrityError:
+            field_errors["username"] = "That username is already taken."
+            return render(request, "signup.html", errors=[], field_errors=field_errors,
+                          username=username, email=email, code=code,
+                          erase_consequence=SELF_DELETE_CONSEQUENCE,
+                          allow_public_signup=allow_public, signup_auto_approve=auto_approve,
+                          status_code=422)
         if user is None:
             # Someone else took the last use while this request was hashing the password. The applicant
             # hears the sentence a spent code already gets, because from their side it is the same event:
@@ -1297,7 +1306,16 @@ async def signup_submit(
     else:
         user = User(username=username, email=email, password_hash=password_hash, is_admin=False)
         db.add(user)
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            field_errors["username"] = "That username is already taken."
+            return render(request, "signup.html", errors=[], field_errors=field_errors,
+                          username=username, email=email, code=code,
+                          erase_consequence=SELF_DELETE_CONSEQUENCE,
+                          allow_public_signup=allow_public, signup_auto_approve=auto_approve,
+                          status_code=422)
         await db.refresh(user)
 
     refund_signup_address(ip)  # the account exists, so the submission was not spam (#290)
@@ -5477,7 +5495,12 @@ async def users_create(
         username=username, email=email, password_hash=await hash_password_async(secret),
         is_admin=is_admin is not None,
     ))
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        return await _redirect(request, "/users", category="error",
+                               message="That username is already taken.")
     return await _redirect(request, "/users", category="success", message=f"User {username} created.")
 
 
@@ -5652,7 +5675,16 @@ async def users_approve(
     db.add(User(username=pending.username, email=pending.email,
                 password_hash=pending.password_hash, is_admin=False))
     await db.delete(pending)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # The folded index (#1015) is the last word, and it can arrive after the check above: a case
+        # variant approved from another worker or this one's second request commits in the gap. The
+        # page said 500 for that, where every other approve door answers the same sentence, and the
+        # rollback keeps the request pending rather than consuming it (#1015's review).
+        await db.rollback()
+        return await _redirect(request, "/users", category="error",
+                               message="That username is already taken.")
     return await _redirect(request, "/users", category="success", message=f"Approved {pending.username}.")
 
 

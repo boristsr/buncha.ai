@@ -922,11 +922,12 @@ def build_server(client: RouterClient) -> MCPServer:
         **`strategy` decides how the pool is served**, and it is a routing decision, not a label:
 
         * `any` — least-loaded candidate first, warm ones ahead of cold.
-        * `best` — pool order *is* the ranking: your order is the fleet's preference order.
+        * `preferred_order` — pool order *is* the ranking: your order is the fleet's preference
+          order. (The legacy spelling `best` is accepted on write as a temporary alias.)
         * `fastest` — highest observed tokens-per-second, warm first.
         * `custom` — pool order.
 
-        Pool order matters under `best` and `custom`, and prices break ties on `any` and `fastest`
+        Pool order matters under `preferred_order` and `custom`, and prices break ties on `any` and `fastest`
         (#243), so `set_model_cost` on the members changes which one a pool picks. One override to expect
         rather than debug: when a server has a fresh last-used-model signal for that pool, that model is
         offered **ahead of** the pool's first entry, because it is known resident (#82).
