@@ -4422,15 +4422,13 @@ async def servers_set_enabled(
             reason="panel switch" if server.owner_id == user.id else "administrator")
     elif want_enabled and not was_enabled:
         return_to_service(server.id)
-    # #328: an enable is a save like any other, so it re-asks the engine the same questions
-    # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
-    # models, context lengths and route verdicts are all as old as the switch — and putting it back
-    # into rotation is the moment the operator wants them current. The other direction is not a
-    # question for the engine: nothing routes to a disabled server, so probing it would spend
-    # engine time no request can use. A tunnel row is not probed by the switch in either direction,
-    # and that is not #636: its agent's discovery cycles keep running while the row is disabled
-    # (#245), so the switch has nothing left to learn, and with the agent away there is nobody to ask.
-    if want_enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # #328/#636/#1044: an enable is a save like any other, so it re-asks the engine the questions
+    # *Refresh models* does whenever the engine can be asked right now — direct rows always, tunnel
+    # rows whose agent is connected (#1044 removed the direct-only skip: a disabled row gets no
+    # periodic probes, so a re-enabled tunnel row would otherwise keep its stale list). The off
+    # direction asks nothing: nothing routes to a disabled server, so probing it would spend engine
+    # time no request can use. With the tunnel agent away there is nobody to ask.
+    if want_enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server.id, force_reprobe=True)
         await db.refresh(server)
     state = "enabled" if server.enabled else "disabled"

@@ -1197,10 +1197,10 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
     # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
     # would spend engine time (and on a single-model-mode card, a model swap) for nothing. Tunnel
-    # servers ask nothing in either direction, and that is not #636's bug: while a tunnel row is
-    # disabled its agent's discovery cycles keep running and keep the model rows current (#245), so
-    # an enable has nothing left to learn, and with the agent away there is nobody to ask.
-    if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # #1044: a tunnel row whose agent is connected can be asked like a direct row; one whose agent
+    # is away is enabled without a probe because nobody can answer. A disabled row gets no periodic
+    # probes, so enabling a reachable tunnel row is when its stale list is refreshed.
+    if enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     # #243 D: an admin switching a foreign server off is the one enable/disable direction they own
@@ -1233,9 +1233,12 @@ async def enable_server(
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
     in-flight work, and without re-admitting anything: #406's cut released this machine's waiters, so the
-    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
-    also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
-    the response therefore carries the answers this call just re-asked rather than the stale ones.
+    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes
+    nothing. A real 0→1 re-probes the engine whenever it can be asked (#328, #636, #1044): always for
+    a direct server, and for a tunnel server whose agent is connected. A row that sat disabled got no
+    fresh answer while it was off, so the response carries the answers this call just re-asked rather
+    than the stale ones; with a tunnel agent away no probe is attempted and the enable succeeds on the
+    cached list.
     """
     return await _set_enabled(server_id, user, db, True)
 
