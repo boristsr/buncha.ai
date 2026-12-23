@@ -763,7 +763,7 @@ async def _match_model(
     re-read the caller's own string to choose between 404, 503 and 400): a tolerance that lived in
     resolution but not in the helper would answer a folded request with a refusal that had failed to
     find the machine the caller meant. Pool members' prefixes fold with it — #677 made a server name
-    one name, and a member written ``box-anon/llama`` names the same machine however its owner typed it.
+    one name, and a member written ``Box-D/llama`` names the same machine however its owner typed it.
     """
     if not servers:
         return []
@@ -1104,8 +1104,8 @@ async def resolve_candidates_full(
     Accepts both the namespaced form (``server/model`` or ``username/profile``) and the bare
     form. A ``server/`` prefix pins to that server; a ``username/`` prefix resolves that user's
     shared profile; a bare id matches concrete models first, then a uniquely-named profile. The
-    prefix is matched #797's way — #677's one-name rule, extended to the wire — so ``box-anon/llama``
-    and ``box-anon/llama`` name the same machine, with exact match winning whenever anything matches
+    prefix is matched #797's way — #677's one-name rule, extended to the wire — so ``Box-D/llama``
+    and ``box-d/llama`` name the same machine, with exact match winning whenever anything matches
     exactly; the model half after the slash is the engine's identifier and is never re-spelled.
     The returned order is the eligibility/warm baseline; the routing engine layers scoring
     (§6.3) or the profile strategy (§6.5) on top. The capability tier is not one of the things
@@ -1171,8 +1171,8 @@ async def resolve_candidates_full(
         prefix, rest = parts
         # 1) A prefix naming an authorized server pins to that server's copy of the model. This is
         #    the caller naming a machine, so #327's route axis does not veto it.
-        #    #797: the prefix folds the way #677 made every name fold — `box-anon/llama` is the machine
-        #    advertised as `box-anon` — with exact match winning whenever anything matches exactly, so
+        #    #797: the prefix folds the way #677 made every name fold — `Box-D/llama` is the machine
+        #    advertised as `Box-D` — with exact match winning whenever anything matches exactly, so
         #    nothing a caller spelled byte-for-byte correctly can be re-routed by the folded rule.
         named = match_names(servers, prefix, attrgetter("name"))
         if named:

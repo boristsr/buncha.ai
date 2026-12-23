@@ -20,7 +20,7 @@ from .base import (
     register,
 )
 
-# Measured on `box-anon` on 2026-11-03, at Strata 0.1.45. Only two of the nine answers are
+# Measured on `box-b` on 2026-11-03, at Strata 0.1.45. Only two of the nine answers are
 # shipped, and that restraint is the point: the battery ran **without an engine key**, so the seven
 # negatives are that one machine's agreeing `404` pair rather than a claim this router is willing to
 # make about every Strata 0.1.45 deployment. #319 (answered 2026-11-04) lets dispatch act on an unkeyed
@@ -34,7 +34,7 @@ from .base import (
 STRATA_0_1_45 = KnownBand(
     since="0.1.45",
     until="0.1.45",
-    evidence=("battery on box-anon, Strata 0.1.45, 2026-11-03",),
+    evidence=("battery on box-b, Strata 0.1.45, 2026-11-03",),
     routes={
         "completions": None,
         "responses": RouteClaim(True, "post 400 naming input"),
@@ -64,14 +64,14 @@ class StrataAdapter(EngineAdapter):
     route_knowledge = RouteKnowledge(bands=(STRATA_0_1_45,))
     # Strata's first token is not a prefill clock (#620's ruling 23071, question 2). Measured on the
     # live fleet in the 7 days to 2026-12-09, on the streamed rows the engine itself said it had
-    # computed in full (`cached_tokens = 0`): `box-anon` 97 rows, median prompt 100,201 tokens,
+    # computed in full (`cached_tokens = 0`): `box-a` 97 rows, median prompt 100,201 tokens,
     # median first token 3,399 ms, correlation between prompt size and that time **-0.165**;
-    # `box-anon` 32 rows, correlation 0.101; `box-anon` 25 rows, 0.291. The prompt
-    # bands on `box-anon` invert outright — 7,765 ms of first token on prompts under 2,000
+    # `box-b` 32 rows, correlation 0.101; `box-f-gpu` 25 rows, 0.291. The prompt
+    # bands on `box-a` invert outright — 7,765 ms of first token on prompts under 2,000
     # tokens against 681 ms on prompts over 128,000, which no machine can prefill. Queue wait is not the
     # explanation: `queue_wait_ms` and `warm_gate_ms` are separate columns and the attempt clock starts
     # after both. Non-Strata hosts in the same window behave like the measurement their name claims
-    # (`box-anon` correlation 0.922), which is what makes this a family fact rather than a router bug. So a Strata
+    # (`box-d` correlation 0.922), which is what makes this a family fact rather than a router bug. So a Strata
     # machine reports `prefill_tps` as unavailable rather than as, say, 51,472 tok/s.
     stamps_first_token_before_prefill = True
 

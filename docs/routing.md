@@ -82,7 +82,7 @@ like a genuinely unknown model, because there is no route for it here either.
 
 A model id may name a machine (`<server>/<model>`) or a shared profile (`<user>/<profile>`); a bare
 id resolves across every authorized server offering it, and falls back to a uniquely-named profile.
-The prefix folds (#797) — `box-anon/llama` is the machine advertised as `box-anon`, and `ALICE/Fast` the
+The prefix folds (#797) — `box-d/llama` is the machine advertised as `Box-D`, and `ALICE/Fast` the
 pool offered as `alice/fast` — with an exact spelling winning whenever anything matches exactly, so an
 id copied from `GET /v1/models` is never re-routed; the half after the first slash is the engine's
 identifier and is compared byte-for-byte.
@@ -1903,7 +1903,7 @@ between.
   sees. So a hold's cost is only the wait it **adds beyond** what that caller would have queued for a free slot
   anyway, and `residency_saved_ms` / `residency_wait_ms`, `scripts/queue_guard.py`'s SPEC-H3 ratio and the thrash
   card's `saved_over_added` are a **patience** reading, which may not be quoted as *the* verdict without naming
-  the unit it is in. The measurement that ruled it: one box (`box-anon`, one model, one slot), 33
+  the unit it is in. The measurement that ruled it: one box (`box-a`, one model, one slot), 33
   minutes each side of the operator clearing its `residency_enabled` flag — residency on, **102 turns and 2,531
   output tokens/min at 18.6 tokens processed per token produced**; off, **35 turns and 1,702 tokens/min at
   30.3**, with consecutive turns of the same conversation falling from 71 % to none while the box's cache-read
@@ -2091,7 +2091,7 @@ between.
   candidate walk keeps reading what it reads today — authorization, door and protocol, route surface,
   answered capability, residency, measured score — with no estimate of prompt size anywhere in it. The
   measured cost is accepted, not argued away: 29 turns of one conversation were refused in one day on
-  `router.example` by `box-anon` after crossing its 131,072-token window, while wider-window machines served
+  `router.example` by `box-b` after crossing its 131,072-token window, while wider-window machines served
   that same conversation 144 times. Three things make the stance a rule rather than an omission. **The
   window is read in exactly one place, and it widens there**: residency's capacity decline
   (`_over_capacity`, #439) drops a hold over a prefix that cannot fit, because a conversation larger than
@@ -2287,10 +2287,10 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     ruling: on a two-slot box two new conversations from two accounts used to finish in the time a one-slot
     box finishes them, while a request for a *different* pair and the resident's own next turn walked into the
     spare slot at once (`tests/test_design_residency_slots.py`, whose four tests are the before/after pair).
-    The live fleet agreed — on a 12 h read of 2026-12-15 the two-slot `box-anon` paid 27 holds of 183,
+    The live fleet agreed — on a 12 h read of 2026-12-15 the two-slot `box-b` paid 27 holds of 183,
     and the three-slot
-    `box-anon` 19 of 29, with fewer requests in flight on the box than it has slots, against **0 of 7** on the
-    one-slot `box-anon`, which cannot (method and its error recorded on #896, where the figures were
+    `box-e` 19 of 29, with fewer requests in flight on the box than it has slots, against **0 of 7** on the
+    one-slot `box-a`, which cannot (method and its error recorded on #896, where the figures were
     first written). Those are the figures the ruling was made from, and they are what stops being true: a
     residency box no longer serves new conversations one at a time for as long as a pair is defended, and
     `max_concurrent` is again the figure to size one from.
@@ -2325,7 +2325,7 @@ Nothing in this section is behaviour. It exists so a reader cannot infer a mecha
     #480 measured is still true and still reported — `scripts/queue_guard.py` (24 h to 2026-11-26 07:31 UTC)
     found **96** runs past a boundary and **291** that passed 60 s without reaching 3 replies, and one
     conversation held a 1-slot machine for **112 consecutive replies**, 1,230 s of engine time inside a
-    1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`) — but #664's answer to that
+    1,412 s run, on a pair shared by 67 conversations (#472, `box-a`) — but #664's answer to that
     monopolist is the window itself: 1,230 s of engine time inside a 60 s window is what the guard reports as a
     gap, and it takes no reply count to name it.
 

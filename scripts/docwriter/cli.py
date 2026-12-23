@@ -57,13 +57,14 @@ from .documents import (
     looks_like_markdown,
 )
 from .gemma import (
-    DEFAULT_BASE_URL,
     DEFAULT_MODEL,
     DEFAULT_TIMEOUT_S,
     DOCUMENT_MAX_TOKENS,
     RewriteError,
     api_origin,
     complete,
+    configured_base_url,
+    missing_base_url_message,
     resolve_model,
 )
 from .nodes import KINDS, Node, extract, find, prose_counts, rel_path
@@ -966,10 +967,9 @@ def build_parser() -> argparse.ArgumentParser:
     rewrite.add_argument("--model",
                          default=_setting("DOCWRITER_MODEL", "BUNCHA_AI_DOCWRITER_MODEL") or DEFAULT_MODEL,
                          help=f"model id, or {DEFAULT_MODEL} to take the endpoint's first Gemma")
-    rewrite.add_argument("--base-url", default=_setting("DOCWRITER_BASE_URL", "BUNCHA_AI_BASE_URL")
-                         or DEFAULT_BASE_URL,
-                         help=f"the OpenAI-compatible endpoint to call (default: {DEFAULT_BASE_URL}; "
-                              "the /v1 suffix is optional)")
+    rewrite.add_argument("--base-url", default=configured_base_url(),
+                         help="the OpenAI-compatible endpoint to call (or DOCWRITER_BASE_URL / "
+                              "BUNCHA_AI_BASE_URL; the /v1 suffix is optional)")
     rewrite.add_argument("--api-key", default=_setting("DOCWRITER_API_KEY", "BUNCHA_AI_API_KEY"),
                          help="client key for that endpoint")
     rewrite.add_argument("--key-file", help="read the client key from this file (avoids shell history); "
@@ -1013,6 +1013,8 @@ def main(argv: list[str] | None = None, completer: Completer | None = None) -> i
         # neither needs a key, and a verdict that records "read, left alone" must work on a machine that
         # has no credential in it.
         return _cmd_rewrite(args, completer or complete)
+    if not args.base_url:
+        parser.error(missing_base_url_message())
     args.api_key = _resolve_api_key(args)
     if args.api_key is None:
         parser.error("no client key: pass --api-key or --key-file (or DOCWRITER_KEY_FILE), "

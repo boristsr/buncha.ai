@@ -142,7 +142,7 @@ def upstream_timeout() -> httpx.Timeout:
 # `verify=` is not a shortcut httpx happens to tolerate — `create_ssl_context` returns that object
 # untouched (`else: ctx = verify`), so nothing else is built.
 #
-# Lazily, so a router serving only tunnel-mode servers never builds one. router.example's fleet is all tunnel
+# Lazily, so a router serving only tunnel-mode servers never builds one. the router's fleet is all tunnel
 # (`TunnelTransport` carries the request over the agent's WebSocket, and #530's tunnel-mode profile
 # shows `create_ssl_context` zero times), which makes this a win for the direct-mode deployments the
 # docs and `deploy/` examples point a new operator at, not a speed-up of this fleet.

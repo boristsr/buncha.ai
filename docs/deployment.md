@@ -936,7 +936,7 @@ Both are fixable without a redeploy, because `tunnel_image` is runtime-editable 
 (*Tunnel command & deployment*): pin it there for an operator who wants the answerability, and a deployment
 on its own registry points it at that registry. The default is this project's published repository, not a
 mirror of yours — and it has to name a host, because a reference without one is Docker Hub. It used to be
-`boristsr/llm-router-agent:latest`, a Docker Hub name whose namespace Docker Hub rejects as written
+`example-owner/llm-router-agent:latest`, a Docker Hub name whose namespace Docker Hub rejects as written
 (namespaces are lowercase) and which was never published under any spelling, so every generated command
 failed its pull and looked like the inference host's fault (#418).
 

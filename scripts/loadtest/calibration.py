@@ -36,7 +36,7 @@ OpenAI and nothing about what is behind it (one machine under that kind advertis
 buncha.ai instance (#139). Their rows
 are honest — `prefill_ms` really was TTFT, `decode_ms` really was the generation window — and reading them
 as a box's costs is not a smaller number, it is a different measurement. A 7-day read of the live fleet
-(2026-12-16) is the signature: on one relay, `box-anon`, the weight `qwen3.5-4b` reports prefill
+(2026-12-16) is the signature: on one relay, `box-i`, the weight `qwen3.5-4b` reports prefill
 **6 855 091 ms/1k** with decode **3 183 ms/token**, and `google/gemma-3-4b` reports prefill
 **3 598 667 ms/1k** with decode **0.9 ms/token** — four orders of magnitude apart, in opposite directions,
 on one machine.
@@ -62,8 +62,8 @@ kind:
 
 * **A machine without the flag cannot produce a load figure.** Its `NULL` is absence, not cheapness, and it
   is no evidence the box never swaps. In the read 2026-12-14 .. 2026-12-21 (87 046 rows, 15 machines), 12
-  machines have no warm gate at all, and the 3 that do — `box-anon` by its operator, `box-anon` and
-  `box-anon` by inference — are the only 3 with any load figure.
+  machines have no warm gate at all, and the 3 that do — `box-e` by its operator, `box-h` and
+  `box-g` by inference — are the only 3 with any load figure.
 * **On such a machine a model load has no column of its own**, so it sits in `ttft_ms` → `prefill_ms` and
   the prefill predicate divides it by tokens. The same weight on the same box, one fortnight apart: gate
   on → load 10 598 ms and prefill 179.5 ms/1k; gate off → no load column and prefill 66 921.6 ms/1k. The
@@ -81,7 +81,7 @@ The gate decides whether a load figure can exist. Independently, the prefill *ra
 gate has nothing to do with: `prefill_ms / uncached_tokens`, where `prefill_ms` is `ttft_ms` and is stamped
 whether or not the engine reported any token counts. So a machine can measure time-to-first-token and never
 write the tokens it is a time-to-first-token for, and every `prefill=UNMEASURED` on it is a column that will
-stay empty however long the window is. Measured: `box-anon` on 2026-12-19 .. 12-21, 5 142 served rows,
+stay empty however long the window is. Measured: `box-e` on 2026-12-19 .. 12-21, 5 142 served rows,
 `prefill_ms` valued on a fifth of them, `cached_tokens`/`uncached_tokens` NULL on all of them, warm gate on
 and 63 load figures to prove the window was long enough. The reader names those machines after the figures
 (`prefill_blind_machines`), keeping them apart from machines whose window simply held no prefill clock, and
@@ -144,7 +144,7 @@ NON_LOADING_ENGINE_KINDS = frozenset({"openai", "llm_router"})
 # rather than made optional, for #899's reason restated: a file without the field does not merely lack a
 # column, it answers "could this machine's load figure exist at all, and is its prefill figure a prefill?"
 # with silence — and #910's reads are the demonstration that the question is not rhetorical. One machine
-# (box-anon) carried seven pairs with load windows from 239 ms to 33 s in one window and none in the window a
+# (box-d) carried seven pairs with load windows from 239 ms to 33 s in one window and none in the window a
 # fortnight later, and one weight on it went from 179.5 ms/1k prefill to 66 921.6, because one setting on
 # the machine changed between the two and the sidecar had recorded only its kind.
 CALIBRATION_SCHEMA = 3
@@ -546,7 +546,7 @@ def prefill_blind_machines(rows: list[dict[str, Any]]) -> list[str]:
     and every pair on it prints `prefill=UNMEASURED` for a reason that has nothing to do with how long the
     window was.
 
-    That is a live shape, not a hypothetical one: #910's third-window read found `box-anon` with 889 served
+    That is a live shape, not a hypothetical one: #910's third-window read found `box-e` with 889 served
     rows, `prefill_ms` valued on 18 % of them, and `cached_tokens`/`uncached_tokens` NULL on all of them —
     on the same machine whose warm gate is one of the few in that read that produces load figures at all,
     which is exactly where a reader would least expect a permanently empty column.

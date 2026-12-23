@@ -82,7 +82,7 @@ PATH_OF = {route.name: route.path for route in ROUTES}
 # audio bands (measured 2026-11-29) were meant to pass it.
 _MEASURED_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
-# What `box-anon` answered on 2026-11-03, keyed: a second witness beside the band under test, so the
+# What `box-d-omlx` answered on 2026-11-03, keyed: a second witness beside the band under test, so the
 # router's shipped claim and the measurement it rests on are asserted separately and have to agree.
 MEASURED_OMLX_0_7_2 = {
     "completions": SUPPORTED,
@@ -95,7 +95,7 @@ MEASURED_OMLX_0_7_2 = {
     "moderations": UNSUPPORTED,
     "count_tokens": SUPPORTED,
 }
-# What `box-anon` answered on 2026-11-03 **without an engine key**: two positive answers, each
+# What `box-b` answered on 2026-11-03 **without an engine key**: two positive answers, each
 # from its route's own validation sentence, and seven agreeing `404`s. #319 makes those refusals true of
 # *that* origin, which is not the same claim as "Strata 0.1.45 routes nothing there", so only the two
 # positives ship.
@@ -629,7 +629,7 @@ def test_a_row_settled_from_the_table_carries_no_stamp_and_no_signal_names_it_ne
                 RouteVerdict.server_id == sid, RouteVerdict.route == "images"))).first()
             assert row.probed_at is None
             assert row.source == SOURCE_KNOWN_BY_VERSION
-            assert "box-anon" in row.signals_json and "2026-11-03" in row.signals_json
+            assert "box-d-omlx" in row.signals_json and "2026-11-03" in row.signals_json
         async with factory() as session:
             document = json.loads(await load_matrix(session, sid))
             assert document["probed_at"] is None

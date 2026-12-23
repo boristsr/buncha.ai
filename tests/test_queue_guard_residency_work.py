@@ -5,7 +5,7 @@ wait a hold imposed, against the re-prefill *time* the planner estimated it avoi
 on 2026-12-08 is that such a ratio cannot answer the question it is quoted as answering. On a machine
 with one slot a hold costs the box no work at all, because the box was going to run the resident's turn
 regardless; what the mechanism saves is the recomputation a chain no longer has to pay. Measured on
-`box-anon` over 33 matched minutes on 2026-12-08: residency on, 2,531 output tokens per minute
+`box-a` over 33 matched minutes on 2026-12-08: residency on, 2,531 output tokens per minute
 at 18.6 tokens processed per token produced; residency off, 1,702 per minute at 30.3 — because
 same-conversation continuity went from 71 % of turns to none, and a chain-changing turn paid 14.6× the
 uncached prefill of a same-chain turn.
@@ -157,7 +157,7 @@ def test_the_reading_separates_machines_because_the_ruling_is_per_machine_shape(
 def test_a_box_that_reports_no_cache_field_is_named_rather_than_left_inside_the_fleet_number():
     """A fleet work figure that includes an unmeasurable box is read as a verdict about machines unless the box is named.
 
-    `box-anon` on the live fleet does exactly this: on the 3 h window to 2026-12-08 12:55 UTC it carried
+    `box-e` on the live fleet does exactly this: on the 3 h window to 2026-12-08 12:55 UTC it carried
     40.7 M of the fleet's 59.3 M uncached prefill tokens while reporting no cache field at all, so the
     fleet's 51.2-tokens-per-output figure is mostly a statement about an instrument. The guard keeps the
     box in the totals — dropping it would flatter the fleet — and says how much of the work is attributable
@@ -224,7 +224,7 @@ def test_h3_counts_the_mid_turn_class_apart_from_the_class_it_joined():
 
     The ruling extended the price test to holds asked while the resident's turn is still running, and wrote
     that refusal as `price-in-flight` rather than reusing `price`. A guard that summed the two would put back
-    exactly the blindness #438 reported: on `box-anon` 38 % of the bounded waits were mid-turn, so a
+    exactly the blindness #438 reported: on `box-a` 38 % of the bounded waits were mid-turn, so a
     window of between-turns refusals alone says nothing about whether the expensive half was ever priced. The
     split is in the metrics and in the summary line for that reason.
     """

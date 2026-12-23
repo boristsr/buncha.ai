@@ -545,7 +545,7 @@ def _seed_fleet() -> None:
                  "engine_version": "0.9.1", "single_model_mode": True, "max_concurrent": 1,
                  "share_scope": ShareScope.owner, "display_name": "Studio on the 3090",
                  "protocols_json": '["openai", "anthropic"]'},
-                {"name": "box-anon", "connect_mode": ConnectMode.tunnel,
+                {"name": "box-d", "connect_mode": ConnectMode.tunnel,
                  "status": ServerStatus.online, "node_type": NodeType.fast, "engine_type": "omlx",
                  "engine_version": "1.4.2", "single_model_mode": True, "max_concurrent": 2,
                  "share_scope": ShareScope.all, "display_name": "Mac Studio pool",

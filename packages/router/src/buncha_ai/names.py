@@ -17,7 +17,7 @@ and further slashes; we always split on the FIRST slash only.
 **Case is not a difference, on the panel or the wire.** ``fold_name`` is the single spelling two
 names are compared at (#677), and ``match_names`` applies it to a set the way #797 ruled: exact
 first, folded only when nothing matched exactly. That keeps the prefix namespace honest — the proxy
-resolves ``box-anon/llama`` to the server advertised as ``box-anon`` — while leaving the engine's model
+resolves ``Box-D/llama`` to the server advertised as ``Box-D`` — while leaving the engine's model
 id byte-for-byte, which is the half of the id several engines are case-sensitive about.
 
 Because a blank server name used to become the literal ``server`` — and so collided on the
@@ -91,7 +91,7 @@ def match_names[T](rows: Iterable[T], typed: str, name_of: Callable[[T], str]) -
     """Which of ``rows`` the typed string names — exact first, and folded only when nothing exact (#797).
 
     #677 ruled that names are one name whatever case they were typed, and #797 ruled that the rule
-    reaches the **wire**: `box-anon/llama` and `box-anon/llama` are the same machine to the proxy, and a
+    reaches the **wire**: `Box-D/llama` and `box-d/llama` are the same machine to the proxy, and a
     mistyped machine name stops being a 404. Exact match wins whenever anything matches exactly, so
     the folded rule can never move a request that named a row byte-for-byte — the state where that
     bites is two rows whose names differ only by case, which `name_checks` refuses at the application

@@ -3,7 +3,7 @@
 The column is a routing input — the ranking's warm tier and the pin gate read it — and it used to be
 rewritten on every health cycle from the OpenAI `/v1/models` entry, which for LM Studio says nothing
 about residency. §6.9's best-effort `ready` default therefore overwrote the `not-loaded` verdict the
-engine's native endpoint had given: on `box-anon` (server 12) three cold models were stored as
+engine's native endpoint had given: on `box-d-lms` (server 12) three cold models were stored as
 `ready`, one cycle apart, with no request sent to that host in between. #218 made the hole visible by
 making enrichment re-read those rows — the truthful verdict appeared for one cycle and was erased by
 the next.

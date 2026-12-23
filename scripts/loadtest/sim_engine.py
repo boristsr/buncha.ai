@@ -197,7 +197,7 @@ class Profile:
     # model); an engine-level override would let one calibrated weight set the price of every other.
     # A model absent from a map answers with the engine-level figure, which is what an authored fleet
     # spec means for all its models. `calibration_source` names where the numbers came from so a
-    # report can say "measured on box-anon over 7d" instead of "the numbers in the file".
+    # report can say "measured on box-b over 7d" instead of "the numbers in the file".
     decode_ms_per_token: float = 0.0
     prefill_ms_per_1k_by_model: dict[str, float] = field(default_factory=dict)
     decode_ms_per_token_by_model: dict[str, float] = field(default_factory=dict)

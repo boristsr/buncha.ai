@@ -22,8 +22,8 @@ paid the rest of A's hold before it ever reached `acquire_slot`'s await of the s
 occupied and idle, because B had already popped this waiter out of the line.
 
 Measured on `router.example` over the 24 h of the new build (2026-12-04, 3,101 rows): 163 rows paid a residency hold,
-8,909 s in total, and 4,562 s of that — 51 % — was paid against `box-anon` by requests the award then
-served on `box-anon` or the 3090. On 37 of those rows no machine was ever re-asked, because the box that
+8,909 s in total, and 4,562 s of that — 51 % — was paid against `box-a` by requests the award then
+served on `box-b` or the 3090. On 37 of those rows no machine was ever re-asked, because the box that
 granted them runs no residency at all, so #531's correction had nothing to correct: the wait was simply
 finished, and then thrown away. That is the cost this file's first test forbids.
 

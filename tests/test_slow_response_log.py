@@ -171,7 +171,7 @@ def test_the_line_carries_no_query_string_or_headers(monkeypatch):
     """A slow-page log must not launder a token or a filter value into the log stream."""
     monkeypatch.setattr(get_settings(), "slow_response_log_ms", 15.0)
     with TestClient(_app()) as c, capture_logs() as events:
-        assert c.get("/slow?authorization=sk-lr-secret&model=box-anon/private-model").status_code == 200
+        assert c.get("/slow?authorization=sk-lr-secret&model=box-d-lms/private-model").status_code == 200
     logged = _slow_events(events)
     assert logged
     assert logged[0]["path"] == "/slow", logged[0]["path"]

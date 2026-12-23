@@ -465,7 +465,7 @@ Studio / oMLX **load and evict** models between requests. Two consequences matte
 
 ```bash
 # hammer one server's resident models (clean queue/keep-alive measurement)
-uv run python -m scripts.loadtest stress --key-file /tmp/lr_key.txt --filter box-anon --requests 200 --concurrency 8
+uv run python -m scripts.loadtest stress --key-file /tmp/lr_key.txt --filter box-d-lms --requests 200 --concurrency 8
 
 # gentle soak on a small family
 uv run python -m scripts.loadtest soak --key-file /tmp/lr_key.txt --filter 0.8b --duration 300 --concurrency 4 --delay 0.1
@@ -1008,7 +1008,7 @@ What the original run's numbers teach (from the #104 audit):
   on a #133 build each would carry one null-server refusal row). The attribution line is what kept
   the two signatures apart, and they demand different responses.
 - **The 1:1 ratio itself was the finding:** client failures matched server-side 5xx counts exactly —
-  proof the non-stream path fired *zero* rescues while box-anon, on the same key, served
+  proof the non-stream path fired *zero* rescues while box-d-omlx, on the same key, served
   2179/2181 attempts in the same window. Today the same shape shows *row pairs* (failed-attempt
   row + rescued 200 row) wherever a rescue fires; a 1:1 match now means genuinely nowhere to fail over.
 - `max_consecutive_failures=12` bounded the outage window; queue pressure stayed visible in
@@ -1201,7 +1201,7 @@ this printed `--window`'s value and the guard that was supposed to catch it only
 ```
 
 That flag is what a second, non-overlapping window needs, and it is worth having: #910 read one 7-day
-window and found #899's relay signature (*box-anon*, 6 855 091 ms/1k prefill) absent from it, then read
+window and found #899's relay signature (*box-i*, 6 855 091 ms/1k prefill) absent from it, then read
 the fortnight before that window and found the signature back, to the row, on 13 rows. A fleet-level
 claim resting on a single sliding window is a claim about who happened to send traffic that week.
 
@@ -1217,7 +1217,7 @@ Point one engine (or one fleet spec) at what it wrote:
 
 ```toml
 [[engine]]
-name = "box-anon"          # matches the ledger's server_name
+name = "box-b"          # matches the ledger's server_name
 port = 8111
 models = "qwen3.8-flash-next-iq3_xxs"   # matches model_resolved
 calibration = "calibration.json"
@@ -1231,11 +1231,11 @@ startup header then says where each engine's numbers came from, what kind of mac
 engines below are two of the live fleet's own machines, as the fleet was read 2026-12-21:
 
 ```text
-  box-anon: calibrated from box-anon via p50 (engine kind lmstudio, warm gate on by operator), cost tier measured
-    google/gemma-4-e4b: load 9.0 ms from box-anon p50 (n=231)
-  box-anon: calibrated from box-anon via p50 (engine kind strata, warm gate off), cost tier measured
-    qwen3.8-flash-next-unsloth-ud-iq4_xs: UNMEASURED load on box-anon — keeping authored 4000 ms
-    warm gate off on box-anon: no load window can exist in its rows, so an UNMEASURED load here is
+  box-e: calibrated from box-e via p50 (engine kind lmstudio, warm gate on by operator), cost tier measured
+    google/gemma-4-e4b: load 9.0 ms from box-e p50 (n=231)
+  box-b: calibrated from box-b via p50 (engine kind strata, warm gate off), cost tier measured
+    qwen3.8-flash-next-unsloth-ud-iq4_xs: UNMEASURED load on box-b — keeping authored 4000 ms
+    warm gate off on box-b: no load window can exist in its rows, so an UNMEASURED load here is
     not its loads being cheap, and a model load has no column of its own — it sits inside `ttft_ms`, which
     the prefill rate then divides by tokens (#928)
 ```
@@ -1259,8 +1259,8 @@ has rows for machines that are not one, and a 7-day read taken 2026-12-16 (135 0
 
 | Machine | Kind | What the columns say |
 |---|---|---|
-| `box-anon` | `openai` | weight `qwen3.5-4b`: prefill **6 855 091 ms/1k**, decode **3 183 ms/token**; weight `google/gemma-3-4b`: prefill **3 598 667 ms/1k**, decode **0.9 ms/token** |
-| `box-anon` | `openai` | prefill **33 533** and **67 913 ms/1k**, decode **0.2 ms/token** |
+| `box-i` | `openai` | weight `qwen3.5-4b`: prefill **6 855 091 ms/1k**, decode **3 183 ms/token**; weight `google/gemma-3-4b`: prefill **3 598 667 ms/1k**, decode **0.9 ms/token** |
+| `box-g` | `openai` | prefill **33 533** and **67 913 ms/1k**, decode **0.2 ms/token** |
 
 Neither row is wrong. `prefill_ms` really was that request's time-to-first-token and `decode_ms` really
 was its generation window; the router is fronting an OpenAI-shaped endpoint, so the time belongs to whatever
@@ -1276,25 +1276,25 @@ machine's warm gate can run at all (#930) — schema **3** — and both sides sa
   windows beside each other, low and high with their pair and sample count:
 
   ```text
-    3 machine(s) never load weights: box-anon (openai), box-anon (openai),
-    box-anon (openai)
+    3 machine(s) never load weights: box-g (openai), box-f-voice (openai),
+    box-i (openai)
       Their rows are a turn's timings, not a load window or a prefill rate.
       sim_engine names the kind too; whether it should refuse them outright is #900.
     measured load windows per machine, both extremes named (compare a pair with its own box):
-        box-anon: loads 229 ms (Qwen4-35B-A3B-oQ8e-mtp, n=56) .. 26005 ms (Qwen3.6-35B-A3B-oQ6-mtp, n=1) over 4 pair(s)
-        box-anon: loads 1456 ms (qwen4-35b-a3b-ud-iq4_xs, n=41) .. 6428 ms (qwen3.5-4b, n=3) over 3 pair(s)
-        box-anon: loads 8622 ms (unsloth/qwen3.5-4b, n=4) .. 17583 ms (google/gemma-4-e4b-qat, n=1) over 4 pair(s)
-        box-anon: loads 9.0 ms (google/gemma-4-e4b, n=75) .. 34447 ms (qwen/qwen3.5-9b, n=1) over 5 pair(s)
+        box-d: loads 229 ms (Qwen4-35B-A3B-oQ8e-mtp, n=56) .. 26005 ms (Qwen3.6-35B-A3B-oQ6-mtp, n=1) over 4 pair(s)
+        box-h: loads 1456 ms (qwen4-35b-a3b-ud-iq4_xs, n=41) .. 6428 ms (qwen3.5-4b, n=3) over 3 pair(s)
+        box-g: loads 8622 ms (unsloth/qwen3.5-4b, n=4) .. 17583 ms (google/gemma-4-e4b-qat, n=1) over 4 pair(s)
+        box-e: loads 9.0 ms (google/gemma-4-e4b, n=75) .. 34447 ms (qwen/qwen3.5-9b, n=1) over 5 pair(s)
   ```
 * `sim_engine` adds a note when the machine it is calibrating from is a relay — *"engine kind openai on
-  box-anon: that is not a box the router watches loading weights, a load window or a prefill rate read from
+  box-i: that is not a box the router watches loading weights, a load window or a prefill rate read from
   its rows prices a cost this machine never pays"* — and prints the kind in its start-up line and in
   `GET /engine/stats` beside the cost tier. A machine with no kind recorded is called unknown, not assumed
   a box. It says the warm-gate state in the same three places (#930), with its own note when the gate is
   off or unknown.
 
 **The kind caught a relay no figure could.** Re-reading that window through this code named a third machine,
-`box-anon`: fingerprinted `openai`, and every quantity `UNMEASURED` — 8 turns of a model
+`box-f-voice`: fingerprinted `openai`, and every quantity `UNMEASURED` — 8 turns of a model
 named `kokoro` and 8 of one named `parakeet-tdt-0.6b-v3`, none with a non-zero `warm_gate_ms` and none with
 both a decode window and a token count. No outlier rule of any kind could have seen it, because it has no
 figures to be wrong. That is also why `sim_engine`'s note says *"not a box the router watches loading
@@ -1313,8 +1313,8 @@ What three consecutive 7-day reads of the live fleet showed (#910):
 
 | Window | Rows | What the load column says |
 |---|---|---|
-| 2026-11-30 .. 12-07 | 55 556 | of the **12** machines with served traffic, **2** have any non-zero `warm_gate_ms` at all: `box-anon` on 3 of its 6 weights, `box-anon` on 10 of 10 |
-| 2026-12-07 .. 12-14 | 132 622 | `box-anon`'s `google/gemma-4-E2B-it-MLX-8bit` loads are stamped: p50 **10 598 ms** (n=12). Its prefill reads **179.5 ms/1k** (n=20) |
+| 2026-11-30 .. 12-07 | 55 556 | of the **12** machines with served traffic, **2** have any non-zero `warm_gate_ms` at all: `box-d` on 3 of its 6 weights, `box-e` on 10 of 10 |
+| 2026-12-07 .. 12-14 | 132 622 | `box-d`'s `google/gemma-4-E2B-it-MLX-8bit` loads are stamped: p50 **10 598 ms** (n=12). Its prefill reads **179.5 ms/1k** (n=20) |
 | 2026-12-14 .. 12-21 | 84 098 / 87 046 | same box, same weight, load column **empty**, and prefill reads **66 921.6 ms/1k** (n=22) on one read of the week and **21 666.7 ms/1k** (n=26) on another |
 
 The last two rows are the argument. The week the gate ran, the load has a column and the prefill figure is
@@ -1325,10 +1325,10 @@ prefill rate. Where the gate does not run, a model load has no column of its own
 `ttft_ms`, and `prefill_ms / uncached_tokens` divides it by tokens: a load wearing a prefill unit. That is
 #928's question, and this is not an answer to it — only the field that says when the question arises.
 
-The flag is a setting, not a property of a machine. `box-anon` has **69** stamped load rows in the first
+The flag is a setting, not a property of a machine. `box-d` has **69** stamped load rows in the first
 window and its `single_model_mode` was **off** in the read that produced the figures above (2026-12-21), so
 "this box never shows a load" would have been true in one week and false in the next. It is not always
-anybody's decision either: `box-anon` had the flag on by its operator, `box-anon` and `box-anon` had
+anybody's decision either: `box-e` had the flag on by its operator, `box-h` and `box-g` had
 it on by **inference** (#255 — and inference never turns it off, so an on-by-inference flag is an earlier
 verdict nobody has re-checked), and 16 of the 19 server records carried it off.
 
@@ -1339,16 +1339,16 @@ look". The reader prints the states after the figures. Here is the tail of that 
 is what a run now ends on:
 
 ```text
-  3 machine(s) never load weights: box-anon (openai), box-anon (openai),
-  box-anon (openai)
+  3 machine(s) never load weights: box-g (openai), box-f-voice (openai),
+  box-i (openai)
   12 machine(s) have no warm gate, so no load figure can exist on them and their prefill figure may be a
-  load wearing a prefill unit: box-anon, box-anon, box-anon, box-anon, box-anon,
-  box-anon, box-anon, box-anon, box-anon,
-  box-anon, box-anon, box-anon
+  load wearing a prefill unit: box-a, box-d, box-d-lmstudio, box-b, box-c-tts,
+  box-g, box-f-gpu, box-f-llamacpp, box-f-voice,
+  box-f-strata, box-f-zacpc, box-i
     Absence, not cheapness (#411): their empty load column is not evidence they never swap. #928 is the
     ruling on what makes a row a prefill sample.
   2 machine(s) have their gate on by inference, not by anybody's word — inference never turns it off, so
-  this is an earlier verdict standing (#255): box-anon, box-anon
+  this is an earlier verdict standing (#255): box-h, box-g
   24 pair(s) report swap=UNMEASURED: 24 of them are on machines with no warm gate at all, so none can
   (#930); sim_engine will name its authored constant instead.
 ```
@@ -1370,19 +1370,19 @@ Here is the tail of a read made the same way as the one above, on the same day, 
 `--from 2026-12-19 --to 2026-12-21T12:00` (35 103 rows):
 
 ```text
-  box-anon/google/gemma-4-e4b n=5142 swap=9.0ms (n=63) decode=69ms (n=5040) prefill=UNMEASURED
+  box-e/google/gemma-4-e4b n=5142 swap=9.0ms (n=63) decode=69ms (n=5040) prefill=UNMEASURED
   ...
   17 pair(s) report swap=UNMEASURED: 17 of them are on machines with no warm gate at all, so none can
   (#930); sim_engine will name its authored constant instead.
   1 machine(s) never write uncached_tokens, so no prefill rate can be sampled on them even where the
-  prefill clock is right: box-anon
+  prefill clock is right: box-e
     Their `prefill_ms` is a real duration with nothing to divide it by (#216's denominator). Read a
     machine that reports prompt tokens, or benchmark it (#413).
 ```
 
-`box-anon` is the case that makes the line worth having, and it is the machine #910's three-window read
+`box-e` is the case that makes the line worth having, and it is the machine #910's three-window read
 already flagged: 5 142 rows this window, its warm gate **on** by its operator, load measured on 63 of them
-(one of only two machines in this read with any load figure, the other being `box-anon`), decode
+(one of only two machines in this read with any load figure, the other being `box-h`), decode
 measured on 5 040 rows, and `cached_tokens` / `uncached_tokens` NULL on every served row it has ever
 written. It is the place a reader would least expect a permanently unwritable column, and its prefill figure
 is unreachable for a reason unrelated to the gate.
@@ -1405,7 +1405,7 @@ against one: legitimate prefill on real weight-loading engines spans **42 ms/1k*
 420-fold spread on one MLX box — and generation spans 7.3 to 334 ms/token, so any band wide enough to
 admit what is real excludes nothing worth excluding. A load *ratio* fires for the same reason: a small
 weight beside a large one legitimately differs by an order of magnitude on one machine. What did catch the
-one figure worth catching — `box-anon/google/gemma-4-e4b`, a **9 ms** load p50 on 75 samples, on a machine
+one figure worth catching — `box-e/google/gemma-4-e4b`, a **9 ms** load p50 on 75 samples, on a machine
 whose other measured loads are 5 948, 7 928, 10 922 and 34 447 ms — was that machine's own distribution
 beside it. So the reader prints the comparison and leaves the judgement with the person about to price a
 lease off the column, which is what #381's ceiling is.
@@ -1434,7 +1434,7 @@ One key, applied per engine *after* calibration:
 
 ```toml
 [[engine]]
-name = "box-anon"
+name = "box-b"
 port = 8111
 models = "qwen3.8-flash-next-iq3_xxs"
 calibration = "calibration.json"
@@ -1470,7 +1470,7 @@ Two rules keep these tiers evidence rather than dials:
   and "this box loads instantly" the same number, which is the confusion #66 and #411 exist to prevent.
 * **The tier is printed, never implied.** The start-up header names it beside the provenance and the kind
   of machine the figures came from (#899) —
-  `box-anon: calibrated from box-anon via p50 (engine kind lmstudio, warm gate on by operator), cost tier
+  `box-e: calibrated from box-e via p50 (engine kind lmstudio, warm gate on by operator), cost tier
   plausible` — and `GET /engine/stats` reports `cost_tier`, `calibration_source`,
   `calibration_engine_type` and `calibration_gate`, so a run says which fleet it simulated and what that
   machine's ledger could and could not show, instead of leaving a reader to remember the command line.

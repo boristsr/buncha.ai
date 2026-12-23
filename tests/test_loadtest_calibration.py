@@ -767,7 +767,7 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
 
 # --------------------------------------------------------------------------- whose numbers these are (#899)
 # A ledger row is honest and still can be the wrong kind of measurement. #899's read of the live fleet
-# (2026-12-16, 135 027 rows) found `box-anon` — engine kind `openai` — reporting prefill at 6 855 091 ms/1k
+# (2026-12-16, 135 027 rows) found `box-i` — engine kind `openai` — reporting prefill at 6 855 091 ms/1k
 # with decode at 0.9 ms/token on the same machine, and found a real weight-loading box reporting a 9 ms load
 # beside its own 34 s ones. The reader
 # cannot tell a plausible figure from an implausible one: legitimate prefill on real engines spans 42 ms/1k
@@ -787,7 +787,7 @@ def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path)
     since = datetime(2026, 11, 20, tzinfo=UTC)
     doc = cal.sidecar_doc(
         [_row(id=1, server_name="box-a", warm_gate_ms=4200),
-         _row(id=2, server_name="box-anon", warm_gate_ms=4200)],
+         _row(id=2, server_name="box-i", warm_gate_ms=4200)],
         base_url="https://router.example", since=since, until=since + timedelta(days=7),
         facts={"box-a": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True)})
     path = tmp_path / "calibration.json"
@@ -795,7 +795,7 @@ def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path)
 
     back = cal.load(path)
     assert back["box-a"]["model-x"].engine_type == "llama.cpp"
-    assert back["box-anon"]["model-x"].engine_type is None
+    assert back["box-i"]["model-x"].engine_type is None
 
 
 def test_the_sidecar_records_which_machines_can_have_a_load_figure_at_all(tmp_path: Path) -> None:
@@ -869,12 +869,12 @@ def test_a_machine_that_never_loads_weights_is_named_and_so_is_one_that_is_unkno
     reader also says how many machines said nothing at all.
     """
     machines = {
-        "box-anon": {"m": _measured("box-anon", "m", engine_type="openai")},
+        "box-i": {"m": _measured("box-i", "m", engine_type="openai")},
         "other-router": {"m": _measured("other-router", "m", engine_type="llm_router")},
-        "box-anon": {"m": _measured("box-anon", "m", engine_type="llama.cpp")},
+        "box-b": {"m": _measured("box-b", "m", engine_type="llama.cpp")},
         "mystery": {"m": _measured("mystery", "m")},
     }
-    assert cal.relay_machines(machines) == [("other-router", "llm_router"), ("box-anon", "openai")]
+    assert cal.relay_machines(machines) == [("box-i", "openai"), ("other-router", "llm_router")]
     assert cal.unknown_kind_machines(machines) == ["mystery"]
 
 
@@ -897,12 +897,12 @@ def test_a_machines_measured_loads_are_printed_against_each_other_not_against_a_
     off the figure.
     """
     machines = {
-        "box-anon": {
-            "gemma-4-e4b": _measured("box-anon", "gemma-4-e4b", engine_type="llama.cpp",
+        "box-e": {
+            "gemma-4-e4b": _measured("box-e", "gemma-4-e4b", engine_type="llama.cpp",
                                      swap_ms_p50=9.0, swap_samples=75),
-            "qwen3.5-9b": _measured("box-anon", "qwen3.5-9b", engine_type="llama.cpp",
+            "qwen3.5-9b": _measured("box-e", "qwen3.5-9b", engine_type="llama.cpp",
                                     swap_ms_p50=34447.0, swap_samples=1),
-            "embed": _measured("box-anon", "embed", engine_type="llama.cpp",
+            "embed": _measured("box-e", "embed", engine_type="llama.cpp",
                                swap_ms_p50=5948.0, swap_samples=4),
         },
         "one-load": {"m": _measured("one-load", "m", engine_type="vllm",
@@ -911,7 +911,7 @@ def test_a_machines_measured_loads_are_printed_against_each_other_not_against_a_
     }
     lines = cal.measured_load_spreads(machines)
     assert len(lines) == 1, "a machine with one or no measured load has nothing beside itself"
-    assert lines[0].startswith("box-anon: loads 9.0 ms (gemma-4-e4b, n=75) .. 34447 ms (qwen3.5-9b, n=1)")
+    assert lines[0].startswith("box-e: loads 9.0 ms (gemma-4-e4b, n=75) .. 34447 ms (qwen3.5-9b, n=1)")
     assert "over 3 pair(s)" in lines[0]
 
 
@@ -949,9 +949,9 @@ async def test_the_facts_come_from_the_servers_record_and_the_live_row_wins_a_na
         AsyncClient = _Client
 
     servers = [
-        {"id": 1, "name": "box-anon", "engine_type": "llama.cpp", "deleted": False,
+        {"id": 1, "name": "box-b", "engine_type": "llama.cpp", "deleted": False,
          "single_model_mode": True, "single_model_inferred": False},
-        {"id": 2, "name": "box-anon", "engine_type": "openai", "deleted": False,
+        {"id": 2, "name": "box-i", "engine_type": "openai", "deleted": False,
          "single_model_mode": False, "single_model_inferred": False},
         {"id": 3, "name": "revoked", "engine_type": "ollama", "deleted": True},
         {"id": 4, "name": "reused", "engine_type": "strata", "deleted": True,
@@ -965,13 +965,13 @@ async def test_the_facts_come_from_the_servers_record_and_the_live_row_wins_a_na
 
     facts = await cal.read_server_facts("https://router.example", "token")
     assert {name: fact.engine_type for name, fact in facts.items()} == {
-        "box-anon": "llama.cpp", "box-anon": "openai", "revoked": "ollama",
+        "box-b": "llama.cpp", "box-i": "openai", "revoked": "ollama",
         "reused": "omlx", "reused-again": "vllm"}
     # #930: the flag rides with the kind, from the same row and the same read. `ServerOut` answers a bool
     # for both, so a machine with the gate off reads False here and `None` only for a server the token
     # cannot see at all — the two states the readers keep apart.
-    assert facts["box-anon"].gate() == "warm gate on by operator"
-    assert facts["box-anon"].gate() == "warm gate off"
+    assert facts["box-b"].gate() == "warm gate on by operator"
+    assert facts["box-i"].gate() == "warm gate off"
     assert facts["reused"].gate() == "warm gate on by inference"
     assert facts["revoked"].gate() == "warm gate unknown"
 
@@ -987,12 +987,12 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
     out = tmp_path / "calibration.json"
 
     rows = [
-        _row(id=1, server_name="box-anon", model_resolved="gemma-4-e4b", warm_gate_ms=9),
-        _row(id=2, server_name="box-anon", model_resolved="gemma-4-e4b", warm_gate_ms=11),
-        _row(id=3, server_name="box-anon", model_resolved="qwen3.5-9b", warm_gate_ms=34447),
+        _row(id=1, server_name="box-e", model_resolved="gemma-4-e4b", warm_gate_ms=9),
+        _row(id=2, server_name="box-e", model_resolved="gemma-4-e4b", warm_gate_ms=11),
+        _row(id=3, server_name="box-e", model_resolved="qwen3.5-9b", warm_gate_ms=34447),
         # 3 598 667 ms per 1 000 uncached tokens: the figure #899 measured on a relay, where `prefill_ms`
         # is the remote's time-to-first-token and none of it is a box rebuilding a prefix.
-        _row(id=4, server_name="box-anon", model_resolved="gemma-3-4b", prefill_ms=35986670,
+        _row(id=4, server_name="box-i", model_resolved="gemma-3-4b", prefill_ms=35986670,
              uncached_tokens=10000),
     ]
 
@@ -1000,8 +1000,8 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
         return rows
 
     async def _facts(base: str, token: str) -> dict[str, cal.ServerFact]:
-        return {"box-anon": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True),
-                "box-anon": cal.ServerFact(engine_type="openai", single_model_mode=False)}
+        return {"box-e": cal.ServerFact(engine_type="llama.cpp", single_model_mode=True),
+                "box-i": cal.ServerFact(engine_type="openai", single_model_mode=False)}
 
     monkeypatch.setattr(cal, "read_rows", _rows)
     monkeypatch.setattr(cal, "read_server_facts", _facts)
@@ -1011,16 +1011,16 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
     cal.main()
 
     printed = capsys.readouterr().out
-    assert "box-anon (openai)" in printed, printed
+    assert "box-i (openai)" in printed, printed
     assert "never load weights" in printed, printed
-    assert "box-anon: loads 9.0 ms (gemma-4-e4b" in printed, printed
+    assert "box-e: loads 9.0 ms (gemma-4-e4b" in printed, printed
     assert "34447 ms (qwen3.5-9b" in printed, printed
     # and the kinds are not just printed — they are what the file now carries.
-    assert cal.load(out)["box-anon"]["gemma-3-4b"].engine_type == "openai"
-    # #930: `box-anon` carries no warm gate, and the read says what that means, because the alternative
+    assert cal.load(out)["box-i"]["gemma-3-4b"].engine_type == "openai"
+    # #930: `box-i` carries no warm gate, and the read says what that means, because the alternative
     # reading of its empty load column — "its loads are fast" — is wrong and would price a lease.
     assert "1 machine(s) have no warm gate" in printed, printed
-    assert "box-anon" in printed.split("1 machine(s) have no warm gate")[1].split("\n")[0], printed
+    assert "box-i" in printed.split("1 machine(s) have no warm gate")[1].split("\n")[0], printed
     assert "#928 is the ruling on what makes a row a prefill sample" in printed, printed
 
 
@@ -1031,23 +1031,23 @@ def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None
     start-up carry the reason a load window or a prefill rate off a relay is not one.
 
     The wording says *"not a box the router watches loading weights"* rather than *"someone else's API"*
-    because the live read found `box-anon` fingerprinted `openai` while advertising `kokoro`
+    because the live read found `box-f-voice` fingerprinted `openai` while advertising `kokoro`
     and `parakeet-tdt-0.6b-v3`. What is true of an upstream API and of an OpenAI-shaped shim alike is that no
     weights come in where the router is looking; that is the claim worth stating, and the remote-only version
     would have been an inference this repo has no evidence for — the fingerprint records the door, never what
     is behind it.
     """
-    relay = {"box-anon": {"model-x": _measured("box-anon", "model-x", engine_type="openai", samples=4,
+    relay = {"box-i": {"model-x": _measured("box-i", "model-x", engine_type="openai", samples=4,
                                                 swap_ms_p50=1200.0, swap_samples=3,
                                                 decode_ms_per_token_p50=0.9, decode_samples=4,
                                                 prefill_ms_per_1k_p50=6855091.0, prefill_samples=4)}}
     profile = sim.Profile(name="sim-box", models={"model-x": 4000.0}, latency_ms=50.0)
-    calibrated, notes = sim.apply_calibration(profile, relay, machine="box-anon")
+    calibrated, notes = sim.apply_calibration(profile, relay, machine="box-i")
 
     assert calibrated.calibration_engine_type == "openai"
-    assert any("engine kind openai on box-anon" in n and "not a box the router watches loading weights"
+    assert any("engine kind openai on box-i" in n and "not a box the router watches loading weights"
                in n for n in notes), notes
-    assert calibrated.calibration_source == "box-anon via p50"
+    assert calibrated.calibration_source == "box-i via p50"
 
 
 def test_a_named_box_gets_no_such_note_and_an_unfingerprinted_machine_gets_one() -> None:
@@ -1189,7 +1189,7 @@ def test_the_engine_reports_the_gate_of_the_machine_its_figures_came_from() -> N
 
 # ------------------------------------------------------------------- what a figure cannot mean (#931)
 def test_a_prefill_clock_with_no_denominator_is_named() -> None:
-    """The case #910 measured on `box-anon`: a real time-to-first-token, and no token column to divide it
+    """The case #910 measured on `box-e`: a real time-to-first-token, and no token column to divide it
     by, on every row. The rate cannot be sampled there at any length of window, and nothing in the reader
     said so (#931)."""
     rows = [_row(server_name="blind", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=None),

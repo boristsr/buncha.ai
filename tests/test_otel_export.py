@@ -409,7 +409,7 @@ def test_a_warning_event_exports_with_its_fields_as_attributes(memory_logs: dict
     """
     memory_logs["install"]()
     logging_config.get_logger("proxy").warning(
-        "warm_wait_shadow", key_id=7, model="deepseek-v3", server="box-anon", wait_ms=125.5, nobody={"a": 1}
+        "warm_wait_shadow", key_id=7, model="deepseek-v3", server="box-d", wait_ms=125.5, nobody={"a": 1}
     )
     records = memory_logs["records"]()
     found = [record for record in records if record.body == "warm_wait_shadow"]
@@ -418,7 +418,7 @@ def test_a_warning_event_exports_with_its_fields_as_attributes(memory_logs: dict
     assert record.severity_number is not None and record.severity_text == "WARNING"
     assert record.attributes["key_id"] == 7
     assert record.attributes["model"] == "deepseek-v3"
-    assert record.attributes["server"] == "box-anon"
+    assert record.attributes["server"] == "box-d"
     assert record.attributes["wait_ms"] == 125.5
     # A dict value cannot be an OTel attribute; dropping it here is what keeps an SDK warning off every line.
     assert "nobody" not in record.attributes
@@ -474,7 +474,7 @@ def test_nothing_exports_when_the_slot_is_clear(memory_logs: dict) -> None:
     only thing that makes the chain do extra work, and `shutdown()` clears it."""
     logging_config._otel_log_processor = None
     logging_config.apply_log_level("DEBUG")
-    logging_config.get_logger("routing").warning("plain_line", server="box-anon")
+    logging_config.get_logger("routing").warning("plain_line", server="box-d")
     assert [record.body for record in memory_logs["records"]()] == []
 
 
@@ -493,10 +493,10 @@ def test_a_failing_export_does_not_take_the_log_line_down(
 
     logging_config._otel_log_processor = raiser
     logging_config.apply_log_level("DEBUG")
-    logging_config.get_logger("routing").warning("survives_the_export_failure", server="box-anon")
+    logging_config.get_logger("routing").warning("survives_the_export_failure", server="box-d")
     out = capsys.readouterr().out
     assert "survives_the_export_failure" in out, out[-300:]
-    assert '"server": "box-anon"' in out
+    assert '"server": "box-d"' in out
 
 
 @pytest.mark.parametrize(
@@ -669,7 +669,7 @@ def test_the_install_path_builds_a_real_pipeline_and_flushes_on_shutdown(
     assert type(get_tracer_provider()).__name__ == "TracerProvider"
     tracer = get_tracer_provider().get_tracer("test")
     with tracer.start_as_current_span("install-path-span"):
-        logging_config.get_logger("routing").warning("install_path_event", server="box-anon")
+        logging_config.get_logger("routing").warning("install_path_event", server="box-d")
 
     otel.shutdown()
     out = buffer.getvalue()
@@ -678,8 +678,8 @@ def test_the_install_path_builds_a_real_pipeline_and_flushes_on_shutdown(
     assert "install-path-span" in out, out[-400:]
     assert '"service.name": "router-test-service"' in out, "the resource identity did not reach the backend"
     assert '"body": "install_path_event"' in out, "the log record did not reach the backend"
-    assert '"server": "box-anon"' in out, "the routing kwargs did not reach the record as attributes"
-    assert '"server": "box-anon"' in out, "the routing kwargs did not reach the exported record as attributes"
+    assert '"server": "box-d"' in out, "the routing kwargs did not reach the record as attributes"
+    assert '"server": "box-d"' in out, "the routing kwargs did not reach the exported record as attributes"
     assert otel.installed() is False
     assert otel._providers == []
     assert logging_config._otel_log_processor is None

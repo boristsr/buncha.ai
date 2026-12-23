@@ -9,8 +9,8 @@ moved on again** by a third machine's freed slot.
 
 Measured on `router.example` over the 24 h ending 2026-12-05 11:41 UTC (6,930 rows, the build after #572): of 208
 rows that paid a residency hold, **75 of them (2,764 s, mean 36.8 s) were served on a machine other than
-the one that asked them for it** — the award moved them onto `box-anon`, they paid there, and a
-`box-anon` or 3090 slot then took them. That population is what #570's 20 s owner cap and #438's
+the one that asked them for it** — the award moved them onto `box-a`, they paid there, and a
+`box-b` or 3090 slot then took them. That population is what #570's 20 s owner cap and #438's
 pricing question are both about, and today nothing in the suite produces it.
 
 The rig is three boxes and one pool, so the same request is moved twice on purpose:

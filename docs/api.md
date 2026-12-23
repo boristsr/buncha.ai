@@ -280,8 +280,8 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
 - `server/model` pins to that server's copy of the model.
 - `username/profile` resolves a virtual profile.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
-- **The prefix folds; the model half does not (#797).** `box-anon/llama-3` reaches the machine advertised
-  as `box-anon/llama-3`, and `ALICE/Fast` the pool offered as `alice/fast`: #677 ruled a name is one name
+- **The prefix folds; the model half does not (#797).** `box-d/llama-3` reaches the machine advertised
+  as `Box-D/llama-3`, and `ALICE/Fast` the pool offered as `alice/fast`: #677 ruled a name is one name
   whatever case it was typed, and #797 ruled that reaches the wire. Exact match wins whenever anything
   matches exactly, so an id copied out of `GET /v1/models` is never re-routed by the folded rule, and an
   engine id of the `org/model` shape keeps falling through to the bare-id path — until someone
@@ -440,7 +440,7 @@ not what either of them produces.
 An OpenAI-shaped `GET /v1/models` entry and an OpenAI-shaped retrieve body carry one more key:
 
 ```json
-{"id": "box-anon/gemma-4B-it", "object": "model", "owned_by": "box-anon", "created": 1766300000,
+{"id": "box-d/gemma-4B-it", "object": "model", "owned_by": "box-d", "created": 1766300000,
  "capabilities": {"reasoning": true}, "context_length": 8192, "architecture": null,
  "reasoning_levels": {"levels": ["low", "medium", "high"], "off": true, "default": "medium",
                       "rejected": ["minimal"]}}
