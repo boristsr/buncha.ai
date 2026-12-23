@@ -4782,10 +4782,22 @@ msgstr "客户端请求时的原始模型 ID，即路由器解析前的值——
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The engine this attempt ran on. A failover tries more than one server and"
-" logs each attempt separately, so a failover pair reads as two rows; an "
-"em dash means no server was chosen for this attempt."
-msgstr "本次尝试运行所在的引擎。故障切换会尝试多个服务器并分别记录每次尝试，因此一对故障切换会显示为两行；破折号表示本次尝试未选择服务器。"
+"The engine this attempt ran on, by display name where one is set and its "
+"slug as tooltip/fallback. A failover tries more than one server and logs "
+"each attempt separately, so a failover pair reads as two rows. `relay · "
+"name #id` marks a route-level refusal where the chain named a machine the"
+" router could not reach; an em dash means no server was chosen for this "
+"attempt."
+msgstr ""
+"此尝试运行的引擎：设置有显示名称时显示该名称，其 slug "
+"作为工具提示/回退。故障转移会尝试多台服务器并分别记录每次尝试，因此一对故障转移会显示为两行。当链指定了路由器无法访问的机器时，`relay · "
+"name #id` 标记路由级拒绝；破折号表示此尝试未选择任何服务器。"
+
+#: packages/router/src/buncha_ai/templates/request_detail.html
+msgid ""
+"No server served this attempt: this chain named a machine the router "
+"could not reach, so no engine was asked."
+msgstr "没有服务器服务此尝试：该链指定了一台路由器无法访问的机器，因此没有询问任何引擎。"
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""

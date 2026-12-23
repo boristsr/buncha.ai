@@ -83,6 +83,10 @@ from .ledger_reader import LedgerReader, ledger_reader
 # one that served the request and the one the pin pointed at, which is the machine left under-used
 # — and one join can carry only one of their names.
 PinnedServer = aliased(Server)
+# #986: a route-level refusal (#752) leaves `server_id` NULL and names the machine it could not
+# reach in `relay_server_id`; this alias joins that machine so the log can show it instead of an
+# em dash. Kept separate from `PinnedServer` so the two shadows cannot swap names.
+RelayServer = aliased(Server)
 
 
 def _owned_server_ids(user_id: int):
@@ -1104,10 +1108,12 @@ async def recent_activity(
     """
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
-               Server.engine_type)
+               Server.engine_type, Server.display_name, RelayServer.name,
+               RelayServer.display_name)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
+        .outerjoin(RelayServer, RequestLog.relay_server_id == RelayServer.id)
         .order_by(RequestLog.id.desc())
         .limit(limit)
     )
@@ -1117,9 +1123,12 @@ async def recent_activity(
         _request_row(
             log, key_name=key_name, username=username, server_name=server_name,
             pinned_name=None, server_owner_id=server_owner_id, user_id=user_id,
-            engine_type=engine_type,
+            engine_type=engine_type, server_display_name=server_display_name,
+            relay_server_name=relay_server_name,
+            relay_server_display_name=relay_server_display_name,
         )
-        for log, key_name, username, server_name, server_owner_id, engine_type
+        for (log, key_name, username, server_name, server_owner_id, engine_type,
+             server_display_name, relay_server_name, relay_server_display_name)
         in (await db.exec(stmt)).all()
     ]
 
@@ -3523,6 +3532,9 @@ def _request_row(
     log: RequestLog, *, key_name: str | None, username: str | None, server_name: str | None,
     pinned_name: str | None, server_owner_id: int | None, user_id: int | None,
     engine_type: str | None = None,
+    server_display_name: str | None = None,
+    relay_server_name: str | None = None,
+    relay_server_display_name: str | None = None,
 ) -> dict[str, Any]:
     """One ledger row as the dict every per-request surface shows, with #206's masking applied.
 
@@ -3587,6 +3599,14 @@ def _request_row(
         # model columns). Null on every real-model row and on rows written before the column.
         "virtual_profile": log.virtual_profile,
         "server_id": log.server_id, "server_name": server_name,
+        # #986: display name first (the server card's label), slug kept as tooltip/fallback.
+        "server_display_name": server_display_name,
+        # #752/#986: route-level refusals keep `server_id` NULL and name the machine they were
+        # about in `relay_server_id`; the log shows that machine as `relay · <name> #<id>` rather
+        # than an em dash. Names are resolved defensively like server_name above.
+        "relay_server_id": log.relay_server_id,
+        "relay_server_name": relay_server_name,
+        "relay_server_display_name": relay_server_display_name,
         # #471: the two facts the ownership ladder is made of, so a remote reader can measure SPEC-P1
         # and SPEC-F2 instead of reporting `nodata`. Both tiers are the router's **own admission
         # decision** — which rung it put this request on — so they survive masking like `error_class`
@@ -4011,7 +4031,8 @@ async def recent_requests(
         # labels are module constants — `another user`, `another user's key` — so matching one
         # narrows to the masked rows and names nobody.
         pattern = f"%{text_match}%"
-        match = [RequestLog.model_requested.ilike(pattern), Server.name.ilike(pattern)]
+        match = [RequestLog.model_requested.ilike(pattern), Server.name.ilike(pattern),
+                 Server.display_name.ilike(pattern)]
         if user_id is None:
             match.append(ClientKey.name.ilike(pattern))
             match.append(User.username.ilike(pattern))
@@ -4031,23 +4052,28 @@ async def recent_requests(
         conds.append(or_(*match))
     stmt = (
         select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
-               PinnedServer.name, Server.engine_type)
+               PinnedServer.name, Server.engine_type, Server.display_name, RelayServer.name,
+               RelayServer.display_name)
         .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
         .outerjoin(User, RequestLog.user_id == User.id)
         .outerjoin(Server, RequestLog.server_id == Server.id)
         .outerjoin(PinnedServer, RequestLog.flip_pinned_server_id == PinnedServer.id)
+        .outerjoin(RelayServer, RequestLog.relay_server_id == RelayServer.id)
         .where(*conds)
         .order_by(RequestLog.id.desc())
         .limit(limit)
     )
     out: list[dict] = []
-    for log, key_name, username, server_name, server_owner_id, pinned_name, engine_type in (
+    for (log, key_name, username, server_name, server_owner_id, pinned_name, engine_type,
+         server_display_name, relay_server_name, relay_server_display_name) in (
         await db.exec(stmt)
     ).all():
         out.append(_request_row(
             log, key_name=key_name, username=username, server_name=server_name,
             pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
-            engine_type=engine_type,
+            engine_type=engine_type, server_display_name=server_display_name,
+            relay_server_name=relay_server_name,
+            relay_server_display_name=relay_server_display_name,
         ))
     return out
 
@@ -4084,21 +4110,26 @@ async def request_detail(
     row = (
         await db.exec(
             select(RequestLog, ClientKey.name, User.username, Server.name, Server.owner_id,
-                   PinnedServer.name, Server.engine_type)
+                   PinnedServer.name, Server.engine_type, Server.display_name, RelayServer.name,
+                   RelayServer.display_name)
             .outerjoin(ClientKey, RequestLog.key_id == ClientKey.id)
             .outerjoin(User, RequestLog.user_id == User.id)
             .outerjoin(Server, RequestLog.server_id == Server.id)
             .outerjoin(PinnedServer, RequestLog.flip_pinned_server_id == PinnedServer.id)
+            .outerjoin(RelayServer, RequestLog.relay_server_id == RelayServer.id)
             .where(*conds)
         )
     ).first()
     if row is None:
         return None
-    log, key_name, username, server_name, server_owner_id, pinned_name, engine_type = row
+    (log, key_name, username, server_name, server_owner_id, pinned_name, engine_type,
+     server_display_name, relay_server_name, relay_server_display_name) = row
     return _request_row(
         log, key_name=key_name, username=username, server_name=server_name,
         pinned_name=pinned_name, server_owner_id=server_owner_id, user_id=user_id,
-        engine_type=engine_type,
+        engine_type=engine_type, server_display_name=server_display_name,
+        relay_server_name=relay_server_name,
+        relay_server_display_name=relay_server_display_name,
     )
 
 

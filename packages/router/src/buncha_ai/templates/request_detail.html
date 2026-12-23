@@ -86,8 +86,9 @@
     </tr>
     <tr>
       <th>{% trans %}Server{% endtrans %}</th>
-      <td>{% if row.server_name or row.server_id is not none %}{{ row.server_name or '' }} <span class="muted">#{{ row.server_id }}</span>{% else %}—{% endif %}
-        {% if row.server_id is none and row.error_class %}<div class="hint">{% trans trimmed %}No server: the router answered this attempt itself, before choosing one.{% endtrans %}</div>{% endif %}
+      <td>{% if row.server_name or row.server_id is not none %}{% if row.server_display_name %}<span title="{{ row.server_name }}">{{ row.server_display_name }}</span>{% else %}{{ row.server_name or '' }}{% endif %} <span class="muted">#{{ row.server_id }}</span>{% elif row.relay_server_id is not none %}<span class="muted">relay ·</span> {% if row.relay_server_display_name %}<span title="{{ row.relay_server_name }}">{{ row.relay_server_display_name }}</span>{% else %}{{ row.relay_server_name or '' }}{% endif %} <span class="muted">#{{ row.relay_server_id }}</span>{% else %}—{% endif %}
+        {% if row.server_id is none and row.relay_server_id is not none %}<div class="hint">{% trans trimmed %}No server served this attempt: this chain named a machine the router could not reach, so no engine was asked.{% endtrans %}</div>
+        {% elif row.server_id is none and row.error_class %}<div class="hint">{% trans trimmed %}No server: the router answered this attempt itself, before choosing one.{% endtrans %}</div>{% endif %}
       </td>
     </tr>
     <tr>
