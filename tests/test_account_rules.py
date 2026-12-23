@@ -167,7 +167,7 @@ def test_the_messages_are_the_ones_the_forms_already_show():
     password_hint = f"Password must be at least {MIN_PASSWORD_LEN} characters."
     assert username_hint == USERNAME_TOO_SHORT
     assert password_hint == PASSWORD_TOO_SHORT
-    assert USERNAME_TOO_LONG == f"Username must be at most {MAX_NAME_LEN} characters."
+    assert f"Username must be at most {MAX_NAME_LEN} characters." == USERNAME_TOO_LONG
 
 
 def test_the_rule_rejects_and_never_rewrites():
