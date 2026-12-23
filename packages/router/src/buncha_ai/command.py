@@ -36,17 +36,32 @@ from .net import client_scheme
 # from the request I browsed as"), which this guard cannot refuse without breaking that rule.
 _CLEAN_NETLOC = re.compile(r"^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$")
 
+# #1004: if `public_url` is blank, the generated agent command's ROUTER_URL comes from the request's
+# Host header. That is still valid for a LAN deployment, but behind a reverse proxy it can be a host
+# the operator did not choose — so the card and connect-instructions warn when the value was derived.
+PUBLIC_URL_DERIVED_WARNING = (
+    "This address came from your request; set public_url if you are behind a proxy."
+)
 
-def tunnel_ws_url(settings: Settings, request: Request | None = None) -> str:
-    """Public wss://…/tunnel URL for the agent's ROUTER_URL."""
+
+def tunnel_ws_url_with_source(
+    settings: Settings, request: Request | None = None
+) -> tuple[str, bool]:
+    """Return `(wss://…/tunnel, derived_from_request)`.
+
+    `derived_from_request` is True when `public_url` is blank and the authority was taken from the
+    request's Host (or the fallback built from it), rather than from the configured setting.
+    """
     base = settings.public_url
+    derived = False
     if not base and request is not None:
         # #982: the scheme comes from `net.client_scheme`, not `request.url.scheme`. uvicorn used to
         # rewrite that from `X-Forwarded-Proto` for any loopback peer, which is the same middleware
         # that would hand a caller's `X-Forwarded-For` to `net.client_ip`; it is off at launch.
         scheme = client_scheme(request, trusted_proxies=settings.trusted_proxy_cidrs)
         netloc = request.url.netloc
-        if not _CLEAN_NETLOC.match(netloc):
+        derived = bool(_CLEAN_NETLOC.match(netloc))
+        if not netloc or not _CLEAN_NETLOC.match(netloc):
             netloc = f"localhost:{settings.port}"
         base = f"{scheme}://{netloc}"
     if not base:
@@ -58,7 +73,12 @@ def tunnel_ws_url(settings: Settings, request: Request | None = None) -> str:
         # `public_url` is validated at the write (#780), so this is the grandfathered-row path: a stored
         # value from before that guard, or one written through the config file at boot.
         netloc = f"localhost:{settings.port}"
-    return f"{scheme}://{netloc}/tunnel"
+    return f"{scheme}://{netloc}/tunnel", derived
+
+
+def tunnel_ws_url(settings: Settings, request: Request | None = None) -> str:
+    """Public wss://…/tunnel URL for the agent's ROUTER_URL."""
+    return tunnel_ws_url_with_source(settings, request)[0]
 
 
 def _sanitize_container_part(value: str) -> str:

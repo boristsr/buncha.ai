@@ -147,6 +147,23 @@ msgstr[0] "%(count)d 个路由缺失"
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "更多关于 %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "默认"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "自定义字段"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "引擎额外项，JSON"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -3283,23 +3300,6 @@ msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所�
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
-msgid "More about %(key)s"
-msgstr "更多关于 %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "默认"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "自定义字段"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "引擎额外项，JSON"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "将 %(model)s 的参数从 %(server)s 上的另一个模型复制过来"
 
@@ -4089,6 +4089,25 @@ msgid ""
 msgstr ""
 "修改密码也会使当前浏览器退出登录，并拒绝在此更改之前签发的所有浏览器会话 —— 这也是在账户被他人访问时应采取的操作。除非你勾选上方选项，否则管理员 "
 "API 令牌和客户端密钥将继续有效。"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+#, fuzzy
+msgid "Sessions"
+msgstr "浏览器会话"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
@@ -5154,6 +5173,12 @@ msgid "“%(old)s” was already taken, so this server was registered as “%(na
 msgstr "「%(old)s」已被占用，因此此服务器被注册为「%(name)s」。 (, )"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "注册服务器"
 
@@ -5598,10 +5623,13 @@ msgstr "当私有引擎 URL 开关关闭时，无法启用：此服务器的引�
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Enable: routable again, with its pins and stored model rows untouched. A "
-"direct server is asked again now; a tunnel server answers from what its "
-"agent last reported until it reconnects or you press Refresh models."
-msgstr "启用：重新可路由，其固定项与已存储的模型行保持不变。直连服务器会立即再次被询问；隧道服务器则按其代理进程上次报告的内容应答，直到它重新连接，或你点击「刷新模型」。"
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
+msgstr "启用：重新可路由，其固定项与已存储的模型行保持不变。只要引擎能够回答，此刻就会再次询问它——直连服务器总是如此，隧道服务器则在其代理进程已连接时——因此长时间关闭的机器会以最新的模型列表恢复。代理进程不在时无人可问，此行将按其上次报告的内容应答，直到它重新连接，或你点击「刷新模型」。"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "(an administrator) changed this server"
@@ -7835,6 +7863,20 @@ msgstr "批准"
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "deny"
 msgstr "拒绝"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr "拒绝所有早于这么多天的待处理注册请求？现有账户不受影响。"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "拒绝早于以下天数的待处理请求（天）"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "拒绝旧的待处理请求"
 
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "No pending requests."

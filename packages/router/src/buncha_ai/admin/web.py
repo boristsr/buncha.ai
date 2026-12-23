@@ -41,7 +41,7 @@ from ..auth.tokens import (
     key_prefix,
 )
 from ..capabilities import parse_flags, parse_overlay
-from ..command import generate_docker_command
+from ..command import PUBLIC_URL_DERIVED_WARNING, generate_docker_command, tunnel_ws_url_with_source
 from ..config import REPO_URL, get_settings
 from ..db import get_session_factory, session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
@@ -87,6 +87,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..names import (
+    MAX_NAME_LEN,
     MIN_USERNAME_LEN,
     SLUG_HINT,
     is_generated_name,
@@ -603,6 +604,7 @@ templates.env.filters["money"] = _money
 # the "At least N characters" hints on the signup, Users and profile pages state the server's own
 # rule instead of text kept in sync by hand.
 templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
+templates.env.globals["MAX_NAME_LEN"] = MAX_NAME_LEN
 templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
 
 router = APIRouter()
@@ -1370,6 +1372,31 @@ async def profile_locale(
         clear_locale_cookie(response)
     else:
         set_locale_cookie(response, stored)
+    return response
+
+
+@router.post("/profile/sign-out-all")
+async def profile_sign_out_all(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Sign out every browser on this account (#1021, ruled 2026-12-23).
+
+    Distinct from `/logout` (this browser only): this stamps the same per-account cut-off a password
+    change uses, so every cookie issued before this click is refused from its next request. Admin API
+    tokens and client keys are separate credentials and keep working.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    user.sessions_invalidated_at = utcnow()
+    db.add(user)
+    await db.commit()
+    response = await _redirect(request, "/login", category="info",
+                               message="Signed out of all browsers.")
+    clear_session_cookie(response)
     return response
 
 
@@ -2505,8 +2532,12 @@ async def profile_blacklist_add(
                 )
             )
         ).first()
-        if server_match is None:
-            errors.append(f"No live server is named \"{server_wanted}\".")
+        # #1017: a server the caller cannot see is refused with the same sentence as one that does
+        # not exist, so this form cannot distinguish "not live" from "not yours".
+        if server_match is None or not await analytics.server_is_visible(
+            db, server_match.id, user_id=user.id, is_admin=admin_authority_holds(user)
+        ):
+            errors.append(f"No server you can see is named \"{server_wanted}\".")
         elif (
             await db.exec(
                 select(UserBlacklist).where(
@@ -3339,6 +3370,7 @@ async def _owned_server(
 async def _render_servers(
     request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
     status="all", enabled="all", share_q="", nested_notice=None, nested_refused=False,
+    router_url_derived=False,
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -3515,6 +3547,8 @@ async def _render_servers(
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
+        router_url_derived=router_url_derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING,
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
         nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
@@ -3845,9 +3879,11 @@ async def servers_register(
         command = None
     else:
         command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request) if command else (False, False)
     return await _render_servers(request, user, db, command=command, created_name=name,
                                  renamed_from=renamed_from, nested_notice=nested_notice,
-                                 nested_refused=nested_refused)
+                                 nested_refused=nested_refused,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}")
@@ -4266,7 +4302,9 @@ async def servers_regenerate(
     if conn is not None:
         await conn.close(1000, "token regenerated")
     command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
-    return await _render_servers(request, user, db, command=command, created_name=server.name)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request)
+    return await _render_servers(request, user, db, command=command, created_name=server.name,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}/roll-name")
@@ -4384,15 +4422,13 @@ async def servers_set_enabled(
             reason="panel switch" if server.owner_id == user.id else "administrator")
     elif want_enabled and not was_enabled:
         return_to_service(server.id)
-    # #328: an enable is a save like any other, so it re-asks the engine the same questions
-    # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
-    # models, context lengths and route verdicts are all as old as the switch — and putting it back
-    # into rotation is the moment the operator wants them current. The other direction is not a
-    # question for the engine: nothing routes to a disabled server, so probing it would spend
-    # engine time no request can use. A tunnel row is not probed by the switch in either direction,
-    # and that is not #636: its agent's discovery cycles keep running while the row is disabled
-    # (#245), so the switch has nothing left to learn, and with the agent away there is nobody to ask.
-    if want_enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # #328/#636/#1044: an enable is a save like any other, so it re-asks the engine the questions
+    # *Refresh models* does whenever the engine can be asked right now — direct rows always, tunnel
+    # rows whose agent is connected (#1044 removed the direct-only skip: a disabled row gets no
+    # periodic probes, so a re-enabled tunnel row would otherwise keep its stale list). The off
+    # direction asks nothing: nothing routes to a disabled server, so probing it would spend engine
+    # time no request can use. With the tunnel agent away there is nobody to ask.
+    if want_enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server.id, force_reprobe=True)
         await db.refresh(server)
     state = "enabled" if server.enabled else "disabled"
@@ -5485,6 +5521,41 @@ async def _has_other_admin(db: AsyncSession, target: User) -> bool:
     return await has_other_admin(db, target)
 
 
+@router.post("/users/pending/deny-older")
+async def users_deny_pending_older(
+    request: Request,
+    days: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Bulk-deny pending signup requests older than N days (#1041).
+
+    Only `PendingSignup` rows are deleted — never a live account — and the form carries a confirm
+    step naming that boundary. Retention expiry (#1023) still bounds the queue on its own; this is
+    the operator's fast way to clear a backlog before it ages out.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    try:
+        n = int((days or "").strip())
+    except ValueError:
+        n = 0
+    if n < 1 or n > 3650:
+        return await _redirect(request, "/users", category="error",
+                               message="Enter a whole number of days between 1 and 3650.")
+    cutoff = utcnow() - timedelta(days=n)
+    result = await db.exec(delete(PendingSignup).where(PendingSignup.requested_at < cutoff))
+    await db.commit()
+    count = int(result.rowcount or 0)
+    if count == 0:
+        return await _redirect(request, "/users", category="info",
+                               message=f"No pending requests are older than {n} day(s).")
+    return await _redirect(request, "/users", category="success",
+                           message=f"Denied {count} pending request(s) older than {n} day(s).")
+
+
 @router.post("/users/pending/{pending_id}/approve")
 async def users_approve(
     request: Request,
@@ -5802,8 +5873,11 @@ async def virtual_page(
     # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
     all_entries = [m for pool in entries.values() for m in pool]
     entry_status = await _entry_availability(db, principal, all_entries)
+    # #992: each profile's stored generation defaults, rendered with the shared knob fieldset.
+    param_views = {p.id: _params_fields(stored_params(p)) for p in profiles}
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        fields=list(KNOWN_PARAM_FIELDS.values()), param_views=param_views,
         tombstones=tombstones,
         share_selected=share_selected, share_candidates=share_candidates,
         share_remaining=share_remaining, share_more=share_more, share_q=share_q,
@@ -5858,10 +5932,15 @@ async def virtual_create(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form()) or "{}"
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     profile = VirtualProfile(
         owner_id=user.id, name=name,
         strategy=strategy_choice or VirtualStrategy.any,
         entries_json=json.dumps([{"model": m} for m in models]),
+        params_json=params_json,
         share_scope=scope or ShareScope.owner,
     )
     db.add(profile)
@@ -5926,9 +6005,15 @@ async def virtual_update(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form())
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     if strategy_choice is not None:
         profile.strategy = strategy_choice
     profile.entries_json = json.dumps([{"model": m} for m in models])
+    if params_json is not None:
+        profile.params_json = params_json
     if scope is not None:
         profile.share_scope = scope
     db.add(profile)
@@ -6311,26 +6396,41 @@ def _param_input_text(value: object) -> str:
     return str(value)
 
 
-def _param_model_view(row: ServerModel) -> dict:
-    """Split a row's stored blob into the structured-field inputs' values and the advanced-JSON
-    remainder, plus the collapsed-summary chip — empty for a model that stores nothing, in which
-    case the card renders no chip at all (#170). A known knob holding something an input cannot
-    represent (an old hand-edited blob) rides in the advanced section and its input stays
-    Default — the next save forces it to resolve, so the structured view never silently drops
-    a stored value."""
-    stored = stored_params(row)
+def _params_fields(stored: dict) -> dict:
+    """Split a stored generation-params blob into the structured-field inputs' values, the
+    advanced-JSON remainder, and the collapsed-summary chip — shared by the Model params page and
+    the virtual-model cards (#992). A known knob holding something an input cannot represent (an
+    old hand-edited blob) rides in the advanced section and its input stays Default — the next
+    save forces it to resolve, so the structured view never silently drops a stored value."""
     values = {k: _param_input_text(v) for k, v in stored.items()
               if k in KNOWN_PARAM_FIELDS and _is_param_scalar(v)}
     extras = {k: v for k, v in stored.items() if k not in values}
     chips = [f"{k} {_param_input_text(v)}" if _is_param_scalar(v)
              else f"{k} {json.dumps(v, separators=(',', ':'))}" for k, v in stored.items()]
     return {
-        "row": row,
         "values": values,
         "extra_json": json.dumps(extras) if extras else "",
         "summary": " · ".join(chips),  # no stored defaults -> empty summary -> no chip (#170)
         "has_defaults": bool(stored),
     }
+
+
+def _param_model_view(row: ServerModel) -> dict:
+    """One model row's view for the Model params page (#170)."""
+    return {"row": row, **_params_fields(stored_params(row))}
+
+
+def _profile_params_from_form(form: Any) -> str | None:
+    """Parse the /virtual form's shared generation-params fields (#992).
+
+    Returns None when the submission carried none of the params inputs (an older/partial POST), so
+    an update that did not name them leaves the stored blob alone; otherwise runs build_params on
+    the same structured knobs + custom-fields box the Model params page uses.
+    """
+    if not (any(f"f_{key}" in form for key in KNOWN_PARAM_FIELDS) or "params_extra" in form):
+        return None
+    known_raw = {key: str(form.get(f"f_{key}") or "") for key in KNOWN_PARAM_FIELDS}
+    return build_params(known_raw, str(form.get("params_extra") or ""))
 
 
 @router.post("/model-params/{row_id}")

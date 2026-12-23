@@ -575,7 +575,7 @@ def test_the_documented_rules_match_the_code():
     # three doors that ask a signed-in account for its password again. Runtime because an operator
     # has to be able to tighten it during an incident and put it back without a restart, the same
     # reason the four figures above are runtime.
-    assert "Of the 148 settings fields, 123 are runtime-editable" in deployment
+    assert "Of the 149 settings fields, 124 are runtime-editable" in deployment
 
     admin_api = (root / "docs" / "admin-api.md").read_text()
     assert "signup_ip_limit_per_min" in admin_api

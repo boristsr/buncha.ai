@@ -582,10 +582,11 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Five things to get right, because the route is strict in places and permissive in others:
 
-        * **`model` is a concrete model, never a virtual profile's name (#701).** Defaults live on the model's
-          row and a profile is a pointer that carries none: a request naming a profile is filled from the
-          defaults of the model that answers it. Set them per model, and expect one profile to serve with
-          different values when its entries differ.
+        * **`model` is a concrete model, not a virtual profile's name (#150).** These defaults live on
+          the model's row. A virtual profile may carry its own defaults set through
+          `create_virtual_profile` / `update_virtual_profile`; when a request goes through a profile,
+          values merge field by field as **request > profile > answering model row** (#992), so a
+          profile default overrides this row for the fields it names.
 
         * **The blob replaces; it does not merge.** Call `get_model_params` first and send the whole set
           you want. `params: {}` clears every default (it stores an empty object, which is what the
@@ -880,8 +881,9 @@ def build_server(client: RouterClient) -> MCPServer:
         administrator acts and go through. So a pool you were told about may be genuinely un-listable here;
         if you hold the id, write to it, and say what you changed.
 
-        Each row is `id`, `name`, `public_id`, `strategy`, `entries` (in pool order), `owner`,
-        `share_scope`. Tombstoned pools are listed to nobody.
+        Each row is `id`, `name`, `public_id`, `strategy`, `entries` (in pool order), `params`,
+        `owner`, `share_scope`. Tombstoned pools are listed to nobody. `params` are the profile's
+        generation defaults, merged field by field as request > profile > answering model row (#992).
         """
         return await client.list_virtual_profiles()
 
@@ -908,6 +910,7 @@ def build_server(client: RouterClient) -> MCPServer:
         strategy: str = "any",
         share_scope: str = "owner",
         share_user_ids: list[int] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create a virtual pool — owned by the account holding this credential, and nobody else's.
 
@@ -938,10 +941,18 @@ def build_server(client: RouterClient) -> MCPServer:
         `share_user_ids` — a grant list naming an unknown, deactivated or deleted account is refused `422`
         **before the row is written**, so a rejected create leaves nothing behind. A deactivated account is
         refused `403` (#292): a pool is something routing reads on every request.
+
+        **`params` are optional generation defaults for requests through this profile** (#992), using the
+        same rules as `set_model_params`: a JSON object of top-level fields, known sampling knobs typed
+        and range-guarded, no request-defining keys (`model`, `messages`, `input`, `prompt`, `stream`,
+        `previous_response_id`), finite numbers, at most 8192 serialized characters. A request merges
+        **request > profile > answering model row**, field by field, on the OpenAI-shaped doors only
+        (chat/completions/responses/compact — not Anthropic `/v1/messages`, embeddings, images, audio,
+        moderation or realtime). A rejected blob answers `400` with the reason.
         """
         return await client.create_virtual_profile(
             name, entries, strategy=strategy, share_scope=share_scope,
-            share_user_ids=share_user_ids,
+            share_user_ids=share_user_ids, params=params,
         )
 
     @mcp.tool()
@@ -951,6 +962,7 @@ def build_server(client: RouterClient) -> MCPServer:
         entries: list[str] | None = None,
         share_scope: str | None = None,
         share_user_ids: list[int] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Edit a pool's strategy, members, or sharing — **owner or administrator**, partial.
 
@@ -959,8 +971,11 @@ def build_server(client: RouterClient) -> MCPServer:
 
         **`entries` replaces the whole pool**, keeping the order you send — the pool *is* the candidate
         list, so adding one model is `get_virtual_profile` first, then the full list you want. The same
-        applies to `share_user_ids`: it replaces the grant set. Omitted fields stay exactly as they are, and
+        applies to `share_user_ids`: it replaces the grant set, and `params` replaces the whole defaults
+        blob (`params={}` clears it; omitted leaves it alone). Omitted fields stay exactly as they are, and
         a call naming nothing is refused locally rather than answered with a 200 that changed nothing.
+        `params` follows the same validation as `set_model_params`, and a request through the profile
+        merges **request > profile > answering model row**, field by field (#992).
 
         The refusals differ by who you are, which is the opposite of how the reads behave:
 
@@ -977,7 +992,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.update_virtual_profile(
             profile_id, strategy=strategy, entries=entries,
-            share_scope=share_scope, share_user_ids=share_user_ids,
+            share_scope=share_scope, share_user_ids=share_user_ids, params=params,
         )
 
     @mcp.tool()

@@ -76,6 +76,7 @@ from ..models import (
     Server,
     ServerModel,
     User,
+    VirtualProfile,
     utcnow,
 )
 from ..names import match_names, names_match, public_id, split_prefixed
@@ -141,6 +142,7 @@ from .admission import (
 from .advertised import (
     advertised_architecture,
     advertised_entries,
+    advertised_reasoning_levels,
     advertised_view,
     servers_at_door,
 )
@@ -161,7 +163,15 @@ from .protocols import ANTHROPIC, OPENAI, parse_protocols
 from .reassemble import NOT_REASSEMBLABLE, Reassembler, StreamNotReassemblable
 from .requirements import Requirements, requirements_for
 from .route_gaps import GAP_ENDPOINT, GAP_ERROR_BODY, note_gap, note_route_answered, route_gaps
-from .route_matrix import SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER, absent_route_refusal
+from .route_matrix import (
+    DECISION_DOOR_PATHS,
+    ROUTE_BY_PATH,
+    SOURCE_KNOWN_BY_VERSION,
+    SOURCE_ORIGIN_ANSWER,
+    absent_route_refusal,
+    logprobs_complaint,
+    record_route_note,
+)
 from .stream_upstream import stream_upstream_for
 from .upstream_clients import ClientHandle, client_for
 from .wire import (
@@ -366,8 +376,11 @@ _ENDPOINTS: dict[str, _Endpoint] = {
         # validates these bodies itself, including rejecting unknown top-level fields with a 400, so the
         # router adds no shape vocabulary of its own (§2 thin validation deliberately does not reach here).
         # An engine that does not mount the door answers 404/405/501 like any other gap, and #233's
-        # memory does the rest; whether a model *offers* the door is a capability question the #64
-        # overlay does not yet carry, so eligibility cannot pre-empt a probe. gen_params stays off (a
+        # memory does the rest. Two things say *more* than that now, one per dimension: whether a model
+        # *offers* the door is a declared #64 capability flag, per door, and whether a machine *mounts*
+        # it is a route-matrix verdict (#913's ruling of 2026-12-22 puts both surfaces in the battery),
+        # so eligibility can rule a host out before dispatch instead of paying for the discovery.
+        # gen_params stays off (a
         # decision body has no sampling parameters), and these paths are outside `_WARM_GATE_PATHS`, as
         # the image and audio family is: no valid 1-token probe body exists for either shape, so a JIT
         # decision engine pays its swap inside the caller's request rather than inside a probe.
@@ -1565,6 +1578,43 @@ def _record_rejection(ctx: _Ctx, ch: Choice, resolved: str | None, start: float,
     _route_answered(ctx, ch)  # it refused the request, but it has the route (#234 Part 2)
     _log_row(ctx, ch, resolved, status=resp.status_code, error_class="upstream_4xx",
              latency_ms=latency_ms, ttft_ms=None, streamed=False)
+
+
+async def _note_logprobs_complaint(ch: Choice, path: str, body: bytes | None) -> None:
+    """Record a decision door's logprobs complaint on that machine's route-matrix card (#913, ruled A).
+
+    Ruled by the maintainer in chat on 2026-12-22 (comment 28358): relay the engine's sentence **and**
+    record it as a note — "may explain a failure to an operator; may never exclude a host from routing,
+    and no capability is inferred from error text (#317's tier rule stands)". The relay was already true
+    of §7; this is the half that was missing, and it is deliberately narrow:
+
+    * decision doors only. A `/v1/chat/completions` logprobs complaint is somebody's sampling parameter,
+      not a fact about a surface, and there are ten thousand of them an hour;
+    * a complaint about **logprobs** specifically, matched on the engine's own word. Whether the door is
+      mounted is a route verdict the battery answers, and whether the *model* has a decision head is the
+      declared #64 flag. Neither is read from an error string here, and neither can be, because this
+      writes `unmeasured` from `native-read` and nothing trusts that source (#330);
+    * never a refusal of anything. The row this can create has no verdict for routing to act on, and a
+      second complaint from the same door rewrites the same sentence rather than growing anything.
+
+    A fault here is swallowed. The caller has already been answered with the engine's own words; a note
+    that fails to land is a card with one line missing, not a request that fails.
+    """
+    if path not in DECISION_DOOR_PATHS or not logprobs_complaint(body):
+        return
+    route = ROUTE_BY_PATH[path].name
+    quoted = " ".join((body or b"").decode("utf-8", "replace").split())[:200]
+    try:
+        written = await record_route_note(
+            ch.server.id, route, f"the engine refused a caller's request over its logprobs mode: {quoted}"
+        )
+    except Exception as exc:  # a note is never allowed to break a served request
+        log.warning("route_note_failed", server_id=ch.server.id, server=ch.server.name,
+                    route=route, error=type(exc).__name__)
+        return
+    if written:
+        log.info("route_note_recorded", server_id=ch.server.id, server=ch.server.name, route=route,
+                 note=quoted)
 
 
 async def _buffered_answer(resp: httpx.Response, handle: ClientHandle, ctx: _Ctx,
@@ -2908,7 +2958,8 @@ def _park_is_owed_elsewhere(conv: ConvIdentity | None, choices: list[Choice], fr
 def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, raw_body: bytes,
                       payload: dict | None, endpoint: _Endpoint, path: str,
                       stream: bool, ignore_prev: bool,
-                      stream_upstream: bool = False) -> tuple[bytes, bool]:
+                      stream_upstream: bool = False,
+                      profile: VirtualProfile | None = None) -> tuple[bytes, bool]:
     """The bytes to send to `ch.server`, and whether #159's usage was asked for in them (#497).
 
     Everything in it is a fact about the *candidate*, not about the request: `resolved` is this
@@ -2929,6 +2980,10 @@ def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, r
     """
     rewrite_model = requested is not None and resolved != requested
     defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
+    if endpoint.gen_params and payload is not None and profile is not None:
+        # #992: a profile default is a pool-wide override above the answering model row's
+        # stored default, field by field; the caller's own payload still wins via setdefault.
+        defaults = {**defaults, **stored_params(profile)}
     inject_usage = (
         (stream or stream_upstream)
         and payload is not None
@@ -4184,7 +4239,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
         lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
         forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
-                                                       endpoint, path, stream, ignore_prev, lever_on)
+                                                       endpoint, path, stream, ignore_prev, lever_on,
+                                                       profile)
 
         # #165 Phase 2b: the residency decision evaluated at this dispatch boundary — would
         # letting this request onto the pair interrupt a conversation whose cached prefix is
@@ -4759,7 +4815,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
                 forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
                                                                payload, endpoint, path, stream,
-                                                               ignore_prev, lever_on)
+                                                               ignore_prev, lever_on, profile)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
                          server=ch.server.name, model=ch.model, queue_wait_ms=ctx.queue_wait_ms)
                 # #531: the residency question now has to be asked of *this* machine, because the one the
@@ -5265,6 +5321,12 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
             if resp.status_code >= 400:  # upstream rejection: verbatim, no pin, no verdict (§7)
                 await handle.release()
                 _record_rejection(ctx, ch, resolved, start, resp)
+                # #913: on a decision door only, what the engine's sentence said is worth leaving on the
+                # machine's card — a logprobs complaint is a misconfiguration of the engine, not a route
+                # gap, and nothing else records it. Relaying is untouched (§7); this writes a sentence,
+                # never a verdict, and the row that carries it is `native-read`, which eligibility is not
+                # allowed to act on (#317's tier rule), so the next caller still reaches this host.
+                await _note_logprobs_complaint(ch, path, resp.content)
                 slot.release()
                 return _passthrough_json(resp, resolved)
             if path == _COUNT_TOKENS and _answers_no_route_in_a_success_status(resp):
@@ -5846,7 +5908,7 @@ async def list_models(
     semantics, not models an engine hosts (alias recipe: docs/anthropic.md §10).
 
     Every entry in either shape carries ``capabilities``, ``context_length`` and ``architecture``
-    (#64 step 4, #800). The first two are the row's own effective view **for the door being served**
+    (#64 step 4, #800), and an OpenAI-shaped entry carries ``reasoning_levels`` as well (#1031). The first two are the row's own effective view **for the door being served**
     (declared > that door's observation > the engine's floor), so an Anthropic client sees what the
     Messages wire can do rather than what the OpenAI body claims. On a server a fingerprint cycle has
     probed, the Messages door answers ``embedding: false`` because that wire has no embeddings
@@ -5857,6 +5919,14 @@ async def list_models(
     the modalities every one of them published (``advertised.advertised_architecture``). A virtual
     profile's entry describes its pool — see ``advertised.advertised_view``. All three keys are
     present even when nothing is known: ``{}`` and ``null`` mean "not advertised", never "cannot".
+    ``reasoning_levels`` is the model's thinking menu (#1031): the levels stored by #501/#502, offered
+    on the wire so a client stops guessing an effort vocabulary the router has already read off the engine
+    and then meets a 400 for a level the template rejects. It is on the **OpenAI** shape only, because
+    ``reasoning_effort`` is an OpenAI-body field; the Messages door carries ``thinking`` with a budget and
+    has no effort vocabulary to name, so advertising one there would promise a knob that door does not
+    have. The value is ``advertised.advertised_reasoning_levels``, the same intersection the snippet
+    picker offers (#503), so the wire and the picker cannot disagree about one id.
+
     Neither shape lists a row the router would not route: a tombstoned model (#88) and one blocked by
     its server's availability mode (#99) are absent from both.
 
@@ -5891,6 +5961,9 @@ async def list_models(
                 # A pool has no engine-side revision of its own, so it reports epoch 0, as before.
                 "created": int(entry.updated_at.timestamp()) if entry.updated_at else 0,
                 "capabilities": caps, "context_length": ctx, "architecture": arch,
+                # The effort menu this id takes, from the same read the snippet picker uses (#1031).
+                # OpenAI-door only: `reasoning_effort` is this wire's field (§10 has no such knob).
+                "reasoning_levels": advertised_reasoning_levels(entry.rows),
             })
     if protocol == ANTHROPIC:
         # Sorted by id so first_id/last_id are stable across calls (no pagination in v1).
@@ -5927,6 +6000,9 @@ async def retrieve_model(
     same helpers the listing uses, so neither read can say something the other does not: a qualified
     id reports its own server's values, and an id several machines answer for reports what every one
     of them offers.
+    An OpenAI-shaped body also carries ``reasoning_levels`` (#1031), written by the same read as the
+    listing so neither says something the other does not.
+
     ``owned_by`` names the first candidate under eligibility's ordering — a server that answers the
     request's capabilities, then a warm model, then the lowest server id — which is not the server a
     request would be dispatched to: dispatch scores live throughput, latency, error rate and
@@ -5950,6 +6026,8 @@ async def retrieve_model(
             # The pool's shared modalities (#800): the third read this ticket found with no way to
             # ask the question at all, since a pool has no single engine entry to pass through.
             "architecture": advertised_architecture([sm for _, sm in cands]),
+            # The pool's shared menu, the same intersection the listing offers (#1031).
+            "reasoning_levels": advertised_reasoning_levels([sm for _, sm in cands]),
         }
     server, sm = cands[0]
     caps, ctx = advertised_view([sm for _, sm in cands], protocol)
@@ -5975,6 +6053,10 @@ async def retrieve_model(
         # Written, not spread: this is the router's advertised key, and for a bare id the spread would
         # be one arbitrary host's answer where the listing says what every host offers (#800).
         "architecture": arch,
+        # Written after the spread, like `architecture` above it: an engine entry that carries its own
+        # `reasoning_levels` is that engine's answer about one model, and this key is the router's
+        # answer about the id the caller asked for (#1031).
+        "reasoning_levels": advertised_reasoning_levels([sm for _, sm in cands]),
     }
     if ctx is None and len(cands) == 1 and isinstance(meta.get("context_length"), int):
         ctx = meta["context_length"]  # an engine entry value the discovery sniff left unset

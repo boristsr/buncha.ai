@@ -21,6 +21,7 @@ from structlog.testing import capture_logs
 from buncha_ai import bootstrap as bootstrap_module
 from buncha_ai.account_rules import (
     PASSWORD_TOO_SHORT,
+    USERNAME_TOO_LONG,
     USERNAME_TOO_SHORT,
     username_error,
     validate_username_password,
@@ -30,7 +31,7 @@ from buncha_ai.config import get_settings
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import User
-from buncha_ai.names import MIN_USERNAME_LEN, SLUG_HINT
+from buncha_ai.names import MAX_NAME_LEN, MIN_USERNAME_LEN, SLUG_HINT
 from buncha_ai.security import MIN_PASSWORD_LEN, hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -150,6 +151,10 @@ def test_the_shared_rule_rejects_each_broken_half_with_its_own_message():
     assert validate_username_password("ops/beta", "passw0rd123") == {"username": SLUG_HINT}
     assert validate_username_password("", "passw0rd123") == {"username": USERNAME_TOO_SHORT}
     assert validate_username_password("operator", "shortpw") == {"password": PASSWORD_TOO_SHORT}
+    assert validate_username_password("o" * MAX_NAME_LEN, "passw0rd123") == {}
+    assert validate_username_password("o" * (MAX_NAME_LEN + 1), "passw0rd123") == {
+        "username": USERNAME_TOO_LONG,
+    }
     assert validate_username_password("ops/beta", "shortpw") == {
         "username": SLUG_HINT,
         "password": PASSWORD_TOO_SHORT,
@@ -162,6 +167,7 @@ def test_the_messages_are_the_ones_the_forms_already_show():
     password_hint = f"Password must be at least {MIN_PASSWORD_LEN} characters."
     assert username_hint == USERNAME_TOO_SHORT
     assert password_hint == PASSWORD_TOO_SHORT
+    assert f"Username must be at most {MAX_NAME_LEN} characters." == USERNAME_TOO_LONG
 
 
 def test_the_rule_rejects_and_never_rewrites():

@@ -25,6 +25,11 @@
          meantime, so the server got a fresh generated name instead of failing the submit. #}
       <p class="muted">{% trans old=renamed_from, name=created_name %}“{{ old }}” was already taken, so this server was registered as “{{ name }}”.{% endtrans %}</p>
     {% endif %}
+    {% if router_url_derived %}
+      <div class="flash flash-warn" role="status">
+        {% trans %}This address came from your request; set public_url if you are behind a proxy.{% endtrans %}
+      </div>
+    {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
@@ -68,7 +73,7 @@
            not learn after the fact, sits in the box's tooltip beside the slug rule; the slug rule
            itself stays in the tooltip only, so the hint line is the one sentence it owes. #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
-               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+"
+               placeholder="{{ suggested_name }}" maxlength="{{ MAX_NAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
                title="{{ SLUG_HINT }} {{ _('Renaming it later changes every model id clients already point at here; Regenerate name on the server\'s card rolls a fresh generated name.') }}">
         <small class="hint">{% trans name=suggested_name %}Leave it blank to register with a generated name; this box is the server's <strong>public-id prefix</strong>, advertised as <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
       </label>
@@ -410,7 +415,7 @@
                  from a bug. #}
               <button type="submit" role="switch" aria-checked="{{ 'true' if s.enabled else 'false' }}"
                       class="switch {{ 'switch-on' if s.enabled }}"
-                      title="{{ _('Disable: no new requests are admitted. Anything still waiting for this server goes to another server that can serve it, or is refused where none can, and only the request already running finishes on its own. Its tunnel agent stays connected, but the router asks this engine nothing while it is off — no request, no health check, no model refresh — so this card keeps the status the last probe left and its last-seen time stops moving. Disconnecting or deleting the server is what ends that connection.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target. Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off: the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again, with its pins and stored model rows untouched. A direct server is asked again now; a tunnel server answers from what its agent last reported until it reconnects or you press Refresh models.'))) }}">
+                      title="{{ _('Disable: no new requests are admitted. Anything still waiting for this server goes to another server that can serve it, or is refused where none can, and only the request already running finishes on its own. Its tunnel agent stays connected, but the router asks this engine nothing while it is off — no request, no health check, no model refresh — so this card keeps the status the last probe left and its last-seen time stops moving. Disconnecting or deleting the server is what ends that connection.') if s.enabled else (_('Enable is refused while the engine URL of this server resolves to an address that is never a legitimate engine target. Re-point the engine URL at the real address of the engine, then enable this server.') if s.disabled_by_guard == 'engine_address' else (_('Enable is refused while the private-engine URL switch is off: the engine URL of this server aims at a private or loopback address. Turn that switch back on in Settings, and this server returns by itself.') if s.disabled_by_guard else _('Enable: routable again, with its pins and stored model rows untouched. The engine is asked again now whenever it can answer — a direct server always, a tunnel server while its agent is connected — so a machine that sat off comes back with a current model list. With the agent away there is nobody to ask, and this row answers from what it last reported until it reconnects or you press Refresh models.'))) }}">
                 <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
                 <span class="switch-state">{{ _('Enabled') if s.enabled else _('Disabled') }}</span>
               </button>
@@ -472,6 +477,7 @@
                 <legend>{% trans %}Identity{% endtrans %}</legend>
                 <label for="server-name-{{ s.id }}">{% trans %}Name{% endtrans %}
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
+                         maxlength="{{ MAX_NAME_LEN }}"
                          title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
                 </label>
                 {# #346: the dice is offered for **every** name. #220 gated it on `is_generated_name`,
@@ -781,6 +787,14 @@
                      that" and "we could not ask" — the second one is fixed by storing the key, not by
                      believing the first. #}
                   <p class="hint">{% trans summary=matrix.summary if matrix.probed else _('not probed yet'), note=matrix.note %}Route matrix: <strong>{{ summary }}</strong> — {{ note }}{% endtrans %}</p>
+                  {# #913 (ruled A, 2026-12-22): what this machine's own callers saw about a door, one line
+                     each. Not a badge and not a verdict — a badge is only for `supported`/`unsupported`, and
+                     a note records an error an engine sent to a caller, which #317's tier rule keeps out of
+                     routing. The line says that on the card rather than leaving the next reader to assume
+                     the note already excluded the machine. #}
+                  {% for notice in matrix.notices %}
+                  <p class="hint">{{ notice }}</p>
+                  {% endfor %}
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.

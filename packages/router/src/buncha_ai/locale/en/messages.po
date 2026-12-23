@@ -154,6 +154,23 @@ msgstr[1] "%(count)d unsupported routes"
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "More about %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "Default"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "Custom fields"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "engine extras, JSON"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -3820,23 +3837,6 @@ msgstr "Filtered to one server — <a href=\"/model-params\">show all servers</a
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
-msgid "More about %(key)s"
-msgstr "More about %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "Default"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "Custom fields"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "engine extras, JSON"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "Copy params into %(model)s from another model on %(server)s"
 
@@ -4780,6 +4780,26 @@ msgstr ""
 "browser session issued before the change — that is what makes it the step "
 "to take when an account has been reached by somebody else. Admin API tokens"
 " and client keys keep working unless you tick the box above."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Sessions"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Sign out every browser signed in to this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Sign out all browsers"
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
@@ -6075,6 +6095,14 @@ msgid "“%(old)s” was already taken, so this server was registered as “%(na
 msgstr "“%(old)s” was already taken, so this server was registered as “%(name)s”."
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "Register a server"
 
@@ -6599,13 +6627,19 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Enable: routable again, with its pins and stored model rows untouched. A "
-"direct server is asked again now; a tunnel server answers from what its "
-"agent last reported until it reconnects or you press Refresh models."
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
 msgstr ""
-"Enable: routable again, with its pins and stored model rows untouched. A "
-"direct server is asked again now; a tunnel server answers from what its "
-"agent last reported until it reconnects or you press Refresh models."
+"Enable: routable again, with its pins and stored model rows untouched. The "
+"engine is asked again now whenever it can answer — a direct server always, "
+"a tunnel server while its agent is connected — so a machine that sat off "
+"comes back with a current model list. With the agent away there is nobody "
+"to ask, and this row answers from what it last reported until it reconnects"
+" or you press Refresh models."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "(an administrator) changed this server"
@@ -9238,6 +9272,22 @@ msgstr "approve"
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "deny"
 msgstr "deny"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "Deny pending requests older than (days)"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "Deny old pending requests"
 
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "No pending requests."

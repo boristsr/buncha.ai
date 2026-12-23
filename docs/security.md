@@ -180,6 +180,10 @@ signs every other operator out too. A credential rotation therefore has its own,
 - `PATCH /admin/api/v1/users/{id}` with `password` (an administrator's reset — the path someone uses
   when they suspect a takeover of somebody else's account).
 
+- `POST /profile/sign-out-all` (the Profile page's **Sign out all browsers** button, #1021): the
+  same cut-off without changing the password, so every browser — and a copied cookie — is refused
+  from its next request; admin API tokens and client keys stay valid.
+
 Deactivating an account does **not** stamp it: since #292 a suspended account signs in and keeps
 managing what it owns, so signing it out would be the lockout the ticket removed. Reactivating it
 does stamp, for the mirror-image reason — a session may have been opened *during* the suspension,
@@ -312,9 +316,11 @@ says the stop separately: a second badge beside it reads `disabled`, `guard off`
 (#348), and the dashboard's live poll refreshes it rather than painting the row back to online
 (#120). A scripted caller reads the same fact from `enabled` on the server row and the analytics rows.
 That is the adopted answer, deliberately consistent with the switch being about routing rather than about
-the socket. What it does **not** promise is an accurate model list on the way back: a direct row is
-re-probed by its enable (#328), a tunnel row is re-asked only when its agent next connects, and #1044 is
-the open question of whether the enable should ask as well.
+the socket. What it does promise on the way back is a fresh answer whenever one can be had: an enable
+re-asks the engine what *Refresh models* asks when the engine can answer (#328, #636, #1044) — always for a
+direct row, and for a tunnel row while its agent is connected. With a tunnel agent away there is nobody to
+ask, so that enable succeeds and the row keeps what its agent last reported until it reconnects or someone
+presses *Refresh models*.
 
 A deactivated **account** is a different control, and since #292 it is not this one applied en masse:
 it used to cascade `enabled = False` onto every live server of the account (#142), which meant a
@@ -613,12 +619,14 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   the origin floor in `admin/origin_guard.py` (#964), described in §10.
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
-* **Signing out is this browser only (#966).** `/logout` clears the cookie and writes nothing
-  server-side — there is no session store — so a copied `lr_session` stays valid until its 12 h expiry
-  or until one of the four revocations reaches it: a password change (#276), a deletion (#292), a
-  raised session epoch (#247), or a rotated `session_secret`. A per-account session generation checked
-  on every request is the alternative the review suggested; it is a policy choice and is #1021 rather
-  than a change made here.
+* **Signing out: this browser, or every browser (#966, #1021).** The top-bar **Sign out**
+  (`/logout`) clears this browser's cookie and writes nothing server-side; a copied `lr_session` stays
+  valid until its 12 h expiry or an account-wide revocation. The Profile page's **Sign out all
+  browsers** button stamps `user.sessions_invalidated_at` — the same cut-off a password change uses
+  (#276) — so every cookie issued before the click is refused from its next request, including a
+  copied one. The other account-wide revocations are a password change (#276), a deletion (#292), a
+  raised session epoch (#247), or a rotated `session_secret`. There is deliberately no server-side
+  session table / per-device list (#1021 rejected option C).
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
   own resources. An administrator editing a server they do **not** own is bounded the other way:
   they may reduce it, never re-point or re-credential it, and every accepted change is recorded
@@ -642,9 +650,11 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   fleet rule the Analytics and Servers pages already use: own it, it is shared with everybody, or a
   specific grant names this account. A withheld name is `null` on the API and `server #<id>` on the
   page, and an entry pointing at a deleted server keeps its name for the owner and loses it for
-  everybody else. A username is still named, because #645 publishes usernames to every signed-in
-  account; whether `POST /blacklist` should answer differently for a target the caller cannot see,
-  rather than confirming that the id exists, is a ruling on #691's own wording and is its own ticket.
+  everybody else. #1017 (amending #691's target rule) restricts server targets to servers the caller
+  can see: `POST /blacklist` and the Profile page's by-name form refuse an invisible target the same
+  way they refuse a missing one (`404` / the same sentence), so ids cannot confirm existence; entries
+  written before the change still follow the withholding rule above. The owner half is unchanged: a
+  username is still named, because #645 publishes usernames to every signed-in account.
 * **The last active administrator cannot be removed by a race (#967).** §10.4's lockout guard counted
   the active administrators and then applied the change, so two administrators demoting each other at the
   same moment both read the same count and both writes landed — measured on two admin rows and two
@@ -825,8 +835,9 @@ it cannot measure. The panel renders the same rule once, as
 tokens", an owner column, or an edit control on someone else's machine that the route behind it refuses.
 Two things are deliberately **not** changed by this: the Profile page still shows the account its
 **admin** tag, because that reports the flag the account carries rather than what it currently grants,
-and the page's own deactivation line says an administrator has to restore it; and revoking stays open on
-every credential (#356), including `admin/channels.py`, which never reads the flag at all.
+and the page's own deactivation line says an administrator has to restore it; and revoking/removing stays
+open on every credential and owned object (#356, #1010), including `DELETE /admin/api/v1/channels/{id}`,
+which takes `require_user` so a parked account can silence its own outbound webhook.
 `tests/test_deactivated_admin_cross_account.py`
 pins the refusals, that nothing is written behind a refusal, that listings and analytics become
 own-scope, that the account still manages what it owns, and that an active administrator is unaffected.
@@ -838,7 +849,8 @@ over their own machines:
   (Servers, Keys, Virtual, Params, Costs, Profile), with a banner naming what the suspension stops.
 * Editing what it owns: servers, model availability, generation params, share scope, display names.
   Also hiding, disabling, revoking and deleting — the levers that *reduce* exposure stay available,
-  including revoking a tunnel token an agent still holds and deleting its own account (#294).
+  including revoking a tunnel token an agent still holds, removing a notification channel on either
+  door (#1010), and deleting its own account (#294).
 * Anything on the server rows. Nothing is written, so **reactivating restores routing for exactly
   the servers its owner had enabled** and leaves the ones they switched off off (#194's rule: an
   enable is its owner's decision). Enabling a server while its owner is still suspended stays
@@ -1031,10 +1043,11 @@ itself. The bound has **two axes** (#957):
   read. A spray of oversized names therefore cannot grow the guard by the field cap times the entry
   cap, and cannot put a 64 KiB string into a log line or onto the notification bus.
 
-The cap is on what the guard **holds**, not on what the database accepts: a stored name longer than
-120 characters is not refused anywhere, and signing in with it still works, because the credential
-comparison runs on the submitted name while only the guard's key is shortened. Two hypothetical names
-sharing a 120-character prefix would share one backoff — the cost worth paying for a bound that holds.
+The same 120-character ceiling is now enforced at every account, server and virtual-pool create/rename
+door (#1014), with the guard's key cap remaining the backstop for an oversized `/login` submission.
+A name longer than 120 characters is refused before it can be stored; sign-in with an existing
+shorter name is unaffected, and two names sharing a 120-character prefix would still share one guard
+key — the cost worth paying for a bound that holds.
 
 **Single process is part of the guarantee.** Guard state, and the `/v1` rate limiter too, are
 per-process dictionaries: N workers multiply the attempts an attacker gets by N, and the same applies
@@ -1261,12 +1274,15 @@ became a machine's is still queued rather than silently deleted.
 
 Both halves keep their existing meanings: uniqueness is **active-scoped**, so a tombstoned server
 releases its name to an account, and it is **folded**, so `Alice` cannot be signed up beside a live
-`alice` nor beside an `Alice` machine. The fold covers the **queue** as well (#968): the comparison an
+`alice` nor beside an `Alice` machine. All three typed prefix names — username, server name and
+virtual-pool name — also share one **120-character ceiling** (#1014), enforced at every create and
+rename door (REST, web form, sign-up, bootstrap, config import) with no grandfather branch. The fold covers the **queue** as well (#968): the comparison an
 open signup makes against pending requests was byte-exact, so `alice` could queue beside `Alice` — two
 rows on the Users page that read as one account, and the second could never be approved because the
 approve door asks `account_name_taken()`, which is folded. `name_checks.pending_signup_by_name()` is
-that comparison now. How long a parked request may live, and what an operator can do with a queue of
-them, is a separate ruling (#1023). What remains open is the storage half of the same finding — the
+that comparison now. How long a parked request may live is `pending_signup_expiry_days` (#1023, default
+14 days, `0` = keep forever): the retention job deletes an older row and so frees a squatted username.
+What remains open is the storage half of the same finding — the
 check is application-level over byte-exact indexes, so two concurrent case variants can both commit and
 the later one can never sign in, because login resolves a name case-insensitively with
 `order_by(User.id)`. A folded constraint needs a ruling about case-variant rows that already exist on a
@@ -1320,20 +1336,19 @@ enforced where the URL is now *typed by a person* (#325): a `notify_gotify_url` 
 string or `user:password@` userinfo is refused at the write, and the send strips a query from an
 env-supplied URL before it posts, so neither route can put a credential in the request line.
 
-**A target an ordinary account types (#683) is checked for the address tier as well.** #325's rule
-above is about a URL the *operator* typed, and the recorded reason notification URLs have never been
-under the SSRF guard is exactly that: the person entering a LAN Gotify is the person who owns the LAN
-(`settings_runtime.validate_notify_url`). #683 puts ordinary accounts in that seat, a situation the
-exemption did not contemplate, so an account-authored target gets the one tier no policy has ever
-permitted crossing — the **always-blocked** set (#260/#262: link-local and the cloud metadata
-endpoints, multicast, reserved bands) — plus one extra refusal the save-time engine guard does not
+**A target an ordinary account types (#683, amended by #1011) is checked for the address tier as well.**
+#325's rule above is about a URL the *operator* typed; #683 put ordinary accounts in that seat, so an
+account-authored target always gets the **always-blocked** set (#260/#262: link-local and the cloud
+metadata endpoints, multicast, reserved bands), plus the refusal the save-time engine guard does not
 make: a host that does not resolve is refused, because a channel saved with a typo'd host delivers
-nothing and looks healthy until somebody has an event to send. Private and loopback targets stay
-permitted on purpose: the common Gotify is a LAN or same-host container, and a multi-tenant deployment
-already lets an account dial private addresses through its own `direct`-mode servers under the shipped
-`allow_private_engine_urls=True`. Putting user targets under that switch instead would be a new policy
-and a ruling, not a default. `proxy/ssrf.py::notification_target_verdict` is the guard, and it runs on
-the write, never on the dial path (#284's rule that a render pays no DNS).
+nothing and looks healthy until somebody has an event to send. #1011 added the policy half: account
+channel targets are governed by `allow_private_engine_urls` — with it on (the default) a LAN/loopback
+Gotify keeps working; with it off neither engines nor webhooks may resolve to a private or loopback
+address. `proxy/ssrf.py::notification_target_verdict` is the save-time guard;
+`notification_delivery_verdict` re-resolves the stored target at delivery time and refuses a blocked,
+private (switch off) or unresolved answer before connecting, logging `notify_channel_refused` with the
+reason, so DNS rebinding between save and send cannot turn a permitted host into a blocked dial. The
+admin's own `notify_gotify_url` stays #955's separate matter.
 
 **The operator's own Gotify URL got the same two checks (#955).** #325's exemption was written for the
 shape that leaks a credential, and it left the deployment-wide `notify_gotify_url` answering no address
@@ -1583,6 +1598,14 @@ Docker-legal name (#780's rule for `public_url`, applied to two settings that ha
 generated name is coerced as well. `public_url` is held to the same character set at the write (#1008):
 it is printed as a command argument in the client configs, where the Claude Code card quotes nothing, so
 a value that names an address and still splits a shell used to store and be shown as if it worked.
+
+**A tunnel's destination is fixed at deploy, not by the server row (#993).** The agent reads
+`ENGINE_URL` / `--engine-url` once at runtime and `packages/tunnel/src/buncha_ai_tunnel/client.py`
+builds its engine client from that value. The tunnel protocol
+(`packages/router/src/buncha_ai/tunnel/protocol.py`) carries no message that changes a destination, and
+the `engine_url` an agent reports in its `hello` is logged redacted and never obeyed. A server-side
+`engine_url` change therefore cannot retarget a running agent; changing the destination requires
+recreating the agent container. Any future server-driven retarget must reopen this ruling (#993).
 
 All four doors check it: REST create and PATCH, the register and edit forms, and both config-import
 doors on create and on update. A refusal is `422` on the REST API, an error flash on the page, a skipped

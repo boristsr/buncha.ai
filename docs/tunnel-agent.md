@@ -254,6 +254,12 @@ Worth reading before you point a machine at somebody else's router.
   the same way rather than raised: an exception in the receive loop would end the tunnel and fail every
   other request riding on it. Answer bodies are framed in 4 MiB pieces so an oversized answer cannot push a
   frame past the size limit the connection is read with and take the whole tunnel down with it.
+* **The destination is fixed at deploy.** The agent reads `ENGINE_URL` once from its runtime
+  environment; the tunnel wire protocol carries no frame that changes a destination, and the
+  `engine_url` the agent reports in its `hello` is never obeyed by the router (it is logged redacted
+  for display only). Changing a server row's `engine_url` on the router therefore cannot retarget a
+  running agent — changing where the agent dials means recreating the container. Any future
+  server-driven retargeting must reopen this ruling (#993).
 * **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
   image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
   measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow
@@ -275,7 +281,11 @@ Worth reading before you point a machine at somebody else's router.
   one** (#692's ruling) — the replaced connection's in-flight requests fail with *"replaced by a newer
   connection"* and its socket closes with code 1000. That is what makes a reconnect clean: an agent
   restarting, or a recreated container taking over, gets the row without waiting for the old connection
-  to time out. The failure mode the rule accepts is named: two *different* machines sharing one token is
+  to time out. The machine stays **online** through the swap: the retired link used to also write its row
+  offline, fail everything parked in that server's queue, drop its conversation pins and close the
+  outbound client the new link was already using, so one agent restarting cost that machine every request
+  in its queue; the handler now checks whether a newer link holds the row before making that call
+  (#960). The failure mode the rule accepts is named: two *different* machines sharing one token is
   a config error, and the older machine's in-flight work fails as a result — fix it at the source, one
   token per machine.
 * **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,

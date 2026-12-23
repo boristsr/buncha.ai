@@ -2,8 +2,8 @@
 
 #192 answered one question per server — "does this origin speak the Anthropic wire" — and #197 gives
 the same registry shape to the router's *other* routed surfaces: `/v1/completions`, `/v1/responses`,
-`/v1/embeddings`, `/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations` and
-`/v1/messages/count_tokens`. Each answers one of three verdicts — `supported`, `unsupported`,
+`/v1/embeddings`, `/v1/images/generations`, the three `/v1/audio` routes, `/v1/moderations`,
+`/v1/messages/count_tokens` and the two structured-decision doors (#913). Each answers one of three verdicts — `supported`, `unsupported`,
 `unmeasured` — and the third is the load-bearing one: an engine nobody has asked, or a probe that could
 not decide, must read as *unknown* rather than as a refusal (#239's rule for protocols, #66's rule for
 absent facts). A wrong `unsupported` takes a working host out of routing.
@@ -71,12 +71,15 @@ from buncha_ai.proxy.protocols import ANTHROPIC, OPENAI, PROBE_CONTROL_PATH
 from buncha_ai.proxy.route_matrix import (
     GENERATION_FIELDS,
     MATRIX_VERDICTS,
+    MAX_NOTE_CHARS,
     PROBE_MODEL_FIELD,
     ROUTE_BY_PATH,
     ROUTE_LABELS,
     ROUTE_NAMES,
     ROUTES,
+    ROUTING_TRUSTED_SOURCES,
     SOURCE_KNOWN_BY_VERSION,
+    SOURCE_NATIVE_READ,
     SOURCE_ORIGIN_ANSWER,
     SUPPORTED,
     UNMEASURED,
@@ -87,11 +90,13 @@ from buncha_ai.proxy.route_matrix import (
     document_from_rows,
     load_matrices,
     load_matrix,
+    logprobs_complaint,
     matrix_authenticated,
     matrix_badges,
     matrix_evidence,
     matrix_explanation,
     matrix_json,
+    matrix_notes,
     matrix_pending_note,
     matrix_probed_at,
     matrix_source_map,
@@ -99,6 +104,7 @@ from buncha_ai.proxy.route_matrix import (
     matrix_summary,
     matrix_view,
     probed_rows,
+    record_route_note,
     route_absence_source,
     route_proven_absent,
     settled_rows,
@@ -291,17 +297,16 @@ async def _battery(
 
 
 def test_the_registry_is_the_routers_own_route_table():
-    """The vocabulary is the router's route table, and the two exclusions are recorded as exclusions.
+    """The vocabulary is the router's route table, and every absence from it is recorded as an absence.
 
     Comment 8074 settled option (a): a badge means *the router can serve this here*. So every entry's
     path is one the proxy actually routes, and an engine-side capability with no route of its own is not
-    in the registry at all. Two absences are recorded as absences, each for its own reason: the two
-    decision doors (#913) *are* routed now but are not in the battery, because adding them means two more
-    `POST`s to every engine on every fingerprint cycle to settle a surface almost no engine mounts, and
-    the first caller pays one discovery either way — that trade is the open question on #913, not a
-    judgement made here; realtime is absent because a WebSocket needs its own probe shape. Both read as
-    `unmeasured` rather than as a refusal. `chat` is absent because discovery only runs on a cycle whose
-    `/v1/models` answered: the floor is proven by construction.
+    in the registry at all. Two absences stay absences, each for its own reason: realtime, because a
+    WebSocket needs its own probe shape rather than this JSON one; `chat`, because discovery only runs on
+    a cycle whose `/v1/models` answered and the floor is therefore proven by construction. The two
+    decision doors are **in** the battery (#913, maintainer's ruling of 2026-12-22: low traffic is the
+    record of poor support, not of a surface nobody wants, so both doors get first-class treatment and
+    two more `POST`s per engine per fingerprint cycle is the price of that).
     """
     assert len(set(ROUTE_NAMES)) == len(ROUTE_NAMES), "a duplicated name would collide in the stored blob"
     assert set(ROUTE_LABELS) == set(ROUTE_NAMES), "a badge nobody can explain"
@@ -312,7 +317,11 @@ def test_the_registry_is_the_routers_own_route_table():
         assert route.required_field, f"{route.name} needs a field to make a claim conclusive"
         assert route.path in ROUTE_LABELS[route.name], "the tooltip has to name the path it measured"
 
-    assert "chat" not in ROUTE_NAMES and "systemone" not in ROUTE_NAMES
+    assert "chat" not in ROUTE_NAMES, "the chat floor is proven by construction, not probed"
+    assert {"systemone", "decisions"} <= set(ROUTE_NAMES), (
+        "#913's ruling is that both decision doors are dialled, not merely routed: a machine's card says "
+        "whether it mounts them before a caller has to find out"
+    )
     assert not any("realtime" in n or "websocket" in n for n in ROUTE_NAMES)
 
 
@@ -427,7 +436,8 @@ def test_a_battery_with_nothing_to_name_keeps_the_empty_body():
 
 
 def test_naming_the_model_makes_lms_routes_readable_and_its_absent_paths_refused():
-    """The card this fixes: nine grey badges on `box-anon` become three claims and six refusals."""
+    """The card this fixes: eleven grey badges on `box-anon` become three claims and eight refusals,
+    #913's two doors among them — LM Studio quotes the path it refused on those exactly as on `images`."""
     async def _run():
         verdicts, signals = await _battery(_lm_studio_origin(), probe_model=PROBE_MODEL)
         required = {"completions": "prompt", "responses": "input", "embeddings": "input"}
@@ -435,7 +445,7 @@ def test_naming_the_model_makes_lms_routes_readable_and_its_absent_paths_refused
             assert verdicts[name] == SUPPORTED, verdicts
             assert f"validation_names_{field}" in signals[name], signals[name]
         for name in ("images", "audio_speech", "audio_transcriptions", "audio_translations",
-                     "moderations", "count_tokens"):
+                     "moderations", "count_tokens", "systemone", "decisions"):
             assert verdicts[name] == UNSUPPORTED, verdicts
             assert "self_naming_200_rejection" in signals[name], signals[name]
 
@@ -702,7 +712,7 @@ def test_a_stored_document_reads_back_with_its_qualifiers():
     }
     assert matrix_evidence(blob) == {"embeddings": ["options_405", "post_400"], "images": ["post_404"]}
     assert matrix_authenticated(blob) is True
-    assert matrix_summary(stored_matrix(blob)) == "1 supported · 1 refused · 7 not measured"
+    assert matrix_summary(stored_matrix(blob)) == "1 supported · 1 refused · 9 not measured"
 
 
 def test_a_stored_document_may_not_invent_a_verdict_or_a_route():
@@ -781,8 +791,8 @@ def test_the_cards_view_reports_a_never_probed_engine_as_unknown_in_one_sentence
                        authenticated=False, probed_at=PROBED)
     probed = matrix_view(blob)
     assert probed["probed"] is True
-    assert probed["summary"] == "1 supported · 1 refused · 7 not measured"
-    assert "1 supported · 1 refused · 7 not measured" in probed["note"]
+    assert probed["summary"] == "1 supported · 1 refused · 9 not measured"
+    assert "1 supported · 1 refused · 9 not measured" in probed["note"]
     assert "2026-11-02T00:00:00" in probed["note"]
     assert "without an engine key" in probed["note"]
     assert len(probed["badges"]) == 2 and probed["pending"] is not None
@@ -888,6 +898,126 @@ async def _load(server_id: int) -> str:
         return await load_matrix(session, server_id)
 
 
+# --------------------------------------------------------------------------- a caller's note (#913)
+def test_a_logprobs_complaint_is_matched_on_the_engines_own_word():
+    """#913's matcher is a literal, not a paraphrase detector: every vLLM phrasing contains `logprob`.
+
+    Nothing downstream infers a capability from this — the matcher only decides whether a sentence is
+    recorded — so the risk is a *false* match putting a misleading line on a card. Asserted against the
+    two ways an engine says it, the byte form the dispatch path actually holds, and the near-misses that
+    are somebody's sampling parameter rather than a fact about a surface.
+    """
+    assert logprobs_complaint(b"Current `logprobs_mode` `raw_logprobs` does not support decision outputs")
+    assert logprobs_complaint('{"message": "This model does not support log_probs with top_k=0"}')
+    assert logprobs_complaint("LOGPROBS_MODE is unset")
+    assert not logprobs_complaint(None)
+    assert not logprobs_complaint(b"")
+    assert not logprobs_complaint(b'{"message": "Extra inputs are not permitted: temperature"}')
+    assert not logprobs_complaint(b"no such route"), "a 404 is a route answer, not a logprobs complaint"
+
+
+async def _note(server_id: int, route: str, text: str) -> bool:
+    """Write through #913's writer, in its own session, exactly as the dispatch path does."""
+    return await record_route_note(server_id, route, text)
+
+
+def test_a_callers_note_rides_the_document_without_becoming_a_verdict():
+    """The row a caller's complaint creates says *nothing was measured*, from the source routing ignores.
+
+    #913's ruling is that this record may explain a failure and may never exclude a host, and the
+    mechanism for that is not a flag on the note: the row stays `unmeasured` with `source: native-read`,
+    which is #317's tier rule and the one source outside `ROUTING_TRUSTED_SOURCES` (#330). Asserting the
+    two together is what catches a future writer that records a note as `unsupported`.
+    """
+    async def _run() -> None:
+        sid = await _bare_server()
+        assert await _note(sid, "systemone", "the engine refused a caller's request over its logprobs mode")
+        raw = await _load(sid)
+        assert matrix_notes(raw) == {
+            "systemone": "the engine refused a caller's request over its logprobs mode"
+        }
+        assert stored_matrix(raw) == {"systemone": UNMEASURED}, "a note is not a verdict"
+        assert matrix_sources(raw) == {"systemone": SOURCE_NATIVE_READ}
+        assert SOURCE_NATIVE_READ not in ROUTING_TRUSTED_SOURCES
+
+        # The reader eligibility acts on refuses it in both directions: not as proof the door is absent,
+        # and not as proof it is mounted.
+        assert route_proven_absent(raw, "/v1/systemone") is False
+        assert route_absence_source(raw, "/v1/systemone") is None
+        assert matrix_view(raw)["pending"] is not None, "unmeasured is still not measured (#239)"
+        assert matrix_view(raw)["badges"] == [], "a note is not a badge (#814's badge rule)"
+        assert len(matrix_view(raw)["notices"]) == 1
+        assert "/v1/systemone" in matrix_view(raw)["notices"][0]
+        assert "never takes a host out of candidacy" in matrix_view(raw)["notices"][0]
+
+    asyncio.run(_run())
+
+
+def test_a_note_on_an_answered_route_leaves_the_verdict_and_its_source_alone():
+    """A door the battery settled can still gain the sentence: the note is a sixth fact, not a verdict.
+
+    This is the case that would go wrong quietly — a writer that overwrote `verdict` or `source` when it
+    wrote a note would turn #913's record into #233's memory, and a host would stop being a candidate on
+    the strength of one caller's error text.
+    """
+    async def _run() -> None:
+        sid = await _bare_server()
+        await _store(sid, {"systemone": SUPPORTED}, {"systemone": ["post_200"]},
+                     authenticated=True)
+        before = json.loads(await _load(sid))
+        assert await _note(sid, "decisions", "the engine refused a caller's request over its logprobs mode")
+        after = json.loads(await _load(sid))
+        assert after["verdicts"]["systemone"] == before["verdicts"]["systemone"] == SUPPORTED
+        assert after.get("sources", {}) == before.get("sources", {}), \
+            "an all-origin-answer row set carries no sources map either side of the note (#329)"
+        assert after["probed_at"] == before["probed_at"], "a note is not a probe stamp"
+        assert matrix_notes(after and json.dumps(after)) == {
+            "decisions": "the engine refused a caller's request over its logprobs mode"
+        }
+        assert route_proven_absent(json.dumps(after), "/v1/systemone") is False
+
+    asyncio.run(_run())
+
+
+def test_a_fingerprint_cycle_keeps_a_note_it_never_wrote():
+    """`store_matrix` deletes every row, so a note has to survive that delete on purpose (#913).
+
+    A cycle five minutes after a caller saw the complaint is not a new answer about it, and losing the
+    sentence then would make the record depend on whether nothing re-probed the machine in between.
+    """
+    async def _run() -> None:
+        sid = await _bare_server()
+        assert await _note(sid, "systemone", "the engine refused a caller's request over its logprobs mode")
+        await _store(sid, {"systemone": UNSUPPORTED, "embeddings": SUPPORTED},
+                     {"systemone": ["post_404"], "embeddings": ["post_400"]}, authenticated=True)
+        raw = await _load(sid)
+        assert stored_matrix(raw)["systemone"] == UNSUPPORTED, "the battery's answer still replaces"
+        assert matrix_notes(raw) == {
+            "systemone": "the engine refused a caller's request over its logprobs mode"
+        }, "the cycle erased a fact it never asked about"
+
+    asyncio.run(_run())
+
+
+def test_a_note_is_written_once_and_a_blank_says_nothing():
+    """A second complaint from the same door rewrites the same sentence rather than growing a record.
+
+    The return value is what the dispatch path logs on, so a repeat must answer False: otherwise a door
+    that is permanently misconfigured logs a line per request, which is #924's rule against burying the log.
+    """
+    async def _run() -> None:
+        sid = await _bare_server()
+        assert await _note(sid, "decisions", "first complaint") is True
+        assert await _note(sid, "decisions", "first complaint") is False
+        assert await _note(sid, "decisions", "  first   complaint  ") is False, "one sentence, folded"
+        assert await _note(sid, "decisions", "") is False, "an absence writes nothing"
+        assert await _note(sid, "not_a_route", "something") is False, "the registry is closed (#66)"
+        assert await _note(sid, "decisions", "x" * 900) is True
+        assert len(matrix_notes(await _load(sid))["decisions"]) == MAX_NOTE_CHARS
+
+    asyncio.run(_run())
+
+
 def test_rows_read_back_as_the_document_the_column_used_to_hold():
     """#332's behaviour guarantee, stated as byte-identity.
 
@@ -913,8 +1043,8 @@ def test_rows_read_back_as_the_document_the_column_used_to_hold():
 
 
 def test_a_server_with_no_rows_reads_as_never_probed_and_the_batch_answers_every_id():
-    """No rows is an *absence*: nine `unmeasured` rows would be nine claims nobody measured (#239's rule,
-    which is why an empty document and an empty row set have to read the same way)."""
+    """No rows is an *absence*: an `unmeasured` row per surface would be eleven claims nobody measured
+    (#239's rule, which is why an empty document and an empty row set have to read the same way)."""
     async def _run():
         probed = await _bare_server()
         blank = await _bare_server()
@@ -1064,8 +1194,8 @@ def test_the_origin_s_own_recorded_answer_outranks_the_shipped_table():
 
 
 def test_a_route_neither_asked_nor_settled_gets_no_row_rather_than_a_claim():
-    """Nine `unmeasured` rows for nine questions nobody asked would be nine facts the router invented
-    (#239's rule), so the merge leaves them absent — and the card still says which routes are open."""
+    """An `unmeasured` row for a question nobody asked would be a fact the router invented (#239's rule),
+    so the merge leaves those surfaces absent — and the card still says which routes are open."""
     band = _mock_band()
     everything = dict.fromkeys(ROUTE_NAMES, SUPPORTED)
     assert set(settled_rows([], _probed(everything), None, authenticated=False)) \
@@ -1315,7 +1445,7 @@ def test_the_revision_backfills_rows_from_the_document_and_a_downgrade_rebuilds_
       document is what the card, the REST payload and dispatch parse, so a round trip that rewrites it
       would change what an operator sees without any code changing;
     * an empty document is *never probed*: it produces no rows and, on the way down, `{}` again, so an
-      unprobed engine is not upgraded into nine `unmeasured` claims (#239's rule for protocols);
+      unprobed engine is not upgraded into a row of `unmeasured` claims (#239's rule for protocols);
     * a corrupt document produces nothing rather than a guessed set (#66's rule for a fact that cannot
       be read), and the server keeps its other columns — the batched ALTER copies the table.
 
@@ -1876,7 +2006,7 @@ def test_the_card_badges_the_routes_the_probe_decided_and_says_what_it_could_not
         assert "no stored engine key" in probed
         assert "route_absent_agreed_by_control" in probed
         # The undecided routes are named rather than counted, and the summary reads the same words.
-        assert "1 supported · 1 refused · 7 not measured" in probed
+        assert "1 supported · 1 refused · 9 not measured" in probed
         assert "audio_speech" in probed and "count_tokens" in probed
         assert "not a refusal" in probed
 

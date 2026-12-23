@@ -1,7 +1,7 @@
 """The support matrix the router **ships** (#329): what an engine family mounts, at each version band that
 has actually been measured, applied the moment a server is fingerprinted as that family and version.
 
-#197's battery asks nine inference-free pairs per fingerprint cycle. Much of that is answered by the
+#197's battery asks eleven inference-free pairs per fingerprint cycle. Much of that is answered by the
 identification itself — an oMLX 0.7.2 build does not change which routes it mounts between the battery
 running and the battery not running — so the router carries those answers and dials only the rest. Six
 things these tests pin:
@@ -18,7 +18,9 @@ things these tests pin:
   module cannot inherit silence; and every band covers every route in the registry, so widening the registry
   cannot slip past the table.
 * **the saving is real.** A fingerprint cycle on a fully answered family spends no route `OPTIONS`, no route
-  `POST` and no control `POST`, while *Refresh models* still asks the engine everything.
+  `POST` and no control `POST` for the surfaces its band measured, while *Refresh models* still asks the engine
+  everything. #913's two decision doors are in the registry and in no band, so they are the two surfaces every
+  shipped-band cycle still dials: a band carries measurements, not guesses.
 * **precedence.** The engine's own recorded answer outranks the table, the table fills only what nobody has
   ever answered here, and a route neither settled gets no row.
 * **the authority.** A shipped verdict rules its host out of candidacy exactly as an engine's own refusal
@@ -98,6 +100,12 @@ MEASURED_OMLX_0_7_2 = {
 # *that* origin, which is not the same claim as "Strata 0.1.45 routes nothing there", so only the two
 # positives ship.
 MEASURED_STRATA_0_1_45 = {"responses": SUPPORTED, "count_tokens": SUPPORTED}
+# #913's two decision doors. They are in #197's registry and in no shipped band, because every band here was
+# measured before either door was dialled (#329's scope 3: only what a battery proved ships). The mock origins
+# below 404 them with the control path agreeing, which is what a server that never mounted them answers, so
+# every test that counts a cycle states these two explicitly rather than folding them into a band's nine.
+DECISION_DOORS = ("systemone", "decisions")
+DOORS_FROM_ORIGIN = dict.fromkeys(DECISION_DOORS, UNSUPPORTED)
 
 # #64's door-capability probe posts the embeddings route and the control path on the OpenAI door. Those two
 # requests belong to the capability overlay, not to #197's battery, so they survive #329's saving and every
@@ -188,7 +196,7 @@ def test_a_band_covers_its_own_range_and_pads_a_trailing_zero():
     assert band.covers("1.2") and band.covers("1.2.0.0"), "an omitted trailing zero is the same build"
     assert not band.covers("1.1.9") and not band.covers("1.4.4") and not band.covers("2.0")
     assert not band.covers(None) and not band.covers("1.4.3rc1")
-    assert band.settled() == {}, "nothing measured is nothing settled, not nine refusals"
+    assert band.settled() == {}, "nothing measured is nothing settled, not eleven refusals"
 
 
 def test_the_shipped_bands_answer_exactly_what_a_battery_measured():
@@ -200,7 +208,9 @@ def test_the_shipped_bands_answer_exactly_what_a_battery_measured():
     **#359**'s, and until it is answered a band ships only what its own battery proved."""
     omlx = {name: claim.mounted for name, claim in routes_known_at("omlx", "0.7.2").settled().items()}
     assert omlx == {name: verdict == SUPPORTED for name, verdict in MEASURED_OMLX_0_7_2.items()}
-    assert set(omlx) == set(ROUTE_NAMES), "that battery decided all nine, so the band answers all nine"
+    assert set(omlx) == set(MEASURED_OMLX_0_7_2), (
+        "that battery decided nine, and #913's two doors were added afterwards: unset, not refused (#329)"
+    )
 
     strata = routes_known_at("strata", "0.1.45").settled()
     assert {name: claim.mounted for name, claim in strata.items()} == {
@@ -267,7 +277,8 @@ def test_the_families_that_ship_a_band_are_the_ones_the_fleet_has_measured():
 def _omlx_origin(version: str) -> FastAPI:
     """oMLX 0.7.2 as the fleet answers it: `/health` carries `engine_pool`, the version lives only in the
     FastAPI schema at `/openapi.json`, four routes reject the probe with their own validation sentence and
-    three 404 with the control path agreeing. `/v1/chat/completions` is #197's counter-trap.
+    five 404 with the control path agreeing — three it has always refused and the two decision doors #913
+    added after this band was measured. `/v1/chat/completions` is #197's counter-trap.
 
     `openapi_url=None` is what makes the version readable: FastAPI serves its *own* `/openapi.json` first,
     and its `0.1.0` would be the version discovery fingerprints, so the band would never match the build
@@ -281,7 +292,7 @@ def _omlx_origin(version: str) -> FastAPI:
             ("audio_speech", "text"), ("audio_transcriptions", "file"), ("count_tokens", "messages"),
         )
     }
-    refused = {PATH_OF[name] for name in ("images", "audio_translations", "moderations")}
+    refused = {PATH_OF[name] for name in ("images", "audio_translations", "moderations", *DECISION_DOORS)}
 
     @app.get("/openapi.json")
     async def schema():
@@ -354,10 +365,11 @@ def _only_battery_traffic(calls: dict[str, int]) -> dict[str, int]:
     }
 
 
-def test_a_fingerprint_the_table_answers_spends_no_route_request_at_all():
-    """#329's acceptance case: registering an oMLX 0.7.2 server answers all nine surfaces with **zero** route
-    requests — no `OPTIONS`, no route `POST`, no control `POST` — and the log line says which nine were
-    settled without being asked."""
+def test_a_fingerprint_the_table_answers_spends_only_what_no_band_measured():
+    """#329's acceptance case, narrowed by #913: registering an oMLX 0.7.2 server answers the nine surfaces its
+    band measured with **zero** route requests — no `OPTIONS`, no route `POST` for them — and dials only the two
+    decision doors no band has ever been asked. The log line therefore says nine settled without being asked and
+    two answered by this origin."""
     async def _run():
         live, sid, calls = await rm._serve(_omlx_origin("0.7.2"))
         try:
@@ -365,28 +377,31 @@ def test_a_fingerprint_the_table_answers_spends_no_route_request_at_all():
             with capture_logs() as events:
                 assert await discover_server(sid)
             document = json.loads(await rm._load(sid))
-            assert document["verdicts"] == MEASURED_OMLX_0_7_2, document["verdicts"]
-            assert _only_battery_traffic(calls) == CAPABILITY_PROBE, (
-                f"the battery spent {calls}; only #64's capability probe should remain"
+            assert document["verdicts"] == {**MEASURED_OMLX_0_7_2, **DOORS_FROM_ORIGIN}, document["verdicts"]
+            assert _only_battery_traffic(calls) == _battery_asks(DECISION_DOORS), (
+                f"the battery spent {calls}; #64's capability probe and the two doors no band settles should "
+                "be the only traffic"
             )
             assert calls.get("POST /v1/chat/completions", 0) == 0
 
             matrix_log = next(event for event in events
                               if event["event"] == "discovery_route_matrix")
-            assert sorted(matrix_log["settled_without_probe"]) == sorted(ROUTE_NAMES)
-            assert matrix_log["verdicts"] == {}, (
-                "the log's `verdicts` is what the battery asked, so an empty one beside nine settled "
-                "routes is the honest record of a cycle that dialled nothing (#310's field unchanged)"
+            assert sorted(matrix_log["settled_without_probe"]) == sorted(MEASURED_OMLX_0_7_2)
+            assert matrix_log["verdicts"] == DOORS_FROM_ORIGIN, (
+                "the log's `verdicts` is what the battery asked, so nine settled routes beside two answered "
+                "ones is the honest record of a cycle that dialled only the doors (#310's field unchanged)"
             )
 
             factory = get_session_factory()
             async with factory() as session:
                 rows = (await session.exec(
                     select(RouteVerdict).where(RouteVerdict.server_id == sid))).all()
-                assert len(rows) == len(ROUTE_NAMES), "the table settles nine, so nine rows exist"
-                assert {row.source for row in rows} == {SOURCE_KNOWN_BY_VERSION}
-                assert all(row.probed_at is None for row in rows), \
-                    "no probe answered this engine, so no route has an age to read (#254)"
+                assert len(rows) == len(ROUTE_NAMES), "one row per surface, shipped and dialled alike"
+                assert {row.source for row in rows} == {SOURCE_KNOWN_BY_VERSION, SOURCE_ORIGIN_ANSWER}
+                assert all(row.probed_at is None for row in rows if row.route in MEASURED_OMLX_0_7_2), \
+                    "no probe answered the nine this band carries, so those routes have no age to read (#254)"
+                assert all(row.probed_at for row in rows if row.route in DECISION_DOORS), \
+                    "the two doors were asked this cycle, so they carry the stamp the card prints"
                 row = await session.get(Server, sid)
                 assert row.engine_type == EngineType.omlx.value and row.engine_version == "0.7.2", \
                     "the band is keyed on what this very cycle fingerprinted"
@@ -406,7 +421,8 @@ def test_a_fingerprint_the_table_cannot_settle_still_asks_everything_it_has_left
             with capture_logs() as events:
                 assert await discover_server(sid)
             document = json.loads(await rm._load(sid))
-            assert document["verdicts"] == MEASURED_OMLX_0_7_2, "the origin answered, not the table"
+            assert document["verdicts"] == {**MEASURED_OMLX_0_7_2, **DOORS_FROM_ORIGIN}, \
+                "the origin answered, not the table"
             assert "sources" not in document, "an origin-answer-only matrix records no source (#332)"
             assert _only_battery_traffic(calls) == _battery_asks(ROUTE_NAMES), calls
             matrix_log = next(event for event in events if event["event"] == "discovery_route_matrix")
@@ -429,7 +445,7 @@ def test_refresh_models_asks_the_engine_every_surface_the_table_assumed():
                 assert await discover_server(sid, force_reprobe=True)
             assert _only_battery_traffic(calls) == _battery_asks(ROUTE_NAMES), calls
             document = json.loads(await rm._load(sid))
-            assert document["verdicts"] == MEASURED_OMLX_0_7_2
+            assert document["verdicts"] == {**MEASURED_OMLX_0_7_2, **DOORS_FROM_ORIGIN}
             assert "sources" not in document, "every verdict is the engine's own word now"
             assert document["probed_at"], "a real battery ran, so the stamp is back (#254)"
             matrix_log = next(event for event in events if event["event"] == "discovery_route_matrix")
@@ -461,11 +477,13 @@ def test_the_engine_s_own_earlier_answer_survives_a_cycle_the_table_settles():
             assert document["verdicts"]["images"] == SUPPORTED, "the origin's word outranks the table"
             assert document["signals"]["images"] == ["options_405", "post_422"]
             assert document["sources"] == {
-                name: SOURCE_KNOWN_BY_VERSION for name in ROUTE_NAMES if name != "images"
-            }
+                name: SOURCE_KNOWN_BY_VERSION for name in MEASURED_OMLX_0_7_2 if name != "images"
+            }, "the two doors this cycle dialled are the origin's word, so they carry no shipped source"
+            assert document["verdicts"]["systemone"] == UNSUPPORTED, \
+                "the battery asked the door and this origin refused it; the band says nothing either way"
             assert matrix_source_map(await rm._load(sid))["images"] == SOURCE_ORIGIN_ANSWER, \
                 "the surviving row keeps the source it was written with, so #311 still reads it"
-            assert _only_battery_traffic(calls) == CAPABILITY_PROBE, calls
+            assert _only_battery_traffic(calls) == _battery_asks(DECISION_DOORS), calls
         finally:
             await rm._shutdown(live)
 
@@ -517,8 +535,8 @@ def test_a_shipped_verdict_removes_its_host_from_candidacy():
                 "a shipped claim is a claim about routing now (#330)"
             assert route_absence_source(raw, images) == SOURCE_KNOWN_BY_VERSION, \
                 "the refusal has to say who ruled the host out (#330's scope 7)"
-            assert _only_battery_traffic(calls) == CAPABILITY_PROBE, \
-                "routing acts on the table without ever dialling this origin for it (#329's saving)"
+            assert _only_battery_traffic(calls) == _battery_asks(DECISION_DOORS), \
+                "routing acts on the table without ever dialling this origin for the nine it carries"
         finally:
             await rm._shutdown(live)
 
@@ -535,17 +553,22 @@ def test_a_shipped_verdict_is_read_as_shipped_by_every_downstream_reader():
             from buncha_ai.proxy.discovery import discover_server
             assert await discover_server(sid)
             raw = await rm._load(sid)
-            assert json.loads(raw)["sources"] == dict.fromkeys(ROUTE_NAMES, SOURCE_KNOWN_BY_VERSION)
-            assert matrix_source_map(raw) == dict.fromkeys(ROUTE_NAMES, SOURCE_KNOWN_BY_VERSION)
+            shipped = dict.fromkeys(MEASURED_OMLX_0_7_2, SOURCE_KNOWN_BY_VERSION)
+            assert json.loads(raw)["sources"] == shipped, \
+                "only the nine the band carries read as shipped; the two doors this cycle asked do not (#329)"
+            assert matrix_source_map(raw) == {
+                **shipped, **dict.fromkeys(DECISION_DOORS, SOURCE_ORIGIN_ANSWER)
+            }
             view = matrix_view(raw)
-            assert all(badge["label"].endswith(" (known)") for badge in view["badges"]), view["badges"]
             assert len(view["badges"]) == len(ROUTE_NAMES), \
-                "nine shipped verdicts still render nine badges, one per surface"
+                "one badge per surface, the two the battery dialled included"
+            assert sum(1 for badge in view["badges"] if badge["label"].endswith(" (known)")) \
+                == len(MEASURED_OMLX_0_7_2), "nine shipped verdicts, nine badges marked as shipped"
             assert "Nothing was asked of this engine" in view["badges"][0]["title"]
             assert "support matrix shipped with this router" in view["note"]
-            assert view["pending"] is None, "nine settled surfaces are not nine unmeasured (#239)"
-            assert _only_battery_traffic(calls) == CAPABILITY_PROBE, \
-                "the card says nine things about an origin this cycle never asked about a route"
+            assert view["pending"] is None, "nine settled surfaces and two answered ones are not unmeasured (#239)"
+            assert _only_battery_traffic(calls) == _battery_asks(DECISION_DOORS), \
+                "the card says nine things from the table about an origin asked only the doors"
         finally:
             await rm._shutdown(live)
 

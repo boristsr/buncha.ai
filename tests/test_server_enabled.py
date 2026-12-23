@@ -793,9 +793,10 @@ async def test_a_disabled_tunnel_server_keeps_its_agent_and_its_model_rows_but_r
             # disabled machine (#937), so there is no cycle here that could rewrite it.
             await _set_context_length(server_id, model, 6111)
 
-            # Re-enabling is the whole recovery: routable again with no agent restart. A tunnel row is
-            # not re-asked by the enable — #1044 is the open question of whether it should be — so the
-            # row this agent wrote at its connect is what routing reads.
+            # Re-enabling is the whole recovery: routable again with no agent restart, and #1044 re-asks
+            # the engine at that moment because the agent is connected and can answer — which is the point
+            # of the ruling: a row that sat disabled got nothing while it was off, so the enable is when
+            # its list has to be current.
             r = await client.post(f"/admin/api/v1/servers/{server_id}/enable", headers=bearer)
             assert r.status_code == 200, r.text
             assert r.json()["enabled"] is True

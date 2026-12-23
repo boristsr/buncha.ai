@@ -632,26 +632,18 @@ def test_every_per_minute_guard_is_named_in_the_multi_worker_paragraph() -> None
 
 
 # --------------------------------------------------------------------------- logout semantics (#966)
-def test_both_guides_say_signing_out_is_this_browser_only() -> None:
-    """#966: a user who signs out on a shared machine must be told what that did not do.
-
-    There is no server-side session store, so `/logout` clears this browser's cookie and leaves a
-    copied `lr_session` valid until it expires or one of the four revocations reaches it. The review's
-    alternative (a per-account generation checked per request) is #1021, so the honest shipped answer
-    is the plain statement — and a guard, because "Logout deletes the cookie locally" reads like a
-    revocation to anyone doing incident response.
-    """
+def test_both_guides_describe_both_sign_out_operations() -> None:
+    """#966, #1021: current-browser sign-out and all-browsers sign-out are two distinct operations."""
     auth_text = AUTHENTICATION.read_text(encoding="utf-8")
     sec_text = SECURITY.read_text(encoding="utf-8")
-    assert "Signing out ends this browser, not the account" in auth_text
-    assert "Signing out is this browser only" in sec_text
+    assert "There are two sign-out operations" in auth_text
+    assert "Sign out all browsers" in auth_text and "Sign out all browsers" in sec_text
+    assert "sessions_invalidated_at" in auth_text and "sessions_invalidated_at" in sec_text
     assert "Logout deletes the cookie locally." not in auth_text
-    # The four acts that really do revoke, named beside the statement, or the sentence leaves the
-    # reader with no recovery path at all.
-    bullet = auth_text[auth_text.index("Signing out ends this browser"):][:900]
+    bullet = auth_text[auth_text.index("There are two sign-out operations"):][:1200]
     for revocation in ("password change", "deletion", "session epoch", "session_secret"):
         assert revocation in bullet, f"{revocation} is not named in the logout statement"
-    assert "#1021" in bullet, "the open question is not pointed at"
+    assert "#1021" in bullet
 
 
 
@@ -677,6 +669,36 @@ def test_the_agent_guide_says_what_a_frame_may_name() -> None:
     for code in ("bad_request_frame", "handshake_refused"):
         assert code in text, f"the guide does not name {code}"
         assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
+
+
+def test_the_proxy_guide_says_what_a_res_head_may_name() -> None:
+    """#960: the head bounds an agent author codes against belong to the two relay layers.
+
+    `docs/api.md` states which status a `res` head may carry and what bytes a header name and value may
+    hold. Those are not house style: httpx encodes header values as ASCII, and uvicorn writes headers
+    through h11, which refuses a value with CR or LF and a status outside 200-999. A guide naming other
+    bounds is a promise the endpoint does not keep, and the person it misleads is writing an agent that
+    will not know why its answers stop arriving.
+    """
+    endpoint = (REPO / "packages" / "router" / "src" / "buncha_ai" / "tunnel" / "endpoint.py").read_text(encoding="utf-8")
+    text = (REPO / "docs" / "api.md").read_text(encoding="utf-8")
+
+    # One definition each: a second `_is_response_status` silently shadows the first, which is how the
+    # range this guard checks nearly drifted out of sync with the prose.
+    for name in ("_is_response_status", "_is_header_pairs", "_is_header_pair"):
+        assert len(re.findall(rf"^def {name}\(", endpoint, re.M)) == 1, (
+            f"{name} is defined twice; the later one silently wins"
+        )
+    assert "200 <= value <= 599" in endpoint, (
+        "the status guard moved and the guide still states the range it replaced"
+    )
+    assert "200 to 599" in text, "the guide no longer states the status range the endpoint enforces"
+    assert "token production" in endpoint, "the header-name guard no longer names what it accepts"
+    for phrase in ("token production", "printable ASCII", "CR or LF", "1008"):
+        assert phrase in text, f"the guide no longer says {phrase!r}"
+    assert "tunnel_hello_not_json" in endpoint and "tunnel_hello_not_an_object" in endpoint, (
+        "the hello-frame refusals are unlogged, so the guide's 1008 sentence has no counterpart"
+    )
 
 # --------------------------------------------------------------------------- the session guide (#969)
 def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:

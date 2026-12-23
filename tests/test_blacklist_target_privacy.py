@@ -27,6 +27,7 @@ tested, is a reversal of that ruling rather than a fix. It is logged as its own 
 from __future__ import annotations
 
 import asyncio
+import html
 import os
 import uuid
 from pathlib import Path
@@ -98,6 +99,19 @@ def _share(server_id: int, *, scope: ShareScope, grantee_id: int | None = None) 
             session.add(row)
             if grantee_id is not None:
                 session.add(ServerUser(server_id=server_id, user_id=grantee_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _seed_entry(user_id: int, *, server_id: int | None = None,
+                owner_id: int | None = None) -> None:
+    """Insert a pre-#1017 entry directly, to prove the read side still withholds invisible names."""
+    async def _go() -> None:
+        from buncha_ai.models import UserBlacklist
+
+        async with get_session_factory()() as session:
+            session.add(UserBlacklist(user_id=user_id, server_id=server_id, owner_id=owner_id))
             await session.commit()
 
     asyncio.run(_go())
@@ -175,21 +189,20 @@ def _fixture(tag: str) -> dict:
 
 
 # --------------------------------------------------------------------------- the leak
-def test_a_stranger_cannot_read_a_private_server_name_from_its_own_list():
-    """#962 itself: the entry resolved the name without asking who was reading it."""
+def test_a_stranger_cannot_blacklist_a_private_server_by_id_or_read_its_name():
+    """#962 + #1017: creating for an invisible target is refused 404, and legacy rows withhold the name."""
     tag = uuid.uuid4().hex[:8]
     fx = _fixture(tag)
     try:
         with TestClient(app) as c:
             _login(c, f"bl-stranger-{tag}", PASSWORD)
-            created = _add(c, server_id=fx["private"])
-            assert created["server_id"] == fx["private"], "the id is still needed to remove the entry"
-            assert created["server_name"] is None, (
-                "adding an exclusion by id echoed the name of a server this account cannot see"
-            )
+            refused = c.post("/admin/api/v1/blacklist", json={"server_id": fx["private"]})
+            assert refused.status_code == 404, refused.text
+            assert _entries(c) == [], "an invisible target must not store an entry"
+            _seed_entry(fx["stranger"], server_id=fx["private"])
             listed = _entries(c)
             row = next(r for r in listed if r["server_id"] == fx["private"])
-            assert row["server_name"] is None, "GET /blacklist is the other door of the same leak"
+            assert row["server_name"] is None, "GET /blacklist is the read half of the same leak"
     finally:
         _clean([fx["owner"], fx["grantee"], fx["stranger"]],
                [fx["private"], fx["public"], fx["granted"]])
@@ -202,7 +215,7 @@ def test_the_profile_page_does_not_render_a_name_the_viewer_cannot_see():
     try:
         with TestClient(app) as c:
             _login(c, f"bl-stranger-{tag}", PASSWORD)
-            _add(c, server_id=fx["private"])
+            _seed_entry(fx["stranger"], server_id=fx["private"])
             page = c.get("/profile").text
         assert f"bl-priv-{tag}" not in page, (
             "the Profile page rendered the private server's name, which is the prefix of every "
@@ -264,9 +277,7 @@ def test_a_tombstoned_server_keeps_its_name_for_its_owner_and_loses_it_for_a_str
         with TestClient(app) as owner:
             _login(owner, f"bl-owner-{tag}", PASSWORD)
             _add(owner, server_id=fx["private"])
-        with TestClient(app) as stranger:
-            _login(stranger, f"bl-stranger-{tag}", PASSWORD)
-            _add(stranger, server_id=fx["private"])
+        _seed_entry(fx["stranger"], server_id=fx["private"])
         _tombstone(fx["private"])
         with TestClient(app) as owner:
             _login(owner, f"bl-owner-{tag}", PASSWORD)
@@ -289,6 +300,30 @@ def test_an_owner_entry_still_names_the_account_it_excludes():
             created = _add(stranger, owner_id=fx["owner"])
         assert created["owner_id"] == fx["owner"]
         assert created["owner_name"] == fx["usernames"][fx["owner"]]
+    finally:
+        _clean([fx["owner"], fx["grantee"], fx["stranger"]],
+               [fx["private"], fx["public"], fx["granted"]])
+
+
+def test_the_profile_by_name_form_refuses_invisible_and_missing_servers_alike():
+    """#1017: one sentence for "not live" and "not yours", and no row stored."""
+    tag = uuid.uuid4().hex[:8]
+    fx = _fixture(tag)
+    try:
+        with TestClient(app) as c:
+            _login(c, f"bl-stranger-{tag}", PASSWORD)
+            c.get("/profile")
+            token = c.cookies.get("lr_csrf")
+            missing = c.post("/profile/blacklist",
+                             data={"server": f"missing-{tag}", "csrf_token": token})
+            invisible = c.post("/profile/blacklist",
+                               data={"server": fx["names"][fx["private"]], "csrf_token": token})
+            assert missing.status_code == 422 and invisible.status_code == 422
+            for response, wanted in ((missing, f"missing-{tag}"),
+                                     (invisible, fx["names"][fx["private"]])):
+                body = html.unescape(response.text)
+                assert f"No server you can see is named \"{wanted}\"." in body
+            assert _entries(c) == []
     finally:
         _clean([fx["owner"], fx["grantee"], fx["stranger"]],
                [fx["private"], fx["public"], fx["granted"]])

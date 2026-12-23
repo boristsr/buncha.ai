@@ -25,7 +25,12 @@ from .. import share_windows
 from ..auth.account_state import account_may_route, admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
-from ..command import container_name, generate_docker_command, tunnel_ws_url
+from ..command import (
+    PUBLIC_URL_DERIVED_WARNING,
+    container_name,
+    generate_docker_command,
+    tunnel_ws_url_with_source,
+)
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import encrypt_engine_key
@@ -527,6 +532,7 @@ async def create_server(
         await db.refresh(server)
 
     model_count = await _model_count(db, server)
+    _, derived = tunnel_ws_url_with_source(settings, request) if command else (False, False)
     return ServerCreated(
         **_to_out(
             server,
@@ -536,6 +542,8 @@ async def create_server(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 
@@ -731,7 +739,7 @@ async def connect_instructions(
     """
     server = await _get_owned(server_id, user, db)
     settings = get_settings()
-    router_url = tunnel_ws_url(settings, request)
+    router_url, derived = tunnel_ws_url_with_source(settings, request)
     cname = container_name(settings, server.name, server.id)
     if server.connect_mode == ConnectMode.tunnel:
         command = generate_docker_command(
@@ -747,10 +755,14 @@ async def connect_instructions(
             "tunnel_token returned when the server was created; if it is lost, call "
             "regenerate-token to mint a fresh one (that invalidates the previous token)."
         )
+        warning = PUBLIC_URL_DERIVED_WARNING if derived else None
+        if warning:
+            note = f"{note} {warning}"
         return ServerConnectOut(
             server_id=server.id, name=server.name, connect_mode=server.connect_mode,
             engine_url=server.engine_url, router_url=router_url, needs_agent=True,
             container_name=cname, docker_command=command, note=note,
+            router_url_from_request=derived, router_url_warning=warning,
         )
     note = "Direct mode: no agent is required — the router connects to engine_url directly."
     return ServerConnectOut(
@@ -1061,6 +1073,7 @@ async def regenerate_token(
     await db.refresh(server)
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
+    _, derived = tunnel_ws_url_with_source(settings, request)
     model_count = await _model_count(db, server)
     return ServerCreated(
         **_to_out(
@@ -1071,6 +1084,8 @@ async def regenerate_token(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 
@@ -1181,13 +1196,13 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # that sat disabled got no fresh answer while it was off — its models, context lengths and route
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
     # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
-    # would spend engine time (and on a single-model-mode card, a model swap) for nothing. A tunnel row
-    # asks nothing in either direction, and #937's ruling is why that is not #636's bug: the health loop
-    # probes only an enabled server and is the router's only periodic discovery caller, so a tunnel row
-    # gets no discovery while it is off — its model rows are what the agent's last connect wrote, or the
-    # last *Refresh models*. Whether the enable itself should ask, when the agent is connected and could
-    # answer, is #1044's open question rather than a behaviour to change here.
-    if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # would spend engine time (and on a single-model-mode card, a model swap) for nothing. A disabled row
+    # gets nothing periodic while it is off — the health loop probes only an enabled server and is the
+    # router's only periodic discovery caller (#937), which is why its model rows, context lengths and
+    # route verdicts are as old as the switch — so #1044 ruled that the enable itself asks whenever the
+    # engine can be asked: a direct row always, a tunnel row while its agent is connected and can answer,
+    # and neither with the agent away, where there is nobody to ask.
+    if enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     # #243 D: an admin switching a foreign server off is the one enable/disable direction they own
@@ -1220,9 +1235,12 @@ async def enable_server(
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
     in-flight work, and without re-admitting anything: #406's cut released this machine's waiters, so the
-    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
-    also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
-    the response therefore carries the answers this call just re-asked rather than the stale ones.
+    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes
+    nothing. A real 0→1 re-probes the engine whenever it can be asked (#328, #636, #1044): always for
+    a direct server, and for a tunnel server whose agent is connected. A row that sat disabled got no
+    fresh answer while it was off, so the response carries the answers this call just re-asked rather
+    than the stale ones; with a tunnel agent away no probe is attempted and the enable succeeds on the
+    cached list.
     """
     return await _set_enabled(server_id, user, db, True)
 
