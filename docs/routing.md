@@ -419,10 +419,10 @@ the one the pair on a candidate is warm for, and that candidate can begin the re
 to the front: ahead of the score, and beside a live pin rather than in front of one (§6.4). Nothing else
 about the walk moves and nothing is dropped. The ruling's own words bound it twice — *"it's not a sign of
 priority, nor is it a sign that it can't go anywhere else, it's just one steering signal"* — and both bounds
-are how the code is written rather than rules it remembers: the only candidates it may promote are the ones
-the read above just called startable, so a machine at its slot limit, one with a waiter parked on it (#122's
-no-overtake rule), a cold one, and one #233's route-gap memory proved absent stay where the score put them,
-and a warm box that cannot take the turn is never waited for. **The pin keeps precedence** because the pin
+are how the code is written rather than rules it remembers: while anything can start now, the only candidates
+it may promote are the ones the read above just called startable, so a machine at its slot limit, one with a
+waiter parked on it (#122's no-overtake rule), a cold one, and one #233's route-gap memory proved absent stay
+where the score put them. **The pin keeps precedence** because the pin
 is the fresher fact about where this conversation's bytes are — it is written when a turn completes there —
 and #864's flip window exists to stop one client being displaced twice. The aim asks
 `conv_residency_enabled`, the switch that says residency decides admission, and never #446's shadow pair
@@ -432,6 +432,22 @@ and this promotion costs an engine nothing, so a conversation too small to hold 
 What it is for is prefix locality on engines that keep their KV cache outside the GPU or persist it to disk,
 where a turn on a stranger machine costs a reload and the score has no way of knowing it — *"Some systems
 persist Prefixes to disk, so still benefits from going to the same machine."*
+
+**When nothing can begin now, the aim ranks home inside the queue-only group** (#922, ruled option B,
+comment 29350: *"when a request can start now, it'll go to a free box, but when it has to wait anyway, it'll
+try and wait for the 'home' box"*). #535's ¶4 always said the claim *"persists as a ranking input when the box
+has waiters — it ranks, and the request queues normally behind them"*, and #314's `queued > 0` clause made it
+silent in exactly that case: a warm machine with a waiter is not startable, so the aim returned the order
+unchanged and the go-home signal disappeared when the caller most needed it. ¶1's word *"now"* keeps its
+meaning where it has one — anything startable still wins, so SPEC-Q2's *"never parked where another candidate
+could start it"* and #475's unpriced trade are untouched — and the aim gains the second range where the caller
+waits whatever the order says. Then the choice in front of them is **where to wait**, and home is first among
+the machines that could serve the turn but not yet. Home qualifies only on the part of #314's read that is
+not capacity: resident, no remembered route gap (#233), scheduler open and no probe in flight for this model
+(#103) — a cold box or a refused route is still walked past, because a wait there buys a load, not the
+prefix. The caller joins the **back** of home's own line behind its waiters: the walk parks rather than
+starts, so #122's no-overtake stays true, and a pinned machine standing at the front of a fleet where nothing
+can start is ranked beside, not jumped (¶5's precedence again).
 
 **What that order gives up is now measured, and still not weighed** (`warm_wait_shadow_enabled`,
 **`true` by default**, #475). The re-grouping answers *can this machine begin the request now* and never
@@ -1925,12 +1941,15 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   `not-worth-enforcing` means *"does not pay in caller patience"*, which is a different statement from
   the one a reader takes from it.
 * **SPEC-H5 — a residency claim steers the candidate order, and asks for nothing (#535, ruled 2026-12-20,
-  comment 27380).** The machine this conversation's prefix is resident on ranks first among the candidates
-  that can begin this turn now, behind a live pin (§5). *"Not priority"* and *"not exclusivity"* are the
-  ruling's words, and they are enforced by construction: only candidates #314's read calls startable may be
-  promoted, so no waiter is overtaken and no caller is held out of an idle machine waiting for a warm box
-  that cannot take the turn. It has no knob of its own — `conv_residency_enabled` is the switch, and with
-  enforcement off the claim is recorded and the order does not read it.
+  comment 27380; #922 ruled B, comment 29350).** The machine this conversation's prefix is resident on ranks
+  first among the candidates that can begin this turn now, behind a live pin (§5). *"Not priority"* and
+  *"not exclusivity"* are the ruling's words, and they are enforced by construction: while anything can
+  start now, only candidates #314's read calls startable may be promoted, so no waiter is overtaken and no
+  caller is held out of an idle machine waiting for a warm box that cannot take the turn. When nothing can
+  start, the caller waits anyway, so home ranks first **inside the queue-only group** and joins the back of
+  its line — the choice there is where to wait, and #922 puts home in front of it on capacity alone. It has
+  no knob of its own — `conv_residency_enabled` is the switch, and with enforcement off the claim is
+  recorded and the order does not read it.
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
   process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of

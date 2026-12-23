@@ -1032,7 +1032,7 @@ them never-asked (#541, comment 16309) — so the rig, not the read, is what wou
 **Rule.** [SPEC-H5](routing-principles.md).
 **Status:** implemented, witness-guarded (#535, ruled 2026-12-20, comment 27380, which also characterised it:
 *"it's not a sign of priority, nor is it a sign that it can't go anywhere else, it's just one steering
-signal"*).
+signal"*; the queue-only range is #922, ruled option B 2026-12-23, comment 29350).
 **Today.** `proxy/router.py::_aim_resident_claim` runs on the order `SPEC-Q2`'s grouping just built. It
 re-reads that same `_startable_flags`, finds the first startable candidate whose (machine, model) pair this
 very conversation holds — `routing/residency.py::resident_conv`, the read #876's hold-back and #446's
@@ -1040,10 +1040,16 @@ very conversation holds — `routing/residency.py::resident_conv`, the read #876
 the front of the list, or to the seat beside a live pin that can also start now, because ruling ¶5 names this
 input *"a second, softer conversation-scoped steering input alongside the per-conversation pin"* and the pin
 is the fresher fact about where the bytes are while #864's window exists to stop one client being displaced
-twice. Nothing is dropped, and nothing is waited for: the claim's machine being at its slot limit, having a
-waiter parked on it, being cold, or being remembered absent on this route (#233) leaves it exactly where the
-score put it, which is why *"not priority"* (#122's no-overtake) and *"not exclusivity"* are consequences of
-the one promotion rather than rules the aim has to remember. It asks `conv_residency_enabled` and never #446's
+twice. Nothing is dropped, and while anything can start now nothing is waited for: the claim's machine being
+at its slot limit, having a waiter parked on it, being cold, or being remembered absent on this route (#233)
+leaves it exactly where the score put it, which is why *"not priority"* (#122's no-overtake) and *"not
+exclusivity"* are consequences of the one promotion rather than rules the aim has to remember. #922 (comment
+29350) adds the range where waiting is unavoidable: when no candidate is startable the caller queues
+whatever the order says, so `_could_wait_for` — #314's read minus its two capacity checks, because `queued`
+and `headroom` are exactly what say *"not yet"* — ranks home first among the queue-only group and the caller
+joins the back of home's own line; a cold, gap-marked or closed home still stays where the score put it, so
+what is waited for is only ever capacity, never a route the engine refused or a load #312 says dwarfs
+generation. It asks `conv_residency_enabled` and never #446's
 pair table, because that table is filled by two shadows that decide nothing (#446, #344) and #66's rule is
 that a measurement may not choose which machine a caller lands on. No knob of its own: enforcement already
 owns the switch, which is what makes the control leg of the proof below a single setting.
@@ -1054,7 +1060,9 @@ is the promotion;
 `tests/test_claim_aim.py::test_a_machine_that_cannot_begin_this_request_is_never_aimed_at` runs four
 unstartable warm machines, one per case (slot limit, a waiter on it, cold, remembered absent), because four
 assertions in one function report only the first; `test_the_pin_keeps_first_and_the_claim_ranks_beside_it`
-is ¶5; and the gate itself is read
+is ¶5; #922's range is `test_when_nothing_can_begin_the_wait_is_ranked_at_home`, with its non-capacity
+boundaries in `test_a_queue_only_home_that_cannot_answer_this_route_is_not_ranked_first` and ¶5 inside the
+range in `test_a_pinned_machine_standing_at_the_front_is_not_jumped_in_a_queued_fleet`; and the gate itself is read
 from `conv_residency_enabled` rather than the pair table. Three slow legs on the same three-box simulated
 fleet then show it dispatching, with `conv_residency_enabled` the only difference between the fleets:
 `test_a_conversation_is_aimed_at_the_machine_holding_its_prefix` answers from the better-scoring idle box with
