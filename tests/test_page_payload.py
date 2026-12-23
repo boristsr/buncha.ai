@@ -195,7 +195,11 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 294 * KB,  # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
+    "/settings": 296 * KB,  # #1034 raised this 294 → 296 KB: the public-address posture warning line on the
+    # Security posture card (the startup line's on-page twin for a lax public box). Measured 302,080 bytes on
+    # this fixture; 296 KB = 303,104 leaves ~1 KB.
+    #
+    # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
     # against the 298,825 #954 recorded (+1,428): two help strings grew, both saying the same rule from
     # its two ends — Gotify's URL cannot aim at the always-blocked set, and moving it to another host
     # has to carry the app token in the same save. Each is rendered twice (#543). Nothing was shortened

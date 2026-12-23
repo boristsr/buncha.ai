@@ -27,7 +27,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.19.0\n"
+"Generated-By: Babel 2.17.0\n"
 
 #: packages/router/src/buncha_ai/admin/display.py
 msgid "unreachable"
@@ -148,6 +148,23 @@ msgstr[0] "%(count)d 个路由缺失"
 #, python-format
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "更多关于 %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "默认"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "自定义字段"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "引擎额外项，JSON"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -3313,23 +3330,6 @@ msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所�
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
-msgid "More about %(key)s"
-msgstr "更多关于 %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "默认"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "自定义字段"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "引擎额外项，JSON"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
 msgid "Copy params into %(model)s from another model on %(server)s"
 msgstr "将 %(model)s 的参数从 %(server)s 上的另一个模型复制过来"
 
@@ -4135,8 +4135,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
-"This signs out every browser signed in to this account, including a copied "
-"session cookie. Admin API tokens and client keys keep working."
+"This signs out every browser signed in to this account, including a "
+"copied session cookie. Admin API tokens and client keys keep working."
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
@@ -6922,6 +6922,29 @@ msgid ""
 msgstr ""
 "若某一项的当前值并非受保护值，它会被标记为「<em>关闭防护</em>」。各项的默认值是有意不同的：私有引擎地址默认允许，因为这台路由器就是为了调用你自己的引擎而存在；cookie"
 " 在你以 HTTPS 提供服务之前不会被标记为「安全」；而在你指明之前，任何前端反向代理都不会被信任。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr "公开地址 <code>%(host)s</code>：此实例的生产安全配置较宽松——"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "当 public_url 为 https:// 时未启用安全 cookie"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "未设置 BUNCHA_AI_ENGINE_SECRET"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "未设置 BUNCHA_AI_SESSION_SECRET（重启后会话将失效）"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "公开注册已开启且没有邀请码限制"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"

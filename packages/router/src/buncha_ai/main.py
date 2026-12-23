@@ -60,6 +60,7 @@ from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
 from .proxy.upstream_clients import close_all as close_upstream_clients
 from .proxy.upstream_clients import register_write_hooks as register_upstream_write_hooks
+from .public_posture import log_public_posture
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
 from .routing.metrics import load_scores_from_db, metrics_snapshot_loop, snapshot_to_db
 from .routing.pins import pin_table
@@ -132,6 +133,9 @@ async def lifespan(app: FastAPI):
     log = get_logger("lifespan")
 
     log_secret_config(settings, log)
+    # #1034: one WARNING names the lax public-address combinations, before any loops start, so an
+    # operator configuring through an agent sees it in the startup output/logs.
+    log_public_posture(settings, log)
 
     if settings.cors_allow_origins:
         # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the

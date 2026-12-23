@@ -2328,6 +2328,13 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
 
 ## 14. Security settings at a glance
 
+**A public box gets a startup warning when its posture is lax (#1034).** Defaults stay as they are
+so LAN and dev installs do not warn; when `public_url` names a non-private host, one `WARNING`
+(`public_posture_lax`) at startup — and a line on the Settings page's Security posture card — names
+the lax combinations: `cookie_secure` off while `public_url` is `https://`, an unset
+`engine_secret`, an unset/ephemeral `session_secret`, and `allow_public_signup` on with no invite
+gate. The startup line is the primary surface so an agent configuring the instance sees it in logs.
+
 Everything above is organised by threat. This table is organised by knob: the settings whose value changes
 what this router **accepts from a client**, **agrees to dial**, **records**, or **reveals**, each with the
 default it ships with and the section that carries its rule. It is what to read before hardening a box, and
