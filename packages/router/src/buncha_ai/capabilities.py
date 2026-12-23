@@ -38,9 +38,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from .models import ServerModel
-from .storage_range import SQLITE_INT_MAX
 from .proxy.engines import CAP_KEYS
 from .proxy.protocols import KNOWN_PROTOCOLS
+from .storage_range import SQLITE_INT_MAX
 
 # The overlay's two scopes. Both are optional; a stored object may carry either, both, or neither.
 DECLARED_SCOPE = "declared"
