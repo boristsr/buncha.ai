@@ -983,7 +983,7 @@ msgstr "总计 Tokens"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Total tokens: %(figure)s"
-msgstr "总计令牌：%(figure)s"
+msgstr "总计 Tokens：%(figure)s"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
