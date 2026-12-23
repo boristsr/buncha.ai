@@ -5173,6 +5173,12 @@ msgid "“%(old)s” was already taken, so this server was registered as “%(na
 msgstr "「%(old)s」已被占用，因此此服务器被注册为「%(name)s」。 (, )"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "注册服务器"
 

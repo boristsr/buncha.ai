@@ -25,6 +25,11 @@
          meantime, so the server got a fresh generated name instead of failing the submit. #}
       <p class="muted">{% trans old=renamed_from, name=created_name %}“{{ old }}” was already taken, so this server was registered as “{{ name }}”.{% endtrans %}</p>
     {% endif %}
+    {% if router_url_derived %}
+      <div class="flash flash-warn" role="status">
+        {% trans %}This address came from your request; set public_url if you are behind a proxy.{% endtrans %}
+      </div>
+    {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 

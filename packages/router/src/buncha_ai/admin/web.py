@@ -41,7 +41,7 @@ from ..auth.tokens import (
     key_prefix,
 )
 from ..capabilities import parse_flags, parse_overlay
-from ..command import generate_docker_command
+from ..command import PUBLIC_URL_DERIVED_WARNING, generate_docker_command, tunnel_ws_url_with_source
 from ..config import REPO_URL, get_settings
 from ..db import get_session_factory, session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
@@ -3370,6 +3370,7 @@ async def _owned_server(
 async def _render_servers(
     request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
     status="all", enabled="all", share_q="", nested_notice=None, nested_refused=False,
+    router_url_derived=False,
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -3546,6 +3547,8 @@ async def _render_servers(
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
+        router_url_derived=router_url_derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING,
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
         nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
@@ -3876,9 +3879,11 @@ async def servers_register(
         command = None
     else:
         command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request) if command else (False, False)
     return await _render_servers(request, user, db, command=command, created_name=name,
                                  renamed_from=renamed_from, nested_notice=nested_notice,
-                                 nested_refused=nested_refused)
+                                 nested_refused=nested_refused,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}")
@@ -4297,7 +4302,9 @@ async def servers_regenerate(
     if conn is not None:
         await conn.close(1000, "token regenerated")
     command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
-    return await _render_servers(request, user, db, command=command, created_name=server.name)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request)
+    return await _render_servers(request, user, db, command=command, created_name=server.name,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}/roll-name")

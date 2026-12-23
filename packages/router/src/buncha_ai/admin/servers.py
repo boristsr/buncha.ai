@@ -25,7 +25,12 @@ from .. import share_windows
 from ..auth.account_state import account_may_route, admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
-from ..command import container_name, generate_docker_command, tunnel_ws_url
+from ..command import (
+    PUBLIC_URL_DERIVED_WARNING,
+    container_name,
+    generate_docker_command,
+    tunnel_ws_url_with_source,
+)
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import encrypt_engine_key
@@ -527,6 +532,7 @@ async def create_server(
         await db.refresh(server)
 
     model_count = await _model_count(db, server)
+    _, derived = tunnel_ws_url_with_source(settings, request) if command else (False, False)
     return ServerCreated(
         **_to_out(
             server,
@@ -536,6 +542,8 @@ async def create_server(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 
@@ -731,7 +739,7 @@ async def connect_instructions(
     """
     server = await _get_owned(server_id, user, db)
     settings = get_settings()
-    router_url = tunnel_ws_url(settings, request)
+    router_url, derived = tunnel_ws_url_with_source(settings, request)
     cname = container_name(settings, server.name, server.id)
     if server.connect_mode == ConnectMode.tunnel:
         command = generate_docker_command(
@@ -747,10 +755,14 @@ async def connect_instructions(
             "tunnel_token returned when the server was created; if it is lost, call "
             "regenerate-token to mint a fresh one (that invalidates the previous token)."
         )
+        warning = PUBLIC_URL_DERIVED_WARNING if derived else None
+        if warning:
+            note = f"{note} {warning}"
         return ServerConnectOut(
             server_id=server.id, name=server.name, connect_mode=server.connect_mode,
             engine_url=server.engine_url, router_url=router_url, needs_agent=True,
             container_name=cname, docker_command=command, note=note,
+            router_url_from_request=derived, router_url_warning=warning,
         )
     note = "Direct mode: no agent is required — the router connects to engine_url directly."
     return ServerConnectOut(
@@ -1061,6 +1073,7 @@ async def regenerate_token(
     await db.refresh(server)
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
+    _, derived = tunnel_ws_url_with_source(settings, request)
     model_count = await _model_count(db, server)
     return ServerCreated(
         **_to_out(
@@ -1071,6 +1084,8 @@ async def regenerate_token(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 

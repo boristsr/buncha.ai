@@ -6095,6 +6095,14 @@ msgid "“%(old)s” was already taken, so this server was registered as “%(na
 msgstr "“%(old)s” was already taken, so this server was registered as “%(name)s”."
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
 msgstr "Register a server"
 

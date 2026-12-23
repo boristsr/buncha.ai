@@ -447,6 +447,9 @@ class ServerOut(BaseModel):
 class ServerCreated(ServerOut):
     tunnel_token: str | None = None  # shown once
     docker_command: str | None = None  # shown once (tunnel mode)
+    # #1004: `docker_command`'s ROUTER_URL came from the request's Host rather than public_url.
+    router_url_from_request: bool = False
+    router_url_warning: str | None = None
 
 
 class ServerUpdate(BaseModel):
@@ -713,6 +716,9 @@ class ServerConnectOut(BaseModel):
     container_name: str
     docker_command: str | None = None  # tunnel: TUNNEL_TOKEN is a placeholder to paste
     note: str
+    # #1004: router_url came from the request's Host rather than public_url.
+    router_url_from_request: bool = False
+    router_url_warning: str | None = None
 
 
 class ServerRouteGapOut(BaseModel):
