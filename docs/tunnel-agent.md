@@ -275,7 +275,11 @@ Worth reading before you point a machine at somebody else's router.
   one** (#692's ruling) — the replaced connection's in-flight requests fail with *"replaced by a newer
   connection"* and its socket closes with code 1000. That is what makes a reconnect clean: an agent
   restarting, or a recreated container taking over, gets the row without waiting for the old connection
-  to time out. The failure mode the rule accepts is named: two *different* machines sharing one token is
+  to time out. The machine stays **online** through the swap: the retired link used to also write its row
+  offline, fail everything parked in that server's queue, drop its conversation pins and close the
+  outbound client the new link was already using, so one agent restarting cost that machine every request
+  in its queue; the handler now checks whether a newer link holds the row before making that call
+  (#960). The failure mode the rule accepts is named: two *different* machines sharing one token is
   a config error, and the older machine's in-flight work fails as a result — fix it at the source, one
   token per machine.
 * **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,

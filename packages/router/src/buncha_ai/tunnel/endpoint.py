@@ -456,25 +456,49 @@ async def tunnel_ws(websocket: WebSocket) -> None:
         registry.unregister(server.id, conn)
         conn.closed = True
         conn.fail_all(ConnectionError("tunnel closed"))
-        # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
-        scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
-        pin_table.invalidate_server(server.id)
-        # #529: and drop the per-server outbound client, which is the third of the close owners the
-        # ruling named (disabled, deleted, **link closed**). What closed here is the entry, not a socket:
-        # a tunnel row's client wraps `TunnelTransport`, whose connection is the WebSocket unregistered
-        # two lines above, so there is no pool underneath it. Asking again after the agent returns builds
-        # a fresh one, which is the point — this process should not be holding transport state for a
-        # machine it can no longer reach, and a reconnect is exactly when the row's facts move.
+        # Everything after this point is a verdict about the **machine**, and #692's replacement makes
+        # it possible for that verdict to be wrong. When a second tunnel presents the same token,
+        # `register` marks the older connection closed and that handler now runs this `finally` while a
+        # live newer link is serving the same row. Run unconditionally, the cleanup below took that row
+        # offline for a socket that had not gone anywhere, failed the queue its callers were parked in,
+        # dropped its conversation pins, and closed the outbound client the new connection is using: one
+        # agent restarting cost that machine every request in its queue (#960).
         #
-        # The two awaits below are the reason #999 exists: an interruption delivered at either one used to
-        # skip the rest, so the row kept reading `online` for a socket that was gone. Each runs through
-        # `_cleanup_step`, and the close is deliberately *before* the write only because that is the order
-        # this path has always had — the guard on each step is what means a stalled close can no longer
-        # cost the write.
-        await _cleanup_step(close_server_clients(server.id), name="close_server_clients",
-                            server_id=server.id, log=log)
-        await _cleanup_step(
-            _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code),
-            name="set_status_offline", server_id=server.id, log=log,
-        )
-        log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)
+        # `unregister` above deletes the entry only when this connection is the one held, so what it
+        # leaves behind answers the question exactly. A holder that is not this connection means the row
+        # is live and this handler has no verdict to make — it records the supersession and leaves. The
+        # replaced connection's own pending requests are already failed by `register`, with *"replaced by
+        # a newer connection"*, so the `fail_all` above is not what this branch protects.
+        holder = registry.get(server.id)
+        if holder is not None and holder is not conn:
+            log.info(
+                "tunnel_teardown_superseded",
+                server_id=server.id,
+                holder_open=not holder.closed,
+                close_code=closed_by_code,
+                rule="a link replaced by a newer one is not the machine going away (#960)",
+            )
+        else:
+            # Fail queued requests and drop pins for a server that just went offline (§6.2, §6.4).
+            scheduler_registry.fail_server(server.id, ConnectionError("tunnel closed"))
+            pin_table.invalidate_server(server.id)
+            # #529: and drop the per-server outbound client, which is the third of the close owners the
+            # ruling named (disabled, deleted, **link closed**). What closed here is the entry, not a
+            # socket: a tunnel row's client wraps `TunnelTransport`, whose connection is the WebSocket
+            # unregistered two lines above, so there is no pool underneath it. Asking again after the
+            # agent returns builds a fresh one, which is the point — this process should not be holding
+            # transport state for a machine it can no longer reach, and a reconnect is exactly when the
+            # row's facts move.
+            #
+            # The two awaits below are the reason #999 exists: an interruption delivered at either one
+            # used to skip the rest, so the row kept reading `online` for a socket that was gone. Each
+            # runs through `_cleanup_step`, and the close is deliberately *before* the write only because
+            # that is the order this path has always had — the guard on each step is what means a stalled
+            # close can no longer cost the write.
+            await _cleanup_step(close_server_clients(server.id), name="close_server_clients",
+                                server_id=server.id, log=log)
+            await _cleanup_step(
+                _set_status(server.id, ServerStatus.offline, closed_by_code=closed_by_code),
+                name="set_status_offline", server_id=server.id, log=log,
+            )
+            log.info("tunnel_disconnected", server_id=server.id, close_code=closed_by_code)
