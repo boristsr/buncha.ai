@@ -2,19 +2,20 @@
 
 A profile is an ordered pool of concrete models; the strategy picks which candidate
 to try first:
-  any     → least-loaded (server, model) in the pool
-  best    → first available entry in pool order (the owner's ranking)
-  fastest → highest EWMA tokens/sec in the pool
-  custom  → pool order (custom ranking is a future extension — §15)
+  any             → least-loaded (server, model) in the pool
+  preferred_order → first available entry in pool order (the owner's ranking; renamed from
+                    `best` in #988)
+  fastest         → highest EWMA tokens/sec in the pool
+  custom          → pool order (custom ranking is a future extension — §15)
 
 An optional per-model cost acts as a tie-breaker for `any`/`fastest`. The capability tier and
-warmth come first inside `any`/`fastest` (§6.9, #519); `best` preserves the owner's explicit
-order, which eligibility has already put in capability order.
+warmth come first inside `any`/`fastest` (§6.9, #519); `preferred_order` preserves the owner's
+explicit order, which eligibility has already put in capability order.
 
 `any` and `fastest` rank a machine the router is currently avoiding behind every candidate it is not
 (#556): one inside #32's offline-backoff window, opened by the health cycle, or tripped by its own
-run of engine-side failures, which the health cycle does not always see. `best` and `custom` step over
-the same machines (#557) — an owner orders the machines that can answer, and does not volunteer an
+run of engine-side failures, which the health cycle does not always see. `preferred_order` and
+`custom` step over the same machines (#557) — an owner orders the machines that can answer, and does not volunteer an
 attempt to one the router has stopped believing in — and otherwise return the pool untouched.
 """
 from __future__ import annotations
