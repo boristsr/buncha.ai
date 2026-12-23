@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import random
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -81,6 +82,17 @@ DROP_TO_ENGINE = HOP_BY_HOP | {"cookie"}
 ENGINE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 ENGINE_PATH_MAX = 2048
 
+# What one request may make this client hold (#960). The router caps a request body at 64 MiB, so a
+# larger one is not something the router forwarded; overridable for an operator whose engine really
+# takes bigger multimodal uploads. Before this, `buf["body"] +=` grew for as long as the peer kept
+# sending frames, so a router that had been taken over — or one with a bug — could empty the
+# inference host's RAM with frames alone, without the engine being asked anything.
+MAX_REQUEST_BODY_BYTES = int(os.environ.get("TUNNEL_MAX_REQUEST_BODY_BYTES", str(64 * 1024 * 1024)))
+# How many requests may be open at once. Legitimate per-server concurrency is bounded by the router's
+# own slots for this row, so nobody serving real traffic reaches this; it is the ceiling that stops a
+# peer opening request ids forever, each one holding a buffer.
+MAX_OPEN_REQUESTS = 512
+
 
 def engine_request_path(path: Any) -> str | None:
     """The engine path a frame may name, or None when it names anything else (#960).
@@ -148,7 +160,27 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
     tasks: dict[int, asyncio.Task[None]] = {}  # rid -> in-flight proxy task (for cancellation)
 
     async for raw in ws:
-        msg = json.loads(raw)
+        # Every frame is checked before it is acted on (#960), for the reason #265 found on the
+        # router's side: an exception raised inside this loop ends the multiplexed connection, and
+        # with it every other request riding on it. `json.loads` faults on text that is not JSON, and
+        # `.get` faults on JSON that is not an object — both were reachable, because the router is not
+        # the only thing that can write this socket.
+        try:
+            msg = json.loads(raw)
+        except Exception as exc:
+            log.warning("frame_refused", reason="not_json", error=type(exc).__name__)
+            await ws.send(json.dumps({
+                "type": "error", "code": "bad_frame", "id": None,
+                "message": "frame is not JSON",
+            }))
+            continue
+        if not isinstance(msg, dict):
+            log.warning("frame_refused", reason="not_an_object", shape=type(msg).__name__)
+            await ws.send(json.dumps({
+                "type": "error", "code": "bad_frame", "id": None,
+                "message": "expected a JSON object",
+            }))
+            continue
         mtype = msg.get("type")
         if mtype == "welcome":
             log.info("welcome", server_id=msg.get("server_id"),
@@ -174,17 +206,56 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
                     "message": "req must carry an id, an allowed method, and a relative engine path",
                 }))
                 continue
+            if len(buffers) >= MAX_OPEN_REQUESTS:
+                # Refused rather than queued: an id opened here is a buffer held until its `fin`, and
+                # accepting frame after frame is how this client ran out of memory (#960). The router
+                # sees its own request fail and retries like any other engine refusal.
+                log.warning("frame_refused", reason="too_many_open", id=rid, open=len(buffers))
+                await ws.send(json.dumps({
+                    "type": "error", "id": rid, "code": "too_many_requests",
+                    "message": f"this agent is already holding {MAX_OPEN_REQUESTS} requests",
+                }))
+                continue
             buffers[rid] = {
                 "method": method, "path": path,
                 "headers": msg.get("headers", []), "body": bytearray(),
             }
         elif mtype == "req_data":
-            rid = msg["id"]
+            rid = msg.get("id")
+            if not isinstance(rid, int) or isinstance(rid, bool):
+                await ws.send(json.dumps({
+                    "type": "error", "code": "bad_frame", "id": None,
+                    "message": "req_data 'id' must be an integer",
+                }))
+                continue
             buf = buffers.get(rid)
             if buf is None:
+                # The router's rule for a frame naming no request of this connection: log it and carry
+                # on. A refusal would answer something the agent cannot correlate with work it has.
+                log.warning("frame_unattributed", frame_type="req_data", request_id=rid,
+                            open=len(buffers))
                 continue
             if msg.get("data"):
-                buf["body"] += base64.b64decode(msg["data"])
+                try:
+                    payload = base64.b64decode(msg["data"])
+                except Exception as exc:
+                    await ws.send(json.dumps({
+                        "type": "error", "id": rid, "code": "bad_frame",
+                        "message": f"req_data 'data' is not base64: {type(exc).__name__}",
+                    }))
+                    continue
+                buf["body"] += payload
+                if len(buf["body"]) > MAX_REQUEST_BODY_BYTES:
+                    # The request is dropped, not truncated: an engine handed half a body would answer
+                    # something nobody asked for, and the bytes are already costing the host (#960).
+                    buffers.pop(rid, None)
+                    log.warning("frame_refused", reason="body_too_large", id=rid,
+                                limit_bytes=MAX_REQUEST_BODY_BYTES)
+                    await ws.send(json.dumps({
+                        "type": "error", "id": rid, "code": "body_too_large",
+                        "message": f"request body exceeds {MAX_REQUEST_BODY_BYTES} bytes",
+                    }))
+                    continue
             if msg.get("fin"):
                 task = asyncio.create_task(
                     _proxy(ws, engine, rid, buf["method"], buf["path"],

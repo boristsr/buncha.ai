@@ -25,10 +25,14 @@ what arrives without asking a question about it.
    few seconds against a router that keeps refusing, on a machine nobody is watching, with a log line that
    says nothing about the token.
 
+The same rule then reaches the two places in this loop that still trusted the peer: `json.loads` and the
+`req_data` id (both could raise, which is #265's cost on the agent's side), and the request body it
+accumulates — `buf["body"] +=` grew for as long as the peer kept sending frames, with no ceiling at all.
+
 What is *not* here: the container's `--network host`, the token's placement in the command, the `ws://`
 default, and image pinning. Those change the command every operator pastes and are #1039. The router-side
-frame validation, the `/tunnel` pre-lookup bound, tunnel-mode `engine_url` validation, and the
-replaced-connection teardown race are the rest of #960.
+frame validation, tunnel-mode `engine_url` validation and the replaced-connection teardown race have since
+landed on #960; the `/tunnel` pre-`hello` bound is the last finding and is tracked as its own question.
 """
 from __future__ import annotations
 
@@ -63,8 +67,14 @@ class _FakeWS:
     that must not be in the way.
     """
 
-    def __init__(self, incoming: list[dict]) -> None:
+    def __init__(self, incoming: list[dict | str], *, hold: bool = False) -> None:
+        # Kept as the test wrote it, so a case can still reach in and pop a key. A str is handed to the
+        # loop as it arrived (see `__aiter__`), which is how a frame that is not JSON is testable.
+        # `hold` keeps the socket open after the frames run out: `_serve` cancels whatever is still in
+        # flight when its socket ends, so a case that needs the engine to have been dialled cannot let
+        # the loop reach that line.
         self._incoming = list(incoming)
+        self.hold = hold
         self.sent: list[dict] = []
 
     async def send(self, payload: str) -> None:
@@ -73,7 +83,9 @@ class _FakeWS:
     def __aiter__(self):
         async def _read():
             for frame in self._incoming:
-                yield json.dumps(frame)
+                yield frame if isinstance(frame, str) else json.dumps(frame)
+            if self.hold:
+                await asyncio.Event().wait()
 
         return _read()
 
@@ -322,3 +334,135 @@ def test_the_agent_backs_off_instead_of_exiting(monkeypatch) -> None:
     refused = [line for line in events if line["event"] == "handshake_refused"]
     assert refused[0]["status"] == 403, refused[0]
     assert refused[0]["token_may_need_regenerating"] is True, refused[0]
+
+
+# --------------------------------------------------------------------------- the loop's own guard (#960)
+def test_a_frame_that_is_not_json_is_answered_and_the_loop_carries_on() -> None:
+    """Text that is not JSON used to fault the loop, costing every other request (#960).
+
+    One frame in, one refusal out, and the request that follows it is still served — which is the part
+    worth pinning: a guard that answers but leaves the loop dead is no better than the raise. The loop
+    is cancelled rather than left to drain, because `_serve` cancels what is still in flight when its
+    socket ends, and the assertion needs the dial to have happened.
+    """
+    engine, dials = _engine({"ok": True})
+    ws = _FakeWS(["hello there", _req(), {"type": "req_data", "id": 1, "data": "aGk=", "fin": True}],
+                 hold=True)
+
+    async def go() -> None:
+        task = asyncio.create_task(_serve(ws, engine, agent.get_logger("test")))
+        for _ in range(100):
+            if dials:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(go())  # must not raise
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_frame"], ws.sent
+    assert dials == [f"POST http://engine.test{GOOD_PATH}"], dials
+
+
+def test_a_frame_that_is_json_but_not_an_object_is_answered() -> None:
+    """`[1,2,3]` parses and then faults on `.get` — the other half of the same raise (#960)."""
+    engine, dials = _engine()
+    ws = _FakeWS(["[1,2,3]", '{"type": "ping", "ts": 1}'])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_frame"], ws.sent
+    assert dials == []
+
+
+def test_a_req_data_frame_without_an_id_is_answered_not_keyerrored() -> None:
+    """`msg["id"]` on a frame that carries none was a KeyError inside the loop (#960)."""
+    engine, dials = _engine()
+    ws = _FakeWS([{"type": "req_data", "data": "", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_frame"], ws.sent
+    assert ws.sent[0]["id"] is None, ws.sent[0]
+    assert dials == []
+
+
+def test_a_req_data_payload_that_is_not_base64_is_answered() -> None:
+    """`b64decode` faults on a short payload, and that raise is the same fault as the others (#960)."""
+    engine, dials = _engine()
+    ws = _FakeWS([_req(), {"type": "req_data", "id": 1, "data": "a", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_frame"], ws.sent
+    assert dials == [], "a half-decoded body was still sent to the engine"
+
+
+def test_a_frame_naming_a_request_this_agent_never_opened_is_ignored() -> None:
+    """The router's rule for an unattributed frame, mirrored: log it, answer nothing, stay up.
+
+    A refusal here would answer a frame the agent cannot correlate with any work, and the peer has
+    nothing to act on.
+    """
+    engine, dials = _engine()
+    ws = _FakeWS([{"type": "req_data", "id": 999, "data": "aGk=", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    with capture_logs() as logs:
+        asyncio.run(go())
+    assert ws.sent == [], f"an unattributed frame drew a reply: {ws.sent}"
+    assert [e["event"] for e in logs] == ["frame_unattributed"], logs
+    assert dials == []
+
+
+def test_a_body_bigger_than_the_agent_will_hold_is_refused_and_dropped(monkeypatch) -> None:
+    """`buf["body"] +=` had no ceiling: frames alone could empty the inference host's RAM (#960).
+
+    The request is dropped rather than truncated. An engine handed half a body would answer something
+    nobody asked for, and its `fin` after the refusal must not resurrect it.
+    """
+    monkeypatch.setattr(agent, "MAX_REQUEST_BODY_BYTES", 64)
+    engine, dials = _engine()
+    big = base64.b64encode(b"x" * 48).decode()
+    ws = _FakeWS([
+        _req(),
+        {"type": "req_data", "id": 1, "data": big, "fin": False},
+        {"type": "req_data", "id": 1, "data": big, "fin": False},
+        {"type": "req_data", "id": 1, "data": "", "fin": True},
+    ])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["body_too_large"], ws.sent
+    assert dials == [], "an over-cap request still reached the engine"
+
+
+def test_the_agent_refuses_to_open_more_requests_than_it_will_hold(monkeypatch) -> None:
+    """A peer that opens request ids forever holds one buffer each (#960).
+
+    Legitimate concurrency is bounded by the router's slots for this row, so this ceiling is the guard
+    against a taken-over router rather than a limit anyone serving real traffic reaches.
+    """
+    monkeypatch.setattr(agent, "MAX_OPEN_REQUESTS", 2)
+    engine, dials = _engine()
+    frames = [_req(rid=i) for i in (1, 2, 3, 4)]
+    ws = _FakeWS(frames)
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["too_many_requests"] * 2, ws.sent
+    assert dials == []
