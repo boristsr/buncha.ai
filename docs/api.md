@@ -27,8 +27,8 @@ see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 | `DELETE /v1/responses/{id}` | — | Delete. Also drops the router's routing record for that id. |
 | `POST /v1/responses/{id}/cancel` | — | Cancel a background response. |
 | `POST /v1/responses/compact` | JSON | Compaction; a `previous_response_id` pins it to the owning server. |
-| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) and the engine's own `architecture` modality lists (#800); a profile's entry says what every member offers — §4, §10. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
-| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. Engine-reported fields ride through; `capabilities`, `context_length` and `architecture` are written by the same read the listing uses, so the two never disagree (#800). |
+| `GET /v1/models` | — | Namespaced catalog: `server/model` and `username/profile`. Models blocked by a server's availability control (#99) are not listed. Every entry carries `capabilities` and `context_length` for the door being served (#64) and the engine's own `architecture` modality lists (#800); an OpenAI-shaped entry also carries `reasoning_levels`, the thinking levels this id takes (#1031) — §5. A profile's entry says what every member offers — §4, §10. An `anthropic-version` header selects the Anthropic-shaped listing — §10. The admin Model Browser's *Requestable now* list is the same read for the account it is viewing (#238), so an id copied off that page is an id this route lists. Under `allow_anonymous_access` (#208) a keyless caller gets the narrowest answer that read can give: the models of servers shared with everyone, and no profiles. |
+| `GET /v1/models/{model}` | — | Retrieve one model. Answered from the router's catalog, not proxied, and on the caller's **door**: an `anthropic-version` header gives the Anthropic shape and Anthropic-eligible candidacy only (#192, #64) — §10. Engine-reported fields ride through; `capabilities`, `context_length`, `architecture` and `reasoning_levels` are written by the same read the listing uses, so the two never disagree (#800, #1031). |
 | `POST /v1/images/generations` | JSON | |
 | `POST /v1/images/variations` | JSON | |
 | `POST /v1/images/edits` | multipart | File part forwarded byte-for-byte. |
@@ -432,6 +432,37 @@ measuring before suspecting the thing standing in front of the engine.
 It is not a size limit either. §3's request-body cap and this section's `response_too_large` ceiling both
 **refuse** an oversized body instead of trimming an answer, so a `null` in the middle of a served 200 is
 not what either of them produces.
+
+### Which thinking levels a model takes — `reasoning_levels` (#1031)
+
+An OpenAI-shaped `GET /v1/models` entry and an OpenAI-shaped retrieve body carry one more key:
+
+```json
+{"id": "box-anon/gemma-4B-it", "object": "model", "owned_by": "box-anon", "created": 1766300000,
+ "capabilities": {"reasoning": true}, "context_length": 8192, "architecture": null,
+ "reasoning_levels": {"levels": ["low", "medium", "high"], "off": true, "default": "medium",
+                      "rejected": ["minimal"]}}
+```
+
+It is the router's own answer, not the engine's: #501 reads the menu from the engine's `/props`
+`chat_template_caps`, #502 stores it per model row with an operator's declaration outranking that read,
+and until now only `GET /admin/api/v1/models` showed it. A client therefore had to hardcode an effort
+vocabulary or guess one, and `reasoning_effort` is never checked against the menu on the way through (§3),
+so the guess ended as the engine's 400 naming the level its template rejects.
+
+`levels` is in the engine's own spellings and order, lowest → highest, with the off-spelling removed;
+`off` says whether `reasoning_effort: "none"` is evidenced on **every** host serving the id; `default` is
+the level every host that spoke names, or `null` when they name different ones; `rejected` is what any
+host's template raises on. An id several machines answer for — a bare id, or a virtual profile's pool —
+reports the menu every host accepts, which is the rule the admin snippet picker already uses (#503):
+routing does not ask the caller which machine answers, so a menu naming a level one host rejects is a
+refusal this router advertised. `null` means nobody has said — an unprobed engine, or one host in the set
+that has not answered — and is kept distinct from `"levels": []`, which is an engine that said "this
+template takes none". Press *Refresh models* to ask an engine again.
+
+Nothing else changes: `reasoning_effort` is still forwarded as the caller wrote it, and the router still
+does not rewrite, reject or default it. The key is absent from the Anthropic shape (§10), where the
+thinking knob is `thinking` with a budget rather than an effort name.
 
 If every candidate reports a capability gap, the client gets:
 

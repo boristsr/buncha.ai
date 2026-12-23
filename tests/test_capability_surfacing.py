@@ -66,6 +66,7 @@ from buncha_ai.models import (
 from buncha_ai.names import public_id
 from buncha_ai.proxy.advertised import advertised_architecture
 from buncha_ai.proxy.discovery import discover_server
+from buncha_ai.reasoning import levels_json
 
 # Long set (#354): 5.3 s measured — the tests wait on real router timers and stub-engine latency.
 pytestmark = pytest.mark.slow
@@ -200,6 +201,24 @@ async def _declare(server_name: str, model_id: str, *, declared: dict[str, bool]
         await session.commit()
 
 
+async def _levels(server_name: str, model_id: str, blob: str) -> None:
+    """Write one row's thinking levels directly, the way #501's read leaves them in the column.
+
+    The mock engines here do not serve `/props`, so the discovery path that fills this column cannot run;
+    writing the stored blob is what the listing reads afterwards, and it is the same column an operator's
+    declaration would hold.
+    """
+    async with get_session_factory()() as session:
+        srv = (await session.exec(select(Server).where(Server.name == server_name))).first()
+        assert srv is not None, server_name
+        row = (await session.exec(select(ServerModel).where(
+            ServerModel.server_id == srv.id, ServerModel.model_id == model_id))).first()
+        assert row is not None, f"{server_name}/{model_id}"
+        row.reasoning_levels_json = blob
+        session.add(row)
+        await session.commit()
+
+
 async def _profile(owner_id: int, name: str, models: list[str]) -> None:
     async with get_session_factory()() as session:
         session.add(VirtualProfile(
@@ -244,6 +263,83 @@ def test_a_listed_model_reports_its_own_view_and_window():
     assert out["quiet"]["capabilities"] == {}
     assert out["quiet"]["context_length"] is None, "an unknown window must not read as 0"
     assert out["quiet"]["architecture"] is None
+
+
+def test_the_listing_offers_the_stored_thinking_levels_on_both_reads():
+    """#1031: a client can ask which effort levels an id takes instead of guessing one.
+
+    Three things, because the ticket is three claims: the OpenAI listing entry carries the menu (#501's
+    read, #502's storage, previously visible only on the admin surface); retrieve says the same, which is
+    #800's rule that the two reads never disagree; and the Anthropic entry does **not** carry it, because
+    that wire's thinking knob is `thinking` with a budget and naming an effort vocabulary there would
+    promise a field §10 does not accept.
+    """
+    model = f"eff-{uuid.uuid4().hex[:8]}"
+    name = f"sfe-{model}"
+
+    async def _prepare(sids: dict[str, int]) -> None:
+        await _levels(name, model, levels_json(["low", "medium", "none"], "medium", ["minimal"],
+                                              "declared"))
+
+    async def _body(c: httpx.AsyncClient) -> dict:
+        listed = (await c.get("/v1/models")).json()["data"]
+        got = (await c.get(f"/v1/models/{public_id(name, model)}")).json()
+        anth = (await c.get("/v1/models", headers={"anthropic-version": "2023-06-01"})).json()["data"]
+        return {"entry": _entry(listed, public_id(name, model)), "got": got,
+                "anth": _entry(anth, public_id(name, model))}
+
+    out = asyncio.run(_fleet(
+        [(name, "A", {model: {"capabilities": ["reasoning"]}}, True)], _body, _prepare))
+    assert out["entry"]["reasoning_levels"] == {
+        "levels": ["low", "medium"], "off": True, "default": "medium", "rejected": ["minimal"]
+    }, out["entry"]
+    assert out["got"]["reasoning_levels"] == out["entry"]["reasoning_levels"], (
+        "retrieve and the listing gave a caller two menus for one id (#800's rule)"
+    )
+    assert "reasoning_levels" not in out["anth"], (
+        "the Messages shape advertised an effort vocabulary that door has no field for"
+    )
+
+
+def test_a_model_nobody_read_says_null_rather_than_an_empty_menu():
+    """`null` is "nobody has said", `[]` is "this template takes none" (#66), and the wire keeps them apart.
+
+    The row here has no levels blob at all — an engine with no `/props`, which is most of this fleet — and
+    the entry must not read as an answer about the model. A client that sees `[]` configures no thinking;
+    a client that sees `null` knows it has not been told.
+    """
+    model = f"uneff-{uuid.uuid4().hex[:8]}"
+    name = f"sfn-{model}"
+
+    async def _body(c: httpx.AsyncClient) -> dict:
+        listed = (await c.get("/v1/models")).json()["data"]
+        return {"entry": _entry(listed, public_id(name, model)),
+                "got": (await c.get(f"/v1/models/{public_id(name, model)}")).json()}
+
+    out = asyncio.run(_fleet([(name, "A", {model: {}}, False)], _body))
+    assert out["entry"]["reasoning_levels"] is None
+    assert out["got"]["reasoning_levels"] is None
+
+
+def test_an_engines_own_reasoning_levels_key_does_not_become_the_routers_answer():
+    """Retrieve spreads the engine's raw entry, so the router's key is written *after* that spread.
+
+    A gateway that publishes its own `reasoning_levels` on a `/v1/models` entry would otherwise arrive on
+    retrieve as though the router had vouched for it — the same reason `architecture` and
+    `context_length` are written rather than spread (#800). Here the engine claims a menu the router never
+    read, and the answer must be the router's `null`.
+    """
+    model = f"claim-{uuid.uuid4().hex[:8]}"
+    name = f"sfg-{model}"
+
+    async def _body(c: httpx.AsyncClient) -> dict:
+        return {"got": (await c.get(f"/v1/models/{public_id(name, model)}")).json()}
+
+    out = asyncio.run(_fleet(
+        [(name, "A", {model: {"reasoning_levels": {"levels": ["bogus"], "off": True}}}, False)], _body))
+    assert out["got"]["reasoning_levels"] is None, (
+        "an engine's own key of that name was passed off as the router's answer about the id"
+    )
 
 
 def test_the_anthropic_listing_describes_the_messages_wire():
