@@ -117,6 +117,21 @@ def test_requests_page_renders_filter_controls():
         assert 'method="get"' in body
 
 
+def test_window_and_view_filters_render_as_buttons():
+    """#1078: Window and View are button controls with an active state; prose moved to a tooltip."""
+    _ensure_admin()
+    _seed_requests()
+    with TestClient(app) as c:
+        _login(c)
+        body = c.get("/requests?window=24").text
+        assert 'class="filter-buttons"' in body
+        assert 'class="btn btn-secondary active" aria-current="page" href="/requests?window=24"' in body
+        assert 'class="btn btn-secondary" aria-current="page" href="/requests?window=1' not in body
+        assert 'class="btn btn-secondary" href="/requests?window=24&errors_only=1"' in body
+        assert '— every row the router counts as failed' not in body
+        assert 'every row the router counts as failed' in body, "the definition stays on the Errors button tooltip"
+
+
 def _table_models(body: str) -> list[str]:
     """The models the request *table* lists, not the ones the filter dropdown offers.
 

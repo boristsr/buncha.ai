@@ -288,6 +288,15 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   registers a server whose name is that org in some case, which is the cost the ruling accepted.
   Everything after the first slash is the engine's identifier and is compared byte-for-byte, the catalog
   keeps offering the stored spelling, and the request log records the string the client sent.
+- **A leading slash is a last-chance fallback (#981).** The caller's string is tried exactly as sent
+  first; only when nothing matches is one leading `/` removed and the matching retried (so `/gemma`
+  and `/google/gemma` reach `gemma` and `google/gemma`, while a model literally advertised as
+  `/something` stays reachable and is never moved). Interior doubled slashes are never collapsed, the
+  prefix still folds and the engine half still stays byte-for-byte, and a successful normalisation
+  happens once before conversation identity and the connection pin are looked up so changing spelling
+  does not lose residency. When even the stripped spelling matches nothing the 404 keeps the caller's
+  original spelling and names the stripped one as the nearest candidate: *"The model '/gemma-4-12b' is
+  not available to this key — did you mean 'gemma-4-12b'?"*.
 - **Virtual profiles prefer the model last used on a server** (#82). Models unload on engines over
   time, so when a profile resolves to a concrete model on a given server, the router biases toward the
   model that most recently served a request successfully there (a short-lived signal, TTL

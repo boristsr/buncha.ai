@@ -57,6 +57,7 @@ from ..settings_runtime import validate_notify_url
 from .events import NotifyEvent
 from .manager import ProbeNotApplicable
 from .providers import send_gotify_message
+from .transport import delivery_transport
 
 if TYPE_CHECKING:
     from sqlmodel.ext.asyncio.session import AsyncSession
@@ -375,6 +376,13 @@ async def deliver(
             reason=kind, error=message,
         )
         raise NotificationDeliveryRefused(kind, message)
+    if transport is None:
+        # Production delivery dials through the guarded transport (#1011): the address rule is enforced
+        # on the socket that opens, not on a lookup httpx will make again after this line. A test passes
+        # its own transport and is unaffected.
+        transport = delivery_transport(
+            allow_private=settings.allow_private_engine_urls, surface=row.provider,
+        )
     if row.provider == "gotify":
         token = ""
         if row.token_enc:

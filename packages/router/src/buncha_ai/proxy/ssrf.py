@@ -496,6 +496,37 @@ def notification_delivery_verdict(
     return None
 
 
+def peer_address_violation(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool,
+) -> str | None:
+    """Why a socket already connected to ``ip`` must be refused, or None when it may be kept (#1011).
+
+    The delivery transport asks this **after** the socket exists, which is the difference from
+    :func:`notification_delivery_verdict`: two lookups are two questions to the same resolver, and a
+    resolver can answer them differently. A connected socket has one answer, and it is the address the
+    alert would actually travel to, so this is the version that can enforce anything.
+
+    It lives beside the tiers rather than in the notify module because it is the same classifier the
+    save-time guard, the engine dial and #946's mapped-IPv6 normalisation all use: a fourth opinion of
+    what `169.254.169.254` is would be the bug.
+
+    ``allow_private`` is the caller's rule for this dial — an account's channel passes
+    ``allow_private_engine_urls``, the deployment-wide Gotify URL passes True (#955's exemption). The
+    always-blocked tier is refused whatever the switch says (#260/#262).
+    """
+    tier = _address_tier(ip)
+    if tier == "blocked":
+        return (
+            f"{_describe(ip)} is in the always-blocked set (link-local, cloud metadata and reserved "
+            "ranges are never a notification target)"
+        )
+    if tier == "private" and not allow_private:
+        return (
+            f"{_describe(ip)} is a private or loopback address and allow_private_engine_urls is off"
+        )
+    return None
+
+
 @dataclass(frozen=True)
 class EngineAddressVerdict:
     """#289: the one address in a stored engine URL that today's DNS puts outside the policy.
