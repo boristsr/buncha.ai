@@ -799,8 +799,15 @@ if server is None or (server.owner_id != user.id and not user.is_admin):   # adm
 
 A suspended administrator therefore kept a working cookie or bearer token and kept another account's
 servers, client keys, virtual profiles, model params, capabilities and costs, fleet-wide analytics and
-the request ledger. Every one of those decisions now asks `admin_authority_holds(user)` — 69 call sites
-across the admin modules — so the question has one answer. The panel renders the same rule once, as
+the request ledger. Every one of those decisions now asks `admin_authority_holds(user)` — 75 call sites
+across the admin modules — so the question has one answer. The amendment (#944, comment 29261) caught
+the last four that still read the flag: the Model Costs page's scope, the Model Params listing's scope,
+the single-row gate behind `/model-params/{row_id}` and its `/copy` and `/apply` doors, and the
+virtual-pool page's `KeyPrincipal`. The last of those reads nothing in admission today —
+`proxy/eligibility.authorized_servers` widens a caller through share scope, grants and privacy mode,
+never through that field — so it is consistency rather than a new refusal, and
+`tests/test_deactivated_admin_cross_account.py` says so at the source rather than claiming an effect
+it cannot measure. The panel renders the same rule once, as
 `admin_view`, computed in `render()` and read by 28 template branches, so a page cannot offer "All
 tokens", an owner column, or an edit control on someone else's machine that the route behind it refuses.
 Two things are deliberately **not** changed by this: the Profile page still shows the account its

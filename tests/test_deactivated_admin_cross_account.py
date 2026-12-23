@@ -32,9 +32,12 @@ Pinned here, per route family, from the suspended account's own bearer token:
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
+import re
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -439,3 +442,176 @@ def test_an_active_admin_still_has_cross_account_authority() -> None:
         servers = {s["id"] for s in c.get("/admin/api/v1/servers", headers=_bearer(token)).json()}
     assert sid in servers
     assert _fields("server", sid)["max_concurrent"] == 2
+
+
+# --------------------------------------------------------------------------- #944's amendment: the pages
+WEB = Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/admin/web.py"
+
+
+def _web_slice(start: str, end: str) -> str:
+    """One stretch of `admin/web.py` between two anchors, for the source-level half of this check."""
+    src = WEB.read_text(encoding="utf-8")
+    i = src.index(start)
+    return src[i:src.index(end, i)]
+
+
+def _page_login(client: TestClient, username: str, password: str) -> None:
+    """A browser session for the account whose authority is being measured."""
+    client.get("/login")
+    r = client.post("/login", data={"username": username, "password": password,
+                                    "csrf_token": client.cookies.get("lr_csrf")},
+                    follow_redirects=False)
+    assert r.status_code == 303, f"{username} could not sign in"
+
+
+def _csrf(client: TestClient) -> str:
+    return client.cookies.get("lr_csrf")
+
+
+def _model_row(server_id: int, model_id: str) -> tuple[int, str]:
+    """The row's id and its stored params as they are *before* the attempt."""
+    async def _go() -> tuple[int, str]:
+        async with get_session_factory()() as session:
+            row = (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id,
+                                          ServerModel.model_id == model_id)
+            )).first()
+            assert row is not None and row.id is not None
+            return row.id, row.params_json
+
+    return asyncio.run(_go())
+
+
+def _stored_params(row_id: int) -> str:
+    async def _go() -> str:
+        async with get_session_factory()() as session:
+            row = await session.get(ServerModel, row_id)
+            assert row is not None
+            return row.params_json
+
+    return asyncio.run(_go())
+
+
+def _server_name(server_id: int) -> str:
+    async def _go() -> str:
+        async with get_session_factory()() as session:
+            row = await session.get(Server, server_id)
+            assert row is not None
+            return row.name
+
+    return asyncio.run(_go())
+
+
+def _flash(client: TestClient, path: str) -> str:
+    """The flashes on the page the refusal redirected to, as plain text."""
+    page = client.get(path).text
+    hits = [re.sub(r"<[^>]+>", " ", m.group(1))
+            for m in re.finditer(r'class="flash flash-\w+"[^>]*>(.*?)</div>', page, re.S)]
+    return html.unescape(" | ".join(hits))
+
+
+def _suspend_admin_pair() -> tuple[str, int, int, int]:
+    """A suspended administrator, its own machine, and a foreign one, each with a model.
+
+    The administrator's own rows must stay visible — #292's whole point is that a suspension leaves
+    the account able to see why its fleet stopped — so the assertion is *own scope*, not *nothing*.
+    """
+    _ensure_tables()
+    name = f"susp944-{uuid.uuid4().hex[:8]}"
+    uid = _add_user(name, admin=True)
+    own = _server(uid, prefix="own944")
+    _advertise(own, "own-model")
+    other = _add_user(f"peer944-{uuid.uuid4().hex[:8]}")
+    foreign = _server(other, prefix="for944")
+    _advertise(foreign, "foreign-model")
+    _suspend(uid)
+    return name, uid, own, foreign
+
+
+def test_the_model_costs_page_is_own_scope_for_a_suspended_admin() -> None:
+    """`model_costs_page` decided with the raw flag, so a parked admin read every account's prices."""
+    name, _uid, own, foreign = _suspend_admin_pair()
+    with TestClient(app) as client:
+        _page_login(client, name, USER_PASS)
+        page = client.get("/model-costs")
+        assert page.status_code == 200, page.text
+        assert _server_name(own) in page.text
+        assert _server_name(foreign) not in page.text, "the fleet's prices were still listed"
+
+
+def test_the_model_params_page_is_own_scope_for_a_suspended_admin() -> None:
+    """`_visible_model_rows` had the same raw flag, so the params listing was fleet-wide too."""
+    name, _uid, own, foreign = _suspend_admin_pair()
+    with TestClient(app) as client:
+        _page_login(client, name, USER_PASS)
+        page = client.get("/model-params")
+        assert page.status_code == 200, page.text
+        assert _server_name(own) in page.text
+        assert _server_name(foreign) not in page.text
+
+
+def test_a_suspended_admin_cannot_write_a_foreign_model_row_through_the_params_door() -> None:
+    """`_visible_model_row` is the gate on `/model-params/{id}`, `/copy` and `/apply`.
+
+    The refusal is the page's existing "not found" answer — a foreign row's existence is not this
+    caller's to learn — and the row's stored params are asserted unchanged, so an error cannot answer
+    while the write still lands.
+    """
+    name, _uid, _own, foreign = _suspend_admin_pair()
+    row_id, before = _model_row(foreign, "foreign-model")
+    with TestClient(app) as client:
+        _page_login(client, name, USER_PASS)
+        r = client.post(f"/model-params/{row_id}",
+                        data={"f_temperature": "0.9", "csrf_token": _csrf(client)},
+                        follow_redirects=False)
+        assert r.status_code == 303
+        assert "Model row not found." in _flash(client, "/model-params")
+        assert _stored_params(row_id) == before, (
+            "the foreign row was retuned by an account with no authority on it"
+        )
+
+
+def test_an_active_admin_still_reads_the_fleet_on_both_pages() -> None:
+    """The control: this is a suspension rule, not a page-level admin disable."""
+    _ensure_tables()
+    admin = f"act944-{uuid.uuid4().hex[:8]}"
+    _add_user(admin, admin=True)
+    foreign = _server(_add_user(f"peer944b-{uuid.uuid4().hex[:8]}"), prefix="for944b")
+    _advertise(foreign, "foreign-model-b")
+    with TestClient(app) as client:
+        _page_login(client, admin, USER_PASS)
+        assert _server_name(foreign) in client.get("/model-costs").text
+        assert _server_name(foreign) in client.get("/model-params").text
+
+
+@pytest.mark.parametrize("start,end", [
+    ("async def model_costs_page(", '@router.post("/model-costs/{row_id}")'),
+    ("async def _visible_model_rows(", '@router.get("/model-params")'),
+    ("async def _visible_model_row(", '@router.get("/model-params")'),
+])
+def test_the_three_page_scopes_ask_the_rule_and_not_the_flag(start: str, end: str) -> None:
+    """The mechanism is the predicate, so no later edit can put the raw flag back here.
+
+    The page tests above measure the behaviour. This one watches the source, for the same reason
+    `tests/test_invite_single_use_race.py` watches which session method this repo may call: #944's
+    rule is that *one* predicate answers "is this authority live", and a second spelling of it is how
+    one door suspends an account and another does not.
+    """
+    stretch = _web_slice(start, end)
+    assert "admin_authority_holds(user)" in stretch, f"{start} does not ask the rule"
+    assert "user.is_admin" not in stretch, f"{start} still reads the raw flag"
+
+
+def test_the_pool_page_builds_its_principal_from_the_rule_not_the_flag() -> None:
+    """`/virtual`'s `KeyPrincipal(is_admin=…)` is the fourth raw-flag read.
+
+    Nothing in the admission path reads `KeyPrincipal.is_admin` today:
+    `proxy/eligibility.authorized_servers` widens a caller through share scope, grants and privacy
+    mode, never through this field, so no page shows a difference for a parked account. The argument
+    is still the authority a caller carries, and a consumer added later must not inherit a flag that
+    outlives the account's suspension. Asserted at the source, because there is no behaviour to
+    measure yet — and that is stated rather than implied.
+    """
+    stretch = _web_slice("@router.get(\"/virtual\")", "# Per-model offline highlight")
+    assert "is_admin=admin_authority_holds(user)" in stretch
+    assert "is_admin=user.is_admin" not in stretch

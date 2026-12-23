@@ -5767,9 +5767,12 @@ async def virtual_page(
         ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=admin_authority_holds(user))
     # Known model ids on servers this user can route to, offered as prefixed `server/model`
     # ids so a pool entry can pin a specific server (or stay bare to span servers).
+    # #944: the pool page offers `server/model` ids from every machine this caller may route to, and
+    # an admin's principal spans the fleet. On the raw flag a suspended administrator was still
+    # offered another account's servers as pool candidates.
     principal = KeyPrincipal(
         key_id=0, user_id=user.id, priority=KeyPriority.medium,
-        privacy_mode=False, is_admin=user.is_admin,
+        privacy_mode=False, is_admin=admin_authority_holds(user),
     )
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
@@ -5997,7 +6000,10 @@ async def model_costs_page(
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
         .order_by(Server.name, ServerModel.model_id)
     )
-    if not user.is_admin:
+    # #944: `is_admin` is the flag, `admin_authority_holds` is the rule. A suspended administrator
+    # keeps the flag, and this page reads the whole fleet on it — every account's prices, which is
+    # exactly the fleet-wide read #292 says an offboarded account no longer has.
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     pairs = list((await db.exec(stmt)).all())
     total = len(pairs)
@@ -6228,7 +6234,7 @@ async def _visible_model_rows(db: AsyncSession, user: User) -> list[tuple[Server
         .join(User, User.id == Server.owner_id)
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
     )
-    if not user.is_admin:
+    if not admin_authority_holds(user):        # #944, as on the costs page
         stmt = stmt.where(Server.owner_id == user.id)
     return list((await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all())
 
@@ -6242,7 +6248,7 @@ async def _visible_model_row(
     server = await db.get(Server, row.server_id)
     if server is None or server.deleted_at is not None:
         return None
-    if not user.is_admin and server.owner_id != user.id:
+    if not admin_authority_holds(user) and server.owner_id != user.id:   # #944
         return None
     return row, server
 
