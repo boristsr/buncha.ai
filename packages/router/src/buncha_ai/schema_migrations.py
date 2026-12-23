@@ -260,6 +260,29 @@ def create_index_if_missing(
     op.create_index(index, table, list(columns), unique=unique)
 
 
+def create_expression_index_if_missing(
+    index: str, table: str, expression: str, *, unique: bool = False,
+    partial_where: str | None = None,
+) -> None:
+    """Create an expression index unless the schema already carries it (#1015).
+
+    SQLite expression indexes (e.g. `lower(username)`) cannot go through `create_index_if_missing`'s
+    quoted-column list, so this is the same guarded raw-SQL path for one expression. `partial_where`
+    is the active-row predicate, matching the existing partial unique indexes.
+    """
+    if not table_exists(table):
+        _skip("create_index", f"{table}.{index} (table absent)")
+        return
+    if index_exists(table, index):
+        _skip("create_index", f"{table}.{index}")
+        return
+    where = f" WHERE {partial_where}" if partial_where else ""
+    op.execute(
+        f'CREATE {"UNIQUE " if unique else ""}INDEX "{index}" ON "{table}" '
+        f"({expression}){where}"
+    )
+
+
 def drop_index_if_present(index: str, table: str) -> None:
     if not index_exists(table, index):
         _skip("drop_index", f"{table}.{index}")

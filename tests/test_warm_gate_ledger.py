@@ -344,6 +344,11 @@ ENGINE_PUBLIC_REVISION_FILE = "f1c8d4a7b2e6_engine_address_public.py"
 # #988: the `best` → `preferred_order` strategy rename data migration, re-parented onto #992's head.
 PREFERRED_ORDER_REVISION = "d4f1a7c2e9b3"
 PREFERRED_ORDER_REVISION_FILE = "d4f1a7c2e9b3_preferred_order_strategy.py"
+# #1015's folded account name: an expression unique index on `lower(user.username)`, partial on
+# `deleted_at IS NULL`, so two live case variants cannot both commit and a tombstoned name stays
+# reusable. It adds no column, so the revision carries index DDL through `schema_migrations` rather than an ALTER.
+FOLDED_NAME_REVISION = "c3e8a1f4b6d2"
+FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -552,6 +557,13 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#532's split wait and shadow machine columns did not extend #868's revision"
     assert revisions[NOTIFY_CHANNEL_REVISION] == SPLIT_WAIT_REVISION, \
         "#683's per-account notification channels did not extend #532's revision"
+    # #1015 is the head, and its parent is #992's, not the revision that was head when the branch was
+    # written: this migration first declared `b6d1f3a9c2e4` beside #992's, which forked the chain and
+    # made the instance refuse to start (#1015's review).
+    assert revisions[FOLDED_NAME_REVISION] == ENGINE_PUBLIC_REVISION, \
+        "#1015's folded name index did not extend #992's revision"
+    assert revisions[PREFERRED_ORDER_REVISION] == FOLDED_NAME_REVISION, \
+        "#988's preferred_order migration did not extend #1015's folded-name index"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):
