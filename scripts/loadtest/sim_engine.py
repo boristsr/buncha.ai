@@ -44,7 +44,8 @@ wire shape. What it models:
    the invented half stays silent. The machine's engine kind is named too (#899): these three quantities
    are the costs of a machine that brings weights into memory, and the ledger has rows for machines that
    are not one — a relay's time-to-first-token is not a prefill rate. Whether such a calibration may be
-   applied at all is #900's; what ships here is saying it.
+   applied at all is ruled: #900 option A (comment 29355) says yes, from any machine — the flagging below
+   is the response, and there is no kind-based refusal to add.
 8. **Three cost tiers (#898).** ``cost_tier = "plausible"`` in a fleet spec — or ``--cost-tier`` on one
    engine — scales the modelled *load*, *prefill* and *generation* costs of whatever the profile says,
    **after** calibration, so a calibrated box can be asked to be somebody else's silicon, or one where a
@@ -207,7 +208,8 @@ class Profile:
     # into memory, and a relay (kind `openai`, or `llm_router` — another buncha.ai instance) has rows that are
     # honest and mean something else: its `prefill_ms` is the endpoint's time-to-first-token, and dividing
     # that by a token count is not a prefill rate. The field is where a run says whose figures it is
-    # reasoning over; #900 decides whether an engine may be built from them at all. None means the
+    # reasoning over; #900 ruled such an engine may be built (option A, 29355) — the field informs the
+    # reader, it blocks nothing. None means the
     # calibration said nothing — an unfingerprinted machine, or an in-process fixture with no kind.
     calibration_engine_type: str | None = None
     # #930: whether that machine's warm gate can run at all, in one phrase. `warm_gate_ms` is stamped only
@@ -799,7 +801,7 @@ def apply_calibration(
     # Whose figures these are (#899). Three quantities describe a machine that brings weights into memory,
     # and the ledger has rows for machines that are not one, so the kind is said here rather than assumed:
     # a relay's `prefill_ms` divided by its tokens is not a prefill rate, and its `warm_gate_ms` is not a
-    # load. This is the warning half; whether such a calibration may be applied at all is #900's to answer.
+    # load. This is the whole response: #900 ruled warn, not refuse (option A, 29355).
     engine_type = _machine_engine_type(models)
     single_model_mode, single_model_inferred = _machine_gate(models)
     from .calibration import (  # one source for the fact, restated nowhere

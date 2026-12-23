@@ -95,7 +95,7 @@
     <div class="stat"><span class="stat-value">{{ stats.avg_ttft_ms | nsep }}</span><span class="stat-label">{% trans %}Avg TTFT (ms){% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.prompt_tokens | nsep }}</span><span class="stat-label">{% trans %}Prompt tokens{% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.completion_tokens | nsep }}</span><span class="stat-label">{% trans %}Completion tokens{% endtrans %}</span></div>
-    <div class="stat" title="{% trans figure=(stats.prompt_tokens + stats.completion_tokens) | nsep %}Total tokens: {{ figure }}{% endtrans %}"><span class="stat-value">{{ (stats.prompt_tokens + stats.completion_tokens) | nsep }}</span><span class="stat-label">{% trans %}Total tokens{% endtrans %}</span></div>
+    <div class="stat" title="{% trans figure=(stats.prompt_tokens + stats.completion_tokens) | nsep %}Total tokens: {{ figure }}{% endtrans %}"><span class="stat-value">{{ (stats.prompt_tokens + stats.completion_tokens) | ncompact }}</span><span class="stat-label">{% trans %}Total tokens{% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.cached_tokens | nsep }}</span><span class="stat-label">{% trans %}Cached input{% endtrans %}</span></div>
     <div class="stat"><span class="stat-value">{{ stats.uncached_tokens | nsep }}</span><span class="stat-label">{% trans %}Uncached input{% endtrans %}</span></div>
     {# #681: costs from stored prices and token counts. `money`, not `nsep`: the figure is a sum of

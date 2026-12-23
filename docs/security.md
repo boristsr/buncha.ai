@@ -1351,6 +1351,22 @@ private (switch off) or unresolved answer before connecting, logging `notify_cha
 reason, so DNS rebinding between save and send cannot turn a permitted host into a blocked dial. The
 admin's own `notify_gotify_url` stays #955's separate matter.
 
+**The delivery rule is enforced on the socket, not on that lookup (#1011's amendment).** Two lookups are
+two questions to one resolver, and a resolver can answer them differently: the verdict was shown
+`8.8.8.8` while the connection opened on `169.254.169.254`, and the measured shipped behaviour wrote
+372 bytes of the alert to that socket. `notify/transport.py` therefore wraps httpcore's network backend
+and asks what the socket *actually connected to*: an always-blocked peer, or a private one with
+`allow_private_engine_urls` off, is closed and reported as a failed delivery before any byte of the
+alert or of a Gotify app token is written, logged as `notify_delivery_peer_refused`. A stream that
+reports no peer address is refused too, because a connection this router could not classify is not a
+connection that was checked. The pre-connect verdict stays as the operator-facing half. The two surfaces
+pass their own rule to the guard: an account's channel passes `allow_private_engine_urls`, so a LAN
+Gotify stays deliverable while the switch is on, and the deployment-wide `notify_gotify_url` passes True
+(#955's exemption) but still cannot land on the always-blocked tier. Building the transport here also
+means an outbound `HTTP_PROXY` from the environment is no longer honoured for notification delivery —
+the same rule `proxy/transport.py` already applies to engine dials, since a proxy address is a hop
+nobody ran these tiers over.
+
 **The operator's own Gotify URL got the same two checks (#955).** #325's exemption was written for the
 shape that leaks a credential, and it left the deployment-wide `notify_gotify_url` answering no address
 question at all: `PUT /settings {"notify_gotify_url": "http://169.254.169.254/…", …}` stored, and the
