@@ -87,6 +87,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..names import (
+    MAX_NAME_LEN,
     MIN_USERNAME_LEN,
     SLUG_HINT,
     is_generated_name,
@@ -603,6 +604,7 @@ templates.env.filters["money"] = _money
 # the "At least N characters" hints on the signup, Users and profile pages state the server's own
 # rule instead of text kept in sync by hand.
 templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
+templates.env.globals["MAX_NAME_LEN"] = MAX_NAME_LEN
 templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
 
 router = APIRouter()

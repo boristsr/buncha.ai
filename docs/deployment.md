@@ -307,9 +307,9 @@ non-empty string, so `single_model_mode: "false"` in a seed file switched the fl
 it as human-owned, so inference no longer corrects it — and `model_selection: 5` raised `TypeError`
 out of the same drop helper, which is `Application startup failed. Exiting.` again one field later.
 A switch is therefore `true`/`false`, `0`, `1`, or empty; a model-name list must be a list of names.
-A `name` longer than the bound the typed route declares — 120 characters for a server, 80 for a pool
-— or a `display_name` over 120 is a third such value (#788): the seed skips that entry, so one
-over-long line in the file costs that row and not the boot.
+A `name` longer than the bound the typed route declares — 120 characters for a server or a pool
+(#1014) — or a `display_name` over 120 is a third such value (#788): the seed skips that entry, so
+one over-long line in the file costs that row and not the boot.
 
 A number that is not finite counts as one of those values too (#667), which is worth saying because
 the door's check *is* the applier's cast, and a cast is exactly what cannot see it: `float("inf")`

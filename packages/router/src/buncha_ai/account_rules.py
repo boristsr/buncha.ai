@@ -16,12 +16,13 @@ syntax, and signup's email rules live in `email_validation.py`.
 """
 from __future__ import annotations
 
-from .names import MIN_USERNAME_LEN, SLUG_HINT, is_slug
+from .names import MAX_NAME_LEN, MIN_USERNAME_LEN, SLUG_HINT, is_slug
 from .security import MIN_PASSWORD_LEN
 
 # Wording is the signup form's existing wording (#237): users already read these, and closing a
 # gap in another path is not a reason to rephrase the messages people know.
 USERNAME_TOO_SHORT = f"Username must be at least {MIN_USERNAME_LEN} characters."
+USERNAME_TOO_LONG = f"Username must be at most {MAX_NAME_LEN} characters."
 PASSWORD_TOO_SHORT = f"Password must be at least {MIN_PASSWORD_LEN} characters."
 
 
@@ -33,6 +34,8 @@ def username_error(username: str) -> str | None:
     """
     if not username or len(username) < MIN_USERNAME_LEN:
         return USERNAME_TOO_SHORT
+    if len(username) > MAX_NAME_LEN:
+        return USERNAME_TOO_LONG
     if not is_slug(username):
         return SLUG_HINT
     return None

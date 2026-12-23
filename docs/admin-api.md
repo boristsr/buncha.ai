@@ -3742,12 +3742,12 @@ operator token gets 403 on it over MCP exactly as over REST, and the scoped pair
   - **a text field longer than the typed door's bound is refused too** (#788): `servers[].name`,
     `servers[].display_name` and `virtual_profiles[].name`. `POST /servers` refuses either server
     field over 120 characters (`Field(max_length=120)` on `ServerCreate`) and
-    `POST /admin/api/v1/virtual` refuses a pool name over 80; the importer ran the slug rule (#207)
+    `POST /admin/api/v1/virtual` refuses a pool name over 120 (#1014); the importer ran the slug rule (#207)
     and the SSRF rule (§11) by hand and read the length with `str()`, so `{"name": "x…300"}` answered
     `200` and stored a 300-character slug — and `name` is the first half of every public model id,
     which rides the model listing, the request log and every card on the Servers page. Each bound is
     read off the schema the other door validates against rather than repeated in the importer, so the
-    two doors cannot drift and the two different numbers stay two facts; the refusal reads
+    two doors cannot drift; the refusal reads
     `` `name` in `servers` entry 'gpu1' is "xxx…", not at most 120 characters``, and the seed skips
     that entry. #298 closed the same divergence for the capability overlay's size cap, #756 for the
     web forms. One deliberate difference remains: the importer trims a name (`"  box  "` and `"box"`

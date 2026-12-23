@@ -322,8 +322,8 @@ class _TextLength:
     with `String should have at most 120 characters`. The maximum is read off the schema the other
     door validates against rather than repeated here, because the importer's job is to honour the
     bound that door already has and two copies of a number are two numbers that can drift. Note the
-    two name bounds are *not* the same number — a server slug allows 120, a pool name 80 — which is
-    exactly why neither is written as a literal here.
+    #1014 unifies the server and pool name bounds at `names.MAX_NAME_LEN` (120), which is still
+    read from the schema rather than repeated here.
     """
 
     def __init__(self, schema: Any, schema_field: str) -> None:
@@ -450,7 +450,7 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "share_scope": ShareScope,
         "entries": _name_list,  # #787: the pool's membership, same cast as `model_selection`
         # #788: the same divergence on the pool's own name — a 300-character one answered `200` with
-        # `profiles_created: 1`, while `POST /admin/api/v1/virtual` refuses it at 80.
+        # `profiles_created: 1`, while `POST /admin/api/v1/virtual` refuses it at 120 (#1014).
         "name": _TextLength(VirtualProfileCreate, "name"),
     },
     "model_costs": {

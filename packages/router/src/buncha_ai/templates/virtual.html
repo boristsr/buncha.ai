@@ -52,7 +52,7 @@
   <form method="post" action="/virtual" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>{% trans %}Name{% endtrans %} 
-      <input name="name" placeholder="fast-chat" required maxlength="80"
+      <input name="name" placeholder="fast-chat" required maxlength="{{ MAX_NAME_LEN }}"
              pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
       <small class="hint">{{ SLUG_HINT }}</small>
     </label>

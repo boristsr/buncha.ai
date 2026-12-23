@@ -1029,10 +1029,11 @@ itself. The bound has **two axes** (#957):
   read. A spray of oversized names therefore cannot grow the guard by the field cap times the entry
   cap, and cannot put a 64 KiB string into a log line or onto the notification bus.
 
-The cap is on what the guard **holds**, not on what the database accepts: a stored name longer than
-120 characters is not refused anywhere, and signing in with it still works, because the credential
-comparison runs on the submitted name while only the guard's key is shortened. Two hypothetical names
-sharing a 120-character prefix would share one backoff — the cost worth paying for a bound that holds.
+The same 120-character ceiling is now enforced at every account, server and virtual-pool create/rename
+door (#1014), with the guard's key cap remaining the backstop for an oversized `/login` submission.
+A name longer than 120 characters is refused before it can be stored; sign-in with an existing
+shorter name is unaffected, and two names sharing a 120-character prefix would still share one guard
+key — the cost worth paying for a bound that holds.
 
 **Single process is part of the guarantee.** Guard state, and the `/v1` rate limiter too, are
 per-process dictionaries: N workers multiply the attempts an attacker gets by N, and the same applies
@@ -1259,7 +1260,9 @@ became a machine's is still queued rather than silently deleted.
 
 Both halves keep their existing meanings: uniqueness is **active-scoped**, so a tombstoned server
 releases its name to an account, and it is **folded**, so `Alice` cannot be signed up beside a live
-`alice` nor beside an `Alice` machine. The fold covers the **queue** as well (#968): the comparison an
+`alice` nor beside an `Alice` machine. All three typed prefix names — username, server name and
+virtual-pool name — also share one **120-character ceiling** (#1014), enforced at every create and
+rename door (REST, web form, sign-up, bootstrap, config import) with no grandfather branch. The fold covers the **queue** as well (#968): the comparison an
 open signup makes against pending requests was byte-exact, so `alice` could queue beside `Alice` — two
 rows on the Users page that read as one account, and the second could never be approved because the
 approve door asks `account_name_taken()`, which is folded. `name_checks.pending_signup_by_name()` is

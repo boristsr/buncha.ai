@@ -26,7 +26,7 @@ from ..models import (
     ShareScope,
     VirtualStrategy,
 )
-from ..names import SLUG_HINT, is_slug
+from ..names import MAX_NAME_LEN, SLUG_HINT, is_slug
 from ..security import MIN_PASSWORD_LEN
 from ..settings_runtime import (
     NOTIFY_URL_MAX_CHARS,
@@ -207,7 +207,7 @@ class ServerCreate(BaseModel):
     # #207: optional. Omitted, None, or blank/whitespace means "give me a generated
     # `<Verb>-<Creature>` name" (see `names.suggested_server_name`); the old literal `"server"`
     # fallback collided on the second registration. A supplied name is still slug-validated.
-    name: str | None = Field(default=None, max_length=120)
+    name: str | None = Field(default=None, max_length=MAX_NAME_LEN)
     connect_mode: ConnectMode = ConnectMode.tunnel
     engine_url: str = "http://127.0.0.1:8000"
     # #697: **0 means unlimited** — the router puts no ceiling on this machine and admits as many
@@ -450,7 +450,7 @@ class ServerCreated(ServerOut):
 
 
 class ServerUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME_LEN)
     engine_url: str | None = None
     # `0` is accepted and means unlimited (see ServerCreate, #697); `None` leaves the row alone.
     max_concurrent: int | None = Field(default=None, ge=0, le=64)
@@ -1153,8 +1153,9 @@ class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared
     # validator (`account_rules`) so bootstrap, signup, this schema and the admin's create-user
     # form all apply the same rule with the same wording. `max_length` stays here because it is a
-    # payload-size guard, not an account rule.
-    username: str = Field(max_length=64)
+    # payload-size guard, not an account rule. #1014: one ceiling for usernames, server names
+    # and pool names is `names.MAX_NAME_LEN` (120).
+    username: str = Field(max_length=MAX_NAME_LEN)
     password: str = Field(max_length=256)
     email: EmailField = None
     is_admin: bool = False
@@ -1335,7 +1336,7 @@ class PendingSignupOut(BaseModel):
 
 # --------------------------------------------------------------------------- virtual models (§6.5, §10.1)
 class VirtualProfileCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=80)
+    name: str = Field(min_length=1, max_length=MAX_NAME_LEN)
     strategy: VirtualStrategy = VirtualStrategy.any
     entries: list[str] = Field(default_factory=list)  # ordered concrete model ids (bare or server/model)
     share_scope: ShareScope = ShareScope.owner

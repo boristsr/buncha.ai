@@ -68,7 +68,7 @@
            not learn after the fact, sits in the box's tooltip beside the slug rule; the slug rule
            itself stays in the tooltip only, so the hint line is the one sentence it owes. #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
-               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+"
+               placeholder="{{ suggested_name }}" maxlength="{{ MAX_NAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
                title="{{ SLUG_HINT }} {{ _('Renaming it later changes every model id clients already point at here; Regenerate name on the server\'s card rolls a fresh generated name.') }}">
         <small class="hint">{% trans name=suggested_name %}Leave it blank to register with a generated name; this box is the server's <strong>public-id prefix</strong>, advertised as <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
       </label>
@@ -472,6 +472,7 @@
                 <legend>{% trans %}Identity{% endtrans %}</legend>
                 <label for="server-name-{{ s.id }}">{% trans %}Name{% endtrans %}
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
+                         maxlength="{{ MAX_NAME_LEN }}"
                          title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
                 </label>
                 {# #346: the dice is offered for **every** name. #220 gated it on `is_generated_name`,
