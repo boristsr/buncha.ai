@@ -444,6 +444,24 @@ def test_the_gate_runs_for_the_branches_the_publish_job_builds():
     assert families.get("dev") == "dev" and families.get("main") == "latest", families
 
 
+def test_the_publish_workflow_keeps_no_checks_gate_because_option_3_was_ruled_skipped():
+    """#933 ruled option 3 skipped: the publish path is gated by the branch invariant, not by a re-run.
+
+    Option 2 put required `checks / gates` on `main` with administrator bypass off, so anything mergeable
+    passed the checks before it could publish `:latest`; `dev` is the accepted bleeding-edge path and
+    publishes `:dev` without a checks gate. Option 3 (a redundant verify step inside `images.yml`) was
+    ruled skipped on the record, and option 4 never was. This guard keeps a later "just add the gates to
+    the publish job" edit from quietly returning to the pre-#933 shape (#943).
+    """
+    publish = workflow(PUBLISH)
+    commands = " ".join(str(step.get("run", "")) for step in steps(publish))
+    for target in PER_MERGE_TARGETS:
+        assert f"make {target}" not in commands, (
+            f"images.yml now runs `make {target}`: #933 ruled option 3 skipped, so the checks gate belongs "
+            "on main's branch protection, not inside the publish workflow"
+        )
+
+
 # ------------------------------------------------------------- the tags that get published ---------
 
 # `tags:` entries are key-value lists, and an attribute the action does not know is **not** an error and
