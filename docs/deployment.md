@@ -1065,15 +1065,29 @@ is the whole of §6's rollback procedure below. Keep the service at one replica 
 because the entrypoint migrates before the app starts, a redeploy (old task stops, new task starts) never has
 concurrent-migration exposure.
 
-**One replica is also what makes the rate guards hold (#244).** The failed-sign-in guard
-(`admin/login_guard.py`), the `/v1` per-key and per-address buckets (`proxy/ratelimit.py`) and the
-sign-up throttle (#290) are per-process dictionaries, so N replicas multiply the attempt budget an
-attacker gets by N — the limits in `docs/security.md` §4 and §7 are stated for one process. Scaling out
-correctly needs shared guard and limiter state (an external store, or sticky routing to a single
-process); that is deliberately unbuilt, since this deployment shape is expected to stay single-process
-for some time. Starting the router with more than one process — `uvicorn --workers 4`, or a
-`gunicorn` pre-fork setup — is therefore not a way to raise the admin panel's throughput safely: it
-divides the guard state as well as SQLite's single writer slot across those processes.
+**One replica is also what makes every rate guard hold (#244).** Each of them counts in a
+per-process dictionary, so N replicas multiply the attempt budget an attacker gets by N — every figure
+in `docs/security.md` §4 and §7 is stated for one process. They are named here by their settings keys,
+because a guard that is not on this list is a guard whose multi-worker budget nobody has counted:
+
+* the failed-sign-in guard and its coarse per-address cap — `admin/login_guard.py`,
+  `login_ip_limit_per_min`;
+* the `/v1` buckets — `proxy/ratelimit.py`, `rate_limit_per_key_per_min`,
+  `rate_limit_per_ip_per_min`, `rate_limit_per_ip_unauth_per_min`;
+* the sign-up throttle and the whole-deployment sign-up budget — #290 `signup_ip_limit_per_min`,
+  #452 `signup_global_limit_per_min`;
+* the identify door's bound — #793 `key_identify_limit_per_min`;
+* the password re-verification doors' bound — #954 `password_verify_limit_per_min`;
+* the notification storm guard — `notify_rate_limit_per_min`, which N workers each get a budget for.
+
+Scaling out correctly needs shared guard and limiter state (an external store, or sticky routing to a
+single process); that is deliberately unbuilt, since this deployment shape is expected to stay
+single-process for some time. Starting the router with more than one process — `uvicorn --workers 4`,
+or a `gunicorn` pre-fork setup — is therefore not a way to raise the admin panel's throughput safely: it
+divides the guard state as well as SQLite's single writer slot across those processes. Two caches are
+process-local as well and bounded instead: client-key lookup at ≤60 s, which `docs/security.md` §2's
+key-cache window states, and the parked-owner gate at the same TTL. `tests/test_docs_currency.py` fails
+when a `*_per_min` setting is added and this paragraph does not name it.
 
 **Admission's read-set is the one cache that no longer depends on that shape (#839).** #630's cached
 fleet, grants, opt-outs and model rows are still per process, but until #839 a second worker kept answering

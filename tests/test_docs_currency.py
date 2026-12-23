@@ -608,6 +608,28 @@ def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
     assert undocumented_boot_only() == [], "the real guide should not trip it"
 
 
+# --------------------------------------------------------------------------- the one-replica rule (#970)
+def test_every_per_minute_guard_is_named_in_the_multi_worker_paragraph() -> None:
+    """#970: the deployment guide counts the guards a second worker would duplicate.
+
+    Every `*_per_min` setting is a counter in a process-local dictionary — the failed-sign-in guard, the
+    three `/v1` buckets, the two sign-up caps, the identify door (#793), the password re-verification
+    door (#954), the notification storm guard. The one-replica rule is stated in terms of that list, so
+    a guard added without a line there leaves the paragraph reading complete while the budget an
+    attacker gets from a second worker is unstated for the newest guard — the exact shape that makes a
+    "supported: single replica" note quietly stop being true.
+    """
+    keys = sorted(name for name in Settings.model_fields if name.endswith("_per_min"))
+    assert keys, "no per-minute setting exists, so this guard needs a different subject"
+    text = DEPLOYMENT.read_text(encoding="utf-8")
+    start = text.index("**One replica is also what makes every rate guard hold")
+    # The section is the marker's paragraph plus its bullet list, and the next section also opens with
+    # a bold run, so `\n\n**` is where this one ends.
+    paragraph = text[start:text.index("\n\n**", start)]
+    missing = [key for key in keys if key not in paragraph]
+    assert missing == [], f"guards not named in the multi-worker paragraph: {missing}"
+
+
 # --------------------------------------------------------------------------- the session guide (#969)
 def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
     """#969: the guide told incident response the opposite of what #276 does.
