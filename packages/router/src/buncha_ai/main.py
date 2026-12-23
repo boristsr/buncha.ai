@@ -133,9 +133,6 @@ async def lifespan(app: FastAPI):
     log = get_logger("lifespan")
 
     log_secret_config(settings, log)
-    # #1034: one WARNING names the lax public-address combinations, before any loops start, so an
-    # operator configuring through an agent sees it in the startup output/logs.
-    log_public_posture(settings, log)
 
     if settings.cors_allow_origins:
         # Loud on purpose: CORS grants were enabled (#118), so an operator who flips the
@@ -171,6 +168,14 @@ async def lifespan(app: FastAPI):
     # Runtime settings overrides (§6.2): apply persisted values to the cached Settings
     # instance before any loop reads an interval/weight, so edits survive restarts.
     await load_runtime_settings()
+
+    # #1034: one WARNING names the lax public-address combinations, before any loop starts, so an
+    # operator configuring through an agent sees it in the startup output/logs. It sits here rather than
+    # beside the other startup lines because `settings` is the cached instance the call above just
+    # updated: run before it, this judged the environment only, so a box addressed publicly by a
+    # Settings-page row started silent while that same card warned (#1034's review). Keep it below
+    # `load_runtime_settings()` — `tests/test_public_posture.py` holds the order.
+    log_public_posture(settings, log)
 
     # Browser-session epoch (#247): read it, and honour BUNCHA_AI_SESSION_EPOCH. A new value in
     # the environment bumps it, which invalidates every cookie a browser holds — the half of a

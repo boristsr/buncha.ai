@@ -2341,7 +2341,10 @@ so LAN and dev installs do not warn; when `public_url` names a non-private host,
 (`public_posture_lax`) at startup — and a line on the Settings page's Security posture card — names
 the lax combinations: `cookie_secure` off while `public_url` is `https://`, an unset
 `engine_secret`, an unset/ephemeral `session_secret`, and `allow_public_signup` on with no invite
-gate. The startup line is the primary surface so an agent configuring the instance sees it in logs.
+gate. The startup line is the primary surface so an agent configuring the instance sees it in logs,
+and it is logged **after** the persisted Settings rows are applied: a public address set on the Settings
+page warns at the next start as surely as one set in the environment, rather than starting silent while
+that same card warned (#1034's amendment).
 
 Everything above is organised by threat. This table is organised by knob: the settings whose value changes
 what this router **accepts from a client**, **agrees to dial**, **records**, or **reveals**, each with the
