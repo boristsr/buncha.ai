@@ -821,8 +821,9 @@ it cannot measure. The panel renders the same rule once, as
 tokens", an owner column, or an edit control on someone else's machine that the route behind it refuses.
 Two things are deliberately **not** changed by this: the Profile page still shows the account its
 **admin** tag, because that reports the flag the account carries rather than what it currently grants,
-and the page's own deactivation line says an administrator has to restore it; and revoking stays open on
-every credential (#356), including `admin/channels.py`, which never reads the flag at all.
+and the page's own deactivation line says an administrator has to restore it; and revoking/removing stays
+open on every credential and owned object (#356, #1010), including `DELETE /admin/api/v1/channels/{id}`,
+which takes `require_user` so a parked account can silence its own outbound webhook.
 `tests/test_deactivated_admin_cross_account.py`
 pins the refusals, that nothing is written behind a refusal, that listings and analytics become
 own-scope, that the account still manages what it owns, and that an active administrator is unaffected.
@@ -834,7 +835,8 @@ over their own machines:
   (Servers, Keys, Virtual, Params, Costs, Profile), with a banner naming what the suspension stops.
 * Editing what it owns: servers, model availability, generation params, share scope, display names.
   Also hiding, disabling, revoking and deleting — the levers that *reduce* exposure stay available,
-  including revoking a tunnel token an agent still holds and deleting its own account (#294).
+  including revoking a tunnel token an agent still holds, removing a notification channel on either
+  door (#1010), and deleting its own account (#294).
 * Anything on the server rows. Nothing is written, so **reactivating restores routing for exactly
   the servers its owner had enabled** and leaves the ones they switched off off (#194's rule: an
   enable is its owner's decision). Enabling a server while its owner is still suspended stays

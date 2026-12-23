@@ -687,12 +687,10 @@ def test_a_parked_account_cannot_add_a_webhook_or_a_routing_exclusion_on_either_
     assert _owned_ids(uid, UserBlacklist) == [], "a refused blacklist post stored a row"
 
 
-def test_a_parked_account_keeps_the_page_remove_that_the_rest_route_still_refuses():
-    """#292's recourse half reaches these rows too — and this pins the one door where the two surfaces
-    disagree today, which #1010 has to settle. `DELETE /admin/api/v1/channels/{id}` takes
-    `require_active_account`; `POST /profile/channels/remove` takes the identity dependency, as every
-    other remove on this router does. Both answers are asserted, so whichever side #1010 moves turns a
-    test red here rather than letting one surface drift away from the other unnoticed."""
+def test_a_parked_account_keeps_both_channel_removes():
+    """#292's recourse half reaches these rows too, and #1010 aligned the two doors: both
+    `POST /profile/channels/remove` and `DELETE /admin/api/v1/channels/{id}` take the identity
+    dependency, so a parked account can silence an outbound webhook rather than leaving it live."""
     owner = f"gate-profile-remove-{uuid.uuid4().hex[:8]}"
     uid = _create_user(owner)
     token = _token_for(uid)
@@ -717,10 +715,10 @@ def test_a_parked_account_keeps_the_page_remove_that_the_rest_route_still_refuse
 
     with TestClient(app) as c:
         c.headers["Authorization"] = f"Bearer {token}"
-        refused = c.delete(f"/admin/api/v1/channels/{keep}")
-        assert refused.status_code == 403 and "deactivated" in refused.json()["detail"]
+        removed = c.delete(f"/admin/api/v1/channels/{keep}")
+        assert removed.status_code == 204, removed.text
 
-    assert _owned_ids(uid, NotifyChannel) == [keep]
+    assert _owned_ids(uid, NotifyChannel) == []
     assert _owned_ids(uid, UserBlacklist) == []
 
 
