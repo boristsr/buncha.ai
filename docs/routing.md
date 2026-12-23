@@ -1954,7 +1954,9 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   start, the caller waits anyway, so home ranks first **inside the queue-only group** and joins the back of
   its line — the choice there is where to wait, and #922 puts home in front of it on capacity alone. It has
   no knob of its own — `conv_residency_enabled` is the switch, and with enforcement off the claim is
-  recorded and the order does not read it.
+  recorded and the order does not read it. Nothing else from #535 remains: Q1/Q2's fleet-wide refusal and
+  wording are built, Q3 chose this claim-aim rather than a separate per-conversation pin, and the
+  per-model waiting bound half was declined by #648 ruling A on the live SPEC-R1 read (no bound, no unit).
 * **SPEC-S1 — what the router measured about a machine survives a restart (#386 ruling 5, built by
   #490, 2026-11-26, and #491, 2026-11-28).** Everything a ranking decision is made from is the
   process's knowledge, so a boot re-reads each live server's newest `ServerMetrics` row instead of
