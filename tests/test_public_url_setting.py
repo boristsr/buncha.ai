@@ -34,7 +34,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from buncha_ai import models
-from buncha_ai.command import tunnel_ws_url
+from buncha_ai.command import tunnel_ws_url, tunnel_ws_url_with_source
 from buncha_ai.config import Settings, get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
@@ -298,6 +298,20 @@ def test_a_legitimate_base_path_still_round_trips_through_the_config_export():
         # The path survives the round trip but is not part of what the agent dials: `tunnel_ws_url`
         # takes the scheme and host only (#780), which is why a base path is accepted here at all.
         assert tunnel_ws_url(get_settings()) == "wss://router.example/tunnel"
+
+
+def test_an_unusable_host_fallback_still_reports_derived_from_request():
+    """#1080: the localhost fallback for an invalid Host came from the request path, not a setting."""
+    from starlette.requests import Request
+
+    settings = Settings(public_url="", port=8123)
+    request = Request({
+        "type": "http", "scheme": "http", "server": ("bad host name", 80), "path": "/",
+        "headers": [],
+    })
+    url, derived = tunnel_ws_url_with_source(settings, request)
+    assert url == "ws://localhost:8123/tunnel"
+    assert derived is True
 
 
 def test_a_config_document_cannot_bring_a_paste_breaking_address_onto_a_second_instance():

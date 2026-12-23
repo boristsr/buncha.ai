@@ -666,7 +666,8 @@ def test_the_agent_guide_says_what_a_frame_may_name() -> None:
     assert listed == set(ENGINE_METHODS), (
         f"the guide's verb set differs from the client's: {sorted(listed ^ set(ENGINE_METHODS))}"
     )
-    for code in ("bad_request_frame", "handshake_refused"):
+    for code in ("bad_request_frame", "handshake_refused", "bad_frame", "body_too_large",
+                 "too_many_requests"):
         assert code in text, f"the guide does not name {code}"
         assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
 

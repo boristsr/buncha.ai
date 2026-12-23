@@ -222,6 +222,7 @@ from .server_authority import (
     foreign_edit_refusal,
     latest_edits,
     params_applied_summary,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -323,6 +324,50 @@ def _cap_overlay_notes(raw: str | None) -> str:
 
 
 templates.env.filters["cap_overlay_notes"] = _cap_overlay_notes
+
+
+def _cap_overlay_badges(raw: str | None) -> list[dict[str, str]]:
+    """One badge per overlay verdict: scope, capability, and whether it is supported or an explicit no.
+
+    #1072: the same facts `_cap_overlay_notes` flattens into one line, split so the page renders each
+    verdict as its own chip with a tooltip naming how it ranks (#64: declared > observed > engine floor).
+    The text keeps the `scope: flag` / `scope: no flag` wording the existing surfaces promise.
+    """
+    overlay = parse_overlay(raw)
+    badges: list[dict[str, str]] = []
+
+    def add(scope: str, flags: dict[str, bool], *, declared: bool) -> None:
+        for flag in CAP_KEYS:
+            if flag not in flags:
+                continue
+            supported = flags[flag]
+            verdict = flag if supported else f"no {flag}"
+            if declared:
+                title = (
+                    f"Operator declaration on every door: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It overrides the engine's answer and any wire observation."
+                )
+            else:
+                title = (
+                    f"Observed on the {scope} wire: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It outranks the engine's own answer but not an operator declaration."
+                )
+            badges.append({
+                "text": f"{scope}: {verdict}",
+                "css": "tag-supported" if supported else "tag-refused",
+                "title": title,
+            })
+
+    if overlay.declared:
+        add("declared", overlay.declared, declared=True)
+    for door in sorted(overlay.protocols):
+        add(door, overlay.protocols[door], declared=False)
+    return badges
+
+
+templates.env.filters["cap_overlay_badges"] = _cap_overlay_badges
 
 
 def _reasoning_notes(raw: str | None) -> str:
@@ -1779,10 +1824,19 @@ async def _benchmark_cells(db: AsyncSession, server_ids: list[int]) -> dict[tupl
     English in Python would put untranslatable prose into a translated surface (#353).
     """
     rows = await benchmark.latest_benchmarks(db, server_ids)
+    requester_ids = {row.requested_by for row in rows.values() if row.requested_by is not None}
+    requester_names = (
+        {u.id: u.username for u in (
+            await db.exec(select(User).where(User.id.in_(requester_ids)))
+        ).all()}
+        if requester_ids else {}
+    )
     out: dict[tuple[int, str], dict[str, Any]] = {}
     for (server_id, model_id), row in rows.items():
         cell = {
             "at": row.at,
+            "requested_by": row.requested_by,
+            "requested_by_name": requester_names.get(row.requested_by),
             "ok": row.ok,
             "status": row.status,
             "note": row.note,
@@ -2303,8 +2357,9 @@ async def analytics_page(
     by_model = await analytics.usage_by_model(db, since=since, until=until, user_id=scope)
     by_user = await analytics.usage_by_user(db, since=since, until=until, user_id=scope)
     by_key = await analytics.usage_by_key(db, since=since, until=until, user_id=scope)
-    routing = await analytics.routing_report(db, since=since, until=until, user_id=scope)
-    routing_models = await analytics.routing_by_model(db, since=since, until=until, user_id=scope)
+    routing, routing_models = await analytics.routing_overview(
+        db, since=since, until=until, user_id=scope
+    )
     # #352: the pin-displacement shadow over the same period as every other table here, so the
     # cost of a flip can be read against the queue waits this page already quotes.
     flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
@@ -4548,6 +4603,7 @@ async def servers_benchmark(
         # Every refusal says which one it was, because the four have different answers: wait and press
         # again, raise the bound, or stop asking for a model this machine does not have.
         return await _redirect(request, "/servers", category="error", message=refused.message)
+    await record_benchmark_press(db, server, user, model, source=EDIT_SOURCE_WEB)
     if row.ok:
         # The flash names one figure and points at the column. A flash is read while the page reloads, so
         # the card is where the three figures belong — and a gap there prints as `—`, which a flash

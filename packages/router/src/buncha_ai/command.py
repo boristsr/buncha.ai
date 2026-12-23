@@ -60,7 +60,10 @@ def tunnel_ws_url_with_source(
         # that would hand a caller's `X-Forwarded-For` to `net.client_ip`; it is off at launch.
         scheme = client_scheme(request, trusted_proxies=settings.trusted_proxy_cidrs)
         netloc = request.url.netloc
-        derived = bool(_CLEAN_NETLOC.match(netloc))
+        # #1080: blank `public_url` with a request is derived even when the Host is unusable and the
+        # authority falls back to localhost: the caller still needs the warning that the address did not
+        # come from a configured setting.
+        derived = True
         if not netloc or not _CLEAN_NETLOC.match(netloc):
             netloc = f"localhost:{settings.port}"
         base = f"{scheme}://{netloc}"

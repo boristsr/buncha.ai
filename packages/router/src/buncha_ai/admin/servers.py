@@ -94,6 +94,7 @@ from .server_authority import (
     edit_history,
     engine_answers_may_have_moved,
     foreign_edit_refusal,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -697,12 +698,12 @@ async def server_route_gaps(
     machine was healthy for one hour and forty-nine minutes and read as an idle one, and nothing an
     operator could open said why.
 
-    `gaps` is what is being skipped now, oldest mark first. The age is there because #233 rules out an
-    expiry, so "how long has this stood?" has no other answer, and it is this process's uptime: the
-    memory is never written to disk, so a restart empties both lists and the next attempt on a pair reads
-    `never_tried` (#234 Part 2). `forgotten` is the other half of the story the ledger row already tells —
-    which routes were being skipped and what cleared them: an engine that moved, an operator's *Refresh
-    models*, a deleted server row, or the route answering again.
+    `gaps` is what is being skipped now, oldest mark first. The age is how long the mark has stood (this
+    process's uptime; the memory is never written to disk, so a restart empties both lists and the next
+    attempt reads `never_tried`, #234 Part 2). A 404-shaped gap stands until an event drops it (#233); a
+    200+error lie's gap expires after 15 minutes (#925), so `forgotten` can also name `expired` beside the
+    other endings: an engine that moved, an operator's *Refresh models*, a deleted server row, or the route
+    answering again.
 
     Owner-or-admin only, like this server's other operating detail: a user it is merely shared with gets
     404 (#141), and a tombstoned server 410s, since its memory went with the cascade and there is nothing
@@ -1396,6 +1397,7 @@ async def benchmark_server_model(
         # The status code is the refusal's own, because the three answers differ: wait and ask again,
         # raise the bound, or stop asking about a model this machine does not serve.
         raise HTTPException(status_code=refused.status_code, detail=refused.message) from None
+    await record_benchmark_press(db, server, user, body.model, source=EDIT_SOURCE_REST)
     return BenchmarkOut(
         id=row.id, requested_by=row.requested_by,
         server_id=row.server_id, model_id=row.model_id, at=row.at, ok=row.ok, status=row.status,
