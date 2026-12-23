@@ -29,7 +29,7 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-from .models import ServerModel
+from .models import ServerModel, VirtualProfile
 
 # A stored blob is small config, not payload: cap what a form or a REST update may write.
 MAX_PARAMS_JSON_CHARS = 8192
@@ -247,17 +247,19 @@ def build_params(known_raw: dict[str, str], extras_json: str) -> str:
     return text
 
 
-def stored_params(sm: ServerModel | None) -> dict:
-    """Read a candidate row's stored defaults defensively.
+def stored_params(row: ServerModel | VirtualProfile | None) -> dict:
+    """Read a candidate row's or virtual profile's stored defaults defensively.
 
     Routing must survive a broken blob (a hand-edited row, older data): a malformed or
     non-object value behaves as "no defaults", and reserved keys are dropped even if an old
-    blob still holds them. A config error must never take a model off the road.
+    blob still holds them. A config error must never take a model off the road. Both
+    ``ServerModel`` and ``VirtualProfile`` carry a ``params_json`` column; #992 added the
+    latter so a profile can override a pool-wide default ahead of the answering model row.
     """
-    if sm is None:
+    if row is None:
         return {}
     try:
-        parsed = json.loads(sm.params_json or "{}")
+        parsed = json.loads(row.params_json or "{}")
     except (json.JSONDecodeError, TypeError):
         return {}
     if not isinstance(parsed, dict):

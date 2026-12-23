@@ -5833,8 +5833,11 @@ async def virtual_page(
     # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
     all_entries = [m for pool in entries.values() for m in pool]
     entry_status = await _entry_availability(db, principal, all_entries)
+    # #992: each profile's stored generation defaults, rendered with the shared knob fieldset.
+    param_views = {p.id: _params_fields(stored_params(p)) for p in profiles}
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        fields=list(KNOWN_PARAM_FIELDS.values()), param_views=param_views,
         tombstones=tombstones,
         share_selected=share_selected, share_candidates=share_candidates,
         share_remaining=share_remaining, share_more=share_more, share_q=share_q,
@@ -5889,10 +5892,15 @@ async def virtual_create(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form()) or "{}"
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     profile = VirtualProfile(
         owner_id=user.id, name=name,
         strategy=strategy_choice or VirtualStrategy.any,
         entries_json=json.dumps([{"model": m} for m in models]),
+        params_json=params_json,
         share_scope=scope or ShareScope.owner,
     )
     db.add(profile)
@@ -5957,9 +5965,15 @@ async def virtual_update(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form())
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     if strategy_choice is not None:
         profile.strategy = strategy_choice
     profile.entries_json = json.dumps([{"model": m} for m in models])
+    if params_json is not None:
+        profile.params_json = params_json
     if scope is not None:
         profile.share_scope = scope
     db.add(profile)
@@ -6342,26 +6356,41 @@ def _param_input_text(value: object) -> str:
     return str(value)
 
 
-def _param_model_view(row: ServerModel) -> dict:
-    """Split a row's stored blob into the structured-field inputs' values and the advanced-JSON
-    remainder, plus the collapsed-summary chip — empty for a model that stores nothing, in which
-    case the card renders no chip at all (#170). A known knob holding something an input cannot
-    represent (an old hand-edited blob) rides in the advanced section and its input stays
-    Default — the next save forces it to resolve, so the structured view never silently drops
-    a stored value."""
-    stored = stored_params(row)
+def _params_fields(stored: dict) -> dict:
+    """Split a stored generation-params blob into the structured-field inputs' values, the
+    advanced-JSON remainder, and the collapsed-summary chip — shared by the Model params page and
+    the virtual-model cards (#992). A known knob holding something an input cannot represent (an
+    old hand-edited blob) rides in the advanced section and its input stays Default — the next
+    save forces it to resolve, so the structured view never silently drops a stored value."""
     values = {k: _param_input_text(v) for k, v in stored.items()
               if k in KNOWN_PARAM_FIELDS and _is_param_scalar(v)}
     extras = {k: v for k, v in stored.items() if k not in values}
     chips = [f"{k} {_param_input_text(v)}" if _is_param_scalar(v)
              else f"{k} {json.dumps(v, separators=(',', ':'))}" for k, v in stored.items()]
     return {
-        "row": row,
         "values": values,
         "extra_json": json.dumps(extras) if extras else "",
         "summary": " · ".join(chips),  # no stored defaults -> empty summary -> no chip (#170)
         "has_defaults": bool(stored),
     }
+
+
+def _param_model_view(row: ServerModel) -> dict:
+    """One model row's view for the Model params page (#170)."""
+    return {"row": row, **_params_fields(stored_params(row))}
+
+
+def _profile_params_from_form(form: Any) -> str | None:
+    """Parse the /virtual form's shared generation-params fields (#992).
+
+    Returns None when the submission carried none of the params inputs (an older/partial POST), so
+    an update that did not name them leaves the stored blob alone; otherwise runs build_params on
+    the same structured knobs + custom-fields box the Model params page uses.
+    """
+    if not (any(f"f_{key}" in form for key in KNOWN_PARAM_FIELDS) or "params_extra" in form):
+        return None
+    known_raw = {key: str(form.get(f"f_{key}") or "") for key in KNOWN_PARAM_FIELDS}
+    return build_params(known_raw, str(form.get("params_extra") or ""))
 
 
 @router.post("/model-params/{row_id}")

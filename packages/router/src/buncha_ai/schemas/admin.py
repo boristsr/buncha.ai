@@ -1339,6 +1339,9 @@ class VirtualProfileCreate(BaseModel):
     name: str = Field(min_length=1, max_length=MAX_NAME_LEN)
     strategy: VirtualStrategy = VirtualStrategy.any
     entries: list[str] = Field(default_factory=list)  # ordered concrete model ids (bare or server/model)
+    # #992: generation defaults for requests through this profile; same blob rules as model params
+    # (#150/#152) and merged field by field as request > profile > answering model row.
+    params: dict[str, Any] | None = None
     share_scope: ShareScope = ShareScope.owner
     share_user_ids: list[RowIdBody] = Field(default_factory=list)  # grantees when share_scope == specific
 
@@ -1351,6 +1354,7 @@ class VirtualProfileCreate(BaseModel):
 class VirtualProfileUpdate(BaseModel):
     strategy: VirtualStrategy | None = None
     entries: list[str] | None = None
+    params: dict[str, Any] | None = None
     share_scope: ShareScope | None = None
     share_user_ids: list[RowIdBody] | None = None
 
@@ -1360,6 +1364,7 @@ class VirtualProfileOut(BaseModel):
     name: str
     strategy: VirtualStrategy
     entries: list[str]
+    params: dict[str, Any] = Field(default_factory=dict)
     owner: str | None = None
     public_id: str | None = None
     share_scope: ShareScope = ShareScope.owner

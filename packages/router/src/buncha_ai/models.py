@@ -1573,6 +1573,9 @@ class VirtualProfile(SQLModel, table=True):
     name: str = Field(index=True)  # unique per owner among live rows (see __table_args__)
     strategy: VirtualStrategy = VirtualStrategy.any
     entries_json: str = Field(default="[]", sa_column=Column(Text))  # ordered [{model, servers?}]
+    # #992: optional generation defaults for requests through this profile, merged field by field:
+    # request field > profile default > the answering model row's stored default.
+    params_json: str = Field(default="{}", sa_column=Column(Text))
     share_scope: ShareScope = ShareScope.owner
     deleted_at: datetime | None = Field(default=None, index=True)
 

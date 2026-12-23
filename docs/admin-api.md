@@ -1683,7 +1683,9 @@ only, #243), `DELETE /admin/api/v1/models/{row_id}/cost` (#229: the API's only w
 `GET /admin/api/v1/model-params/fields` (the structured-field contract an API or MCP consumer builds the
 same form from), `PATCH /admin/api/v1/model-params/{row_id}`,
 `POST /admin/api/v1/model-params/{row_id}/copy`,
-`POST /admin/api/v1/model-params/{row_id}/apply-to-server`
+`POST /admin/api/v1/model-params/{row_id}/apply-to-server`;
+**virtual-model generation defaults** (#992) live on `params` of `/admin/api/v1/virtual` and merge
+request > profile > model row, field by field
 
 **Model capability tags** (#64) — `GET /admin/api/v1/model-capabilities`,
 `GET /admin/api/v1/model-capabilities/fields` (the vocabulary, so a consumer can declare the same keys the
@@ -1986,17 +1988,21 @@ other recipients. Page equivalent: the **Notification channels** card on the Pro
 and remove, over the same code paths.
 
 ### Virtual profiles (`/virtual`)
-- `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
+- `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], params?, share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
-  model ids (bare or `server/model`).
-- **A profile carries no generation defaults (#701).** A pool chooses which models may answer the name, not
-  how they generate: a request through a profile is filled from the defaults stored on the row of the model
-  that answers it, each field injected only where the request left it **unset**, exactly as it would be on a
-  direct request to that model. So one profile name can legitimately be served with different sampling values,
-  because its entries are different models with different rows. Nothing here stores a default against a
-  profile name and nothing falls back to one — per-profile overrides were ruled a feature to design on their
-  own, not a gap to paper over. Where the values live and who may write them: *Model generation params*
-  (`/model-params`) below.
+  model ids (bare or `server/model`). `params` is the profile's generation-defaults object (#992),
+  validated by the same rules as `/model-params`; `PATCH` with `"params": null` or `{}` clears it,
+  and omitting `params` leaves it alone. The response includes `params`.
+- **A profile can carry generation defaults, merged field by field (#992).** A request through a virtual
+  model resolves each generation parameter in the order **request > profile > answering model row**: a
+  value the request itself sent wins; a parameter the request left unset takes the profile's `params`
+  value; one neither specified takes the stored default on the row of the model that actually answers it.
+  This replaces the earlier #701 rule under which a profile carried no defaults and the answering model's
+  row always supplied them; the maintainer reversed that ruling in #992 (2026-12-22) and ruled the
+  precedence in the #992 decision comment (2026-12-23). Profile defaults apply on the same
+  OpenAI-shaped generation doors as model defaults (chat completions, completions, responses, compact) —
+  not Anthropic `/v1/messages`, embeddings, images, audio, moderation or realtime. Where the values live
+  and who may write them: *Model generation params* (`/model-params`) below.
 - **Tombstone semantics (#168 gap 2):** `DELETE` tombstones the profile (`204`, idempotent on
   re-delete) instead of removing the row; tombstoned profiles are hidden from `GET` (404) and
   immutable (`410` on `PATCH`), resolve for nobody in routing, and release their `(owner, name)`
@@ -2101,12 +2107,15 @@ and remove, over the same code paths.
   and an apply that copies an already-identical blob records nothing, so a round-trip echo cannot fill
   an owner's history. The owner's own saves record nothing. Prices, by contrast, are owner-only to
   write (#243's strict answer) — see *Model prices*.
-- **A virtual model resolves to a row before these defaults are read (#701).** A profile is a pointer with
-  no defaults of its own, so a request that names one is filled from the stored defaults of the model that
-  answers it — the same values that apply when that model is called directly, with the caller's own fields
-  still winning. This is a rule about *where defaults live*, not a new precedence: no surface stores a
-  generation default against a profile name, which is what keeps the ruled-but-deferred idea of per-profile
-  overrides an additive change instead of a re-decision about who owns a model's defaults.
+- **A virtual model can carry generation defaults of its own (#992).** A request naming a profile
+  merges generation parameters **field by field** in the order
+  **request > profile > answering model row**: a request value wins, an unset field takes the
+  profile's `params`, and a field neither names takes the row's stored default of the model that
+  answers it. This reverses #701's earlier "nothing
+  falls back to a profile name" wording; profile defaults apply only on the OpenAI-shaped generation
+  doors (chat completions, completions, responses, compact), never Anthropic `/v1/messages`, embeddings,
+  images, audio, moderation or realtime. `params` on `POST`/`PATCH /virtual` takes the same object and
+  validation as `/model-params`, and is round-tripped in the config document.
 - Discovery never rewrites the column, so defaults survive re-discovery (the cost-column precedent).
   The browser surface is the **Params** page, reached from the sidebar or each server card's
   "Model params" link: each model expands into a labelled knob array (blank = grey *Default* =

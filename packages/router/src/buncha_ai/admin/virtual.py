@@ -19,6 +19,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
+from ..genparams import ParamsError, parse_params_json, stored_params
 from ..models import ProfileUser, ShareScope, User, VirtualProfile
 from ..names import public_id
 from ..proxy.eligibility import accessible_profiles, profile_is_accessible
@@ -53,6 +54,7 @@ def _to_out(profile: VirtualProfile, owner_username: str | None) -> VirtualProfi
     return VirtualProfileOut(
         id=profile.id, name=profile.name, strategy=profile.strategy,
         entries=_entries(profile.entries_json),
+        params=stored_params(profile),
         owner=owner_username,
         public_id=public_id(owner_username, profile.name) if owner_username else None,
         share_scope=profile.share_scope,
@@ -124,9 +126,16 @@ async def create_profile(
         target_error = await validate_share_targets(db, payload.share_user_ids)
         if target_error is not None:
             raise HTTPException(status_code=422, detail=target_error)
+    try:
+        params_json = parse_params_json(
+            "" if payload.params is None else json.dumps(payload.params)
+        )
+    except ParamsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     profile = VirtualProfile(
         owner_id=user.id, name=name, strategy=payload.strategy,
         entries_json=json.dumps([{"model": m} for m in payload.entries]),
+        params_json=params_json,
         share_scope=payload.share_scope,
     )
     db.add(profile)
@@ -193,10 +202,20 @@ async def update_profile(
         target_error = await validate_share_targets(db, payload.share_user_ids)
         if target_error is not None:
             raise HTTPException(status_code=422, detail=target_error)
+    params_json: str | None = None
+    if "params" in payload.model_fields_set:
+        try:
+            params_json = parse_params_json(
+                "" if payload.params is None else json.dumps(payload.params)
+            )
+        except ParamsError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload.strategy is not None:
         profile.strategy = payload.strategy
     if payload.entries is not None:
         profile.entries_json = json.dumps([{"model": m} for m in payload.entries])
+    if params_json is not None:
+        profile.params_json = params_json
     if payload.share_scope is not None:
         profile.share_scope = payload.share_scope
     db.add(profile)

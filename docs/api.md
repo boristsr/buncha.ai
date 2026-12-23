@@ -89,14 +89,15 @@ engine did not say (#66). The relay is untouched either way: `response.completed
 byte-for-byte and no usage event is stripped from a Responses stream, because nothing was injected into
 it.
 
-**Per-model generation defaults (#150)** are then filled in: when the routed model has defaults
-stored (the **Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`), every field of that
-JSON object is added to the body — but only for fields the request did **not** set. A value your
-request sent is never overwritten. This applies to chat completions, completions, and responses
-requests; embeddings, image, audio, moderation and **decision** (#913) bodies are forwarded with no
-injection, and
-warm-up probes never carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`,
-`stream`, `previous_response_id`) cannot carry a default at all.
+**Per-model generation defaults (#150)** and **virtual-model defaults (#992)** are then filled in:
+each field resolves **request > virtual model > answering model row** — a value the request sent is
+never overwritten; a field it left unset takes the profile's `params` when the request named a virtual
+model; anything still unset takes the stored default on the row of the model that answers (the
+**Params** page, or `PATCH /admin/api/v1/model-params/{row_id}`). This applies to chat completions,
+completions, and responses requests (and compact); embeddings, image, audio, moderation, **decision**
+(#913) and Anthropic `/v1/messages` bodies are forwarded with no injection, and warm-up probes never
+carry them. Request-defining fields (`model`, `messages`, `input`, `prompt`, `stream`,
+`previous_response_id`) cannot carry a default at all.
 
 **Nothing judges what one of those fields says (#504).** The router treats the values as opaque: a stored
 `reasoning_effort` is not checked against the model's declared thinking levels (#502) or against anything
@@ -293,14 +294,15 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
   to normal pool order when the signal is absent, aged out, or not part of the server's offering. This
   reduces failed/unload surprises without overriding the profile's strategy across servers.
-- **A profile name carries no generation defaults of its own (#701).** A pool decides *which models* may
-  answer the name; *how* a model generates stays with the model. A request that names a profile is filled
-  from the generation defaults stored for the model that actually answers it, each one applied only where
-  your request left that field unset — the same rule, and the same values, as calling that model directly.
-  Two pool entries with different stored defaults therefore answer the same profile request differently,
-  and that is the rule rather than an inconsistency to fix: the pointer has nothing to contribute. Send the
-  field yourself if you want one value every time; a value you sent is never overwritten. Where defaults
-  live and who may write them is `docs/admin-api.md` § *Model generation params*.
+- **A virtual model can carry generation defaults, merged field by field (#992).** A request naming a
+  profile resolves each generation parameter in the order **request > profile > answering model row**: a
+  value your request sent always wins; a field you left unset takes the profile's `params`; one neither
+  names takes the stored default on the row of the model that actually answers it. A profile default is a
+  pool-wide override, so the same profile name answers with the same value whichever entry serves it,
+  while unset fields still inherit from that entry's row. This reverses #701's earlier "a profile carries
+  none" wording. Profile defaults apply on the OpenAI-shaped generation doors only — not Anthropic
+  `/v1/messages`, embeddings, images, audio, moderation or realtime. Where defaults live and who may write
+  them is `docs/admin-api.md` § *Model generation params* and *Virtual profiles*.
 - **A virtual profile never widens a private key (#712).** A pool chooses *which models* a request is
   asked for, never *which machines* are allowed to answer: the entries are resolved inside the caller's
   authorization envelope, so a key with `privacy_mode` sees only its own servers serving them and gets

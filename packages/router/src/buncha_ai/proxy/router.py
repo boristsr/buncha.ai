@@ -76,6 +76,7 @@ from ..models import (
     Server,
     ServerModel,
     User,
+    VirtualProfile,
     utcnow,
 )
 from ..names import match_names, names_match, public_id, split_prefixed
@@ -2957,7 +2958,8 @@ def _park_is_owed_elsewhere(conv: ConvIdentity | None, choices: list[Choice], fr
 def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, raw_body: bytes,
                       payload: dict | None, endpoint: _Endpoint, path: str,
                       stream: bool, ignore_prev: bool,
-                      stream_upstream: bool = False) -> tuple[bytes, bool]:
+                      stream_upstream: bool = False,
+                      profile: VirtualProfile | None = None) -> tuple[bytes, bool]:
     """The bytes to send to `ch.server`, and whether #159's usage was asked for in them (#497).
 
     Everything in it is a fact about the *candidate*, not about the request: `resolved` is this
@@ -2978,6 +2980,10 @@ def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, r
     """
     rewrite_model = requested is not None and resolved != requested
     defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
+    if endpoint.gen_params and payload is not None and profile is not None:
+        # #992: a profile default is a pool-wide override above the answering model row's
+        # stored default, field by field; the caller's own payload still wins via setdefault.
+        defaults = {**defaults, **stored_params(profile)}
     inject_usage = (
         (stream or stream_upstream)
         and payload is not None
@@ -4233,7 +4239,8 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # machine than the one this iteration queued on, and that machine needs the same rules re-applied.
         lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
         forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body, payload,
-                                                       endpoint, path, stream, ignore_prev, lever_on)
+                                                       endpoint, path, stream, ignore_prev, lever_on,
+                                                       profile)
 
         # #165 Phase 2b: the residency decision evaluated at this dispatch boundary — would
         # letting this request onto the pair interrupt a conversation whose cached prefix is
@@ -4808,7 +4815,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 lever_on = not stream and payload is not None and stream_upstream_for(ch.server, path)
                 forward_body, inject_usage = _forward_body_for(ch, resolved, requested, raw_body,
                                                                payload, endpoint, path, stream,
-                                                               ignore_prev, lever_on)
+                                                               ignore_prev, lever_on, profile)
                 log.info("fleet_award_rehome", admitted_to=admitted_to, granted_server_id=ch.server.id,
                          server=ch.server.name, model=ch.model, queue_wait_ms=ctx.queue_wait_ms)
                 # #531: the residency question now has to be asked of *this* machine, because the one the

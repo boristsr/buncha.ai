@@ -52,24 +52,9 @@
                #76) and tabindex="-1" keeps it out of the tab sequence — tabbing runs
                input-to-input; hover/tap still reveals the hint, and ui.js preventDefaults
                the click so the badge never activates the label or submits the form. #}
-            <fieldset class="params-fields">
-              {% for f in fields %}
-                <label>
-                  <span class="params-label">{{ f.label }}
-                    <button type="button" class="tip" tabindex="-1" data-tip="{{ f.hint }}"
-                            title="{{ f.hint }}" aria-label="{% trans key=f.key %}More about {{ key }}{% endtrans %}">?</button>
-                  </span>
-                  <input type="text" name="f_{{ f.key }}" inputmode="{{ f.inputmode() }}"
-                         maxlength="32" autocomplete="off" placeholder="{{ _('Default') }}"
-                         value="{{ m['values'].get(f.key, '') }}">
-                </label>
-              {% endfor %}
-            </fieldset>
-            <details class="settings-subsection params-advanced">
-              <summary>{% trans %}Custom fields{% endtrans %} <span class="muted substate">({% trans %}engine extras, JSON{% endtrans %})</span></summary>
-              <textarea name="params_extra" rows="3" class="params-json"
-                        placeholder='{"chat_template_kwargs": {"enable_thinking": false}}'>{{ m.extra_json }}</textarea>
-            </details>
+            {% set values = m['values'] %}
+            {% set extra_json = m.extra_json %}
+            {% include "_param_fields.html" %}
             <div class="form-actions">
               <button type="submit">{% trans %}Save{% endtrans %}</button>
             </div>
