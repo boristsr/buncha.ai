@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .models import ServerModel
+from .storage_range import SQLITE_INT_MAX
 from .proxy.engines import CAP_KEYS
 from .proxy.protocols import KNOWN_PROTOCOLS
 
@@ -58,9 +59,10 @@ def validate_declared_context_length(value: object) -> int | None:
     """Validate an operator-declared context length (#1071): positive int, or None to clear."""
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0 or value > SQLITE_INT_MAX:
         raise CapabilitiesError(
-            "declared_context_length must be a positive integer, or null to clear the declaration"
+            "declared_context_length must be a positive integer within the storable range "
+            f"1…{SQLITE_INT_MAX}, or null to clear the declaration"
         )
     return value
 

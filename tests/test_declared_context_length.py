@@ -11,6 +11,7 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ServerModel
 from buncha_ai.proxy.advertised import advertised_view
+from buncha_ai.storage_range import SQLITE_INT_MAX
 from test_model_capabilities import _admin_id, _cleanup, _login, _seed_model, _seed_server
 
 
@@ -85,3 +86,44 @@ def test_advertised_window_uses_the_declared_value_over_the_engine_value():
                       declared_context_length=131072)
     _caps, ctx = advertised_view([row], "openai")
     assert ctx == 131072
+
+
+def test_declared_context_length_is_bounded_by_the_storable_integer_range():
+    admin = _admin_id()
+    sid = _seed_server(f"ctx-bound-{uuid.uuid4().hex[:8]}", admin)
+    row = _seed_model(sid, "deepseek-chat")
+    try:
+        out = _set(row, declared_context_length=SQLITE_INT_MAX)
+        assert out["declared_context_length"] == SQLITE_INT_MAX
+
+        with TestClient(app) as c:
+            _login(c)
+            too_big = SQLITE_INT_MAX + 1
+            assert c.patch(
+                f"/admin/api/v1/model-capabilities/{row}",
+                json={"declared_context_length": too_big},
+            ).status_code in (400, 422)
+
+            # The HTML form path goes through the same validator and leaves the stored value alone.
+            csrf = c.cookies.get("lr_csrf")
+            r = c.post(
+                f"/models/{row}/context",
+                data={"declared_context_length": str(too_big), "csrf_token": csrf},
+                follow_redirects=True,
+            )
+            assert r.status_code == 200
+        assert _set(row)["declared_context_length"] == SQLITE_INT_MAX
+
+        # A valid form value is stored.
+        with TestClient(app) as c:
+            _login(c)
+            csrf = c.cookies.get("lr_csrf")
+            r = c.post(
+                f"/models/{row}/context",
+                data={"declared_context_length": "131072", "csrf_token": csrf},
+                follow_redirects=True,
+            )
+            assert r.status_code == 200
+        assert _set(row)["declared_context_length"] == 131072
+    finally:
+        _cleanup([sid])
