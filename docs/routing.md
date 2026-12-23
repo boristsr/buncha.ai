@@ -217,7 +217,10 @@ Servers taken out of rotation by a policy guard are invisible at step 2 as disab
 (#277's private-address guard at save time, **#289**'s standing address check on the health cadence,
 which disables a host under its own guard cause and leaves it until a person re-enables it — a failed
 lookup is an outage, not a violation). Nested routers are refused unless `allow_nested_router`
-(#139, #296). Tombstoned servers and models (#168, #88) are excluded by the queries that find them.
+(#139, #296). Tombstoned servers and models (#168, #88) are excluded by the queries that find them, and a
+discovery cycle that finishes after a deletion writes nothing onto the tombstone (#973): the cascade has
+already deleted the machine's model rows, so an upsert there would create live rows for a server that no
+longer exists.
 
 **Where these rows come from since #630.** The live `Server` rows, the caller's `ServerUser` grants, and
 the `ServerModel` rows for the id being asked for are read once and kept in-process
