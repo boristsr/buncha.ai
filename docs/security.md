@@ -601,8 +601,9 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   the shape of that answer depends on the door (§9). The realtime socket re-checks the key on each
   turn, so revoking a key closes a socket that was already upgraded.
 * The admin **REST** API (`/admin/api/v1/…`) authenticates with a session cookie or an
-  `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE), so it does not
-  rely on CSRF.
+  `lr-admin-…` Bearer token. It is state-changing-by-verb (POST/PUT/DELETE) and carries no CSRF
+  field — its bodies are documents an agent builds, not forms — so what stops a cross-site write is
+  the origin floor in `admin/origin_guard.py` (#964), described in §10.
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
@@ -652,6 +653,9 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   maintainer ruled the ranking is worth the exposure on the reading that a fleet here is colleagues on
   one deployment rather than tenants who do not trust each other, and recorded it on #645 rather than
   letting it be inferred from the code.
+  The ranked bars #990 added to the top of each board disclose nothing beyond that ruling: a bar is
+  drawn for an entry the table underneath already lists, and carries that row's name and figure as
+  text, so a viewer who cannot see a name in the table cannot see it in the graph either.
   Consent is **opt-out, not opt-in**: an account is listed until it checks *Hide me from the
   leaderboard* on its Profile page, which removes its user row, the servers it owns and the keys it
   issued from all five boards together, across every window — the boards read the request log live
@@ -886,7 +890,12 @@ settings form and the bulk config import (`admin/server_authority.py`):
   `notify_server_edit_enabled` is on. Revocation, disable, a forced model re-probe, a name roll and
   delete are recorded too — those are admin levers an owner cannot otherwise see. An owner editing
   their own server writes no row, and switching the notification off hides the notice but never the
-  record.
+  record. The card's line is **dismissable** (#978): `POST /servers/{id}/edits/dismiss` stamps
+  `server.edits_acknowledged_at` and the card stops showing an edit at or before that instant. A stamp
+  is a cutoff, not a deletion — the trail page, the REST door and the trail after a tombstone read
+  every row whatever the stamp says — and the next foreign edit is later than it, so the alert returns
+  by itself: this is acknowledgement, not a mute. Owner only, not owner-or-admin, because an
+  administrator clearing a notice addressed to someone else would hide it before that person read it.
 - **Names stay the operator's** (`name`, `display_name`), because a fleet is identified by its names —
   with the same slug and collision checks, and with the rename recorded: it changes the
   `<server>/<model>` ids clients address.
@@ -1532,7 +1541,9 @@ before the guard existed is reprinted as one argument rather than as a second co
 working deployment. The image and the container-name prefix are the same line of the same command, so
 `tunnel_image` is validated at the write as an image reference and `tunnel_container_name` as a
 Docker-legal name (#780's rule for `public_url`, applied to two settings that had only "non-empty"); the
-generated name is coerced as well.
+generated name is coerced as well. `public_url` is held to the same character set at the write (#1008):
+it is printed as a command argument in the client configs, where the Claude Code card quotes nothing, so
+a value that names an address and still splits a shell used to store and be shown as if it worked.
 
 All four doors check it: REST create and PATCH, the register and edit forms, and both config-import
 doors on create and on update. A refusal is `422` on the REST API, an error flash on the page, a skipped
@@ -1815,7 +1826,12 @@ waved through.
 `trusted_proxy_cidrs` decides when a forwarded header counts as the client address at all (#443):
 
 * **empty** (default) — the direct TCP peer (`request.client`), which a client cannot forge. No
-  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here.
+  `X-Forwarded-For` is read, so a router reachable directly needs nothing set here. uvicorn's own
+  forwarded-header middleware is what would break that claim: it ships on, and rewrites
+  `request.client` from `X-Forwarded-For` for any peer in its `forwarded_allow_ips` (default
+  `127.0.0.1,::1`), so a same-host proxy would make an empty list here believe a caller's header.
+  `main.serve()` passes `proxy_headers=False` (#982); starting the router with `--proxy-headers`
+  re-enables it and overrides this rule.
 * **a list of addresses or CIDR ranges** — a connection from one of them has its chain read from the
   **right**: the first entry that is not itself a listed proxy is the client address. Everything else
   keeps the TCP peer. Behind a proxy you list the proxy, because an entry is what makes its header
@@ -2057,6 +2073,20 @@ no other module can test.
   server hosts — and the truncation is logged with the count that was dropped.
   `tests/test_probe_response_bounds.py` pins both, including that a *valid* multi-megabyte model list is
   refused rather than parsed into rows nobody loaded.
+* **An alert delivery takes its target's status line and nothing else (#1003).** The two outbound
+  notification paths — a per-account Discord webhook (`notify/channels.py`) and Gotify
+  (`notify/providers.py`) — used plain `client.post` as well, and neither of them reads an answer: the
+  status code, the reason phrase and the request URL are the whole requirement. A target that replied to
+  an alert with 32 MB therefore held 32 MB in this process for nothing (measured: 33,554,432 bytes read,
+  a traced peak of 71 MB), against an address the account supplied itself, on a path that runs for every
+  alert somebody is subscribed to. Both now stream the POST and hang up at the head, so the bound on
+  that read is **zero bytes** rather than a ceiling to tune — `read_bounded` is the right shape only
+  where a body is actually read. What the change had to keep: a `4xx` still reported with its code and
+  its target redacted the way each path redacts it (#274's Discord rule), the request the target sees
+  unchanged with Gotify's token still in its header, and a silent target still failing inside the
+  delivery patience (`deliver`'s `timeout_s`, 5 s by default). `tests/test_notify_reply_not_buffered.py`
+  pins each of those, measuring the read by counting bytes the target managed to hand over rather than by
+  a memory peak.
 
 ---
 

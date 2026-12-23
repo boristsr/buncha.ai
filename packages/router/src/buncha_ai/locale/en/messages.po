@@ -524,6 +524,12 @@ msgstr ""
 "load, models and metrics are all shown to you."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
+msgid "owned by %(name)s"
+msgstr "owned by %(name)s"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it and see "
@@ -3486,6 +3492,28 @@ msgstr ""
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Leaders"
+msgstr "Leaders"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+msgstr ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+msgstr "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "The bars show: %(word)s"
+msgstr "The bars show: %(word)s"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "#"
 msgstr "#"
 
@@ -3789,11 +3817,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "owned by %(name)s"
-msgstr "owned by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
@@ -6591,6 +6614,20 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Full edit history"
 msgstr "Full edit history"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "Dismiss"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"

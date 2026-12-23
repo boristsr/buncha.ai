@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 from fastapi import Request
 
 from .config import Settings
+from .net import client_scheme
 
 # A host[:port] is all a `ROUTER_URL` may carry (#951). `tunnel_ws_url` puts this inside the generated
 # command whenever `public_url` is unset, so its authority came from the request. Starlette parses the
@@ -40,7 +41,10 @@ def tunnel_ws_url(settings: Settings, request: Request | None = None) -> str:
     """Public wss://…/tunnel URL for the agent's ROUTER_URL."""
     base = settings.public_url
     if not base and request is not None:
-        scheme = "https" if request.url.scheme in ("https", "wss") else "http"
+        # #982: the scheme comes from `net.client_scheme`, not `request.url.scheme`. uvicorn used to
+        # rewrite that from `X-Forwarded-Proto` for any loopback peer, which is the same middleware
+        # that would hand a caller's `X-Forwarded-For` to `net.client_ip`; it is off at launch.
+        scheme = client_scheme(request, trusted_proxies=settings.trusted_proxy_cidrs)
         netloc = request.url.netloc
         if not _CLEAN_NETLOC.match(netloc):
             netloc = f"localhost:{settings.port}"

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import json
 import random
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import websockets
@@ -20,6 +21,14 @@ from .buildinfo import agent_build
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+def redact_url(url: str) -> str:
+    """A URL that is safe to log: credentials and query string removed (#274, #275)."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
     "te", "trailers", "transfer-encoding", "upgrade", "host", "content-length",
@@ -137,7 +146,8 @@ async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
                     ping_interval=20,
                     ping_timeout=20,
                 ) as ws:
-                    log.info("connected", router_url=router_url, engine_url=engine_url,
+                    log.info("connected", router_url=redact_url(router_url),
+                             engine_url=redact_url(engine_url),
                              agent_version=version, agent_build=build.as_log())
                     backoff = 1.0  # reset after a successful connect
                     # `agent_build` is new (#626) and the hello frame is not version-gated: a router

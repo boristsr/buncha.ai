@@ -381,20 +381,30 @@ async def deliver(
         )
         return True
     if row.provider == "discord":
-        async with httpx.AsyncClient(timeout=timeout_s, transport=transport) as client:
-            response = await client.post(target, json=discord_body(event))
-        if response.status_code >= 400:
-            # The request URL here *is* the credential — its path is the webhook token — so the message
-            # names the code and `masked_target`'s answer (scheme, host, path replaced), not
-            # `redact_url`'s, which keeps the path. That is #274's rule with its one blind spot closed:
-            # redaction built for a query string and userinfo does not cover a secret in the path.
-            raise httpx.HTTPStatusError(
-                f"Discord answered {response.status_code}"
-                f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
-                f" for {masked_target(str(response.request.url))}",
-                request=response.request,
-                response=response,
-            )
+        async with (
+            httpx.AsyncClient(timeout=timeout_s, transport=transport) as client,
+            # Streamed, and never read (#1003). `client.post` is httpx's buffered call: it puts the
+            # target's whole body in RAM before the caller sees a status line. Nothing here looks at
+            # that body — only `status_code`, `reason_phrase` and the request URL — so a webhook that
+            # answers a notification with 32 MB cost this process 32 MB it never touched, and one that
+            # answers forever cost it a delivery that never reported. Asking for the head and hanging up
+            # is the whole requirement. #949's `read_bounded` is the right ceiling where a body *is*
+            # read; here the honest bound is zero.
+            client.stream("POST", target, json=discord_body(event)) as response,
+        ):
+            if response.status_code >= 400:
+                # The request URL here *is* the credential — its path is the webhook token — so the
+                # message names the code and `masked_target`'s answer (scheme, host, path replaced),
+                # not `redact_url`'s, which keeps the path. That is #274's rule with its one blind
+                # spot closed: redaction built for a query string and userinfo does not cover a
+                # secret in the path.
+                raise httpx.HTTPStatusError(
+                    f"Discord answered {response.status_code}"
+                    f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
+                    f" for {masked_target(str(response.request.url))}",
+                    request=response.request,
+                    response=response,
+                )
         return True
     raise ValueError(f"no delivery path for provider '{row.provider}'")
 

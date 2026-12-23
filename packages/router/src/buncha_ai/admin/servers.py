@@ -43,7 +43,7 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server, engine_can_be_asked_now, nested_router_verdict
-from ..proxy.eligibility import model_is_available
+from ..proxy.eligibility import liveness_reason, model_is_available
 from ..proxy.protocols import stored_protocols
 from ..proxy.route_gaps import route_gaps
 from ..proxy.route_matrix import (
@@ -137,6 +137,39 @@ def _windows_of(server: Server) -> list[dict[str, Any]]:
     return share_windows.payloads_of(server.share_windows_json)
 
 
+# The two halves that are not liveness, so `proxy/eligibility.py` has nothing to say about them (#934).
+# Spelled here for the same reason the liveness codes are spelled there: one place, one string, and a
+# reader of the row learns which of the two modules to go and fix.
+ROUTABLE_DELETED = "deleted"
+ROUTABLE_NO_AVAILABLE_MODEL = "no_available_model"
+
+
+def routable_reason(
+    server: Server, *, owner_active: bool, model_count: int
+) -> str | None:
+    """Why this row routes nothing, or `None` when it routes something.
+
+    `routable` (#61) is a conjunction of five facts, and before #934 a row reported only the conjunction:
+    every fact but one was true, and nothing named the one that was not. This names it, in the order
+    routing declines the machine — the tombstone, then eligibility's four gates in their own order
+    (`proxy/eligibility.py::liveness_reason`), then the #99 model count — so the reason a caller reads is
+    the first rule the request path would hit, not an arbitrary member of the failing set.
+
+    Deliberately **one** code, not the list of everything that is wrong. The question this answers is "what
+    do I do first", and a row with two faults still routes nothing until the first is cleared. The
+    remaining facts stay readable on the same row as their own fields (`enabled`, `status`, `online`,
+    `model_count`, `owner_active`, `deleted`); this field is the pointer, not the summary.
+    """
+    if server.deleted_at is not None:
+        return ROUTABLE_DELETED
+    reason = liveness_reason(server, owner_active=owner_active)
+    if reason is not None:
+        return reason
+    if model_count <= 0:
+        return ROUTABLE_NO_AVAILABLE_MODEL
+    return None
+
+
 def _to_out(
     server: Server, model_count: int, *, owner_active: bool, route_matrix: str
 ) -> ServerOut:
@@ -148,22 +181,14 @@ def _to_out(
     `load_matrices` for a list.
     """
     online = registry.is_online(server.id)
-    # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
-    # connection **and** without the degraded mark (#556); a direct server is live unless it is
-    # degraded. The two halves answer different failures — a dead tunnel link, and a dead engine
-    # behind a live link — and both disqualify, because #121's degraded mark is documented as the
-    # thing that excludes a server from routing, in both modes.
-    live = (
-        server.status != ServerStatus.degraded
-        and (server.connect_mode != ConnectMode.tunnel or online)
-    )
-    # `routable` is the confirm signal an agent polls for (#61): enabled + live + at least one
-    # *available* model (#99) + an owner whose account may route (#292). `owner_active` is a required
-    # parameter for the same reason `is_live` takes one — a default of True would let a caller that
-    # never looked at the account report a parked server as routable.
-    routable = bool(
-        owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
-    )
+    # `routable` is the confirm signal an agent polls for (#61) and `routable_reason` is the sentence beside
+    # it (#934). One call produces both, and `routable` is read off the reason rather than computed beside
+    # it: the field an agent polls and the field that explains it then cannot disagree about a row, which is
+    # the failure #934 measured — a server reading `status: online`, `online: true`, `model_count: 1` and
+    # `routable: false` with nothing naming the false half, so the operator went looking for a dead tunnel
+    # and the machine's switch had been off for a month. See `routable_reason` for the vocabulary.
+    reason = routable_reason(server, owner_active=owner_active, model_count=model_count)
+    routable = reason is None
     # #434: the lever's stored value, what it means in effect, and whose verdict that was — computed once
     # here so the API, the page and the proxy cannot disagree about a row.
     stream_effective, stream_reason = stream_to_upstream_state(server)
@@ -206,6 +231,7 @@ def _to_out(
         nested_router=nested_router_verdict(server),
         model_count=model_count,
         routable=routable,
+        routable_reason=reason,
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,

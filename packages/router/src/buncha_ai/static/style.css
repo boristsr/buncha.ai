@@ -572,6 +572,33 @@ a.bar-col:hover, a.bar-col:focus-visible { outline: 2px solid var(--accent); out
 /* #234: route gaps get their own band (amber, above the faults) rather than a share of the red one. */
 .bar-gap { width: 100%; background: var(--warn); border-radius: 2px 2px 0 0; }
 .chart-legend { margin-top: 0.4rem; font-size: 0.8rem; }
+/* #990: the leaderboard's ranked bars. Horizontal and one row per entry, because on this page the
+   label is the thing being compared; `.chart` above is vertical because on Analytics the *bucket* is
+   the thing and the label is a timestamp a reader skims past.
+   Three rules the layout has to keep:
+   - the name column is bounded (`minmax`/`14rem`) with an ellipsis, or one long generated server
+     name would push every bar on the page to the right and the bars would stop aligning with each
+     other, which is the only thing that makes them comparable;
+   - the track has a background and the fill a `min-width`, so a nonzero entry far below the leader
+     stays visible instead of vanishing at 0.4%, while a genuine 0 draws no fill at all and reads as
+     nothing rather than as something small;
+   - the figure is a tabular-numeral text cell, not a bar label: length is the second channel here,
+     never the first. */
+.leaders {
+  display: flex; flex-direction: column; gap: 0.35rem;
+  padding: 0.6rem 0.7rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+}
+.leader-row {
+  display: grid; grid-template-columns: minmax(6rem, 14rem) minmax(0, 1fr) auto;
+  align-items: center; gap: 0.6rem;
+}
+.leader-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.leader-track {
+  display: block; height: 0.7rem; background: var(--well);
+  border: 1px solid var(--border); border-radius: 4px; overflow: hidden;
+}
+.leader-fill { display: block; height: 100%; min-width: 2px; background: var(--accent); }
+.leader-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Admin CRUD pages (§10.1) */
 select, textarea {
@@ -701,6 +728,10 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
    amber rather than the muted prose of the other hints. */
 .admin-edit-note { color: var(--warn); font-size: 0.8rem; margin: 0.35rem 0 0; }
 .admin-edit-note strong { color: var(--warn); }
+/* #978: the Dismiss control under that line. Small and quiet — it clears an alert, it is not an
+   action over the machine — and pulled up to the note so the pair reads as one thing. */
+.admin-edit-dismiss { margin: 0.15rem 0 0; }
+.admin-edit-dismiss .btn-secondary { font-size: 0.75rem; padding: 0.15rem 0.5rem; }
 
 /* #102: the expanded server card groups its settings into labelled fieldsets (grid rows, so a
    phone-width card wraps cleanly) instead of one long inline dump. */
@@ -716,26 +747,56 @@ button.switch:hover .switch-track { filter: brightness(1.2); }
 }
 .settings-group .span-all { grid-column: 1 / -1; }
 /* #671: a control an admin may read but not move renders disabled rather than absent, so a foreign
-   card shows the whole configuration instead of a sentence about parts of it. Browsers grey a
-   disabled input by default, which is not enough here: the default varies, and a value has to stay
-   *readable* — that is the entire point of showing it. So the text keeps full contrast, the dashed
-   border and the muted label say the field is not yours, and a checkbox (which has no border to
-   dash) gets a tinted well and a slightly reduced opacity instead. */
-.server-form input:disabled, .server-form select:disabled, .server-form textarea:disabled {
-  color: var(--fg); opacity: 1; cursor: default;
-  border-style: dashed; background: var(--well);
+   card shows the whole configuration instead of a sentence about parts of it.
+   #976: and #671's marker never reached the eye. Measured on a rendered foreign card (Playwright,
+   light palette), the owner-only `engine_url` box and the editable `max_concurrent` box beside it came
+   back with the *same* text colour rgb(23,29,38), the *same* fill rgb(238,241,245), and borders of the
+   *same* colour rgb(214,219,228) differing only in dash pattern — `--well` is what every editable
+   input is already filled with, so the tint #671 added was the tint the field already had. One pixel
+   of dash pattern is not a signal, and the maintainer's read of that card was exactly that: "nothing
+   greys them out so it's visually clear they are read only".
+   So a read-only control now gives up the two things that make a box look fillable — the well and the
+   frame — and keeps its value at full contrast on a dashed baseline. The value is the whole reason the
+   field is on the page (#671's ruling: show it, do not describe it), so the control is made inert by
+   taking its box away, not by fading its text. `not-allowed` says it again where a pointer can say
+   anything, and the label above already greys. A `select` loses its arrow as well, because a browser
+   paints that arrow as part of the control and it would go on advertising a dropdown that refuses to
+   open. */
+.server-form input:disabled:not([type="checkbox"]),
+.server-form select:disabled,
+.server-form textarea:disabled {
+  color: var(--fg); opacity: 1; cursor: not-allowed;
+  background: transparent; border-radius: 0; padding-left: 0.15rem;
+  border-color: transparent; border-bottom-color: var(--muted); border-bottom-style: dashed;
+  /* Blink's own `:disabled` rule paints a control's text with a 33 %-alpha fill, and it only shows
+     through once the native widget is gone: a `select` with `appearance: auto` draws its own label and
+     ignores this, which is why #671's version looked fine and this one printed an empty baseline.
+     Setting the fill back to the text colour is what keeps the value readable — the point of the field. */
+  -webkit-text-fill-color: var(--fg);
 }
-.server-form label:has(> input:disabled), .server-form label:has(> select:disabled) { color: var(--muted); }
-/* A disabled checkbox has no border to dash, so it reads as "not yet ticked" rather than "ticked
-   but not yours" unless something marks it: a filled well behind the box and the whole row eased
-   back. The row also gets room to breathe — in a 150 px grid cell the label wrapped to three lines
-   beside the state prose (#671's first screenshot measured 155x287 for one row). */
+.server-form select:disabled { -webkit-appearance: none; appearance: none; }
+.server-form label:has(> input:disabled), .server-form label:has(> select:disabled),
+.server-form label:has(> textarea:disabled) { color: var(--muted); }
+/* A disabled checkbox has no frame to take away, so it gets the opposite: something drawn around it
+   that is not there on an editable box. Without this an unchecked read-only box is pixel-identical to
+   an unchecked editable one, which is the worst case of this ticket — the admin cannot tell "the owner
+   left this off" from "this is not yours to set". The row is eased back too, and gets room to breathe:
+   in a 150 px grid cell the label wrapped to three lines beside the state prose (#671's first
+   screenshot measured 155x287 for one row). */
 .server-form input[type="checkbox"]:disabled {
-  accent-color: var(--muted); opacity: 0.7;
-  background: var(--well); border-radius: 3px;
+  accent-color: var(--muted); opacity: 0.75; cursor: not-allowed;
+  outline: 1px dashed var(--muted); outline-offset: 2px; border-radius: 3px;
 }
 .server-form .subcheck-row:has(input:disabled) { opacity: 0.8; align-items: flex-start; }
 .server-form .subcheck-row:has(input:disabled) label.checkbox { gap: 0.5rem; }
+/* #976: the sentence that explains an inert field is #671's wording, unchanged; what changed is where it
+   sits. Its own block with a rule down its left, so it reads as the caption of the fields under it
+   rather than as the tail of the paragraph above. `display: block` because `small` is inline, and it
+   stays inside that paragraph's grid cell — see the template note for what moving it costs. */
+.server-form .readonly-note {
+  display: block; margin-top: 0.4rem;
+  border-left: 3px solid var(--muted); padding-left: 0.5rem;
+}
 /* #220: the Regenerate dice beside a name box and the public-id warning it reveals. Both arrive
    `hidden` from the template — the dice because only ui.js can answer its click, the warning
    because it describes a change that has not been made yet — so `hidden` wins over the grid. */

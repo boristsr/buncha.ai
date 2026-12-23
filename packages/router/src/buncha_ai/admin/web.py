@@ -1013,7 +1013,13 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
     the friendly check above and here, which is precisely the window this closes.
     """
     async with get_session_factory()() as session:
-        claim = await session.execute(
+        # `exec`, not `execute`: SQLModel deprecates its session's inherited `execute()`, and `ty`
+        # (the third gate, `make tycheck`) fails the build on it even though mypy passes. `exec()` is
+        # what the rest of this repo does for a write — `routing/pins.py::clear_persisted` reads
+        # `result.rowcount` off it the same way — and it keeps #947's two properties: the session is
+        # empty here, so autoflush writes nothing ahead of the claim, and the account insert below
+        # stays in this transaction.
+        claim = await session.exec(
             update(InviteCode)
             .where(InviteCode.code == code,
                    InviteCode.expires_at > utcnow(),
@@ -1026,7 +1032,7 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
         session.add(user)
         await session.flush()
         session.add(InviteUse(code=code, user_id=user.id))
-        await session.execute(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
+        await session.exec(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
         await session.commit()
         return user
 
@@ -2385,11 +2391,18 @@ async def leaderboard_page(
     # or the first of those clicks would answer a wider question than the one they asked. Empty when the
     # board is un-narrowed, so no link carries a dangling `&model=`.
     model_query = f"&amp;model={quote(narrowed, safe='')}" if narrowed else ""
+    # The graph and the table are the same rows (#990): the bars are the leading entries of `rows`,
+    # sized against the leader. Assembled here rather than in the template because "which key of a
+    # board row holds this metric's figure" is the analytics module's knowledge — it is the same
+    # mapping `LEADERBOARD_METRICS` and `_LEADERBOARD_ORDER` encode for SQL — and a template that
+    # restated it would be a third copy to disagree when the next metric lands.
+    leaders, ranked_total = analytics.leaders_chart(rows, metric)
     return render(
         request, "leaderboard.html", user=user, window=window, metric=metric,
         metric_asked=metric_asked, metric_fell_back=bool(metric_asked) and metric_asked != metric,
         board=board_label,
         metrics=list(analytics.LEADERBOARD_METRICS),
+        leaders=leaders, ranked_total=ranked_total,
         rows=rows, period=_period_label(since, until), note=note,
         period_scope=_period_scope(since, until, window),
         view_query=_bounds_query(since, until, window),
@@ -3460,7 +3473,15 @@ async def _render_servers(
     # query for the whole page, newest edit per server. Only the owner is told: rows are filtered to
     # servers they own, so a grantee never reads another account's operating history (#206's read
     # rule), and an owner's own edits write no rows, so a clean server carries no line.
-    admin_edits = await latest_edits(db, [s.id for s in servers if s.owner_id == user.id and s.id is not None])
+    owned = [s for s in servers if s.owner_id == user.id and s.id is not None]
+    admin_edits = await latest_edits(
+        db,
+        [s.id for s in owned],
+        # #978: the owner's dismiss stamp per server, so a line they have dismissed stays gone until
+        # somebody edits the machine again. Only servers they own carry a stamp, because only they can
+        # see the line.
+        {s.id: s.edits_acknowledged_at for s in owned if s.edits_acknowledged_at is not None},
+    )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
@@ -3550,6 +3571,57 @@ async def server_edit_trail(    request: Request,
         limit=_TRAIL_PAGE_LIMIT,
         mine=server.owner_id == user.id,
         deleted=server.deleted_at is not None,
+    )
+
+
+@router.post("/servers/{server_id}/edits/dismiss")
+async def server_edit_dismiss(
+    request: Request,
+    server_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """#978: stamps "I have read the administrator's changes to this machine" on the owner's server.
+
+    Owner only, not owner-or-admin. The card's line exists so an owner learns that somebody else
+    touched their machine; an administrator clearing it for them would remove the notice before the
+    person it is addressed to has read it, which is the opposite of what #243 D ruled. An administrator
+    who wants to see the trail has the trail page and the REST door, and needs no stamp.
+
+    Writes one timestamp and nothing else. The recorded rows are audit (#243 D) and stay readable
+    everywhere; a dismiss that cleared nothing says so with an `info` flash rather than claiming a
+    success the reader cannot see, the pattern `clear_sign_in_failures` uses.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db, include_deleted=True)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if server.owner_id != user.id:
+        return await _redirect(
+            request, "/servers", category="error",
+            message="Only the owner can dismiss this notice. The changes are recorded either way — "
+                    "you can read the full trail, but clearing the alert is the owner's decision.",
+        )
+    sid = server.id
+    if sid is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    latest = await latest_edits(db, [sid])
+    if not latest:
+        # Nothing to acknowledge: an owner's own edits write no rows, so a clean card never shows the
+        # line and reaching here means the card changed under the click.
+        return await _redirect(
+            request, "/servers", category="info",
+            message="There is nothing to dismiss on this server — no administrator has changed it.",
+        )
+    server.edits_acknowledged_at = utcnow()
+    await db.commit()
+    return await _redirect(
+        request, "/servers", category="success",
+        message=f"Hid the notice about {latest[sid]['actor_name']}'s changes. A later change "
+                "to this server shows it again.",
     )
 
 

@@ -385,6 +385,15 @@ class ServerOut(BaseModel):
     # (enabled + live + has models + not deleted + owner account live, #292).
     model_count: int = 0
     routable: bool = False
+    # Why the field above is false, and None when it is true (#934). One code — the first rule the request
+    # path would decline this machine on — because #61's `routable` is a conjunction of five facts and a row
+    # reporting only the conjunction sent operators looking at the wrong half: server 1 read `status:
+    # online`, `online: true`, `model_count: 1`, `routable: false` with `guard_reason: null`, and the switch
+    # had been off since 2026-11-24. `owner_parked` / `disabled` / `degraded` / `link_down` are eligibility's
+    # four gates in the order it checks them; `deleted` and `no_available_model` are the row's own two.
+    # Read-only, like `owner_active`. Read it beside the fields it summarises rather than instead of them:
+    # it names the first fault, and a row can hold more than one.
+    routable_reason: str | None = None
     # Per-server model availability control (#99): mode + the selected *bare* engine ids.
     model_access_mode: ModelAccessMode = ModelAccessMode.blocklist
     model_selection: list[str] = Field(default_factory=list)

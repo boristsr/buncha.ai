@@ -159,6 +159,13 @@
     <table class="data server-stats">
       <thead>
         <tr>
+          {# #979: this sentence describes the **grantee's** chip, and the admin's foreign rows now carry
+             `owned by …` instead of `shared` — see the chip below for why. Left as the corpus holds it on
+             purpose: re-wording a shipped message id makes its entry `fuzzy`, which falls back to English
+             and takes `pir` off the 100 % its tests pin, so a header sentence costs a
+             `scripts.locale.author` pass rather than an edit. Nothing here contradicts it — on an admin's
+             table the chip they were told about simply isn't there, and their own chip's tooltip answers
+             the question in full. -#}
           <th title="{% trans %}The server's label, then the slug clients address it by — the server's name, a slash, then the model. A &#8220;shared&#8221; chip names the account that owns it; its capacity, load and windowed figures stay theirs.{% endtrans %}">{% trans %}Server{% endtrans %}</th>
           <th title="{% trans %}Health as the monitor last saw it, plus a second badge when the engine is out of rotation, both refreshed by the live poll without a reload. &#8220;unreachable&#8221; means the monitor could not reach the engine, so the router takes it out of routing and retries it automatically. The badge beside it names who stopped the server and why: &#8220;disabled&#8221; is its owner's switch, &#8220;guard off&#8221; the private-engine URL switch, &#8220;address off&#8221; the engine-address guard. A status alone is not a promise that this machine takes requests: disabling leaves the health status alone.{% endtrans %}">{% trans %}Status{% endtrans %}</th>
           <th title="{% trans %}Live scheduler state, not windowed: requests running now / waiting for a slot, against this server's concurrency cap.{% endtrans %}">{% trans %}Active / Queued{% endtrans %}</th>
@@ -212,9 +219,32 @@
                      they share?" was "then don't". What stays withheld is the operating picture, so
                      the tooltip says both halves on the spot rather than leaving a grantee to infer
                      which is which. An admin's wording differs only because nothing is hidden from
-                     them, and a tooltip must not claim otherwise. #}
+                     them, and a tooltip must not claim otherwise.
+
+                     #979: **the chip's word states the viewer's relationship, not a sharing claim.**
+                     Both kinds of foreign row used to read `shared`. `analytics._visible_servers` filters
+                     only for a non-admin, so an admin sees every server in the fleet whether or not its
+                     owner shares anything: on the Dashboard, the Servers table and Analytics a machine
+                     registered `share_scope: owner` — offered to nobody — was labelled shared, and so was
+                     every other account's. `shared` stays where it is true: a non-admin's foreign row
+                     exists **because** something shares it with them, so for them the word answers their
+                     question. An admin is granted nothing — their row exists because of a role — so theirs
+                     names the owner and says nothing about sharing, reusing the message id
+                     `model_params.html` already prints for that same statement so two pages cannot name one
+                     fact two ways. Nothing here reads the scope, deliberately: the scope is the owner's
+                     decision, which is why #687 gates the scope badge on `mine`, and #693 forbids a scope
+                     word on a machine whose sharing window is shut — a chip that cannot be true at some
+                     hour is not worth having. When the owner cannot be named (a row whose owner account is
+                     gone) the admin's chip is absent rather than falling back to `shared`: the word is the
+                     claim this ticket closes, and the name was the chip's only other content. #}
                   {% set admin_viewer = admin_view %}
-                  <span class="tag" title="{% if admin_viewer %}{% trans name=s.owner %}Owned by {{ name }}. As an admin you read this server in full: its capacity, load, models and metrics are all shown to you.{% endtrans %}{% else %}{% trans name=s.owner %}Owned by {{ name }}, who shares it with you. You may route to it and see whether the health monitor reaches it; its capacity, load, models and metrics stay its owner's.{% endtrans %}{% endif %}">{% trans %}shared{% endtrans %}{% if s.owner %} · {{ s.owner }}{% endif %}</span>
+                  {% if admin_viewer %}
+                    {% if s.owner %}
+                      <span class="tag" title="{% trans name=s.owner %}Owned by {{ name }}. As an admin you read this server in full: its capacity, load, models and metrics are all shown to you.{% endtrans %}">{% trans name=s.owner %}owned by {{ name }}{% endtrans %}</span>
+                    {% endif %}
+                  {% else %}
+                    <span class="tag" title="{% trans name=s.owner %}Owned by {{ name }}, who shares it with you. You may route to it and see whether the health monitor reaches it; its capacity, load, models and metrics stay its owner's.{% endtrans %}">{% trans %}shared{% endtrans %}{% if s.owner %} · {{ s.owner }}{% endif %}</span>
+                  {% endif %}
                 {% endif %}
                 {#- #194: the connect mode is withheld from a viewer who does not own the server
                     (the shared stats rows null it with the rest of the owner-only set), so the

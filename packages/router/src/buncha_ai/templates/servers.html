@@ -437,6 +437,21 @@
                owner still finds out without asking an administrator (#243 D). #}
             <a href="/servers/{{ s.id }}/edits"{% if mine %} title="{{ _('You can put any of it back: only an owner re-enables a server, re-points its engine, or mints its token.') }}"{% endif %}>{% trans %}Full edit history{% endtrans %}</a>.
           </p>
+          {% if mine %}
+            {# #978: the line used to be permanent — one administrator change to a machine nobody
+               touched again sat on its owner's card forever. Dismissal stamps a cutoff, so it clears
+               without deleting anything: the trail page, the REST door, and the trail after a
+               tombstone (#168) all still list every row, and the next foreign edit is later than the
+               stamp, so the notice returns by itself. It is not a mute, and the tooltip says so
+               because "Dismiss" on an audit notice reads like delete otherwise. #}
+            <form method="post" action="/servers/{{ s.id }}/edits/dismiss" class="inline admin-edit-dismiss">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn-secondary"
+                      title="{{ _('Hide this line. Nothing is deleted: every change stays on the full edit history page and over the API, and a new change to this server shows this line again.') }}">
+                {% trans %}Dismiss{% endtrans %}
+              </button>
+            </form>
+          {% endif %}
         {% endif %}
         <details class="server-settings">
           {# #102: a plain & in the Jinja string — autoescape emits the single entity. The old
@@ -517,12 +532,18 @@
                     <small class="muted picker-more">
                       {% trans trimmed %}This server belongs to another user. You may reduce what the cluster asks of it — lower its concurrency, make it a less preferred node, hide its models, disable it — and rename it. Its engine URL, engine key, protocol pin and tunnel token stay theirs: to stop the server without taking it over, disable it or revoke its token. Every change you do make is recorded on this card and notified to its owner.{% endtrans %}
                       {# #671: the greyed fields say what an admin may not do, but not *why they are on
-                         the page at all* — without this line a dashed border reads as a broken form. The
-                         settings are shown so the fleet can be read, not edited. Its own sentence, not a
-                         run-on: `{% trans trimmed %}` strips the leading whitespace of the next tag, so the
-                         two paragraphs would print as one and read "…notified to its owner.The greyed…". #}
-                      <br>
-                      {% trans %}The greyed fields below are shown so you can read how this server is configured; only its owner can change them.{% endtrans %}
+                         the page at all* — without this line the inert fields read as a broken form. The
+                         settings are shown so the fleet can be read, not edited.
+
+                         #976: it is a block of its own now, with a rule down its left, because it captions
+                         every inert field under it and #671 shipped it as the second line of the paragraph
+                         above, where it read as more of the same prose. It stays inside the same grid cell:
+                         the checkbox rows beside these fields pair a box with its state prose by landing in
+                         the next cell, so adding or removing one cell here walks that pairing off by one
+                         (measured: a second cell moved Single-model mode to the far column and left its
+                         "off — its owner's setting" two rows below the box). Neither `{% trans %}` string
+                         moved, so no catalog moved and nothing went `fuzzy`. #}
+                      <small class="readonly-note">{% trans %}The greyed fields below are shown so you can read how this server is configured; only its owner can change them.{% endtrans %}</small>
                     </small>
                   {% endif %}
                   {# #671: the owner-only fields below now render on **every** card an admin may read,

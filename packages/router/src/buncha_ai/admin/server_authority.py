@@ -44,7 +44,9 @@ rather than refusing one, because there is nothing on that surface to refuse.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from math import inf
 from typing import Any, Literal, cast
 
@@ -984,8 +986,18 @@ async def edit_history(db: AsyncSession, server_id: int, limit: int = 50) -> lis
     return [_row_out(row) for row in rows]
 
 
-async def latest_edits(db: AsyncSession, server_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """The most recent recorded edit per server, for the cards (one query, no N+1)."""
+async def latest_edits(
+    db: AsyncSession,
+    server_ids: list[int],
+    cutoffs: Mapping[int, datetime] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """The most recent recorded edit per server, for the cards (one query, no N+1).
+
+    `cutoffs` (#978) is the owner's dismiss stamp per server: a server whose newest edit is at or before
+    its stamp contributes nothing, which is what makes the card's alert line clearable. Rows are never
+    deleted — `edit_history` above is the trail page and the REST door, and it sees every row whatever
+    the stamp says — and a later foreign edit is above the cutoff, so the line comes back on its own.
+    """
     if not server_ids:
         return {}
     rows = (
@@ -997,6 +1009,10 @@ async def latest_edits(db: AsyncSession, server_ids: list[int]) -> dict[int, dic
     ).all()
     latest: dict[int, dict[str, Any]] = {}
     for row in rows:  # ordered newest-first, so the first row per server is the latest
-        if row.server_id not in latest:
-            latest[row.server_id] = _row_out(row)
+        if row.server_id in latest:
+            continue
+        cutoff = cutoffs.get(row.server_id) if cutoffs else None
+        if cutoff is not None and row.at <= cutoff:
+            continue  # the owner dismissed everything up to this instant
+        latest[row.server_id] = _row_out(row)
     return latest

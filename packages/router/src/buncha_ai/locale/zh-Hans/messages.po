@@ -452,6 +452,12 @@ msgid ""
 msgstr "由 %(name)s 所有。作为管理员，你可以全面查看此服务器：其容量、加载、模型和指标都会向你展示。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
+msgid "owned by %(name)s"
+msgstr "归 %(name)s 所有"
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
 "Owned by %(name)s, who shares it with you. You may route to it and see "
@@ -2989,6 +2995,30 @@ msgstr ""
 "你的账户已退出排行榜：你的用户行、服务器和密钥在所有面板中均处于隐藏状态。<a "
 "href=\"%(profile_url)s\">在你的档案页面修改此设置</a>。"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Leaders"
+msgstr "领先者"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+msgstr "每个条形图均以榜首数据为基准，因此半长条形图代表榜首数值的一半。"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+msgstr "正在显示已排名的 %(shown)s / %(total)s；下方列表列出了全部结果。"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "The bars show: %(word)s"
+msgstr "柱状图显示：%(word)s"
+
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "#"
 msgstr ""
@@ -3250,11 +3280,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "已过滤至单台服务器 —— <a href=\"/model-params\">显示所有服务器</a>。"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "owned by %(name)s"
-msgstr "归 %(name)s 所有"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
@@ -5587,6 +5612,19 @@ msgstr "你可以恢复任何内容：只有所有者才能重新启用服务器
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Full edit history"
 msgstr "完整编辑历史"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr "隐藏此行。没有任何内容被删除：所有更改都会保留在完整的编辑历史页面和 API 中，且对该服务器的下一次更改会再次显示此行。"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "忽略"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"

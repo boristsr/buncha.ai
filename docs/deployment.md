@@ -632,6 +632,23 @@ both are needed:
 Entries are one address or CIDR range per line, the same shape as the client IP allow list, and the
 same write-time validation: a typo is refused rather than silently matching nothing.
 
+**uvicorn's own middleware is off, and it is the one thing that could put this page out of charge.**
+uvicorn ships `proxy_headers=True`, and its `ProxyHeadersMiddleware` rewrites the TCP peer from
+`X-Forwarded-For` whenever the connection comes from one of its `forwarded_allow_ips` — whose default is
+`127.0.0.1,::1`. That happens before this app sees the request, so it is a second trust rule with a
+default that names loopback: behind a same-host Caddy or Traefik, an empty list above would still
+believe whatever the caller typed. `main.serve()` therefore passes `proxy_headers=False` (#982).
+Measured on uvicorn 0.54.0 with a loopback bind and an empty list, that flag is the difference between a
+request carrying `X-Forwarded-For: 8.8.8.8` reaching `net.client_ip` as `8.8.8.8` and reaching it as
+`127.0.0.1`. Two consequences for an operator: starting the router with `uvicorn --proxy-headers`, or
+setting `FORWARDED_ALLOW_IPS`, re-enables that rule and silently overrides the list here — do neither;
+and if you never filled this list while your request log was naming real client addresses, those
+addresses were uvicorn's doing, and the log goes back to naming your proxy until you list it. The one
+thing that middleware was also doing for you is naming the **scheme** behind a TLS proxy, so the URLs
+this router hands out — the tunnel agent's `ROUTER_URL` and the client-config base — now read
+`X-Forwarded-Proto` under this same list (`net.client_scheme`, #982): listed proxy, advertised scheme;
+unlisted caller, the scheme of the connection itself. `public_url` still wins over both.
+
 **A worked Caddy example.** Caddy's `reverse_proxy` writes `X-Forwarded-For` without being told to, so
 the whole configuration is the one line that names Caddy to the router:
 

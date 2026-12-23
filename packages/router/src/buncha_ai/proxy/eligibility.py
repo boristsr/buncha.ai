@@ -61,20 +61,41 @@ from .route_matrix import (
     route_absence_source,
 )
 
+# The four gates below, one code each (#934). `proxy/admission.py`'s note vocabulary deliberately collapses
+# three of them into one `offline`, because a per-request note only answers "why was there no candidate",
+# and to that question the three are the same answer. A server **row** answers the operator's different
+# question — which half of a row that reads `status: online` to fix — and #934 is what that costs when the
+# row cannot say: a machine whose switch was simply off was reported as a lost tunnel, because
+# `enabled`, `online`, `status`, `model_count` and `owner_active` were each true on their own while their
+# conjunction was false. `owner_parked` reuses admission's string, because that one is the same fact in
+# both places; the other three are spelled here and not there, for the reason just stated.
+LIVE_OWNER_PARKED = OWNER_PARKED  # "owner_parked"
+LIVE_DISABLED = "disabled"
+LIVE_DEGRADED = "degraded"
+LIVE_LINK_DOWN = "link_down"
 
-def _is_live(server: Server, *, owner_active: bool) -> bool:
+
+def liveness_reason(server: Server, *, owner_active: bool) -> str | None:
+    """The first gate a row fails, in the order routing declines it — or `None` when it fails none.
+
+    The single definition of liveness: `_is_live` below is this function read as a boolean, and the admin
+    row reports the string (#934), so the gate that excludes a machine from routing and the reason written
+    on its card are the same code and cannot disagree about which half moved. Order is the order the gates
+    have always been checked in, and it is the order an operator should be told: the account, then the
+    switch, then the health mark, then the wire.
+    """
     # #292: an account that is not live cannot have a routable server — "no user, no server"
     # (#142) as a gate rather than a write, so nothing about the server is lost when its owner is
     # deactivated and a re-enabled owner's fleet comes back on its own. Ordered *before* the
     # manual switch because it is the reason a disabled owner's green-looking row serves nothing.
-    # Checked against a caller-supplied set rather than read here: this function runs per candidate
+    # Checked against a caller-supplied set rather than read here: this runs per candidate
     # on a hot path, and the owner's row is one small query for the whole candidate list.
     if not owner_active:
-        return False
+        return LIVE_OWNER_PARKED
     # Manual disable (#33) overrides health: a disabled server is never eligible, whatever its
     # tunnel connection or probe status says.
     if not server.enabled:
-        return False
+        return LIVE_DISABLED
     # #556: the degraded mark excludes a server from routing **whatever its connect mode**. The health
     # loop probes a tunnel server while its agent is connected (#121: probes "catch an engine down
     # *inside* a live tunnel — same threshold rule"), so a tunnel machine whose engine stopped
@@ -83,10 +104,17 @@ def _is_live(server: Server, *, owner_active: bool) -> bool:
     # said unreachable. A dead *link* is still the registry's own fact (the WS close flips it at once);
     # a dead *engine behind a live link* is the health loop's fact, and both now disqualify.
     if server.status == ServerStatus.degraded:
-        return False
+        return LIVE_DEGRADED
     # Direct mode has no persistent connection: an `offline` row is usable once created (#556's shape
     # is only about the mark the health loop wrote).
-    return server.connect_mode != ConnectMode.tunnel or registry.is_online(server.id)
+    if server.connect_mode == ConnectMode.tunnel and not registry.is_online(server.id):
+        return LIVE_LINK_DOWN
+    return None
+
+
+def _is_live(server: Server, *, owner_active: bool) -> bool:
+    """Boolean form of `liveness_reason` — see that function for the gates and their order."""
+    return liveness_reason(server, owner_active=owner_active) is None
 
 
 def is_live(server: Server, *, owner_active: bool) -> bool:
