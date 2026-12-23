@@ -2056,22 +2056,26 @@ msgid "Tokens"
 msgstr "令牌"
 
 #: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "管理员令牌"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "参数"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "虚拟模型"
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Models"
 msgstr "模型列表"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "参数"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "费用"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "虚拟档案"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -2426,6 +2430,7 @@ msgstr ""
 "href=\"/digest.txt?%(view_query)s\"><code>/digest.txt</code></a> —— "
 "同样的文本块，不带页面框架，适用于脚本或工单。"
 
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Request log"
