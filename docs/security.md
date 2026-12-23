@@ -1248,7 +1248,12 @@ became a machine's is still queued rather than silently deleted.
 
 Both halves keep their existing meanings: uniqueness is **active-scoped**, so a tombstoned server
 releases its name to an account, and it is **folded**, so `Alice` cannot be signed up beside a live
-`alice` nor beside an `Alice` machine. What remains open is the storage half of the same finding — the
+`alice` nor beside an `Alice` machine. The fold covers the **queue** as well (#968): the comparison an
+open signup makes against pending requests was byte-exact, so `alice` could queue beside `Alice` — two
+rows on the Users page that read as one account, and the second could never be approved because the
+approve door asks `account_name_taken()`, which is folded. `name_checks.pending_signup_by_name()` is
+that comparison now. How long a parked request may live, and what an operator can do with a queue of
+them, is a separate ruling (#1023). What remains open is the storage half of the same finding — the
 check is application-level over byte-exact indexes, so two concurrent case variants can both commit and
 the later one can never sign in, because login resolves a name case-insensitively with
 `order_by(User.id)`. A folded constraint needs a ruling about case-variant rows that already exist on a

@@ -205,6 +205,7 @@ from .name_checks import (
     email_taken,
     fold_name,
     free_server_name,
+    pending_signup_by_name,
     profile_name_taken,
     server_name_taken,
 )
@@ -1177,10 +1178,12 @@ async def signup_submit(
         if not allow_public:
             general.append("Signup is invite-only right now — enter a valid invite code.")
         elif not auto_approve:
-            pending = (
-                await db.exec(select(PendingSignup).where(PendingSignup.username == username))
-            ).first()
-            if pending is not None:
+            # #677's fold, applied to the queue (#968). Comparing bytes here let `alice` queue beside
+            # `Alice`, which is the shadowing that rule exists to stop: two rows on the Users page that
+            # read as one account, and the second could never be approved because the approve door asks
+            # `account_name_taken()`, which is folded. The refusal wording is unchanged (#237).
+            queued = await pending_signup_by_name(db, username)
+            if queued is not None:
                 general.append("A signup request for that username is already pending approval.")
     else:
         # A valid invite code pre-approves the account: created immediately, valid for one sign-up.
