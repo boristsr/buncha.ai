@@ -1048,7 +1048,9 @@
             <h3>{{ _('Models') if owned else _('Models you can route to') }}</h3>
           </div>
           {% if owned %}
+            <details class="page-help"><summary>{% trans %}Model speed details{% endtrans %}</summary>
             <p class="muted models-cadence">{% trans hours=speed_hours, samples=speed_min_samples, tokens=speed_min_text_tokens %}Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ hours }} h (prefill / decode); <em>cold</em> means fewer than {{ samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ tokens }} tokens — a shorter reply measures scheduling rather than generation. Neither is a zero.{% endtrans %}</p>
+            </details>
             {% if server_models %}
               <table class="data">
                 <thead>
@@ -1146,7 +1148,9 @@
                and priced their engine; `GET /admin/api/v1/models` deliberately withholds them for
                a server the caller does not own (`models_catalog` scopes by `owner_id`), and the
                tombstoned rows are the owner's discovery history rather than a routing option. #}
+            <details class="page-help"><summary>{% trans %}Model speed details{% endtrans %}</summary>
             <p class="muted models-cadence">{% trans %}The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log.{% endtrans %}</p>
+            </details>
             {% if live_models %}
               <table class="data">
                 <thead>

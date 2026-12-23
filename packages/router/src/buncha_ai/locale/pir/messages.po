@@ -7541,6 +7541,10 @@ msgid "Models you can route to"
 msgstr "Models ye can steer toward"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "The speed particulars"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
 msgid ""
 "Auto-refreshed each health cycle; new models are enriched on first sight."
