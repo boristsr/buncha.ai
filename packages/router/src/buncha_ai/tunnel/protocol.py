@@ -33,8 +33,8 @@ after its status line. The `hello` frame is held to the same rule as frames on t
 that is not JSON, or is JSON but not an object, closes with `1008` instead of raising out of the handler
 before any cleanup exists to charge it to anything (#960).
 
-The agent's side of that rule is the same shape (#960): a `req` frame missing its id, naming a verb
-outside `GET POST PUT PATCH DELETE HEAD OPTIONS`, or naming anything other than a *relative* engine
+The agent's side of that rule is the same shape (#960): a `req` frame whose id is not an integer, naming a
+verb outside `GET POST PUT PATCH DELETE HEAD OPTIONS`, or naming anything other than a *relative* engine
 path is answered with `{"type": "error", "code": "bad_request_frame", "id": …}` and the connection
 stays up. The path rule is not decoration — the agent builds its client with `base_url=ENGINE_URL`, and
 httpx lets an absolute URL replace that base, so a frame naming `http://169.254.169.254/...` would be
@@ -42,11 +42,17 @@ dialled on the operator's host instead of their engine. Bodies travel in `MAX_BO
 in **both** directions: the router frames requests that way, and the agent now frames answers the same
 way, so an answer chunk is never large enough to push a frame past `MAX_MESSAGE_BYTES` and take the
 whole multiplexed tunnel down. The agent validates the rest of what arrives on the same terms (#960): a
-frame that is not JSON, is not an object, carries no `id` on `req_data`, or holds a `data` field that is
-not base64 is answered `bad_frame`; a request body past `MAX_REQUEST_BODY_BYTES` is refused and dropped
-as `body_too_large`; and beyond `MAX_OPEN_REQUESTS` open requests the agent refuses with
-`too_many_requests` rather than holding one buffer per id. A frame naming a request the agent never
-opened is logged and unanswered, mirroring this side's `tunnel_frame_unattributed` rule.
+frame that is not JSON, is not an object, carries no integer `id` on `req_data`, `req` or `cancel`, or
+holds a `data` field that is not base64 is answered `bad_frame`; a request body past
+`MAX_REQUEST_BODY_BYTES` is refused and dropped as `body_too_large`; and beyond `MAX_OPEN_REQUESTS` open
+requests the agent refuses with `too_many_requests` rather than holding one buffer per id. Open means
+held, so a request whose body has arrived and is waiting on the engine counts too: counting only the
+buffers left a peer whose engine never answered free to open work forever. One id is one request, so a
+`req` reusing an id that is still open — accumulating a body, or answering — is refused as
+`bad_request_frame`: accepting it re-opened work the ceiling had already counted, and the next `fin`
+overwrote the live task so neither the ceiling nor `cancel` could reach the work still running. A frame
+naming a request the agent never opened is logged and unanswered, mirroring this side's
+`tunnel_frame_unattributed` rule.
 """
 from __future__ import annotations
 

@@ -1957,7 +1957,10 @@ administrator may neither widen nor narrow another account's channels.
   endpoints, reserved bands. Private and loopback addresses follow `allow_private_engine_urls`
   (#1011): permitted with the default on (the common LAN Gotify), refused when it is off. The
   delivery path resolves again before connecting and refuses a moved/blocked/private answer, logging
-  `notify_channel_refused` rather than silently delivering or dropping. A duplicate
+  `notify_channel_refused` rather than silently delivering or dropping, and the rule is then enforced
+  on the socket that opens: a peer in the blocked tier, or a private one with the switch off, is closed
+  before the alert is written and reported as a failed delivery, logging `notify_delivery_peer_refused`
+  (#1011's amendment — two lookups can get two answers). A duplicate
   of the same provider and target answers `409`, as does adding past
   `MAX_CHANNELS_PER_USER` (10) — the bus's per-minute guard counts *events*, not rows, so an
   unbounded number of channels per account would be one account spending everybody's budget.
