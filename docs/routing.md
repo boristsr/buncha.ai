@@ -1715,17 +1715,17 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Eleven rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the seven
+guard verdict and a ticket all name the same rule (#474). Twelve rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the eight
 newest of them are #504's ruling of 2026-12-13 on whether the router judges a thinking level it is about
 to forward, #573's ruling of the same day on whether the router ever asks whether a request fits the
 machine it is about to send it to, #542's ruling of the same day on where the candidate-side reads get
 widened first and how the caching that remains stays event-driven, #434's ruling of the same day on who may
 turn a machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
 the same day on which endpoints conversation residency reaches, #712's of the same day on what a virtual
-model may not do to a private key, and #630's of the same day on what may leave admission answering from a
-cached read-set. The five objectives at the end of this section are the tie-breakers those rules trade
-between.
+model may not do to a private key, #630's of the same day on what may leave admission answering from a
+cached read-set, and #980's of 2026-12-23 on why the router exposes no mid-stream reasoning control. The five
+objectives at the end of this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
 * **SPEC-E2.** A capability that answers `false` excludes; an unknown capability is kept (#64).
@@ -2138,6 +2138,14 @@ between.
   wrong about the engine it was read from, and a form's answer is a snapshot of a template that gets
   rewritten. A revisit starts from 23312, and a router that refuses, drops, or rewrites a level on the
   strength of what it knows is a reversal of this. Proof: `tests/test_reasoning_effort_authority.py`.
+
+* **A mid-stream reasoning-control door is a deliberate non-surface (#980, ruled by the maintainer
+  2026-12-23).** A call such as `reasoning_end` addresses one in-flight decoding attempt on one machine,
+  while this router's queue is fleet-wide (#393), a conversation can be displaced (#513), and a stream
+  can be reassembled from a different host than it started on (#434). A control door would need a rule
+  for which attempt it interrupts, and "the one you think is running" is exactly what the router cannot
+  promise. A caller that wants thinking cut short sends a lower `reasoning_effort` on the next request or
+  cancels the stream.
 
 The five objectives every decision above trades off (maintainer, 2026-11-02), ranked as *what is being
 minimised*, not as a priority order: re-prefill from conversation pinning; prefill thrash between
