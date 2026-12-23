@@ -1691,14 +1691,15 @@ whose host resolved outside the private/loopback tier stores `insecure_transport
 prompt, the answer and — when the row has an engine key — that key's `Authorization` header then
 travel unencrypted across the public internet. It is a **warning**: dialing a public engine over HTTP
 is a legitimate choice for a deployment that terminates TLS on its own leg, and refusing it would
-break those operators. Two exclusions follow from that. A **tunnel** row is never badged — the router
-dials nothing at that URL, the agent does, on the engine's own machine, and the leg that could be
-plaintext is the router's own public URL, which is `BUNCHA_AI_PUBLIC_URL`'s business (#283). A
+break those operators. Two exclusions follow from that. A **tunnel** row is not badged from `engine_url` — the router
+dials nothing at that URL, the agent does, on the engine's own machine (#283); since #1039 its badge
+tracks whether the generated agent command dials `ws://` rather than `wss://` and carries the tunnel
+token in the clear, which is `BUNCHA_AI_PUBLIC_URL`'s business. A
 **loopback or LAN** engine is never badged either, because TLS termination for the router's own
 clients is part of what this product does, and warning on every self-hosted row would be noise. The
 verdict is stored rather than derived from the URL so a page render costs no DNS lookup, and it is
 recomputed on every save that re-validates `engine_url`: `http` → `https` clears it, the reverse sets
-it. Rows written before the column existed are backfilled where the host is a literal public address;
+it (a tunnel row's badge is instead recomputed from the generated router URL's scheme on every save). Rows written before the column existed are backfilled where the host is a literal public address;
 a host written as a name is badged at its next save, since only the guard's resolver can classify it.
 The badge appears on the Servers page (beside `key set`), in that server's Connection settings, on
 `ServerOut.insecure_transport`, and once in the log as `engine_url_insecure` — naming the server and

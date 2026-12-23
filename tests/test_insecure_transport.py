@@ -201,11 +201,13 @@ def test_an_https_or_lan_row_is_not_badged_and_says_nothing():
         assert _insecure_lines(logs) == []
 
 
-def test_a_tunnel_row_is_never_badged():
+def test_a_tunnel_rows_engine_url_is_never_badged():
     """The router dials nothing at a tunnel row's URL — its agent does, on the engine's machine (#283).
-    The leg that could be plaintext is the router's own public URL, which #283 settled."""
+    Since #1039 a tunnel row's badge tracks the generated agent command's router URL scheme (ws:// vs
+    wss://), not this engine URL: with an https public_url a public-HTTP engine_url is still clean."""
     with TestClient(app) as c:
         _login(c)
+        assert c.put("/admin/api/v1/settings", json={"public_url": "https://router.example"}).status_code == 200
         with capture_logs() as logs:
             created = _create(c, url=PUBLIC_HTTP, mode="tunnel")
             assert created["insecure_transport"] is False
@@ -332,9 +334,10 @@ def test_the_form_badges_a_public_http_row_and_clears_it_on_https():
         assert _row(c, row["id"])["insecure_transport"] is True
 
 
-def test_the_form_badges_a_tunnel_row_never():
+def test_the_form_does_not_badge_a_tunnel_rows_engine_url():
     with TestClient(app) as c:
         _login(c)
+        assert c.put("/admin/api/v1/settings", json={"public_url": "https://router.example"}).status_code == 200
         name = _unique("formtun")
         _form_create(c, url=PUBLIC_HTTP, mode="tunnel", name=name)
         row = _by_name(c, name)
@@ -347,6 +350,7 @@ def test_the_form_badges_a_tunnel_row_never():
 def test_an_imported_fleet_carries_the_same_badge():
     with TestClient(app) as c:
         _login(c)
+        assert c.put("/admin/api/v1/settings", json={"public_url": "https://router.example"}).status_code == 200
         public, lan, tunnel = _unique("imp"), _unique("implan"), _unique("imptun")
         r = c.post("/admin/api/v1/config", json={"servers": [
             {"name": public, "connect_mode": "direct", "engine_url": PUBLIC_HTTP},
@@ -432,7 +436,8 @@ def test_the_documented_rules_match_the_code():
     for promise in (
         "badged, not refused",
         "stores `insecure_transport = true`",
-        "A **tunnel** row is never badged",
+        "A **tunnel** row is not badged from `engine_url`",
+        "tracks whether the generated agent command dials `ws://` rather than `wss://`",
         "**loopback or LAN** engine is never badged",
         "engine_url_insecure",
         "recomputed on every save that re-validates `engine_url`",

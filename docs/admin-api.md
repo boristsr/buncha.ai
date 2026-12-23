@@ -512,8 +512,11 @@ What "live" means depends on `connect_mode`:
   that carries credentials (`http://user:pass@engine/…` → 422, #275). A URL that is plain `http://`
   to a **public** address is *not* refused — it answers prompts, and carries the engine key, in the
   clear — and comes back as `insecure_transport: true` (#284), the same badge the Servers page shows.
-  Loopback, LAN and `https://` targets report `false`, and tunnel rows always do because the agent
-  dials `engine_url` locally (#283). `PATCH` recomputes it: moving to `https://` clears the badge.
+  Loopback, LAN and `https://` targets report `false`. A tunnel row's `engine_url` never sets it
+  because the agent dials locally (#283); since #1039 a tunnel row reports `true` when the generated
+  agent command dials plain `ws://` instead of `wss://` (no `https://` public URL). `PATCH`
+  recomputes it: moving a direct row to `https://` clears the badge, and a tunnel row follows the
+  current public URL scheme.
 - **Tunnel mode** — the server row is created and a tunnel token minted, but the engine
   only becomes routable once the **agent process connects**. Run the returned
   `docker_command` on the inference host; the agent makes a single outbound WSS
