@@ -1533,7 +1533,9 @@ before the guard existed is reprinted as one argument rather than as a second co
 working deployment. The image and the container-name prefix are the same line of the same command, so
 `tunnel_image` is validated at the write as an image reference and `tunnel_container_name` as a
 Docker-legal name (#780's rule for `public_url`, applied to two settings that had only "non-empty"); the
-generated name is coerced as well.
+generated name is coerced as well. `public_url` is held to the same character set at the write (#1008):
+it is printed as a command argument in the client configs, where the Claude Code card quotes nothing, so
+a value that names an address and still splits a shell used to store and be shown as if it worked.
 
 All four doors check it: REST create and PATCH, the register and edit forms, and both config-import
 doors on create and on update. A refusal is `422` on the REST API, an error flash on the page, a skipped
