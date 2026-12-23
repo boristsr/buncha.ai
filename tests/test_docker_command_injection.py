@@ -377,6 +377,11 @@ def _settings_at_env_defaults():
 @pytest.mark.parametrize("value", [
     "alpine; touch pwn", "alpine && curl https://x | sh", "alpine $(touch pwn)",
     "two words", "", "  ", "alpine`id`",
+    # A port does not make a value permissive: the alphabet is the guard, so anything outside it is
+    # refused whatever positions the reference is allowed to have (#951's amendment must not widen it).
+    "registry:5000/img; touch pwn", "registry:5000/img --privileged", "registry:5000/two words",
+    'registry:5000/img" && curl x', "registry:5000/img $(id)", "registry:5000/img\t&& curl x",
+    "registry:5000//img", "registry:5000/img:", "registry:5000/img@@sha256:1",
 ])
 def test_the_tunnel_image_setting_refuses_a_value_that_is_not_an_image_reference(value: str) -> None:
     """`tunnel_image` used to accept any string and print itself at the end of every command."""
@@ -405,6 +410,13 @@ def test_the_container_name_setting_refuses_a_value_docker_would_not_accept(valu
     ("tunnel_container_name", "Agent.2"),
     ("tunnel_image", "registry.local/my-agent:2"),
     ("tunnel_image", "ghcr.io/a/b:latest@sha256:1234abcd"),
+    # A private registry on its own port — the case the review found refused (#951's amendment). Both
+    # spellings are what `docker pull` accepts, and both are what an operator with a NAS registry types.
+    ("tunnel_image", "ghcr.io:5000/boristsr/buncha-ai-tunnel:latest"),
+    ("tunnel_image", "registry.local:5000/image@sha256:1234abcd"),
+    ("tunnel_image", "registry.local:5000/team/img:2.1@sha256:1234abcd"),
+    ("tunnel_image", "localhost:8080/agent"),
+    ("tunnel_image", "10.0.0.9:5000/agent:v1"),
 ])
 def test_normal_values_for_both_settings_still_save(key: str, value: str) -> None:
     """The guard is a shape rule, not a refusal to let an operator name their own image."""

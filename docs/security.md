@@ -1563,7 +1563,9 @@ mode exists for.
 before the guard existed is reprinted as one argument rather than as a second command —
 `connect-instructions` deliberately does not refuse those rows (#62), and refusing them would strand a
 working deployment. The image and the container-name prefix are the same line of the same command, so
-`tunnel_image` is validated at the write as an image reference and `tunnel_container_name` as a
+`tunnel_image` is validated at the write as an image reference — a registry host with an optional port,
+a repository path, and one tag or digest, so `registry.local:5000/image@sha256:…` saves and anything with
+a space, quote or shell metacharacter does not — and `tunnel_container_name` as a
 Docker-legal name (#780's rule for `public_url`, applied to two settings that had only "non-empty"); the
 generated name is coerced as well. `public_url` is held to the same character set at the write (#1008):
 it is printed as a command argument in the client configs, where the Claude Code card quotes nothing, so

@@ -646,7 +646,13 @@ def validate_public_url(value: Any) -> str:
 # at the write, for the same reason `public_url` is (#780): the value is not a preference but an argument,
 # and it lands in the `docker run` command the page hands to an operator.
 _TUNNEL_IMAGE_REF = re.compile(
-    r"^[A-Za-z0-9._\-/]+(?::[A-Za-z0-9._\-]+)?(?:@[A-Za-z0-9._\-:]+)?$"
+    # Registry host, its optional port, then the repository path, then one tag or digest. The port is
+    # digits only because that is Docker's rule (`[0-9]{1,5}` on the host), and the tag keeps the wider
+    # set because a tag may be `sha256-abc` or `3.19.1-build.2`. The character sets are what make the
+    # value safe to print as a command argument, so widening the *positions* must not widen the alphabet:
+    # no whitespace, quote, backslash, or shell metacharacter is in any of them (#951).
+    r"^[A-Za-z0-9._\-]+(?::[0-9]{1,5})?(?:/[A-Za-z0-9._\-]+)*(?::[A-Za-z0-9._\-]+)?"
+    r"(?:@[A-Za-z0-9._\-:]+)?$"
 )
 
 # Docker's own container-name rule (#951): an alphanumeric first character, then `[A-Za-z0-9_.-]`.
