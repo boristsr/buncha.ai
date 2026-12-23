@@ -283,6 +283,14 @@
       account has been reached by somebody else. Admin API tokens and client keys keep working unless you
       tick the box above.{% endtrans %}</p>
   </form>
+  <h2>{% trans %}Sessions{% endtrans %}</h2>
+  <form method="post" action="/profile/sign-out-all" class="card"
+        data-confirm="{% trans %}Sign out every browser signed in to this account?{% endtrans %}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <p class="hint">{% trans trimmed %}This signs out every browser signed in to this account,
+      including a copied session cookie. Admin API tokens and client keys keep working.{% endtrans %}</p>
+    <button type="submit" class="btn-secondary">{% trans %}Sign out all browsers{% endtrans %}</button>
+  </form>
   <h2>{% trans %}Agent tokens{% endtrans %}</h2>
   {# #347: Profile is where an account reads its own credential hygiene, and the credential an account
      most often has to produce for a program is not a client key. One line, pointing at the page that

@@ -148,6 +148,7 @@ SETTING_LABELS: dict[str, str] = {
     "benchmark_max_runs_per_day": "Benchmark runs per machine per day",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
+    "pending_signup_expiry_days": "Pending signup expiry",
     # #293: the vault's window. Named apart from the request-log row because it is a different promise
     # — how long an erased account stays identifiable, not how long traffic history is kept.
     "deleted_account_pii_retention_days": "Deleted-account identity retention",
@@ -210,7 +211,7 @@ SETTING_LABELS: dict[str, str] = {
 DEPLOYMENT_HELP: dict[str, str] = {
     "tunnel_container_name": "Base container name in the generated tunnel command. The server's name and its unique id are appended to it, so two servers sharing a friendly name still get different names, and characters docker would not accept in a container name are replaced with dashes. A value Docker would not accept at all is refused when you save it: an alphanumeric first character, then letters, digits, `_`, `.` or `-`.",
     "tunnel_image": "Docker image the tunnel agent runs (docker run … <image>). Validated as an image reference when you save it, because that command is handed to you to paste: spaces and shell metacharacters are refused rather than stored.",
-    "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
+    "public_url": "This router's public address, used for two generated things: the wss://…/tunnel URL a tunnel agent dials back to, and the base URL the copy-paste client snippets tell a client to call. It has to name a scheme and a host, like https://router.example with an optional port and path, because both of those things are built from it; a password inside the address is refused, and so is anything a shell would act on — spaces, quotes, backticks, dollar signs, semicolons, pipes, ampersands or parentheses — because the Claude Code card prints this value unquoted as a command argument and the person who pastes it is whoever owns a key. Leave blank to use the address you browsed the page as; a local address is used when there is no request to read it from.",
 }
 
 # Security posture (#279): three keys whose value decides what this router accepts from a client or
@@ -226,7 +227,7 @@ POSTURE_HELP: dict[str, str] = {
     # turns it on looking for such a row needs to be told to go to that server instead.
     "allow_private_engine_urls": "Allow a direct-mode server's engine URL to point at a private or loopback address. On by default, because this router exists to dial your own engines. Turning it off is a revocation as well as a rule about what may be saved: URLs already stored that aim at a private or loopback address leave routing at once, each one logged and notified, and none of them can be switched back on by hand while this is off. Turning it back on puts exactly those servers back and nothing else — a server you or its owner had switched off stays off, because putting a machine back is its owner's decision. Addresses that are never a legitimate engine target, such as a cloud instance's metadata address, are refused either way. The address a stored host resolves to is asked again on every health cycle: a server whose host moves to a forbidden address leaves routing under its own marker, and turning this switch back on does not bring it back — re-point its engine URL, then its owner enables it.",
     "cookie_secure": "Mark session/CSRF cookies as Secure. Turn on when the router is served over HTTPS so cookies are never sent over plain HTTP.",
-    "trusted_proxy_cidrs": "Addresses this router believes when they hand it an X-Forwarded-For header. One address or CIDR range per line, the same shape as the client IP allow list. A connection from anywhere else has that header ignored and its address is the TCP peer it arrived from, which a client cannot forge; a connection from one of these is read down the forwarded chain from the right, so the entry a client typed is never the answer. Empty is the default and trusts nothing, so behind a proxy you list the proxy: Caddy on the same machine is 127.0.0.1/32, a proxy in a Docker network is that network's range. This single address is what the client IP allow list, the sign-in and sign-up caps, the unauthenticated limiter and the request log are keyed on.",
+    "trusted_proxy_cidrs": "Addresses this router believes when they hand it an X-Forwarded-For header. One address or CIDR range per line, the same shape as the client IP allow list. A connection from anywhere else has that header ignored and its address is the TCP peer it arrived from, which a client cannot forge; a connection from one of these is read down the forwarded chain from the right — every `X-Forwarded-For` header of that request, in the order they arrived, is one chain — so the entry a client typed is never the answer. Empty is the default and trusts nothing, so behind a proxy you list the proxy: Caddy on the same machine is 127.0.0.1/32, a proxy in a Docker network is that network's range. This single address is what the client IP allow list, the sign-in and sign-up caps, the unauthenticated limiter and the request log are keyed on.",
 }
 
 # Account signup gate, surfaced as its own card so it is easy to find.
@@ -404,6 +405,7 @@ ROUTING_HELP: dict[str, str] = {
     # on the live rows, and that this window is the only thing that survives it. A reader answering an
     # erasure request reads this row first, so it names the ceiling and the per-subject alternative.
     "deleted_account_pii_retention_days": "How many days a deleted account's encrypted identity stays readable before the retention job purges it. Erasure anonymizes the account's own rows at once; this window is what an abuse investigation can still read. 0 turns the vault off and keeps nothing. The ceiling is 90 days wherever this is set, and one account can be held past its window instead of raising this for every account.",
+    "pending_signup_expiry_days": "How many days a pending signup request waits for an admin decision before the retention job deletes it. Expired requests leave the Users page and free their squatted username; 0 keeps requests forever.",
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
     "db_vacuum_interval_s": "How often the same job rewrites the database file so deleted rows return their space to the filesystem. It runs only while nothing is waiting, because the rewrite holds the file, and only when the space the database has freed is worth copying it for. Set 0 to compact by hand instead.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
@@ -707,11 +709,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "retention", "Data retention",
-        "How long request rows, metrics, and routing state are kept before the retention job prunes "
-        "them, and how long an erased account's encrypted identity survives it. The vault's "
+        "How long request rows, metrics, pending signup requests and routing state are kept before "
+        "the retention job prunes them, and how long an erased account's encrypted identity survives it. The vault's "
         "window is separate on purpose: traffic history is a debugging choice, and keeping a deleted "
         "account identifiable is a privacy promise with a ceiling.",
-        ("request_log_retention_days", "deleted_account_pii_retention_days", "retention_interval_s",
+        ("request_log_retention_days", "pending_signup_expiry_days",
+         "deleted_account_pii_retention_days", "retention_interval_s",
          "db_vacuum_interval_s"),
     ),
     (

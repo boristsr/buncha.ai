@@ -19,6 +19,7 @@ import asyncio
 import os
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
 
@@ -225,9 +226,11 @@ def test_authorities_are_folded_so_a_browser_and_a_host_header_match() -> None:
     assert _authority("https://router.example:443") == "router.example"
     assert _authority("http://router.example:80", scheme="http") == "router.example"
     assert _authority("http://router.example:8000") == "router.example:8000"
-    # A sandboxed frame sends `Origin: null` — an opaque origin, so it is not this one and never
-    # matches an allowed authority. An empty value is `None`, which the caller also refuses.
-    assert _authority("null") == "null"
+    # A sandboxed frame sends `Origin: null` — an opaque origin, so it is not this one. It is `None`
+    # rather than the string `null`: a caller also controls `Host`, and a Host of `null` would put
+    # "null" in the allowed set, letting a request that claims the opaque origin read as same-origin.
+    # An empty value is `None` too, which the caller refuses the same way.
+    assert _authority("null") is None
     assert _authority("") is None
 
 
@@ -270,3 +273,61 @@ def _mint_token() -> str:
                                                             "expires_in_days": 1})
         assert created.status_code == 201, created.text
         return created.json()["token"]
+
+
+# --------------------------------------------------------------------------- #964's amendment
+@pytest.mark.parametrize("header,value", [
+    ("origin", "https://host:bad"),
+    ("origin", "https://host:99999"),
+    ("origin", "https://[::1"),
+    ("referer", "https://host:bad"),
+    ("referer", "https://[::1"),
+])
+def test_a_header_the_floor_cannot_parse_is_refused_rather_than_raising(
+    header: str, value: str
+) -> None:
+    """The promise is `403`. `urlsplit` raises on these, and the raise was a 500.
+
+    A port is cast to an int and an IPv6 literal needs its closing bracket, so
+    `https://host:bad`, `https://host:99999` and `https://[::1` left `AdminOriginFloor` through
+    `ValueError`: the panel answered 500 for a request whose only sin was a malformed header. A value
+    the floor cannot read is the same answer as a value from elsewhere — refused, with nothing written.
+    """
+    with TestClient(app) as client:
+        _login(client)
+        before = _epoch()
+        r = client.post("/admin/api/v1/session-epoch", headers={header: value})
+        assert r.status_code == 403, f"{header}: {value!r} answered {r.status_code}: {r.text[:120]}"
+        assert "not this router" in r.json()["detail"].lower()
+        assert _epoch() == before, "the refusal answered and the write happened anyway"
+
+
+@pytest.mark.parametrize("value", ["https://[::1", "host:bad", "host:99999"])
+def test_a_malformed_host_header_does_not_raise(value: str) -> None:
+    """`Host` is the comparison's other side, and a broken one is still no evidence of anything.
+
+    Nothing cross-site was claimed here, so the write is allowed — the point is that the floor answers
+    instead of failing: the malformed `Host` contributes no allowed authority, and the request carries
+    neither `Origin` nor `Referer`.
+    """
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post("/admin/api/v1/session-epoch", headers={"host": value})
+        assert r.status_code == 200, f"host={value!r} answered {r.status_code}: {r.text[:120]}"
+
+
+def test_an_unparseable_host_header_with_a_foreign_origin_is_still_refused() -> None:
+    """The broken `Host` must not widen the allowed set into accepting a foreign origin."""
+    with TestClient(app) as client:
+        _login(client)
+        before = _epoch()
+        r = client.post("/admin/api/v1/session-epoch",
+                        headers={"host": "host:bad", "origin": "https://evil.example"})
+        assert r.status_code == 403, r.text
+        assert _epoch() == before
+
+
+@pytest.mark.parametrize("value", ["null", "", "   ", "//", "https://"])
+def test_a_value_that_names_no_host_is_not_an_authority(value: str) -> None:
+    """`null` is a sandboxed frame's origin, and `urlsplit("//null")` would read it as a host."""
+    assert _authority(value) is None, value

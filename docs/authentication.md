@@ -44,17 +44,25 @@ replacement and revoke the old row.
     reactivating the account stamps the #276 cut-off so a session opened during the suspension ends
     there instead of carrying on unnoticed.
     What *is* revocable is everyone at once: the session epoch (#247).
-  - Changing a password does **not** sign existing sessions out; they age out on their own. Sign
-    everyone out (`POST /admin/api/v1/session-epoch`, or the Settings page) if you want them gone.
+  - Changing a password **does** sign every existing session out: the write stamps the #276 cut-off,
+    and `auth/deps.py` refuses a cookie issued before it. The account you changed it on is signed out
+    too — the page says so, and signing in again with the new password is the expected flow — so
+    rotating a password is the recovery step for an account someone else has reached. An
+    administrator resetting someone else's password cuts the same way (`admin/users.py`). To end
+    sessions without changing any credential, raise the epoch instead
+    (`POST /admin/api/v1/session-epoch`, or the Settings page): that is the everyone-at-once lever.
   - Lifetime is absolute: 12 h from login, no sliding renewal, no idle timeout. A panel left open
     past that returns you to `/login`.
   - Rotating `session_secret` invalidates every session at once, by signature; raising the epoch does
     it by payload, which is the half that survives a rotation done the safe way — see §6 and #247.
   - The **salt** is part of what a signature covers, so changing it has the same effect as rotating
-    the secret. #580 renamed all three salts with the product (`buncha-ai.session`, `buncha-ai.flash`,
-    `buncha-ai.csrf`), which signs every browser out on that build's first boot even with an unchanged
-    `BUNCHA_AI_SESSION_SECRET`. That cost is paid once, on an upgrade nobody is mid-way through; the
-    salt strings are not expected to move again.
+    the secret. #580 renamed both salts with the product, which signs every browser out on that
+    build's first boot even with an unchanged `BUNCHA_AI_SESSION_SECRET` (the old strings are
+    recorded in `auth/serializers.py`). That cost is paid once, on an upgrade nobody is mid-way
+    through; the salt strings are not expected to move again. There are **two** salts. The CSRF cookie
+    is never signed — `auth/csrf.py` issues an opaque random token and compares the cookie with the
+    submitted field, so a signature would cover a comparison that never consults one (#804), and there
+    is no third salt to rename or rotate.
 - Login always writes a **freshly generated** cookie value (`admin/web.py`), so a value an
   attacker supplied is never adopted: session fixation has nothing to fixate. A failed login writes
   no cookie at all and now counts against the failed-sign-in guard (#244), which slows further
@@ -62,7 +70,16 @@ replacement and revoke the old row.
   A username is matched **in any case** (#677): `Admin` reaches the `admin` account, because
   uniqueness already treats the two spellings as one name. The password is not folded — a wrong
   password refuses in either case.
-  Logout deletes the cookie locally.
+- **There are two sign-out operations (#966, ruled on #1021 2026-12-23).** The top-bar **Sign out**
+  clears this browser's `lr_session` cookie and writes nothing server-side; because there is no
+  server-side session store, a copied cookie keeps working until it expires (12 h) or one of the
+  account-wide revocations below reaches it. The **Sign out all browsers** button on the Profile page
+  (beside the password form) stamps the account's `sessions_invalidated_at` cut-off — the same #276
+  mechanism a password change uses — so every cookie issued before the click is refused from its next
+  request. Admin API tokens and client keys are separate credentials and keep working either way.
+  The other account-wide revocations are a **password change** (#276), a **deletion** (#292, refused
+  by the row check), a raised **session epoch** (#247, every browser at once), or a rotated
+  `session_secret` (invalidates every signature).
 - With `BUNCHA_AI_SESSION_SECRET` unset the router generates an ephemeral key per process
   (`config.py`, logged as `ephemeral_session_secret`). Every restart is then a rotation: no session
   survives it. With no `BUNCHA_AI_ENGINE_SECRET` either, upstream keys are encrypted under a key
@@ -251,9 +268,19 @@ Two guards keep this from becoming a lockout: first-boot bootstrap always create
 (`bootstrap.py`, printing a generated password once to the console when none is configured — and
 since #246 it **refuses** a seed that breaks the username or password rule, naming the key and the
 minimum, so a typo in `data/config.yaml` cannot produce an admin nobody can sign in as), and the
-**last active admin** cannot be demoted, disabled, or deleted (`admin/users.py:_ensure_not_last_admin`,
-`409` on the REST half; the Users page's **Admin** toggle enforces the same rule and says "Cannot remove
-the last admin." — #684 asked whether demotion was the loophole, and it is not).
+**last active admin** cannot be demoted, disabled, or deleted (`admin/last_admin_guard.py`, `409` on
+the REST half; the Users page's **Admin** toggle enforces the same rule and says "Cannot remove the last
+admin." — #684 asked whether demotion was the loophole, and it is not). The count is decided **inside
+the write** since #967. It used to read "how many active administrators are there" and then apply the
+change, so two administrators demoting each other at the same moment both counted two and both writes
+landed — measured on two admin rows and two sessions, that left nobody who can administer the
+deployment, on a file-backed WAL database as well as an in-memory one, because SQLite re-evaluates each
+write against the file after the other has committed. The guard now issues one `UPDATE` whose `WHERE`
+clause carries that count as a subquery, so SQLite answers it while holding the write lock, and zero
+rows affected is the refusal; the reservation writes the row's own current value, so the door still
+performs its own change, and a SQLite lock timeout answers the same refusal rather than a `500`. The
+Profile page's hint about the erasure control keeps the plain read-only count, because a page render
+must not take the write lock.
 
 ## 7. What is not decided yet
 

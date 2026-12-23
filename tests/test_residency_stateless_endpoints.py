@@ -1,9 +1,10 @@
-"""Speech and image requests are exempt from conversation residency (#690).
+"""Stateless single-shot requests are exempt from conversation residency (#690, #984).
 
 The maintainer's ruling of 2026-12-13: *"exempt until we see evidence that something is going wrong
 here."* A stateless single-shot request — one image, one transcription — has no turns to accumulate
 and no prompt cache to keep warm across them, so a residency hold on it occupies a machine and buys
-nothing.
+nothing. #984 (2026-12-23, "for now") extended the same exemption to embeddings and the structured-
+decision doors (/v1/systemone, /v1/decisions); moderations was not named and stays a turn.
 
 The exemption is implemented at **one** place, the conversation identity lookup in `proxy/router.py`,
 because every residency question is asked *of* a conversation: the shadow, the hold, the dispatch
@@ -17,9 +18,8 @@ became a resident conversation holding a machine for a conversation nobody conti
 the request test is the control: the same body on `/v1/chat/completions` does carry an identity, and on
 this machine does get a residency answer recorded.
 
-Embeddings and moderations are single-shot for the same reason and are deliberately **not** exempted:
-#690 ruled on speech and image, so the second census test pins the boundary where the ruling drew it
-rather than where the reasoning would extend it.
+#984 extended it to embeddings and the structured-decision doors; moderations is deliberately still
+on the conversation-turn default because neither ruling named it.
 """
 from __future__ import annotations
 
@@ -54,7 +54,8 @@ engine_app = FastAPI()
 
 # Three ids on one box, one per route under test. `RequestLog` records the model, not the route, so a
 # distinct id per route is what makes each request's own row findable afterwards.
-MODEL_FOR_ROUTE = {"chat": "shot-chat", "image": "shot-image", "speech": "shot-speech"}
+MODEL_FOR_ROUTE = {"chat": "shot-chat", "image": "shot-image", "speech": "shot-speech",
+                   "embedding": "shot-embed", "systemone": "shot-sys", "decisions": "shot-dec"}
 
 
 @engine_app.get("/v1/models")
@@ -87,6 +88,25 @@ async def _images(request: Request):
 async def _speech(request: Request):
     body = await request.json()
     return {"data": "not-a-wav", "model": body.get("model")}
+
+
+@engine_app.post("/v1/embeddings")
+async def _embeddings(request: Request):
+    body = await request.json()
+    return {"object": "list", "model": body.get("model"),
+            "data": [{"object": "embedding", "embedding": [0.1, 0.2], "index": 0}]}
+
+
+@engine_app.post("/v1/systemone")
+async def _systemone(request: Request):
+    body = await request.json()
+    return {"model": body.get("model"), "diagnostics": {}}
+
+
+@engine_app.post("/v1/decisions")
+async def _decisions(request: Request):
+    body = await request.json()
+    return {"model": body.get("model"), "diagnostics": {}}
 
 
 # --------------------------------------------------------------------------- harness
@@ -176,17 +196,19 @@ def test_stateless_routes_are_declared_as_no_conversation_turn():
     lookup reads.
     """
     stateless = ("/v1/images/generations", "/v1/images/variations", "/v1/images/edits",
-                 "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations")
+                 "/v1/audio/speech", "/v1/audio/transcriptions", "/v1/audio/translations",
+                 # #984: embeddings and the structured-decision doors
+                 "/v1/embeddings", "/v1/systemone", "/v1/decisions")
     for path in stateless:
         assert path in _ENDPOINTS, f"{path} is not mounted any more; update this census"
         assert _ENDPOINTS[path].conversation_turn is False, f"{path} still holds residency"
 
 
 def test_the_conversation_routes_keep_their_turns():
-    """The chat surfaces are untouched, and the single-shot families outside the ruling stay as they
-    were: exempting embeddings and moderations is the maintainer's call, not this one (#690)."""
+    """The chat surfaces are untouched, and moderations stays on the conversation default because
+    neither #690 nor #984 named it (#984 named embeddings and the structured-decision doors only)."""
     for path in ("/v1/chat/completions", "/v1/completions", "/v1/responses",
-                 "/v1/responses/compact", "/v1/messages", "/v1/embeddings", "/v1/moderations"):
+                 "/v1/responses/compact", "/v1/messages", "/v1/moderations"):
         assert path in _ENDPOINTS, f"{path} is not mounted any more; update this census"
         assert _ENDPOINTS[path].conversation_turn is True, f"{path} stopped carrying conversations"
 
@@ -212,7 +234,10 @@ async def test_stateless_requests_carry_no_identity_and_ask_no_residency():
                 auth = {"Authorization": f"Bearer {key}"}
                 for route, path in (("chat", "/v1/chat/completions"),
                                     ("image", "/v1/images/generations"),
-                                    ("speech", "/v1/audio/speech")):
+                                    ("speech", "/v1/audio/speech"),
+                                    ("embedding", "/v1/embeddings"),
+                                    ("systemone", "/v1/systemone"),
+                                    ("decisions", "/v1/decisions")):
                     r = await client.post(f"http://127.0.0.1:{router_port}{path}", headers=auth,
                                           json={"model": f"{MODEL_FOR_ROUTE[route]}-{engine_port}",
                                                 "messages": MESSAGES})
@@ -225,7 +250,7 @@ async def test_stateless_requests_carry_no_identity_and_ask_no_residency():
         assert chat.residency_asked_server_id is not None, (
             "the chat arm asked residency nothing — the control cannot prove the exemption")
 
-        for route in ("image", "speech"):
+        for route in ("image", "speech", "embedding", "systemone", "decisions"):
             row = await _row(f"{MODEL_FOR_ROUTE[route]}-{engine_port}")
             assert row.status == 200, f"{route} was not served, so its NULLs prove nothing"
             assert all(getattr(row, col) is None for col in IDENTITY_COLS), (

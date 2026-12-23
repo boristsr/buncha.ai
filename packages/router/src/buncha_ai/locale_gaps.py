@@ -116,6 +116,13 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
     "virtual.html": (
         Gap("name field hint", ("input[title]", "small.hint"), 30,
             "`names.SLUG_HINT` again, on the profile form (#543)"),
+        # #992/#1056: each editable pool card and the create form now include the shared
+        # `_param_fields.html` editor, whose labels and capability hints are the same Python
+        # dictionaries `model_params.html` already declares above (#543).
+        Gap("parameter field hints", ("button.tip",), 130,
+            "the capability hints in `capabilities.CAPABILITY_FIELDS` (#543)"),
+        Gap("parameter labels", ("span.params-label",), 25,
+            "the same dictionaries' field labels (#543)"),
     ),
     "keys.html": (
         # 2026-12-12, #710: measured 278 on the fixture world after the Waiting column's header tooltip
@@ -139,7 +146,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 24_990,
+        Gap("setting help prose", ("button.tip",), 25_169,
             "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -235,17 +242,22 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
               "re-verification bound, and its help has to say the charge lands before the comparison and "
               "a match pays it back, and that a refused attempt never runs Argon2 at all — the two facts "
               "that make this cap a bound on the router's CPU rather than a mysterious 429 on a form an "
-              "operator is filling in correctly."),
+              "operator is filling in correctly. Measured 25,102 after #965 and #1008: "
+              "`trusted_proxy_cidrs`'s help now says every X-Forwarded-For header is one chain, and "
+              "`public_url`'s help now names the shell characters the write door refuses because the "
+              "Claude Code card prints the value as an unquoted argument. Measured 25,169 after "
+              "#1023: `pending_signup_expiry_days` adds its help string to the retention card."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
-                                             "div.muted"), 975,
+                                             "div.muted"), 978,
             "section names and descriptions assembled with the setting list in `admin/web.py` (#543; "
             "#452 added the clause saying what the whole router will accept for the sign-up form, on "
             "the card that now carries that budget; #793 lengthened the guards card's paragraph by the "
             "clause naming the identify door's per-account bound; #954 lengthened it again by the one "
             "naming the password re-verification bound — the card holds both caps on authenticated "
-            "doors, so a reader who has read one must not assume it covers the other)"),
+            "doors, so a reader who has read one must not assume it covers the other; measured 978 "
+            "after #1023's pending_signup_expiry_days setting row)"),
     ),
     "users.html": (
         Gap("account form hints", ("input[title]", "small.hint"), 35,

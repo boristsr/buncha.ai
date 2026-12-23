@@ -268,7 +268,12 @@ async def set_server_status(
     change: ServerStatusChanged | None = None
     async with factory() as session:
         server = await session.get(Server, server_id)
-        if server is not None:
+        # #973: a tombstone keeps the status its deletion wrote. The health loop filters tombstones, so
+        # anything reaching here on a deleted row is racing one, and the live test saw what that race
+        # leaves behind: `GET /servers/26` answered `deleted: true` beside `status: online`, a row no
+        # listing can make sense of. Skipping the write also skips the #110 event — a server that no
+        # longer exists is not a fleet event — and the cascade has already failed its in-flight work.
+        if server is not None and server.deleted_at is None:
             old_status = server.status
             server.status = status
             if status == ServerStatus.online:
@@ -386,7 +391,9 @@ async def _refuse_nested_router(
     factory = get_session_factory()
     async with factory() as session:
         server = await session.get(Server, server_id)
-        if server is None:
+        if server is None or server.deleted_at is not None:
+            # #973: a deleted server has no models left to tombstone and no row to stamp a fingerprint
+            # on, so the verdict is dropped rather than written onto a tombstone.
             return
         if engine_type is not None:
             server.engine_type = engine_type
@@ -481,6 +488,14 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # otherwise would flap it out of routing for a state its owner did not cause.
         if not account_may_route(await session.get(User, server.owner_id)):
             log.info("discovery_owner_inactive_skipped", server_id=server_id)
+            return False
+        # #973: a tombstone is not dialled either, and for a reason the owner gate above does not cover.
+        # The cascade has already emptied this row — `engine_url`, the tunnel token, every `ServerModel`
+        # — so whatever answers this cycle is a machine the operator has cut off, and writing its answer
+        # back says the fleet has a server it does not have. Answering False before the dial leaves the
+        # `offline` status the deletion wrote exactly as it is, and logs that nothing was contacted.
+        if server.deleted_at is not None:
+            log.info("discovery_tombstoned_skipped", server_id=server_id)
             return False
         cached_engine = server.engine_type
         # #233: the stored verdict is also what decides whether a re-derivation *moved* the engine.
@@ -853,6 +868,16 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         )
 
     async with factory() as session:
+        # #973: the deletion and this probe are separate transactions, and the deletion can land in the
+        # seconds between the read above and this one. Re-read the row rather than trusting the copy
+        # loaded before the dial, because what follows is not only the status flip: the cascade *deletes*
+        # this server's model rows, and the upsert below would create them again as live rows for a
+        # server that no longer exists. A cycle that finds a tombstone here writes nothing, exactly as it
+        # refuses before dialling.
+        target = await session.get(Server, server_id)
+        if target is None or target.deleted_at is not None:
+            log.info("discovery_tombstoned_write_skipped", server_id=server_id)
+            return False
         existing = {
             sm.model_id: sm
             for sm in (

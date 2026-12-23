@@ -772,7 +772,9 @@ def test_the_documented_numbers_are_the_shipped_ones():
     assert "login_guard" in section
 
     deployment = (root / "docs" / "deployment.md").read_text()
-    assert "One replica is also what makes the rate guards hold (#244)" in deployment
+    # #970 widened this heading from the failed-sign-in guard to every `*_per_min` guard, and
+    # `tests/test_docs_currency.py` now fails when a new one is not named there too.
+    assert "One replica is also what makes every rate guard hold (#244)" in deployment
 
     # The deployment table's own row, which is the copy an operator actually reads before setting the
     # variables. It drifted once — the threshold stayed `10` and the delay stayed "growing" after the

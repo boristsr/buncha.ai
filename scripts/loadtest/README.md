@@ -1211,7 +1211,7 @@ Three quantities, each read the way the router's own analytics means it:
 |---|---|---|
 | **Swap / load** | `warm_gate_ms` on served rows where it is **non-zero** | #211: null is "no gate ran", 0 is "already resident". A median over both would report a free swap on a box that has never loaded anything — so it matches `median_warm_gate_ms` (#334). Both `p50` and `p90` are written. |
 | **Generation** | `decode_ms` over `completion_tokens` | `decode_ms` is the first-token→last-token window and nothing else. #216's floor (8 tokens) applies, so a one-token probe reply is not mistaken for throughput. |
-| **Prefill** | `prefill_ms` over **uncached** tokens | The cost being priced is rebuilding what a discarded cache held, so a warm row's 100 processed tokens do not divide by its 1 000-token prompt. |
+| **Prefill** | `prefill_ms` over **uncached** tokens — on gate-verified machines only, or over the whole prompt where the engine reports no cached count (#928) | The cost being priced is rebuilding what a discarded cache held, so a warm row's 100 processed tokens do not divide by its 1 000-token prompt. And the row is only a prefill where that machine's ledger can record a model load separately (#928 D). |
 
 Point one engine (or one fleet spec) at what it wrote:
 
@@ -1236,8 +1236,8 @@ engines below are two of the live fleet's own machines, as the fleet was read 20
   box-anon: calibrated from box-anon via p50 (engine kind strata, warm gate off), cost tier measured
     qwen3.8-flash-next-unsloth-ud-iq4_xs: UNMEASURED load on box-anon — keeping authored 4000 ms
     warm gate off on box-anon: no load window can exist in its rows, so an UNMEASURED load here is
-    not its loads being cheap, and a model load has no column of its own — it sits inside `ttft_ms`, which
-    the prefill rate then divides by tokens (#928)
+    not its loads being cheap, and a model load has no column of its own — it sits inside `ttft_ms`, so
+    #928 D refuses its prefill rows rather than pricing a load as a prefill rate
 ```
 
 **A quantity the window never measured stays at its authored constant and is named.** That is the
@@ -1279,7 +1279,7 @@ machine's warm gate can run at all (#930) — schema **3** — and both sides sa
     3 machine(s) never load weights: box-anon (openai), box-anon (openai),
     box-anon (openai)
       Their rows are a turn's timings, not a load window or a prefill rate.
-      sim_engine names the kind too; whether it should refuse them outright is #900.
+      sim_engine names the kind too and calibrates from them anyway: #900 ruled warn, not refuse (29355).
     measured load windows per machine, both extremes named (compare a pair with its own box):
         box-anon: loads 229 ms (Qwen4-35B-A3B-oQ8e-mtp, n=56) .. 26005 ms (Qwen3.6-35B-A3B-oQ6-mtp, n=1) over 4 pair(s)
         box-anon: loads 1456 ms (qwen4-35b-a3b-ud-iq4_xs, n=41) .. 6428 ms (qwen3.5-4b, n=3) over 3 pair(s)
@@ -1322,8 +1322,32 @@ The last two rows are the argument. The week the gate ran, the load has a column
 larger — and it is not even stable between two reads of windows that overlap by six days (66 922 against
 21 667), which is what you expect of a number that is whatever that first token waited for, in units of a
 prefill rate. Where the gate does not run, a model load has no column of its own, so it arrives inside
-`ttft_ms`, and `prefill_ms / uncached_tokens` divides it by tokens: a load wearing a prefill unit. That is
-#928's question, and this is not an answer to it — only the field that says when the question arises.
+`ttft_ms`, and `prefill_ms / uncached_tokens` divides it by tokens: a load wearing a prefill unit.
+
+#928 has ruled on what the reader does with that (comment 29339, "A now, C next" — the ticket's D + E),
+so the paragraph above is no longer only the field that says when the question arises:
+
+* **D — provenance.** A prefill sample is accepted only from a machine whose own record says
+  `single_model_mode` is on, because that is the only shape under which `warm_gate_ms` is stamped at all.
+  An unknown flag is not "on" (#66): a narrower admin token must not silently price loads as prefills.
+  The numerator is the row's own first-token wait, **never reduced by `warm_gate_ms`** (#928's amendment,
+  comment 30515): #211 stamps the gate and then restarts the attempt clock (`proxy/router.py:5046`), so a
+  row whose load column is non-zero never contained that load in its wait — subtracting priced a 1 000 ms
+  prefill behind a 500 ms load as 500. Refused rows are counted on the pair, so `prefill=UNMEASURED` can
+  say "this ledger cannot see loads" instead of "the window was short", and `sim_engine` says the same in
+  its notes.
+* **E — a missing cache count means zero cached.** A machine that reports no cached count at all (#437's
+  LM Studio shape) has no `uncached_tokens` on any row; #931 called that unsamplable. It is now divided by
+  `prompt_tokens`, the same rule `monitor/analytics._uncached_prompt` already applies to every rate the
+  router shows (#486), and the pair says how many of its rows used that denominator. It is an estimate with
+  a fixed error direction: an engine that hit its prefix cache and said nothing has that work charged to it,
+  so the rate reads slow.
+
+Measured effect on the live fleet, from the ruling: `box-anon`'s 14 load rows stop being priced as prefill —
+`sim_engine` prints `UNMEASURED` for them instead of dividing a 4 000-token prompt by a 4½-minute wait — and
+`box-anon`'s 897 clean rows are recovered at 38–124 ms/1k. What this does **not** do is the ticket's option
+F: giving gate-less machines a load window of their own from the router's own knowledge of a model flip.
+That is the instrument fix, it is routing-side, and #928 names it as the follow-up.
 
 The flag is a setting, not a property of a machine. `box-anon` has **69** stamped load rows in the first
 window and its `single_model_mode` was **off** in the read that produced the figures above (2026-12-21), so
@@ -1353,15 +1377,22 @@ is what a run now ends on:
   (#930); sim_engine will name its authored constant instead.
 ```
 
+That quote is what the schema-3 reader printed on 2026-12-21. Since #928 the gate line says what happens to
+those rows rather than what a ruling will decide about them — "their prefill rows are refused rather than
+read" — each refused pair carries its count, and a third line names the machines #928 E did sample: those
+that report prompt tokens and no cached count, whose rate is over the whole prompt and is therefore a
+ceiling on the box rather than a measured prefill speed.
+
 That last line is the point of the whole field: before #930 it read "the window held no non-zero
 `warm_gate_ms` row for them", which told a reader to read a longer window. Every one of those 24 pairs was
 on a machine whose ledger cannot show a load at any window length. `sim_engine` says the same thing in its
-start-up line and in `GET /engine/stats`. Naming, as always — refusing on any of it is #900's to decide.
+start-up line and in `GET /engine/stats`. Naming is the ruling: #900 chose warn, not refuse (option A,
+comment 29355), so nothing here blocks a machine on any of it.
 
 ### The other empty column: a prefill clock with nothing to divide it by (#931)
 
 The gate is not the only instrument a figure can rest on and the reader now says so. The prefill **rate** is
-`prefill_ms / uncached_tokens`, and `monitor/analytics._derived` computes `prefill_ms = ttft_ms if
+a duration over tokens, and `monitor/analytics._derived` computes `prefill_ms = ttft_ms if
 prefill_clock else None` — a duration that needs no token columns at all. So a machine can write an honest
 time-to-first-token and never write what it is a time-to-first-token *for*, and every pair on it prints
 `prefill=UNMEASURED` for a reason no length of window fixes.
@@ -1387,12 +1418,22 @@ measured on 5 040 rows, and `cached_tokens` / `uncached_tokens` NULL on every se
 written. It is the place a reader would least expect a permanently unwritable column, and its prefill figure
 is unreachable for a reason unrelated to the gate.
 
+#928 E moved this machine off the line above. Reporting no *cached* count is no longer "cannot be sampled":
+it means zero cached for the purposes of the rate, exactly as `monitor/analytics._uncached_prompt` already
+treats it (#486), so `box-anon`'s rows are divided by `prompt_tokens` and recovered at 38–124 ms/1k (the
+ruling's own read, comment 29339). What is left on the line above is the machine that reports no token count
+of **either** kind — a duration with nothing to divide it by at all — and the estimate machines are named
+separately, with the direction of their error, because the two remedies differ: "read somewhere else"
+against "this rate is a ceiling on the box, not its prefill speed".
+
 Three exclusions keep the sentence honest, each with a test:
 
 * a machine with **no** `prefill_ms` row is not listed — that is the sampling case, and the remedy there
   really is a longer window;
 * `uncached_tokens = 0` is not a missing column. It is a full cache: the engine processed nothing, and
-  dividing by zero is undefined *for a reason* (#66: `0` is an answer, `NULL` is the absence of one);
+  dividing by zero is undefined *for a reason* (#66: `0` is an answer, `NULL` is the absence of one). E does
+  not promote such a row to the prompt denominator either — that row measured a cache lookup, not a prefill;
+* a machine with one row carrying `prompt_tokens` is not listed, since E makes that a denominator too;
 * refusals and router-side estimate rows are dropped before the census, exactly as they are from every
   quantity, so an hour of `503`s cannot make a healthy machine look like it is not reporting.
 
@@ -1410,16 +1451,22 @@ whose other measured loads are 5 948, 7 928, 10 922 and 34 447 ms — was that m
 beside it. So the reader prints the comparison and leaves the judgement with the person about to price a
 lease off the column, which is what #381's ceiling is.
 
-**Schema bumps are not optional fields.** Schema 2 added the kind; schema 3 added the warm gate (#930). A
-sidecar without either does not merely lack a column: it answers "whose costs are these?" and "can this
-machine's ledger show a load at all?" with silence, and those are the two questions that decide whether the
-numbers mean anything. Re-reading a window takes a few minutes and asks nothing of the fleet beyond two
-admin `GET`s, so `load()` refuses an older file and says how to refresh it.
+**Schema bumps are not optional fields.** Schema 2 added the kind; schema 3 added the warm gate (#930);
+schema 4 records which rows were allowed to be a prefill sample and over what denominator (#928); schema 5
+makes the prefill numerator the row's own first-token wait, never less `warm_gate_ms` (#928's amendment —
+#211 restarts the attempt clock, so the load was never inside that wait and subtracting under-reported it).
+A sidecar without any of them does not merely lack a column: it answers "whose costs are these?", "can this
+machine's ledger show a load at all?" and "is this `ms/1k` a prefill or a load wearing a prefill unit?" with
+silence, and those are the questions that decide whether the numbers mean anything. Re-reading a window takes
+a few minutes and asks nothing of the fleet beyond two admin `GET`s, so `load()` refuses an older file and
+says how to refresh it.
 
-**What is not decided** is whether `sim_engine` should *refuse* to be calibrated from a machine that never
-loads weights rather than warn — and whether `kokoro`, `parakeet` (#523) and `unknown` belong on the list
-with `openai` and `llm_router`. That is #900, a policy choice with more than one defensible answer. What
-ships here is the sentence, in the file, in the notes, in the header and in `/engine/stats`.
+**What #900 decided** (option A, comment 29355, 2026-12-23): *"I think A, since it should be able to
+mirror 'real' engine behaviour, but yeah if something seems odd, it should flag it."* A calibration is
+allowed from any machine, including the kinds that never load weights, and nothing on that list refuses —
+`kokoro`, `parakeet` (#523) and an unknown kind go no further than being named, and so do relays. The
+flagging is the whole response and the operator decides what to do with it. What ships is the sentence, in
+the file, in the notes, in the header and in `/engine/stats`.
 
 ### Three cost tiers: measured, plausible, impossible (#898)
 

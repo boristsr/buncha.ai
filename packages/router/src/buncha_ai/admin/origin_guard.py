@@ -59,17 +59,26 @@ def _authority(value: str, *, scheme: str = "https") -> str | None:
     browser writes `https://router.example` where a proxy passes `router.example:443`, and those are
     the same place. A value with no host at all — `null` from a sandboxed frame, or anything
     unparseable — is `None`, which the caller treats as *not this origin* rather than as unknown.
+
+    Unparseable is a real category, not a hypothetical: `urlsplit` raises `ValueError` for a port that
+    is not a number (`https://host:bad`) or out of range (`https://host:99999`), and for an unclosed
+    IPv6 literal (`https://[::1`). Those reads happen on the way to a refusal, so an exception here is
+    a `500` where the answer is `403` — the floor is a guard, and a caller that sends a malformed
+    header gets the same refusal as one that sends a foreign one (#964's amendment).
     """
     value = value.strip().lower()
-    if not value:
+    if not value or value == "null":
         return None
     # `urlsplit("router.example:443")` reads `router.example` as a scheme, so a bare authority gets
     # the `//` it needs to be parsed as one.
-    parts = urlsplit(value if "//" in value else f"//{value}")
-    host = parts.hostname
+    try:
+        parts = urlsplit(value if "//" in value else f"//{value}")
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return None
     if not host:
         return None
-    port = parts.port
     effective_scheme = parts.scheme or scheme
     if port is None:
         return host

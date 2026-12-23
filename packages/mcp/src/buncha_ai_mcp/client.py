@@ -631,7 +631,8 @@ class RouterClient:
 
     async def create_virtual_profile(self, name: str, entries: list[str],
                                      strategy: str = "any", share_scope: str = "owner",
-                                     share_user_ids: list[int] | None = None) -> dict[str, Any]:
+                                     share_user_ids: list[int] | None = None,
+                                     params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Create a virtual pool owned by this credential's own account (201).
 
         An ordinary account's pool belongs to it and no one else's — there is no "admin creates a pool
@@ -647,13 +648,16 @@ class RouterClient:
         }
         if share_user_ids is not None:
             payload["share_user_ids"] = share_user_ids
+        if params is not None:
+            payload["params"] = params
         data: dict[str, Any] = await self._call("POST", VIRTUAL_PATH, json=payload)
         return data
 
     async def update_virtual_profile(self, profile_id: int, strategy: str | None = None,
                                      entries: list[str] | None = None,
                                      share_scope: str | None = None,
-                                     share_user_ids: list[int] | None = None) -> dict[str, Any]:
+                                     share_user_ids: list[int] | None = None,
+                                     params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Edit a pool's strategy, members or sharing — owner or administrator, partial like a server PATCH.
 
         Omitted fields stay as they are. **There is no rename**: `name` is not on this route, so renaming
@@ -667,12 +671,12 @@ class RouterClient:
         """
         payload = {k: v for k, v in {
             "strategy": strategy, "entries": entries, "share_scope": share_scope,
-            "share_user_ids": share_user_ids,
+            "share_user_ids": share_user_ids, "params": params,
         }.items() if v is not None}
         if not payload:
             raise ValueError(
                 "update_virtual_profile with no field changes nothing; pass at least one of "
-                "strategy / entries / share_scope / share_user_ids"
+                "strategy / entries / share_scope / share_user_ids / params"
             )
         data: dict[str, Any] = await self._call("PATCH", f"{VIRTUAL_PATH}/{profile_id}", json=payload)
         return data

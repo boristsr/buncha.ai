@@ -16,7 +16,6 @@ grant and the only legitimate caller is the operator investigating them.
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -38,6 +37,7 @@ from ..schemas.admin import (
 from ..security import hash_password_async, verify_password_async
 from .account_lifecycle import SELF_DELETE_REFUSAL, delete_account, set_account_active
 from .credential_revocation import invalidate_credentials, revocation_history
+from .last_admin_guard import ensure_not_last_admin
 from .login_guard import charge_password_verify, password_verify_refusal, refund_password_verify
 from .name_checks import account_name_taken, email_taken
 from .pii_vault import VaultUnreadable, clear_hold, get_row, read_identity, set_hold
@@ -53,17 +53,6 @@ def _to_out(user: User) -> UserOut:
         is_admin=user.is_admin, is_active=user.is_active, created_at=user.created_at,
         deleted=user.deleted_at is not None,
     )
-
-
-async def _ensure_not_last_admin(db: AsyncSession, target: User) -> None:
-    """Refuse an action that would leave the system with no active admin (§10.4 lockout)."""
-    count = await db.scalar(
-        select(func.count()).select_from(User).where(
-            User.is_admin == True, User.is_active == True  # noqa: E712
-        )
-    )
-    if target.is_admin and target.is_active and (count or 0) <= 1:
-        raise HTTPException(status_code=409, detail="Cannot remove the last active admin")
 
 
 # --------------------------------------------------------------------------- pending signups (§10.4)
@@ -269,11 +258,11 @@ async def update_user(
         user.email = payload.email
     if payload.is_admin is not None and payload.is_admin != user.is_admin:
         if not payload.is_admin:
-            await _ensure_not_last_admin(db, user)
+            await ensure_not_last_admin(db, user)
         user.is_admin = payload.is_admin
     if payload.is_active is not None and payload.is_active != user.is_active:
         if not payload.is_active:
-            await _ensure_not_last_admin(db, user)
+            await ensure_not_last_admin(db, user)
         # #292: the fleet follows the flag as a *gate*, not as a write. Nothing here flips on the
         # account's servers any more — eligibility refuses to route a server whose owner is
         # inactive, so a reactivation restores exactly the servers its owner had enabled and leaves
@@ -499,7 +488,7 @@ async def delete_user(
         )
     if user.deleted_at is not None:
         raise HTTPException(status_code=410, detail="User has already been deleted")
-    await _ensure_not_last_admin(db, user)
+    await ensure_not_last_admin(db, user)
     await delete_account(db, user, admin)
     return Response(status_code=204)
 
@@ -553,7 +542,7 @@ async def delete_own_account(
     if not payload.password or not await verify_password_async(user.password_hash, payload.password):
         raise HTTPException(status_code=400, detail=SELF_DELETE_REFUSAL)
     refund_password_verify(user.id)
-    await _ensure_not_last_admin(db, user)
+    await ensure_not_last_admin(db, user)
     facts = await delete_account(db, user, user)
     return AccountDeletionOut(
         self_service=facts.self_service,

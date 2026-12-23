@@ -52,7 +52,7 @@
   <form method="post" action="/virtual" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>{% trans %}Name{% endtrans %} 
-      <input name="name" placeholder="fast-chat" required maxlength="80"
+      <input name="name" placeholder="fast-chat" required maxlength="{{ MAX_NAME_LEN }}"
              pattern="[A-Za-z0-9_.\-]+" title="{{ SLUG_HINT }}">
       <small class="hint">{{ SLUG_HINT }}</small>
     </label>
@@ -160,6 +160,9 @@
         <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
       {% endif %}
     </div>
+    {% set values = {} %}
+    {% set extra_json = '' %}
+    {% include "_param_fields.html" %}
     <button type="submit">{% trans %}Create profile{% endtrans %}</button>
   </form>
 
@@ -298,6 +301,10 @@
                 <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
               {% endif %}
             </div>
+            {% set pview = param_views.get(p.id) or {'values': {}, 'extra_json': ''} %}
+            {% set values = pview.get('values', {}) %}
+            {% set extra_json = pview.get('extra_json', '') %}
+            {% include "_param_fields.html" %}
             <button type="submit">{% trans %}Save{% endtrans %}</button>
           </form>
           <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
@@ -319,6 +326,8 @@
             {% endfor %}
           </ol>
           {% if not entries[p.id] %}<p class="muted">{% trans %}Empty pool.{% endtrans %}</p>{% endif %}
+          {% set pview = param_views.get(p.id) or {} %}
+          {% if pview.get('has_defaults') %}<p class="muted">{{ pview.get('summary', '') }}</p>{% endif %}
         {% endif %}
       </div>
     {% endfor %}

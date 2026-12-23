@@ -48,13 +48,18 @@ def test_detection_chain_reproduces_the_old_probe_order():
     llama.cpp /props, then the /metrics text claims — Strata's ``strata:*`` fallback before
     vLLM's (the old chain checked ``strata:`` first on the same body). The two audio families
     (#523) come last on purpose: an audio engine answers none of the text probes, and a text
-    engine must not pay for a schema or health claim nobody else would have read."""
+    engine must not pay for a schema or health claim nobody else would have read. The one addition to
+    that order is #1032's gateway claim, ahead of llama.cpp's ``/props``, because a gateway's props
+    describe its loaded member rather than the endpoint being fingerprinted."""
     chain = [(a.engine.value, a.priority) for a in detection_adapters()]
     assert chain == [
         (EngineType.ollama.value, 10),
         (EngineType.lmstudio.value, 20),
         (EngineType.strata.value, 30),
         (EngineType.omlx.value, 40),
+        (EngineType.llama_swap.value, 45),  # #1032: the gateway's own entry namespace, before its
+        # member's `/props` claim — a gateway that answers /props describes one loaded model, and
+        # claiming it as llama.cpp would enrich every listed model from that one model's props
         (EngineType.llama_cpp.value, 50),
         (EngineType.strata.value, 55),  # metrics-only Strata fallback claim
         (EngineType.vllm.value, 60),
@@ -85,6 +90,9 @@ def test_enrichable_and_state_families_are_derived_not_hand_maintained():
     assert enrichable_engines() == {
         EngineType.lmstudio.value, EngineType.llama_cpp.value,
         EngineType.ollama.value, EngineType.strata.value,
+        # #1032: the gateway enriches from the listing body it already published, not from a native
+        # endpoint — which is the whole point of the family.
+        EngineType.llama_swap.value,
     }
     assert state_engines() == {
         EngineType.lmstudio.value, EngineType.ollama.value, EngineType.parakeet.value,

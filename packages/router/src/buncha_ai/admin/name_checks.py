@@ -38,7 +38,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import Server, User, VirtualProfile
+from ..models import PendingSignup, Server, User, VirtualProfile
 from ..names import countered, fold_name, suggested_server_name
 
 # `fold_name` is re-exported from here rather than defined: it is the rule this module owns (#677), and
@@ -147,6 +147,26 @@ async def username_taken(
     if exclude_id is not None:
         stmt = stmt.where(User.id != exclude_id)
     return (await db.exec(stmt)).first() is not None
+
+
+async def pending_signup_by_name(db: AsyncSession, username: str) -> PendingSignup | None:
+    """The queued sign-up request called ``username`` in any case, or ``None`` (#968).
+
+    The same fold as every name this module checks (#677): a request parked as ``Alice`` reserves
+    ``alice`` too. The queue was compared byte-for-byte, so a case variant queued beside the request it
+    collides with — two rows on the Users page that read as one account, and the second could never be
+    approved because the approval door asks :func:`account_name_taken`, which is folded. Leaving such a
+    row parked costs its author nothing, so a name could be squatted in two spellings at no price. How
+    long any request may sit is a ruling of its own (#1023); this only stops another spelling joining
+    it.
+    """
+    return (
+        await db.exec(
+            select(PendingSignup).where(
+                func.lower(PendingSignup.username) == fold_name(username)
+            )
+        )
+    ).first()
 
 
 # The two refusals an account name can earn, in one place so the page and the REST API tell the

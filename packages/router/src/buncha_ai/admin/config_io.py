@@ -45,6 +45,7 @@ from ..capabilities import (
 )
 from ..config import get_settings
 from ..db import get_session_factory
+from ..genparams import ParamsError, parse_params_json, stored_params
 from ..logging_config import get_logger
 from ..models import (
     EDIT_SOURCE_CONFIG_IMPORT,
@@ -278,6 +279,22 @@ def _windows_entry(entry: dict[str, Any]) -> str | None:
     return json.dumps(_share_window_list(entry["share_windows"]))
 
 
+class _ParamsObject:
+    """Marker kind for a virtual profile's `params` mapping (#992): validated by the shared
+    generation-params rules rather than a plain cast, so reserved keys, bad ranges and non-finite
+    numbers are refused at the document door just as at REST/SSR."""
+
+
+def _is_params_object(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    try:
+        parse_params_json(json.dumps(value))
+    except (ParamsError, TypeError, ValueError):
+        return False
+    return True
+
+
 def _is_share_window_list(value: Any) -> bool:
     """Whether a #693 `share_windows` value is a list of windows, item by item.
 
@@ -322,8 +339,8 @@ class _TextLength:
     with `String should have at most 120 characters`. The maximum is read off the schema the other
     door validates against rather than repeated here, because the importer's job is to honour the
     bound that door already has and two copies of a number are two numbers that can drift. Note the
-    two name bounds are *not* the same number — a server slug allows 120, a pool name 80 — which is
-    exactly why neither is written as a literal here.
+    #1014 unifies the server and pool name bounds at `names.MAX_NAME_LEN` (120), which is still
+    read from the schema rather than repeated here.
     """
 
     def __init__(self, schema: Any, schema_field: str) -> None:
@@ -449,8 +466,11 @@ CONFIG_ENTRY_VALUE_KINDS: dict[str, dict[str, Any]] = {
         "strategy": VirtualStrategy,
         "share_scope": ShareScope,
         "entries": _name_list,  # #787: the pool's membership, same cast as `model_selection`
+        # #992: generation defaults on a virtual model, validated by the shared generation-params
+        # rules (bounded JSON object, no request fields, typed known knobs, finite numbers).
+        "params": _ParamsObject(),
         # #788: the same divergence on the pool's own name — a 300-character one answered `200` with
-        # `profiles_created: 1`, while `POST /admin/api/v1/virtual` refuses it at 80.
+        # `profiles_created: 1`, while `POST /admin/api/v1/virtual` refuses it at 120 (#1014).
         "name": _TextLength(VirtualProfileCreate, "name"),
     },
     "model_costs": {
@@ -477,6 +497,8 @@ def _value_expectation(kind: Any) -> str:
         return "a list of model names"
     if kind is _share_window_list:
         return 'a list of {"days": [0-6], "start": "HH:MM", "end": "HH:MM"} sharing windows'
+    if isinstance(kind, _ParamsObject):
+        return "a JSON object of generation parameters"
     if isinstance(kind, _TextLength):
         return f"at most {kind.max_length} characters"
     if isinstance(kind, _NonNegativeNumber):
@@ -542,6 +564,11 @@ def entry_value_problems(section: str, entry: dict[str, Any]) -> list[tuple[str,
             # #693, same reasoning one field over: a window that cannot be parsed would be dropped by
             # the applier's cast, and the absence it leaves is "no schedule" = shared around the clock.
             if not _is_share_window_list(value):
+                problems.append((field, repr(value), _value_expectation(kind)))
+            continue
+        if isinstance(kind, _ParamsObject):
+            # #992: a profile's generation defaults take the same rules as the model-params door.
+            if not _is_params_object(value):
                 problems.append((field, repr(value), _value_expectation(kind)))
             continue
         if isinstance(kind, _TextLength):
@@ -922,6 +949,7 @@ async def build_config(db: AsyncSession, *, owner_id: int | None = None) -> dict
             "strategy": p.strategy.value,
             "share_scope": p.share_scope.value,
             "entries": _profile_entries(p.entries_json),
+            "params": stored_params(p),
         }
         for p in profiles
     ]
@@ -1727,6 +1755,12 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
         # writing a default it never named.
         has_strategy = bool(entry.get("strategy"))
         has_entries = "entries" in entry and entries_json is not None
+        # #992: `params` is present-semantics like `entries`: an explicit `{}` clears the defaults,
+        # while an entry that omits the key leaves the profile's params alone. The door has already
+        # validated the mapping through parse_params_json, so this cast cannot fail on a passed door.
+        raw_params = entry.get("params")
+        has_params = "params" in entry and isinstance(raw_params, dict)
+        params_json = parse_params_json(json.dumps(raw_params)) if has_params else None
         # #168 gap 2: match live rows only — a tombstone releases its name slot, so
         # the import creates a fresh profile instead of resurrecting the dead one.
         # #677: the match folds case, so an entry called `Fast` edits the owner's `fast`.
@@ -1736,6 +1770,7 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
                 owner_id=admin_id, name=name, strategy=strategy,
                 # A new pool with nothing named in its entry is an empty pool, as it was before #787.
                 entries_json=entries_json if entries_json is not None else "[]",
+                params_json=params_json if params_json is not None else "{}",
                 share_scope=ShareScope(entry.get("share_scope") or ShareScope.owner.value),
             ))
             result["profiles_created"] += 1
@@ -1744,6 +1779,8 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
                 existing.strategy = strategy
             if has_entries and entries_json is not None:
                 existing.entries_json = entries_json
+            if has_params and params_json is not None:
+                existing.params_json = params_json
             if entry.get("share_scope"):
                 new_scope = ShareScope(entry["share_scope"])
                 if scope_narrowing_ok(existing.share_scope, new_scope):
@@ -1755,7 +1792,8 @@ async def _apply_virtual(db: AsyncSession, section: Any, admin_id: int, result: 
                     # The list names only keys the entry actually carried (#301) — claiming that
                     # "strategy and entries were applied" for an entry that named neither would send
                     # someone looking for an edit that was never made.
-                    landed = [f for f, ok in (("strategy", has_strategy), ("entries", has_entries))
+                    landed = [f for f, ok in (("strategy", has_strategy), ("entries", has_entries),
+                                              ("params", has_params))
                               if ok]
                     log.warning(
                         "config_profile_share_skipped",

@@ -1193,9 +1193,11 @@ async def test_a_virtual_profile_round_trips_and_carries_both_of_its_identifiers
     """
     async with admin_client() as rc:
         entries = ["mcp-pool-a", "box-anon/second"]
-        created = await rc.create_virtual_profile("mcp-pool", entries, strategy="best")
+        created = await rc.create_virtual_profile("mcp-pool", entries, strategy="best",
+                                                  params={"temperature": 0.4})
         assert created["strategy"] == "best"
         assert created["entries"] == entries, "pool order is the candidate order and is kept"
+        assert created["params"] == {"temperature": 0.4}, "#992 profile defaults round-trip"
         assert created["public_id"] == f"{ADMIN_USER}/mcp-pool"
         assert created["id"] and created["owner"] == ADMIN_USER
 
@@ -1205,8 +1207,12 @@ async def test_a_virtual_profile_round_trips_and_carries_both_of_its_identifiers
         assert rows[created["public_id"]]["id"] == created["id"], (
             "the row that names the pool a client sends also names the id the write routes take")
 
-        edited = await rc.update_virtual_profile(created["id"], strategy="fastest")
+        edited = await rc.update_virtual_profile(created["id"], strategy="fastest",
+                                                 params={"top_k": 10})
         assert edited["strategy"] == "fastest"
+        assert edited["params"] == {"top_k": 10}
+        cleared = await rc.update_virtual_profile(created["id"], params={})
+        assert cleared["params"] == {}
         assert await rc.delete_virtual_profile(created["id"]) is None
 
 
@@ -1419,10 +1425,10 @@ async def test_the_profile_tools_carry_the_rules_the_routes_enforce():
     assert set(tools["get_virtual_profile"].input_schema["properties"]) == {"profile_id"}
     created = tools["create_virtual_profile"]
     assert set(created.input_schema["properties"]) == {
-        "name", "entries", "strategy", "share_scope", "share_user_ids"}
+        "name", "entries", "strategy", "share_scope", "share_user_ids", "params"}
     assert created.input_schema["required"] == ["name", "entries"]
     assert set(tools["update_virtual_profile"].input_schema["properties"]) == {
-        "profile_id", "strategy", "entries", "share_scope", "share_user_ids"}, (
+        "profile_id", "strategy", "entries", "share_scope", "share_user_ids", "params"}, (
         "no `name`: this surface cannot rename a pool")
     assert set(tools["delete_virtual_profile"].input_schema["properties"]) == {"profile_id"}
 
@@ -1434,11 +1440,13 @@ async def test_the_profile_tools_carry_the_rules_the_routes_enforce():
     assert "not checked" in made, "an unroutable entry is accepted and silent"
     assert "`best`" in made and "resident" in made, "what a strategy does, and #82's override"
     assert "422" in made and "403" in made, "ghost grants (#168) and the deactivated gate (#292)"
+    assert "request > profile > answering model row" in made, "#992 precedence is stated"
 
     edited = tools["update_virtual_profile"].description
     assert "no rename" in edited, "the one edit this route cannot make"
     assert "replaces the whole pool" in edited, "adding one model is a read-then-write"
     assert "403" in edited and "410" in edited, "a stranger is refused, a tombstone is immutable"
+    assert "request > profile > answering model row" in edited, "#992 precedence is stated"
 
     deleted = tools["delete_virtual_profile"].description
     assert "403" in deleted and "grantees" in deleted, "deleting breaks other people, at once"
