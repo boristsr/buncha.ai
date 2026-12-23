@@ -146,7 +146,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 25_169,
+        Gap("setting help prose", ("button.tip",), 25_278,
             "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -246,7 +246,9 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
               "`trusted_proxy_cidrs`'s help now says every X-Forwarded-For header is one chain, and "
               "`public_url`'s help now names the shell characters the write door refuses because the "
               "Claude Code card prints the value as an unquoted argument. Measured 25,169 after "
-              "#1023: `pending_signup_expiry_days` adds its help string to the retention card."),
+              "#1023: `pending_signup_expiry_days` adds its help string to the retention card. "
+              "Measured 25,278 after #1039: `tunnel_memory_limit` and `tunnel_cpus` add their two "
+              "help strings to the tunnel container card."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
