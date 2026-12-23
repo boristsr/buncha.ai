@@ -27,7 +27,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.19.0\n"
+"Generated-By: Babel 2.17.0\n"
 
 #: packages/router/src/buncha_ai/admin/display.py
 msgid "unreachable"
@@ -2064,22 +2064,26 @@ msgid "Details"
 msgstr "详情"
 
 #: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "管理员令牌"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "参数"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "虚拟模型"
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Models"
 msgstr "模型列表"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "参数"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "费用"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "虚拟档案"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -2434,6 +2438,7 @@ msgstr ""
 "href=\"/digest.txt?%(view_query)s\"><code>/digest.txt</code></a> —— "
 "同样的文本块，不带页面框架，适用于脚本或工单。"
 
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid "Request log"
@@ -6945,6 +6950,29 @@ msgstr ""
 " 在你以 HTTPS 提供服务之前不会被标记为「安全」；而在你指明之前，任何前端反向代理都不会被信任。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr "公开地址 <code>%(host)s</code>：此实例的生产安全配置较宽松——"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "当 public_url 为 https:// 时未启用安全 cookie"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "未设置 BUNCHA_AI_ENGINE_SECRET"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "未设置 BUNCHA_AI_SESSION_SECRET（重启后会话将失效）"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "公开注册已开启且没有邀请码限制"
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"
 msgstr "开关停用"
 
@@ -8359,6 +8387,31 @@ msgstr "· 所有者 %(name)s"
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "· owner deleted user"
 msgstr "· 所有者已删除的用户"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "完整数字：%(figure)s 令牌"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "完整数字：%(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "完整数字：%(figure)s 条请求"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "完整数字：%(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "完整数字：%(figure)s"
 
 #~ msgid ""
 #~ "nested router: allowed — you have "

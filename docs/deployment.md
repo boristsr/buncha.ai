@@ -484,6 +484,38 @@ volumes:
   - buncha-ai-data:/data
 ```
 
+### A server capped in the thousands wants more file descriptors (#995)
+
+A server's `max_concurrent` may be up to **4096** — the ceiling was raised from 64 so a metered cloud
+provider can be capped at the concurrency it publishes (DeepSeek answers ~2500 at once) instead of being
+either quarter-used or uncapped with `0`. Nothing is pre-allocated by the number: no queue depth, semaphore,
+or array is sized from it, so naming 2500 costs nothing until 2500 requests are actually in flight.
+
+What it does cost is **file descriptors**, and that is the one thing an operator has to set. The outbound
+pool for one server is `max_concurrent + 8` connections (`proxy/transport.py::upstream_limits`; the 8 are
+for health, warm, and benchmark probes that dial an engine outside the admission count), and each request in
+flight also holds one inbound socket. A router with a 2500-slot server therefore wants roughly 5008 sockets
+before anything else the process holds, against the common default soft limit of **1024**. Under that limit
+the symptom is not a refusal, it is the router failing to open a connection — engine errors at exactly the
+moment the machine is busy. Raise it for the container:
+
+```yaml
+# docker compose
+services:
+  buncha-ai:
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+```
+
+```text
+# systemd
+LimitNOFILE=65536
+```
+
+A router whose servers are all capped in the tens needs none of this; `0` (unlimited, #697) is still the
+answer for "the provider's own limit is the engine's business", and it has the same descriptor consequence
+without the router counting anything.
+
 ---
 
 ## 3. Docker Compose (recommended)
@@ -937,7 +969,7 @@ Both are fixable without a redeploy, because `tunnel_image` is runtime-editable 
 (*Tunnel command & deployment*): pin it there for an operator who wants the answerability, and a deployment
 on its own registry points it at that registry. The default is this project's published repository, not a
 mirror of yours — and it has to name a host, because a reference without one is Docker Hub. It used to be
-`boristsr/llm-router-agent:latest`, a Docker Hub name whose namespace Docker Hub rejects as written
+`example-owner/llm-router-agent:latest`, a Docker Hub name whose namespace Docker Hub rejects as written
 (namespaces are lowercase) and which was never published under any spelling, so every generated command
 failed its pull and looked like the inference host's fault (#418).
 
@@ -1104,6 +1136,47 @@ divides the guard state as well as SQLite's single writer slot across those proc
 process-local as well and bounded instead: client-key lookup at ≤60 s, which `docs/security.md` §2's
 key-cache window states, and the parked-owner gate at the same TTL. `tests/test_docs_currency.py` fails
 when a `*_per_min` setting is added and this paragraph does not name it.
+
+### Multi-worker deployments are refused at startup (#985)
+
+The router is **one worker process per database**. Starting a second process against the same
+SQLite file — `uvicorn --workers N`, a gunicorn pre-fork setup, or a second replica pointed at the
+same volume — fails at startup with a `worker_lease_refused` error naming the holder's pid, host,
+worker id and last heartbeat, and the process exits before `/readyz` becomes ready or any background
+loop starts. The guard is a singleton `workerlease` row (official migration
+`d9b3e7a1c5f2_worker_lease`): the active worker claims it atomically, refreshes a heartbeat every 2 s,
+and deletes it on a clean shutdown so the next start needs no wait. A crashed worker's heartbeat goes
+stale after 30 s and the next start may take the lease over. There is no override — scaling safely
+needs the shared state listed below, which is post-release work.
+
+What breaks under N workers, in operator words:
+
+* **Settings and cached clients are per process.** A saved setting or engine credential takes
+  effect in the one worker that handled the write; the other workers keep their old cached value
+  and cached upstream clients until they restart.
+* **Background work runs N times.** Each worker runs its own health checks, metrics snapshots,
+  request-log writer, retention, notification bus and pre-warm loop, so alerts are delivered N
+  times, engines are probed N times per interval, pre-warm work is chosen N times, and the
+  snapshot table gets whichever writer finishes last. Retention's `VACUUM`/checkpoint contends with
+  the other workers' open writes and can report `database is locked`, so the database file stops
+  shrinking. Boot one-shots (bootstrap admin, config seed, schema check) repeat too.
+* **Rate and security budgets multiply by N.** Failed sign-in, `/v1` rate limits, sign-up budgets,
+  key-identify, password re-verification, notification storm limits, realtime socket caps and the
+  Argon2 semaphore are all per-process counters, so an attacker gets N times the attempts and N
+  times the concurrent hashing. Key-cache and parked-owner staleness windows are per worker as well.
+* **Admission and routing state cannot cross a process.** The fleet-wide queue's waiters are
+  in-process futures, so a slot freed in one worker cannot wake a caller parked in another; slot
+  counters admit up to N × `max_concurrent` on one engine; the single-model gate is per worker so two
+  workers can start different models on one llama.cpp host; warmth, residency, conversation
+  identity, last-used and route-gap memory are per-process; connection pins are durable but
+  buffered per process; scores are read from the database only at boot; and a tunnel agent's
+  WebSocket lives in one worker, so another worker cannot route to that server.
+* **SQLite has one writer and N × 40 connections.** Every worker opens its own pool, so the pool
+  ceiling multiplies while the writer slot stays one; an in-memory `:memory:` database is a
+  different empty database in each process.
+
+Keep one replica, and use a front proxy or a single process for throughput; Path B (making one
+process faster) and Path C (proper multi-worker with shared state) are parked in #985.
 
 **Admission's read-set is the one cache that no longer depends on that shape (#839).** #630's cached
 fleet, grants, opt-outs and model rows are still per process, but until #839 a second worker kept answering

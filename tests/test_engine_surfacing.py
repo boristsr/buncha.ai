@@ -118,7 +118,7 @@ def test_model_browser_says_which_side_made_each_model_row():
     The distinction is the operator's fix-path: an inferred id is corrected by giving the engine a
     model list, an advertised one by editing the engine. So the row has to carry it, and the model
     list an admin reads is where it has to appear. The seeded rows are the two kinds a live fleet
-    produces today — `box-anon`'s four engine-listed aliases, and `box-anon`'s three ids the
+    produces today — `box-c-tts`'s four engine-listed aliases, and `box-c-stt`'s three ids the
     Parakeet family read off `/health`.
     """
     owner_name, owner_pass, server_id = asyncio.run(_seed_provenance())

@@ -89,9 +89,9 @@ def provider_label(server_name: str | None) -> str:
     function so the OpenCode card, the v2 card and the two Codex lines cannot name three providers.
 
     The transform is **stricter than the repo slug rule** (`names.SLUG_RE`), and the difference is the
-    point: a slug may contain a dot, a TOML bare key may not. `[model_providers.buncha.ai-router.example]` is
-    not one provider named ``buncha.ai-router.example`` — TOML reads the dot as table nesting and defines a
-    table ``buncha`` containing ``ai-router.example``, so Codex silently sees no provider at all. Dots therefore
+    point: a slug may contain a dot, a TOML bare key may not. `[model_providers.buncha.ai-box]` is
+    not one provider named ``buncha.ai-box`` — TOML reads the dot as table nesting and defines a
+    table ``buncha`` containing ``ai-box``, so Codex silently sees no provider at all. Dots therefore
     become hyphens, and so does anything else outside ``[A-Za-z0-9_-]``: ``server_name`` is free text
     with no slug check at all (#346 made it a label), so ``Studio Mac`` has to arrive here as
     ``Studio-Mac``. Runs collapse to one hyphen and the ends are trimmed, so ``My Box.`` is

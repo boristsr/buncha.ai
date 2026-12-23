@@ -46,9 +46,9 @@ from scripts.loadtest.commands import (  # noqa: E402
     cmd_random,
 )
 
-CHAT = ModelSpec(id="box-anon/gemma-3-4b", owned_by="box-anon")
+CHAT = ModelSpec(id="box-d/gemma-3-4b", owned_by="box-d-omlx")
 # The embedding flag is set by list_models() parsing; direct fixtures spell it out.
-EMBED = ModelSpec(id="box-anon/bge-m3", owned_by="box-anon", embedding=True)
+EMBED = ModelSpec(id="box-d/bge-m3", owned_by="box-d-omlx", embedding=True)
 
 
 def _mock_client(handler) -> RouterClient:

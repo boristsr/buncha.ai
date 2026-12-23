@@ -34,10 +34,10 @@ The evidence available at that moment, per engine family (6766's table, as narro
   about the router's wire cost, with nothing either way about residency. The direction comes from
   the hosts. The maintainer reported 2026-11-23 that oMLX holds two or more models resident on these
   hosts, and the ledger says the same thing measured per change: over the 24 h to 2026-12-09 11:07Z
-  this fleet's oMLX box (``box-anon``) served **332 turns on a model other than the one it had just
+  this fleet's oMLX box (``box-d``) served **332 turns on a model other than the one it had just
   served**, with the warm gate costing **p50 0.00 s** on them, and **323 of those 332 reported their
   own prefix cached** (median 20,571 tokens) — the model served a moment earlier did not evict the
-  one being served now. Its LM Studio box (``box-anon``, `single_model_mode` on) paid **p50 16.15 s**
+  one being served now. Its LM Studio box (``box-e``, `single_model_mode` on) paid **p50 16.15 s**
   for 17 such changes in the same window. A machine that unloads the previous model on a model change
   cannot produce those numbers; one that keeps several up produces exactly them. One resident model
   is therefore not exclusivity, and the flag stays off. Not cosmetic: ``single_model_evidence`` is

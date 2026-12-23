@@ -3,7 +3,7 @@
 Every `/v1` request re-reads the same three facts from SQLite: the fleet's live `Server` rows, the
 `ServerUser` grant rows for the caller's account, and the `ServerModel` rows for the model id being
 asked for. #530's F3 measured that read at 7.0 % + 4.3 % of GIL samples — `Session.exec` alone sat at
-42 % inclusive — and the ceiling of removing it entirely was 191.2 → 292.6 req/s on the box-anon rig.
+42 % inclusive — and the ceiling of removing it entirely was 191.2 → 292.6 req/s on the box-c rig.
 
 The 1 s TTL used to measure that ceiling was a probe of the cost, not a proposal (#630). Admission
 answers must not lag a write: an answer served from a stale read-set routes on a fact that stopped

@@ -594,10 +594,14 @@
                   {% endif %}
                   <label>{% trans %}Max concurrent{% endtrans %}
                     <input type="number" name="max_concurrent" min="0"
-                           max="{{ 64 if mine or s.max_concurrent == 0 else s.max_concurrent }}" value="{{ s.max_concurrent }}">
+                           max="{{ MAX_CONCURRENT_CEILING if mine or s.max_concurrent == 0 else s.max_concurrent }}" value="{{ s.max_concurrent }}">
                     {# #697: 0 is a value with meaning, not an empty box — say what it means while
                        the number is being typed. A foreign unlimited server is narrowed by naming
-                       a number (1–64); the ceiling attribute above makes room for that. #}
+                       a number (1–{{ MAX_CONCURRENT_CEILING }}); the ceiling attribute above makes room
+                       for that. The bound is `schemas.admin.MAX_CONCURRENT_CEILING`, read as a template
+                       global rather than written here: #995 raised it from 64 because a metered cloud
+                       provider publishes a concurrency in the thousands, and a second copy of the number
+                       in the markup is how the card starts refusing a value the API accepts. #}
                     <small class="hint">{% trans %}0 means no router-side limit: the engine's own limit then decides how many requests it takes.{% endtrans %}</small>
                     {% if not mine %}<small class="hint">{% trans %}You may lower this, never raise it.{% endtrans %}</small>{% endif %}
                   </label>

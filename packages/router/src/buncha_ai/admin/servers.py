@@ -467,6 +467,7 @@ async def create_server(
             if payload.connect_mode == ConnectMode.tunnel
             else bool(verdict and verdict.insecure_transport)
         ),
+        engine_address_public=bool(verdict and verdict.public),
         max_concurrent=payload.max_concurrent,
         node_type=payload.node_type,
         share_scope=payload.share_scope,
@@ -895,6 +896,7 @@ async def update_server(
             # tunnel row keeps False: its URL is dialed locally, so the scheme says nothing about
             # what the router puts on a public path.
             server.insecure_transport = verdict.insecure_transport
+            server.engine_address_public = verdict.public
             url_verdict = verdict
         else:
             # #951: a tunnel row's URL still reaches the operator as a command, through

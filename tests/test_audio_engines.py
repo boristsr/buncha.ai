@@ -2,8 +2,8 @@
 ONNX ASR shim.
 
 Both were found by registering real machines on the live instance, and this file replicates the
-surfaces those machines answer — measured on 2026-11-29 against `box-anon`'s `box-anon`
-(Kokoro FastAPI CPU 0.10.0) and `box-anon` (Parakeet shim 1.1.0) — so the adapters' claims are
+surfaces those machines answer — measured on 2026-11-29 against `box-c`'s `box-c-tts`
+(Kokoro FastAPI CPU 0.10.0) and `box-c-asr` (Parakeet shim 1.1.0) — so the adapters' claims are
 pinned against what the fleet said rather than against what an engine might say:
 
 * Kokoro answers ``GET /v1/models`` with four ``owned_by: "kokoro"`` ids, publishes a schema titled
@@ -89,7 +89,7 @@ def _validation(field: str) -> JSONResponse:
 def _kokoro_app(
     version: str = "0.10.0", *, hide_schema: bool = False, no_model_list: bool = False
 ) -> FastAPI:
-    """Kokoro FastAPI CPU as `box-anon` answers it: the four alias ids, a voice listing, and one
+    """Kokoro FastAPI CPU as `box-c-tts` answers it: the four alias ids, a voice listing, and one
     audio route. ``hide_schema`` stands in for a deployment that turns its docs off — the build the
     ``owned_by`` hint exists for. ``no_model_list`` is the #523 hypothetical this router has never seen
     on the fleet: a Kokoro build that dropped ``GET /v1/models``.
@@ -146,7 +146,7 @@ def _parakeet_app(
     version: str = "1.1.0", *, model_list: bool = False, names: bool = True,
     credential_status: int | None = None,
 ) -> FastAPI:
-    """The Parakeet shim as `box-anon` answers it. Its distinguishing feature is what is absent:
+    """The Parakeet shim as `box-c-asr` answers it. Its distinguishing feature is what is absent:
     there is no ``GET /v1/models`` anywhere on it, and its schema says so.
 
     Three variants, for the three things the admission path has to get right: ``model_list`` gives the
@@ -369,8 +369,8 @@ def test_parakeet_becomes_routable_from_the_ids_it_names_on_health():
     healthy tunnel, and a family that can read the ids off ``/health``.
 
     Before #523 this cycle refused the server, so an ASR box behind a healthy agent sat at
-    ``model_count: 0`` forever — the live ``box-anon`` server. The ids are written as inferred,
-    because the engine never listed them: `box-anon` has no model list to list them on.
+    ``model_count: 0`` forever — the live ``box-c-stt`` server. The ids are written as inferred,
+    because the engine never listed them: `box-c-stt` has no model list to list them on.
     """
     async def check(sid: int) -> None:
         with capture_logs() as logs:
