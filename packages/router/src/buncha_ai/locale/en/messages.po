@@ -1124,6 +1124,10 @@ msgid "Total tokens"
 msgstr "Total tokens"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "Total tokens: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "Mean of the engine-side total time over these rows in the window, failures "
 "included — a failed attempt records the latency it did reach, so a broken "
