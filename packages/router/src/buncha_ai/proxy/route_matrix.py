@@ -47,12 +47,12 @@ error wording is what #317 keeps out of routing.
 The probe body is ``{"model": "<one id this engine has loaded>"}`` and nothing else (#310). LM
 Studio refuses an empty body by complaining about the *model* — ``Missing required parameter:
 'model'``, ``No models loaded`` — which says nothing about the route, and that left all nine of its
-surfaces `unmeasured` on `box-anon`. Naming a model makes that route's own schema speak: with a
+surfaces `unmeasured` on `box-d-lms`. Naming a model makes that route's own schema speak: with a
 resident id, LM Studio answered ``'prompt' field is required`` and ``Invalid type for 'input'``,
 which are claims about the path.
 
 **Resident, and only resident.** LM Studio loads a model when a request names one it has not
-loaded, so an advertised-but-cold id is not free: measured on `box-anon` on 2026-11-04, naming the
+loaded, so an advertised-but-cold id is not free: measured on `box-d-lms` on 2026-11-04, naming the
 first advertised id left it `loaded` where it had been `not loaded`. A battery cannot spend a load —
 that is #197's first rule, and on a single-model host a load evicts somebody's model — so discovery
 names only an id the engine's own load-state read reports as loaded, and otherwise posts #197's
@@ -81,7 +81,7 @@ The claim rules mirror the two batteries the router already trusts:
   definition of "nothing listens here" — the same control the embeddings probe uses.
 * **unsupported (the origin says so in words)** — the POST answers 200 with an error body that quotes
   *the requested path* back (``Unexpected endpoint or method. (POST /v1/audio/speech)``, LM Studio's
-  measured shape on `box-anon`) and the control path gives the identical sentence quoting *its* own
+  measured shape on `box-d-lms`) and the control path gives the identical sentence quoting *its* own
   path (#310). That is a negative the origin stated about this path rather than a catch-all: a gateway
   that 200s with a generic body quotes nothing and stays `unmeasured`, and requiring the control to
   agree is what keeps a mounted route whose error happens to name its own path from being read as

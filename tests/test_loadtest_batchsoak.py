@@ -190,7 +190,7 @@ def test_size_weight_tiers():
     assert size_weight("Qwen3.5-2B") == 3  # case-insensitive
     assert size_weight("2080ti/qwen/qwen3.5-9b") == 2
     assert size_weight("gemma-4-e4b") == 2
-    assert size_weight("box-anon/qwen3.6-35b-a3b-mtp@q6_k") == 1  # max hint wins
+    assert size_weight("box-d-omlx/qwen3.6-35b-a3b-mtp@q6_k") == 1  # max hint wins
     assert size_weight("gpt-oss-120b") == 1
     assert size_weight("admin/fast") == 2  # profile id, no size hint → mid
     assert size_weight("phi-4-mini") == 2  # "4-" is not a size hint

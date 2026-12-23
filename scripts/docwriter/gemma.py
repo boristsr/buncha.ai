@@ -5,21 +5,28 @@ text is for. Nothing else: no chat session, no streaming, no tool loop. The poin
 that the model is rewriting *this* string for *this* reader, which is what stops it inventing behaviour
 the feature does not have.
 
-Any OpenAI-compatible endpoint works, and the default is the maintainer's own Gemma 4 router rather than
-a router built from this checkout: the copy pass runs while the instance under test is being restarted,
-so it must not depend on one. The endpoint is still the same ``/v1`` surface an inference client uses.
+Any OpenAI-compatible endpoint works. There is no built-in default: the copy pass runs while the
+instance under test is being restarted, so it must not depend on one. The endpoint is configured from
+``DOCWRITER_BASE_URL`` / ``BUNCHA_AI_BASE_URL`` (or a small file under ``~/.secrets`` or the checkout's
+``secure_content/``) and is still the same ``/v1`` surface an inference client uses.
 """
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Any
 
 import httpx
 
 from .spans import PLACEHOLDER
 
-# Where the copy pass goes by default. The path is appended by this module, never by the caller, so both
-# ``https://host`` and ``https://host/v1`` name the same endpoint — see :func:`api_origin`.
-DEFAULT_BASE_URL = "https://router.example"
+# The endpoint comes from the environment or a local secret file, never a hard-coded host: the public tree
+# must not point at the maintainer's own router. The path is appended by this module, never by the caller,
+# so both ``https://host`` and ``https://host/v1`` name the same endpoint — see :func:`api_origin`.
+BASE_URL_ENV_VARS: tuple[str, ...] = ("DOCWRITER_BASE_URL", "BUNCHA_AI_BASE_URL")
+# Files an operator may leave the URL in instead of exporting it. The first non-empty one wins.
+BASE_URL_FILE_NAMES: tuple[str, ...] = ("docwriter-base-url", "buncha-ai-base-url")
+BASE_URL_FILE_DIRS: tuple[str, ...] = ("~/.secrets", "~/projects/llm_router_next/secure_content")
 CHAT_PATH = "/v1/chat/completions"
 MODELS_PATH = "/v1/models"
 # The model, when the caller did not name one: resolved from the endpoint's own model list. Hard-coding a
@@ -28,7 +35,7 @@ MODELS_PATH = "/v1/models"
 DEFAULT_MODEL = "auto"
 # The maintainer's models for this pass, in preference order. Matched on the model *name* rather than the
 # whole id, because the router prefixes ids with the serving server's name and which machine holds a given
-# weight is fleet state: `box-anon/gemma-4-26B-A4B-it-MLX-8bit` today, the same model elsewhere tomorrow.
+# weight is fleet state: `box-d/gemma-4-26B-A4B-it-MLX-8bit` today, the same model elsewhere tomorrow.
 PREFERRED_MODEL_NAMES: tuple[str, ...] = (
     "gemma-4-26B-A4B-it-MLX-8bit",
     "gemma-4-31B-it-MLX-8bit",
@@ -36,7 +43,7 @@ PREFERRED_MODEL_NAMES: tuple[str, ...] = (
 # If none of those is on offer, take any model with this in its id.
 MODEL_HINT = "gemma"
 # Models that advertise themselves but cannot rewrite anything. The hint alone is not enough to tell a
-# chat model from an embedding model — `box-anon/embeddinggemma-2-bf16` contains "gemma" and answers
+# chat model from an embedding model — `box-d/embeddinggemma-2-bf16` contains "gemma" and answers
 # /v1/models, and a chat completion against it is a call that cannot succeed.
 _NON_CHAT_MARKERS: tuple[str, ...] = ("embedding", "embed", "rerank", "bge-", "mxbai", "nomic")
 DEFAULT_TIMEOUT_S = 180.0
@@ -45,6 +52,36 @@ DEFAULT_MAX_TOKENS = 800
 # silently shortened one, so the document path asks for a much larger answer and refuses anything that
 # looks cut off rather than applying half a rewrite.
 DOCUMENT_MAX_TOKENS = 4000
+
+
+def configured_base_url(extra_env: tuple[str, ...] = ()) -> str | None:
+    """The endpoint from the environment or a secret file, or ``None`` when nothing is configured.
+
+    ``extra_env`` is the tool-specific name that wins over the shared ones (``LOCALE_AUTHOR_BASE_URL``
+    for the locale author). Files are read only after every environment variable is unset, so an
+    exported value still overrides a stale file.
+    """
+    for name in (*extra_env, *BASE_URL_ENV_VARS):
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value.strip()
+    for directory in BASE_URL_FILE_DIRS:
+        for filename in BASE_URL_FILE_NAMES:
+            path = Path(directory).expanduser() / filename
+            try:
+                value = path.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if value:
+                return value
+    return None
+
+
+def missing_base_url_message(extra_env: tuple[str, ...] = ()) -> str:
+    """The refusal when no endpoint is configured: names every env var and the file locations."""
+    names = ", ".join(f"{name}" for name in (*extra_env, *BASE_URL_ENV_VARS))
+    paths = " or ".join(f"{directory}/{BASE_URL_FILE_NAMES[0]}" for directory in BASE_URL_FILE_DIRS)
+    return (f"no endpoint: pass --base-url, set {names}, or put the URL in {paths}")
 
 
 def api_origin(base_url: str) -> str:

@@ -32,7 +32,7 @@ Four entries, and what the corpus says about each in today's code:
   that enforcement is off by default, so the live check `scripts/queue_guard.py` SPEC-F1 — like SPEC-H1–H3
   — still counts **96 runs past a slice boundary** in 24 h (24 h to 2026-11-26 07:31 UTC) on machines bounding nothing,
   including one conversation holding a 1-slot machine for **112 consecutive replies**, 1,230 s of engine
-  time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-anon`). That read
+  time inside a 1,412 s run, on a pair shared by 67 conversations (#472, `box-a`). That read
   predates #664, whose answer to a monopolist of short replies is the window itself rather than a turn cap.
 * **SPEC-F2** — *priority outranks the slice order.* **Implemented, since #473 item 1 (2026-11-27).**
   It used to be contradicted by the residency path, measured here and not before: a High request that
@@ -161,7 +161,7 @@ async def test_conversations_with_equal_demand_are_served_one_at_a_time():
     it. This test stays the control for the order alone: enforcement off, or a slice wide enough not to
     bite, must still produce the rotation rather than a bounce. Measured on the live fleet, the absence
     of any bound let one conversation hold a 1-slot machine for **112 consecutive replies** on a pair
-    shared by 67 conversations (#472, `box-anon`), which is why the entry's red proof remains
+    shared by 67 conversations (#472, `box-a`), which is why the entry's red proof remains
     the live check
     `scripts/queue_guard.py` SPEC-F1: a simulated monopolist cannot reproduce it without inventing a rule
     the ruling does not state, because under one queue with rank then arrival (#386 ruling 2) a request

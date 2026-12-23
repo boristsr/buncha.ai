@@ -566,8 +566,10 @@ def test_the_dashboard_tiles_pluralise_round_and_compact_at_their_edges():
     assert _tile_value(body, "Avg latency (ms)") == "101"
     # No TTFT sample in the window: the tile says so, it does not round a None.
     assert _tile_value(body, "Avg TTFT (ms)") == "—"
-    # At or above a million the tile abbreviates to one decimal.
+    # At or above a million the tile abbreviates to one decimal, and the full figure + unit is on hover.
     assert _tile_value(body, "Input (24h)") == "700M"
+    assert 'title="Full figure: 700,000,000 tokens"' in body
+    assert 'title="Full figure: 100.6 ms"' in body
     # Below the ceiling the comma-separated figure stays — 0 reads 0, not 0.0M.
     assert _tile_value(body, "Cached input (24h)") == "0"
 

@@ -2433,16 +2433,8 @@ msgid "Models"
 msgstr "The models"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "Yer params"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "The booty"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "Ghostly"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -9891,6 +9883,68 @@ msgstr "Turn away pending requests older than (days), arrr."
 msgid "Deny old pending requests"
 msgstr "Turn away old pending requests"
 
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "Cap'n's admin tokens"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "Yer parameters"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "Ghostly models"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr ""
+"Public address <code>%(host)s</code>: this box be flyin' lax production "
+"colours —"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "Secure cookies be off while public_url is https://"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "BUNCHA_AI_ENGINE_SECRET be unset"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "BUNCHA_AI_SESSION_SECRET be unset (sessions walk the plank on restart)"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "public signup be open with no invite gate"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "Full tally: %(figure)s tokens"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "Full tally: %(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "Full tally: %(figure)s requests"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "Full tally: %(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "Full tally: %(figure)s"
+
 #~ msgid "No account?"
 #~ msgstr "No ship, matey?"
 
@@ -10872,6 +10926,24 @@ msgstr "Turn away old pending requests"
 #~ "records nothing until a repeat request"
 #~ " arrives."
 #~ msgstr ""
+
+#~ msgid ""
+#~ "Of the attempts that wanted to "
+#~ "move, how many the flip window "
+#~ "held back. Near 0 means the window"
+#~ " is never used and could be "
+#~ "shorter; near 100%% means these clients"
+#~ " get displaced repeatedly and the "
+#~ "window is doing its job."
+#~ msgstr ""
+#~ "Of the attempts that wanted to "
+#~ "move, how many the flip window "
+#~ "held back. Near 0 means the window"
+#~ " be never used and could be "
+#~ "shorter; near 100%% means these clients"
+#~ " be displaced repeatedly and the "
+#~ "window be doin' its job, yarrr."
+
 
 #~ msgid ""
 #~ "Of the attempts that wanted to "

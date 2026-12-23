@@ -347,9 +347,9 @@ class EngineAdapter:
     # finished** (#620's ruling 23071, question 2). Such a `ttft_ms` is a first-token time — real, and
     # worth publishing as one — but it is not the interval the prompt's computation took, so a rate built
     # on it is not a prefill speed. #620 measured that on three Strata hosts the first token does not move
-    # with the prompt at all (`box-anon` correlation -0.165 across 97 streamed rows the engine said it
+    # with the prompt at all (`box-a` correlation -0.165 across 97 streamed rows the engine said it
     # computed in full: 7,765 ms of first token on a 2k-token prompt, 681 ms on a 128k one), and that
-    # non-Strata hosts do behave like a prefill clock (`box-anon` correlation 0.922). The statement is per family
+    # non-Strata hosts do behave like a prefill clock (`box-d` correlation 0.922). The statement is per family
     # and it is a measurement, like `route_knowledge` and `stream_to_upstream_evidence`: `True` says this
     # family's first token failed the prompt-vs-TTFT test on a named machine, and the surfaces that price
     # prefill report the figure as unavailable there rather than publishing it with a footnote.

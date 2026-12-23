@@ -335,6 +335,12 @@ ROUTE_NOTE_REVISION_FILE = "c7e2f4a0b3d5_route_verdict_note.py"
 # holding the profile's JSON-object defaults, with `{}` as the server default.
 VIRTUAL_PARAMS_REVISION = "c4f2a8b6d1e3"
 VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
+# #985's singleton worker lease table, re-parented on #992's head so the chain stays single-headed.
+WORKER_LEASE_REVISION = "d9b3e7a1c5f2"
+WORKER_LEASE_REVISION_FILE = "d9b3e7a1c5f2_worker_lease.py"
+# #1037's public-address verdict column, re-parented after #985's worker lease so the chain stays one head.
+ENGINE_PUBLIC_REVISION = "f1c8d4a7b2e6"
+ENGINE_PUBLIC_REVISION_FILE = "f1c8d4a7b2e6_engine_address_public.py"
 # The chain head, which every new revision has to move. It was stale here once — #502 landed
 # `b7e2c4a9d135` without updating it and left this test red — so it is named from the revision file that
 # is actually the head rather than from whichever ticket happened to add it last. #693 repeated #502's
@@ -343,7 +349,7 @@ VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = VIRTUAL_PARAMS_REVISION
+HEAD_REVISION = ENGINE_PUBLIC_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

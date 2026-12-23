@@ -216,7 +216,7 @@ HOLD_DECLINED_PRICE = "price"                  # the hold costs more than the ca
 # #466's ruling (comment 22866, ¶4): *every hold class passes the same engine-work price test*. The gate
 # existed on one class only — it sat in the grace branch, so a hold asked while the resident's own turn was
 # still running was granted whatever it cost, and that is the class that costs most: #466 measured 71,679 ms
-# of wait bought for 8,400 ms of credit, 8.5x, on `box-anon`. Both branches now ask the same
+# of wait bought for 8,400 ms of credit, 8.5x, on `box-a`. Both branches now ask the same
 # question, and the two names stay apart because they are two different trades. `price` refuses a claim whose
 # owner has finished and is thinking — a wait bounded by a grace the operator configured. This refuses a
 # claim whose owner is mid-message — a wait bounded by that turn, which the router may not cut off, so the
@@ -255,7 +255,7 @@ HOLD_DECLINED_TURNS = "turns-elapsed"
 # satisfied by that: the fact is about *this* request — the award moved this one — and not about a resident
 # someone else was waiting behind. It is also the only way a row can distinguish a hold that bought a warm
 # turn from one that bought nothing: 4,562 s of the fleet's 8,909 hold seconds were paid against
-# `box-anon` by 76 requests served on `box-anon` or the 3090, and until this value existed the
+# `box-a` by 76 requests served on `box-b` or the 3090, and until this value existed the
 # ledger reported those as ordinary waits.
 # Written only where the release is the row's last residency answer: #531's re-ask of the granting box
 # overwrites the column with its own verdict, so a row that was asked twice keeps describing the box that
@@ -1494,7 +1494,7 @@ def _report_floor(resident: _Resident, *, server_id: int, model: str, floor_repl
     computed number makes a release a coincidence rather than an event. That design is right and is
     untouched here. What it also did was make this branch answer the *same* question four times a
     second for as long as the floor holds a pair, and the log paid for it: reading the live
-    `box-anon` log on 2026-12-09, `conv_residency_slice_floor` was **71 of the 500 lines the log
+    `router` log on 2026-12-09, `conv_residency_slice_floor` was **71 of the 500 lines the log
     API returns** — the largest structured event the router writes, from **two** conversations, and
     18 : 1 against its own terminal event (`conv_residency_slice_end`, 4 lines in the same window). A
     reader asking "is the floor holding pairs, and do they let go?" had to push past a countdown to
