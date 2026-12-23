@@ -3859,6 +3859,8 @@ def _request_row(
         # #211: the warm-handoff load window on this attempt. Read beside the queue wait and the
         # latency: the three are consecutive, so a JIT host's load seconds stop being unattributed.
         "warm_gate_ms": log.warm_gate_ms,
+        "router_flip": log.router_flip,
+        "router_gate_estimate_ms": log.router_gate_estimate_ms,
         "latency_ms": log.latency_ms, "prompt_tokens": log.prompt_tokens,
         "completion_tokens": log.completion_tokens, "pin_state": log.pin_state,
         "model_status": log.model_status, "streamed": log.streamed,

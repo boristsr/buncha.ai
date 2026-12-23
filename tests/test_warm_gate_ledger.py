@@ -347,6 +347,9 @@ PREFERRED_ORDER_REVISION_FILE = "d4f1a7c2e9b3_preferred_order_strategy.py"
 # #1071: operator-declared context length on a model row, re-parented after #988's migration.
 DECLARED_CONTEXT_REVISION = "e9a1c4b7d2f6"
 DECLARED_CONTEXT_REVISION_FILE = "e9a1c4b7d2f6_declared_context_length.py"
+# #1102: the gate-less router-derived load instrument columns on `requestlog`, re-parented above #1071's migration.
+ROUTER_GATE_REVISION = "b2e4f6a8c1d3"
+ROUTER_GATE_REVISION_FILE = "b2e4f6a8c1d3_router_gate_estimate_ledger_columns.py"
 # #1015's folded account name: an expression unique index on `lower(user.username)`, partial on
 # `deleted_at IS NULL`, so two live case variants cannot both commit and a tombstoned name stays
 # reusable. It adds no column, so the revision carries index DDL through `schema_migrations` rather than an ALTER.
@@ -360,7 +363,7 @@ FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = DECLARED_CONTEXT_REVISION
+HEAD_REVISION = ROUTER_GATE_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -569,6 +572,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#988's preferred_order migration did not extend #1015's folded-name index"
     assert revisions[DECLARED_CONTEXT_REVISION] == PREFERRED_ORDER_REVISION, \
         "#1071's declared_context_length migration did not extend #988's migration"
+    assert revisions[ROUTER_GATE_REVISION] == DECLARED_CONTEXT_REVISION, \
+        "#1102's router gate estimate columns did not extend #1071's declared_context_length migration"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

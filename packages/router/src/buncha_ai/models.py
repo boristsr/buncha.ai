@@ -932,6 +932,15 @@ class RequestLog(SQLModel, table=True):
     # One row does overlap by construction: `warm_probe_failed` (#103) is the gate's own attempt, and
     # the attempt clock is not restarted for it, so its `latency_ms` spans this same window.
     warm_gate_ms: int | None = None
+    # #1102: a router-derived load instrument for machines without the warm gate
+    # (`single_model_mode` off). `router_flip` is true when this dispatch followed a different model
+    # than the server's previous successful turn, false when it did not, and NULL when the question
+    # was not asked (a gated machine, no resolved model, or a non-dispatch row). `router_gate_estimate_ms`
+    # is the flip turn's excess TTFT over this pair's in-memory median of non-flip turns — its own
+    # column because provenance differs from `warm_gate_ms`, whose meaning stays the gate's measured
+    # window (#211, #66). NULL means not computed: not a flip, no clean baseline yet, or no TTFT.
+    router_flip: bool | None = None
+    router_gate_estimate_ms: int | None = None
     pin_state: str | None = None  # hit | created | renewed | sticky
     # Warmth as read *at the dispatch boundary*, not as the engine's state when the row is written
     # (#211): the gate checks or establishes this verdict, then the request runs. An engine that

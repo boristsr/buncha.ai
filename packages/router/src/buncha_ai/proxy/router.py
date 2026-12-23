@@ -738,6 +738,9 @@ class _Ctx:
     # model resident. Reset per candidate below, so a value from a skipped candidate cannot ride onto the
     # next server's row (#66: absent and zero mean different things).
     warm_gate_ms: int | None = None
+    # #1102: the flip predicate for a gate-less machine, read from `last_used_registry` at dispatch
+    # (before this attempt records its own success). None means the question was not asked.
+    router_flip: bool | None = None
     # #165 Phase 1: conversation identity for the log (None when the instrument is off, the caller has
     # no key, or the body carries no canonicalizable chat messages). Since #514 these four are the
     # *resolved* identity: what the messages said, unless the caller named a parent that filled a gap the
@@ -1009,6 +1012,27 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
              prompt_tokens: int | None = None, completion_tokens: int | None = None,
              cached_tokens: int | None = None,
              gap_reason: str | None = None) -> None:
+    # #1102: on a gate-less machine, a successful turn either seeds this (server, model) pair's clean
+    # TTFT median or, when it followed a flip, carries its excess over that median as an estimated
+    # load window. The flag was captured at dispatch (`ctx.router_flip`); only TTFT-bearing served
+    # rows compute or seed a figure, and the computed estimate is never stored in a metric or a
+    # decision — it is ledger provenance only. A gated machine keeps both columns NULL (#211, #66).
+    router_flip: bool | None = ctx.router_flip
+    router_gate_estimate: int | None = None
+    if (
+        router_flip is not None
+        and resolved is not None
+        and ttft_ms is not None
+        and error_class is None
+        and status < 400
+    ):
+        if router_flip:
+            router_gate_estimate = last_used_registry.gate_estimate_ms(
+                ch.server.id, resolved, ttft_ms
+            )
+        else:
+            last_used_registry.record_ttft_baseline(ch.server.id, resolved, ttft_ms)
+
     enqueue_log({
         # #155: `ts` stamps here, at completion — the row means "request finished at ts",
         # not "row inserted at the next bulk flush" (up to ~2 s later). Same semantics as
@@ -1050,6 +1074,8 @@ def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_
         # joining an external client-side driver: on a JIT single-model host it is seconds, and the
         # ledger had no column for it. NULL when no gate ran, 0 when the engine was already resident.
         "warm_gate_ms": ctx.warm_gate_ms,
+        "router_flip": router_flip,
+        "router_gate_estimate_ms": router_gate_estimate,
         "pin_state": _pin_state(ctx, ch),
         # #227: a status is recorded only when it came from a stored row. Two candidates carry a
         # synthesized `ServerModel` — the capability placeholder for a model-less endpoint (§7)
@@ -4193,6 +4219,9 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # candidate's answer is cleared here too — a hop (#314) or a skip must not carry one machine's
         # queue verdict onto the next machine's row (#66).
         ctx.backlog_shadow = None
+        # #1102: the flip predicate belongs to this candidate's machine and model, so a skipped or
+        # hopped candidate cannot lend its answer to the next server's row (#66).
+        ctx.router_flip = None
         # #531: the residency answer is a fact about the machine that serves, and the acting gate is asked
         # per candidate, so a previous candidate's answer is cleared here like the verdicts above (#66).
         # #439's hold ceiling is read back off the two wait columns when the fleet award re-asks (#531,
@@ -5089,6 +5118,13 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
                 displacement=exc.displacement if isinstance(exc, QueueRefusal) else None,
             )
             raise
+
+        # #1102: capture the flip predicate at dispatch, before any completion can move the server's
+        # last used model. Gate-less machines only: with the warm gate on, `warm_gate_ms` is the load
+        # window and these columns stay NULL so the two provenances never mix (#211, #66).
+        if not ch.server.single_model_mode and resolved is not None:
+            prior = last_used_registry.peek(ch.server.id)
+            ctx.router_flip = prior is not None and prior != resolved
 
         start = time.monotonic()
         # #211: this clock is the gate window's start, so a new candidate starts its own window. The
