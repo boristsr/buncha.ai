@@ -120,6 +120,10 @@ class EngineType(str, enum.Enum):
     # shim) which models it holds — the shim never answers `GET /v1/models` at all.
     kokoro = "kokoro"
     parakeet = "parakeet"
+    # #1032: a gateway fronting several single-model machines behind one endpoint. A family rather
+    # than the `openai` floor because it says something the floor cannot read: the effort levels each
+    # model takes, forwarded on its own listing entry because reading a listing costs no model load.
+    llama_swap = "llama-swap"
     openai = "openai"
     # #139: the endpoint is not an engine at all but another buncha.ai instance (a
     # misconfigured engine_url, or an intentional nesting). Unsupported to route through;
