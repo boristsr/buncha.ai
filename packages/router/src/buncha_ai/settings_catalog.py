@@ -148,6 +148,7 @@ SETTING_LABELS: dict[str, str] = {
     "benchmark_max_runs_per_day": "Benchmark runs per machine per day",
     "failover_backoff_s": "Failover backoff",
     "request_log_retention_days": "Request log retention",
+    "pending_signup_expiry_days": "Pending signup expiry",
     # #293: the vault's window. Named apart from the request-log row because it is a different promise
     # — how long an erased account stays identifiable, not how long traffic history is kept.
     "deleted_account_pii_retention_days": "Deleted-account identity retention",
@@ -404,6 +405,7 @@ ROUTING_HELP: dict[str, str] = {
     # on the live rows, and that this window is the only thing that survives it. A reader answering an
     # erasure request reads this row first, so it names the ceiling and the per-subject alternative.
     "deleted_account_pii_retention_days": "How many days a deleted account's encrypted identity stays readable before the retention job purges it. Erasure anonymizes the account's own rows at once; this window is what an abuse investigation can still read. 0 turns the vault off and keeps nothing. The ceiling is 90 days wherever this is set, and one account can be held past its window instead of raising this for every account.",
+    "pending_signup_expiry_days": "How many days a pending signup request waits for an admin decision before the retention job deletes it. Expired requests leave the Users page and free their squatted username; 0 keeps requests forever.",
     "retention_interval_s": "How often the retention job runs to prune old request logs, metrics, and expired routing state.",
     "db_vacuum_interval_s": "How often the same job rewrites the database file so deleted rows return their space to the filesystem. It runs only while nothing is waiting, because the rewrite holds the file, and only when the space the database has freed is worth copying it for. Set 0 to compact by hand instead.",
     "upstream_connect_timeout": "Maximum seconds to open a connection to an upstream engine before giving up.",
@@ -707,11 +709,12 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "retention", "Data retention",
-        "How long request rows, metrics, and routing state are kept before the retention job prunes "
-        "them, and how long an erased account's encrypted identity survives it. The vault's "
+        "How long request rows, metrics, pending signup requests and routing state are kept before "
+        "the retention job prunes them, and how long an erased account's encrypted identity survives it. The vault's "
         "window is separate on purpose: traffic history is a debugging choice, and keeping a deleted "
         "account identifiable is a privacy promise with a ceiling.",
-        ("request_log_retention_days", "deleted_account_pii_retention_days", "retention_interval_s",
+        ("request_log_retention_days", "pending_signup_expiry_days",
+         "deleted_account_pii_retention_days", "retention_interval_s",
          "db_vacuum_interval_s"),
     ),
     (

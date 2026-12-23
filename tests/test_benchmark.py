@@ -1027,3 +1027,75 @@ def test_the_measured_column_renders_figures_an_incomplete_run_and_the_press() -
     assert html.count(">run incomplete<") == 1, (
         "bench-never has no badge: nobody asked about it, which is a different sentence from asking "
         "and being answered 500")
+
+
+# --------------------------------------------------------------------------- #1038: foreign admin press
+async def test_a_foreign_benchmark_records_every_press_and_announces_once_per_day(monkeypatch):
+    """#1038: an admin may benchmark a foreign server, with #243's durable row and batched notice."""
+    from buncha_ai.admin import server_authority
+    from buncha_ai.models import ServerEdit
+
+    await _user(OWNER_ID, "bench-owner")
+    await _user(702, "bench-admin", is_admin=True)
+    server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
+    emitted: list[object] = []
+    monkeypatch.setattr(server_authority, "emit", lambda event: emitted.append(event))
+    factory = get_session_factory()
+    async with _engine():
+        async with factory() as session:
+            admin = await session.get(User, 702)
+            await servers_api.benchmark_server_model(
+                server_id, BenchmarkRequest(model="bench-model"), user=admin, db=session)
+            await servers_api.benchmark_server_model(
+                server_id, BenchmarkRequest(model="bench-model"), user=admin, db=session)
+    assert len(emitted) == 1, "two presses in one day produce one notification, not two"
+    async with factory() as session:
+        edits = list((await session.exec(
+            select(ServerEdit).where(ServerEdit.server_id == server_id).order_by(ServerEdit.id)
+        )).all())
+        assert len(edits) == 2, "every accepted foreign press has its own durable actor row"
+        assert all(e.actor_name == "bench-admin" and "bench-model" in e.changes_json for e in edits)
+        # Age the earlier row beyond the 24 h batch window; a later press announces again.
+        for e in edits:
+            e.at = utcnow() - timedelta(hours=25)
+            session.add(e)
+        await session.commit()
+    async with _engine():
+        async with factory() as session:
+            admin = await session.get(User, 702)
+            await servers_api.benchmark_server_model(
+                server_id, BenchmarkRequest(model="bench-model"), user=admin, db=session)
+    assert len(emitted) == 2, "after a day the owner hears about the foreign press again"
+
+    # An owner's own press writes no actor row and announces nothing.
+    async with factory() as session:
+        owner = await session.get(User, OWNER_ID)
+        async with _engine():
+            await servers_api.benchmark_server_model(
+                server_id, BenchmarkRequest(model="bench-model"), user=owner, db=session)
+        count = len((await session.exec(
+            select(ServerEdit).where(ServerEdit.server_id == server_id)
+        )).all())
+    assert count == 3 and len(emitted) == 2
+
+
+async def test_the_server_card_shows_who_asked_for_the_benchmark():
+    """#1038: `requested_by` reaches the owner's card as the requester's username."""
+    from buncha_ai.admin.web import _benchmark_cells
+
+    await _user(OWNER_ID, "bench-owner")
+    await _user(702, "bench-admin", is_admin=True)
+    server_id = await _machine(["bench-model"])
+    _resident(server_id, "bench-model")
+    factory = get_session_factory()
+    async with _engine():
+        async with factory() as session:
+            admin = await session.get(User, 702)
+            await servers_api.benchmark_server_model(
+                server_id, BenchmarkRequest(model="bench-model"), user=admin, db=session)
+    async with factory() as session:
+        cells = await _benchmark_cells(session, [server_id])
+    cell = cells[(server_id, "bench-model")]
+    assert cell["requested_by"] == 702
+    assert cell["requested_by_name"] == "bench-admin"

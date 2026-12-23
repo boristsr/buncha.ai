@@ -49,14 +49,12 @@ SLUG_HINT = "Letters, numbers, dot, dash, or underscore only — no spaces or sl
 # than this stays readable until someone edits it, and there is no compatibility branch for it.
 MIN_USERNAME_LEN = 5
 
-# Maximum length of a name the router will *track* (#957). Not a DB constraint and not a signup
-# refusal: an account name longer than this stays readable and signable-in with. What it bounds is
-# the length of a key the login guard holds in a map that is bounded by **count**, so without it the
-# bytes per key are a second axis an unauthenticated attacker controls — the public form's field cap
-# is 64 KiB (#448), and 4,096 tracked usernames at that length is 256 MB of guard heap per map.
-# 120 because that is the `maxlength` every other typed-name input on this UI already declares
-# (`servers.html`, `virtual.html`, `tokens.html`), so no name the product asks for is affected.
+# Maximum length of a typed prefix name — username, server name, virtual-pool name (#957, #1014).
+# One ceiling for all three because they share the public-id prefix namespace. It bounds both the
+# login guard's key (#957) and what every create/rename door accepts (#1014); no grandfather branch
+# exists because there are no stored names over 120 characters.
 MAX_NAME_LEN = 120
+NAME_TOO_LONG_HINT = f"At most {MAX_NAME_LEN} characters."
 
 
 def is_slug(value: str) -> bool:

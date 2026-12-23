@@ -39,7 +39,7 @@
       <label>{% trans %}Username{% endtrans %}
         {# `SLUG_HINT` arrives from the handler, so it is left outside the message like the identical
            title on `signup.html`: this page cannot translate a sentence it has to interrupt. #}
-        <input name="username" required minlength="{{ MIN_USERNAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
+        <input name="username" required minlength="{{ MIN_USERNAME_LEN }}" maxlength="{{ MAX_NAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
                title="At least {{ MIN_USERNAME_LEN }} characters; {{ SLUG_HINT }}">
         <small class="hint">{% trans n=MIN_USERNAME_LEN %}At least {{ n }} characters.{% endtrans %} {{ SLUG_HINT }}</small>
       </label>
@@ -225,6 +225,14 @@
         {% endfor %}
       </tbody>
     </table>
+    <form method="post" action="/users/pending/deny-older" class="card"
+          data-confirm="{% trans %}Deny every pending signup request older than this many days? Live accounts are not affected.{% endtrans %}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>{% trans %}Deny pending requests older than (days){% endtrans %}
+        <input type="number" name="days" value="14" min="1" max="3650" required>
+      </label>
+      <button type="submit" class="btn-danger">{% trans %}Deny old pending requests{% endtrans %}</button>
+    </form>
   {% else %}
     <p class="muted">{% trans %}No pending requests.{% endtrans %}</p>
   {% endif %}

@@ -34,7 +34,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import select
 
 from buncha_ai import models
-from buncha_ai.command import tunnel_ws_url
+from buncha_ai.command import tunnel_ws_url, tunnel_ws_url_with_source
 from buncha_ai.config import Settings, get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
@@ -300,6 +300,20 @@ def test_a_legitimate_base_path_still_round_trips_through_the_config_export():
         assert tunnel_ws_url(get_settings()) == "wss://router.example/tunnel"
 
 
+def test_an_unusable_host_fallback_still_reports_derived_from_request():
+    """#1080: the localhost fallback for an invalid Host came from the request path, not a setting."""
+    from starlette.requests import Request
+
+    settings = Settings(public_url="", port=8123)
+    request = Request({
+        "type": "http", "scheme": "http", "server": ("bad host name", 80), "path": "/",
+        "headers": [],
+    })
+    url, derived = tunnel_ws_url_with_source(settings, request)
+    assert url == "ws://localhost:8123/tunnel"
+    assert derived is True
+
+
 def test_a_config_document_cannot_bring_a_paste_breaking_address_onto_a_second_instance():
     """The bulk import shares the cast, so a document exported from one router cannot plant the
     value on another (#658's door). It skips the row with a count of 0 rather than failing the whole
@@ -313,3 +327,44 @@ def test_a_config_document_cannot_bring_a_paste_breaking_address_onto_a_second_i
         assert r.json()["settings"] == 0
         assert get_settings().public_url == "https://router.example"
         assert _stored() == '"https://router.example"'
+
+
+def test_connect_instructions_and_card_warn_when_router_url_is_derived_from_request():
+    """#1004: blank public_url derives ROUTER_URL from Host; the card and API say so."""
+    from buncha_ai.command import PUBLIC_URL_DERIVED_WARNING
+    from buncha_ai.models import Server
+
+    _ensure_admin()
+    with TestClient(app) as client:
+        client.get("/login")
+        csrf = client.cookies.get("lr_csrf")
+        login = client.post("/login", data={"username": ADMIN_USER, "password": ADMIN_PASS,
+                                            "csrf_token": csrf}, follow_redirects=False)
+        assert login.status_code == 303
+        # A tunnel server created with public_url blank: both the HTML command card and the
+        # connect-instructions read carry the warning.
+        name = "warn-derived-" + os.urandom(3).hex()
+        page = client.post("/servers", data={"name": name, "connect_mode": "tunnel",
+                                             "csrf_token": csrf}, follow_redirects=False)
+        assert page.status_code == 200
+        assert PUBLIC_URL_DERIVED_WARNING in page.text
+
+        async def _id() -> int:
+            async with get_session_factory()() as session:
+                row = (await session.exec(select(Server).where(Server.name == name))).first()
+                return row.id
+
+        sid = asyncio.run(_id())
+        info = client.get(f"/admin/api/v1/servers/{sid}/connect-instructions").json()
+        assert info["router_url_from_request"] is True
+        assert info["router_url_warning"] == PUBLIC_URL_DERIVED_WARNING
+        assert PUBLIC_URL_DERIVED_WARNING in info["note"]
+
+        # A configured public_url is the operator's chosen address, so neither surface warns.
+        assert client.put("/admin/api/v1/settings",
+                          json={"public_url": "https://router.example"}).status_code == 200
+        info2 = client.get(f"/admin/api/v1/servers/{sid}/connect-instructions").json()
+        assert info2["router_url"] == "wss://router.example/tunnel"
+        assert info2["router_url_from_request"] is False
+        assert info2["router_url_warning"] is None
+        assert PUBLIC_URL_DERIVED_WARNING not in info2["note"]

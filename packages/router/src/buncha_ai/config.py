@@ -951,6 +951,9 @@ class Settings(BaseSettings):
     # Retention (§9): prune RequestLog / ServerMetrics older than this many days, and
     # expired ResponseState, on this cadence.
     request_log_retention_days: int = 30
+    # #1023: how long a signup request waits for an admin decision before the retention job
+    # removes it and frees the squatted username. 0 = never expire.
+    pending_signup_expiry_days: int = 14
     retention_interval_s: float = 3600.0
     # How often the same job rewrites the database file (#716). Deleting rows returns their pages to
     # SQLite's free list, not to the filesystem, so a router that prunes 30 days of traffic every week

@@ -744,8 +744,9 @@ async def get_requests(
     does not mount — ``never_tried``, ``route_answered`` (its last answer on that path was not a gap, so
     the route came and went), ``forgotten_version`` (a re-fingerprint reported a different engine family
     or version), ``forgotten_refresh`` (a forced re-probe re-derived the verdict and found the same
-    engine — an operator's Refresh models, or a tunnel agent reconnecting), ``forgotten_reset``, or
-    ``known`` (the answer arrived while this attempt was already in flight). Null means the attempt is
+    engine — an operator's Refresh models, or a tunnel agent reconnecting), ``forgotten_reset``,
+    ``expired`` (a 200-with-error gap's 15-minute memory ran out, #925), or ``known`` (the answer
+    arrived while this attempt was already in flight). Null means the attempt is
     not a route gap, or the row was written before #234 recorded this. A candidate whose gap was already
     remembered is skipped before dispatch and produces no row at all (#233), so a gap row is nearly
     always a discovery and says which kind.

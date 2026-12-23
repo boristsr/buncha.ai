@@ -286,9 +286,11 @@ class OllamaAdapter(EngineAdapter):
 
 **Landed as** `proxy/engines/`: `base.py` (`EngineAdapter`, `Match`, per-cycle `ProbeCache`, the
 priority-ordered registry) plus the `ollama`, `lmstudio`, `strata`, `omlx`, `llamacpp`, `vllm`,
-`kokoro` and `parakeet` adapters, whose priorities reproduce the old chain's exact probe order
-(including the combined-`/health` Strata/oMLX discrimination and the `metrics`-only Strata claim),
-with the two audio families (#523) appended after every text probe. `engine_fingerprint.py`,
+`kokoro`, `parakeet` and `llamaswap` adapters, whose priorities reproduce the old chain's exact probe
+order (including the combined-`/health` Strata/oMLX discrimination and the `metrics`-only Strata claim),
+with the two audio families (#523) appended after every text probe and the gateway claim (#1032) placed
+ahead of `llamacpp` because a gateway's `/props` describes the member it has loaded, not the endpoint
+being fingerprinted. `engine_fingerprint.py`,
 `engine_enrich.py`, and `discovery.py` now drive the registry; `_ENRICH_ENGINES` and
 `_ENGINES_WITH_STATE` are derived from adapter capabilities — fan-out enrichment is an `enrich_fanout`
 class var that only Ollama declares. Covered by `tests/test_engine_adapters.py`.
@@ -345,6 +347,23 @@ blob and its precedence), and writes it only where the stored row is not an oper
 the same survival rule the capability overlay and the params columns follow. Strata 0.1.65 answers the
 object's booleans and no levels, so that read learns nothing there, leaves any stored blob alone, and is
 wrong nowhere.
+
+**A gateway reads its levels off the listing, not off `/props` (#1032).** llama-swap fronts a fleet of
+single-model machines behind one endpoint, so its `/props` describes whatever it happens to have loaded,
+and a menu read from there would be attached to every model it lists — #501's wrong-model risk with
+several models on it, which is why the levels are a list on their own key and never a capability flag.
+Such a gateway forwards each model's table on its own listing entry instead
+(`meta.llamaswap.reasoning_effort_levels`, with `reasoning_effort_rejected` beside it), because reading
+a listing costs no model load, and the `llamaswap` adapter reads that body through `normalize_template_caps`
+and hands discovery `template_caps` per model. It claims the family at priority 45, ahead of `llamacpp`'s
+`/props` at 50, for the same reason: the gateway's namespace is a fact about this endpoint, and its props
+are a fact about a member. The read is per entry, so a member that forwards nothing leaves its stored blob
+alone exactly as a llama.cpp cycle that read no levels does, and `reasoning_for_cycle` still refuses to
+write over an operator's declaration. What the gateway cannot say is stated rather than guessed: no shipped
+route band, because a route answer belongs to whichever member is resident (#329's scope 5), and no
+residency inference (#333's conservative side), because this endpoint reports neither its member's family
+nor its memory. `tests/test_llama_swap_gateway.py` holds those five positions, and #1036 is what puts the
+stored menu on `GET /v1/models`.
 
 **What an `enrich()` costs per health cycle (#218).** Discovery re-reads a model when its stored
 `context_length` is `NULL`, not only when the model is new: an engine that publishes the window on its

@@ -54,6 +54,15 @@ from buncha_ai.models import (
 )
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.proxy.protocols import PROBE_CONTROL_PATH
+from buncha_ai.proxy.route_matrix import (
+    SOURCE_NATIVE_READ,
+    SUPPORTED,
+    load_matrix,
+    matrix_notes,
+    matrix_sources,
+    matrix_view,
+    stored_matrix,
+)
 from buncha_ai.routing.log_writer import flush_logs
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -185,6 +194,57 @@ async def _strict_decisions(request: Request):
     return await _strict_door(request)
 
 
+# The misconfigured engine: vLLM answers a decision door with its own complaint when the build cannot
+# produce the logprobs a decision's probabilities come from. It says so and nothing else records it, which
+# is the gap #913's ruling (comment 28358) closed: relay the sentence *and* leave it on the card.
+LOGPROBS_REFUSAL = (
+    "Current `logprobs_mode` `raw_logprobs` does not support decision outputs. "
+    "Start the server with `--logprobs-mode processed_logprobs`."
+)
+plain_app = FastAPI()
+
+
+@plain_app.get("/v1/models")
+async def _plain_models():
+    return _advertise()
+
+
+@plain_app.post(SYSTEMONE)
+async def _plain_systemone():
+    return JSONResponse(
+        status_code=400,
+        content={"object": "error", "message": LOGPROBS_REFUSAL,
+                 "type": "InvalidRequestError", "code": 400},
+    )
+
+
+@plain_app.post(DECISIONS)
+async def _plain_decisions():
+    """A refusal with no logprobs in it: the same shape of failure, and nothing to record (#913's match
+    is on the engine's word, not on the status code)."""
+    return JSONResponse(
+        status_code=400,
+        content={"object": "error", "message": "This model does not support the requested output",
+                 "type": "InvalidRequestError", "code": 400},
+    )
+
+
+@plain_app.post("/v1/chat/completions")
+async def _plain_chat():
+    """A chat door that complains about logprobs: somebody's sampling parameter, not a fact about a
+    routed surface, so it must not become a card note on the door beside it."""
+    return JSONResponse(
+        status_code=400,
+        content={"object": "error", "message": "logprobs are not supported with best_of > 1",
+                 "type": "InvalidRequestError", "code": 400},
+    )
+
+
+@plain_app.post(PROBE_CONTROL_PATH)
+async def _plain_control():
+    return {"ok": True}
+
+
 # --------------------------------------------------------------------------- harness
 # Aliased to the helper that reads the port back from the socket uvicorn bound (#939): the servers a test
 # needs are still started by the test, it just stops picking numbers nothing held afterwards.
@@ -278,6 +338,14 @@ async def _post(router_port: int, key: str, path: str, body: dict) -> httpx.Resp
 
 
 # --------------------------------------------------------------------------- the doors
+async def _matrix(server_id: int) -> str:
+    """The stored route-matrix document, as the card and the REST payload read it."""
+    factory = get_session_factory()
+    async with factory() as session:
+        return await load_matrix(session, server_id)
+
+
+
 @pytest.mark.slow  # long set (#354): boots a router and two mock engines
 async def test_a_decision_request_reaches_the_engine_with_its_body_forwarded():
     """Both doors proxy, and the router changes the one field it owns: `model`.
@@ -579,3 +647,95 @@ async def test_a_fleet_with_no_answer_says_so_without_inventing_one():
         assert await _rows(absent) == []
     finally:
         await _shutdown((chat), (router))
+
+
+@pytest.mark.slow  # long set (#354): a misconfigured engine, a router on the wire, and two callers
+async def test_a_logprobs_refusal_on_a_decision_door_is_relayed_and_recorded():
+    """#913, ruled A (comment 28358): relay the engine's sentence **and** leave it on the card.
+
+    Three things are asserted, because the ruling has three parts and each one can break alone:
+    the caller gets the engine's own words (§7's pass-through, unchanged); the machine's card says the
+    door refused over its logprobs mode, so the next operator reads it without hunting the ledger for the
+    one caller who saw it; and the refusal changes nothing about routing — the next caller is dispatched
+    to this same host, observed as a second row with a `server_id`, because a note is `native-read` and
+    #317's tier rule keeps that source out of candidacy.
+    """
+    eng = await _start(plain_app)
+    eng_port = eng.port
+    router = await _start(router_app)
+    router_port = router.port
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        model = _model("logprobs")
+        server_id = await _create_server(admin_id, eng_port, f"jev-{eng_port}")
+
+        first = await _post(router_port, key, SYSTEMONE, {**SYSTEMONE_BODY, "model": model})
+        assert first.status_code == 400, first.text
+        assert first.json()["message"] == LOGPROBS_REFUSAL, (
+            "the engine's sentence was not relayed verbatim: " + first.text
+        )
+
+        # Recorded, on the card, as a sentence rather than as a verdict.
+        raw = await _matrix(server_id)
+        assert matrix_notes(raw) != {}, "the door's logprobs complaint was relayed and then forgotten"
+        note = matrix_notes(raw)["systemone"]
+        assert "logprobs_mode" in note, note
+        # This origin mounts the door — the battery settled it from the OPTIONS/400 pair at registration —
+        # and the note arriving afterwards must not rewrite that into a refusal or a `native-read` claim.
+        assert stored_matrix(raw)["systemone"] == SUPPORTED, (
+            "a caller's error sentence changed the verdict, which #317's tier rule forbids"
+        )
+        assert matrix_sources(raw).get("systemone") != SOURCE_NATIVE_READ, \
+            "the note re-sourced a verdict the battery had already answered"
+        assert [b["label"] for b in matrix_view(raw)["badges"]] == ["systemone"], (
+            "the badge row is the battery's answer alone; a note adds a line, never a badge (#814)"
+        )
+        assert any("systemone" in line for line in matrix_view(raw)["notices"]), matrix_view(raw)
+
+        # And a refusal this router now remembers is still not a reason to skip the host.
+        second = await _post(router_port, key, SYSTEMONE, {**SYSTEMONE_BODY, "model": model})
+        assert second.status_code == 400, second.text
+        rows = await _rows(model)
+        assert len(rows) == 2, [(r.status, r.error_class) for r in rows]
+        assert all(r.server_id == server_id for r in rows), (
+            "a note took the host out of the walk, which #317's tier rule forbids"
+        )
+        assert all(r.gap_reason is None for r in rows), "the complaint was filed as a route gap"
+    finally:
+        await _shutdown((eng), (router))
+
+
+@pytest.mark.slow  # long set (#354): two refusals that are not this fact
+async def test_a_refusal_that_is_not_about_logprobs_records_nothing():
+    """The record is narrow on purpose: a door's other 400, and a chat door's logprobs 400, say nothing
+    about whether a machine mounts a decision door (#913's note, #317's rule against inferring from text).
+
+    Both refusals are still relayed — that half of §7 applies to every route — and neither leaves a
+    sentence on the card, which is what keeps a card from claiming a misconfiguration an engine never
+    reported.
+    """
+    eng = await _start(plain_app)
+    eng_port = eng.port
+    router = await _start(router_app)
+    router_port = router.port
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        model = _model("norecord")
+        server_id = await _create_server(admin_id, eng_port, f"jev-{eng_port}")
+
+        door = await _post(router_port, key, DECISIONS, {**DECISIONS_BODY, "model": model})
+        assert door.status_code == 400, door.text
+        assert door.json()["message"] == "This model does not support the requested output"
+
+        chat = await _post(router_port, key, "/v1/chat/completions",
+                           {"model": model, "messages": [{"role": "user", "content": "hi"}],
+                            "logprobs": True})
+        assert chat.status_code == 400, chat.text
+
+        assert matrix_notes(await _matrix(server_id)) == {}, (
+            "a door's ordinary 400, or a chat door's logprobs complaint, became a card note about a door"
+        )
+    finally:
+        await _shutdown((eng), (router))

@@ -195,7 +195,13 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 294 * KB,  # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
+    "/settings": 296 * KB,  # #1023 raised this 294 → 296 KB. Measured 302,080 bytes on this fixture
+    # against the 300,253 #955 recorded (+1,827): one new runtime field on the retention card,
+    # `pending_signup_expiry_days`, with its label, control and help string (rendered twice, #543).
+    # The growth is the knob itself rather than markup, so the budget moves to 296 KB and nothing was
+    # shortened to fit; 296 KB = 303,104 leaves ~1 KB.
+    #
+    # #955 raised this 293 → 294 KB. Measured 300,253 bytes on this fixture
     # against the 298,825 #954 recorded (+1,428): two help strings grew, both saying the same rule from
     # its two ends — Gotify's URL cannot aim at the always-blocked set, and moving it to another host
     # has to carry the app token in the same save. Each is rendered twice (#543). Nothing was shortened

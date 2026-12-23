@@ -387,7 +387,9 @@ def policy_violation(url: str) -> str | None:
     return None
 
 
-def notification_target_verdict(url: str, *, refuse_unresolved: bool = True) -> str | None:
+def notification_target_verdict(
+    url: str, *, refuse_unresolved: bool = True, allow_private: bool = True,
+) -> str | None:
     """#683: why this account-written notification target cannot be dialled, or None when it can.
 
     The narrowest of the three questions this module answers, and the one whose **author** changed.
@@ -398,11 +400,11 @@ def notification_target_verdict(url: str, *, refuse_unresolved: bool = True) -> 
     account-authored target gets the one tier no policy has ever permitted crossing: the always-blocked
     set (#260/#262 — link-local, the cloud metadata endpoints, reserved bands).
 
-    The private/loopback tier stays permitted on purpose, for two reasons that are both recorded
-    elsewhere rather than invented here: the common Gotify deployment is a LAN or same-host container,
-    and a multi-tenant deployment already lets an account dial private addresses through its own
-    direct-mode servers under the shipped default `allow_private_engine_urls=True`. Governing user
-    targets by that switch instead would be a new policy and a ruling, not a default for this door.
+    The private/loopback tier is governed by ``allow_private`` (the caller passes
+    ``allow_private_engine_urls`` for account channels, #1011): off refuses private and loopback
+    targets, while the always-blocked tier is refused whatever the switch says. The deployment-wide
+    Gotify URL keeps the default True — it is the operator's own target and answered separately
+    (#955).
 
     Unlike `policy_violation` — which answers only about the private tier and returns None for anything
     it cannot classify — this refuses a host that does not resolve. That difference is the #390 lesson:
@@ -438,11 +440,90 @@ def notification_target_verdict(url: str, *, refuse_unresolved: bool = True) -> 
         return f"the host {host} does not resolve, so nothing could be delivered to it"
     for info in infos:
         ip = ipaddress.ip_address(info[4][0])
-        if _address_tier(ip) == "blocked":
+        tier = _address_tier(ip)
+        if tier == "blocked":
             return (
                 f"{host} resolves to {_describe(ip)}, which is in the always-blocked set (link-local, "
                 "cloud metadata and reserved ranges are never a notification target)"
             )
+        if tier == "private" and not allow_private:
+            return (
+                f"{host} resolves to {_describe(ip)}, which is a private or loopback address and "
+                "allow_private_engine_urls is off"
+            )
+    return None
+
+
+def notification_delivery_verdict(
+    url: str, *, allow_private: bool,
+) -> tuple[str, str] | None:
+    """Re-resolve an account notification target before connecting (#1011).
+
+    Returns ``(kind, sentence)`` or None: ``resolve`` when the lookup fails, ``blocked`` for the
+    always-blocked tier, and ``private`` for a private/loopback answer while
+    ``allow_private_engine_urls`` is off. The save-time check is not trusted for the dial: DNS can
+    move between the two, so the send path asks again before opening the connection (and the caller
+    records the refusal rather than silently dropping an alert).
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        return None
+    host = parsed.hostname
+    if not host:
+        return None
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        return ("resolve", f"the host {host} does not resolve ({exc.strerror or 'lookup failed'})")
+    if not infos:
+        return ("resolve", f"the host {host} does not resolve")
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        tier = _address_tier(ip)
+        if tier == "blocked":
+            return (
+                "blocked",
+                f"{host} resolves to {_describe(ip)}, which is in the always-blocked set "
+                "(link-local, cloud metadata and reserved ranges are never a notification target)",
+            )
+        if tier == "private" and not allow_private:
+            return (
+                "private",
+                f"{host} resolves to {_describe(ip)}, which is a private or loopback address and "
+                "allow_private_engine_urls is off",
+            )
+    return None
+
+
+def peer_address_violation(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, allow_private: bool,
+) -> str | None:
+    """Why a socket already connected to ``ip`` must be refused, or None when it may be kept (#1011).
+
+    The delivery transport asks this **after** the socket exists, which is the difference from
+    :func:`notification_delivery_verdict`: two lookups are two questions to the same resolver, and a
+    resolver can answer them differently. A connected socket has one answer, and it is the address the
+    alert would actually travel to, so this is the version that can enforce anything.
+
+    It lives beside the tiers rather than in the notify module because it is the same classifier the
+    save-time guard, the engine dial and #946's mapped-IPv6 normalisation all use: a fourth opinion of
+    what `169.254.169.254` is would be the bug.
+
+    ``allow_private`` is the caller's rule for this dial — an account's channel passes
+    ``allow_private_engine_urls``, the deployment-wide Gotify URL passes True (#955's exemption). The
+    always-blocked tier is refused whatever the switch says (#260/#262).
+    """
+    tier = _address_tier(ip)
+    if tier == "blocked":
+        return (
+            f"{_describe(ip)} is in the always-blocked set (link-local, cloud metadata and reserved "
+            "ranges are never a notification target)"
+        )
+    if tier == "private" and not allow_private:
+        return (
+            f"{_describe(ip)} is a private or loopback address and allow_private_engine_urls is off"
+        )
     return None
 
 

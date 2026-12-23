@@ -102,6 +102,29 @@ def test_signing_out_leaves_a_copy_of_the_cookie_working():
             assert r.json()["username"] == ADMIN_USER
 
 
+def test_sign_out_all_browsers_refuses_every_copied_cookie():
+    """#1021: the Profile page's Sign out all browsers stamps sessions_invalidated_at."""
+    with TestClient(app) as c:
+        _login(c)
+        copied = c.cookies.get("lr_session")
+        page = c.get("/profile")
+        assert page.status_code == 200
+        assert "Sign out all browsers" in page.text
+        r = c.post("/profile/sign-out-all", data={"csrf_token": c.cookies.get("lr_csrf")},
+                   follow_redirects=False)
+        assert r.status_code == 303, r.text
+        assert c.get("/admin/api/v1/me").status_code == 401, "this browser must be signed out"
+        with TestClient(app) as other:
+            other.cookies.set("lr_session", copied)
+            assert other.get("/admin/api/v1/me").status_code == 401, (
+                "a cookie copied before Sign out all browsers must be refused"
+            )
+    # A fresh sign-in after the cut-off works normally.
+    with TestClient(app) as fresh:
+        _login(fresh)
+        assert fresh.get("/admin/api/v1/me").status_code == 200
+
+
 def test_signup_without_code_creates_pending_request():
     # §10.4: signup with no invite code submits a pending request (not a direct account).
     with TestClient(app) as c:

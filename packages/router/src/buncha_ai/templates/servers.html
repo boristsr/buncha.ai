@@ -25,6 +25,11 @@
          meantime, so the server got a fresh generated name instead of failing the submit. #}
       <p class="muted">{% trans old=renamed_from, name=created_name %}“{{ old }}” was already taken, so this server was registered as “{{ name }}”.{% endtrans %}</p>
     {% endif %}
+    {% if router_url_derived %}
+      <div class="flash flash-warn" role="status">
+        {% trans %}This address came from your request; set public_url if you are behind a proxy.{% endtrans %}
+      </div>
+    {% endif %}
     <pre class="cmd">{{ command }}</pre>
   {% endif %}
 
@@ -68,7 +73,7 @@
            not learn after the fact, sits in the box's tooltip beside the slug rule; the slug rule
            itself stays in the tooltip only, so the hint line is the one sentence it owes. #}
         <input id="register-server-name" name="name" value="{{ suggested_name }}"
-               placeholder="{{ suggested_name }}" pattern="[A-Za-z0-9_.\-]+"
+               placeholder="{{ suggested_name }}" maxlength="{{ MAX_NAME_LEN }}" pattern="[A-Za-z0-9_.\-]+"
                title="{{ SLUG_HINT }} {{ _('Renaming it later changes every model id clients already point at here; Regenerate name on the server\'s card rolls a fresh generated name.') }}">
         <small class="hint">{% trans name=suggested_name %}Leave it blank to register with a generated name; this box is the server's <strong>public-id prefix</strong>, advertised as <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
       </label>
@@ -472,6 +477,7 @@
                 <legend>{% trans %}Identity{% endtrans %}</legend>
                 <label for="server-name-{{ s.id }}">{% trans %}Name{% endtrans %}
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
+                         maxlength="{{ MAX_NAME_LEN }}"
                          title="{{ SLUG_HINT }}" data-current-name="{{ s.name }}">
                 </label>
                 {# #346: the dice is offered for **every** name. #220 gated it on `is_generated_name`,
@@ -781,6 +787,14 @@
                      that" and "we could not ask" — the second one is fixed by storing the key, not by
                      believing the first. #}
                   <p class="hint">{% trans summary=matrix.summary if matrix.probed else _('not probed yet'), note=matrix.note %}Route matrix: <strong>{{ summary }}</strong> — {{ note }}{% endtrans %}</p>
+                  {# #913 (ruled A, 2026-12-22): what this machine's own callers saw about a door, one line
+                     each. Not a badge and not a verdict — a badge is only for `supported`/`unsupported`, and
+                     a note records an error an engine sent to a caller, which #317's tier rule keeps out of
+                     routing. The line says that on the card rather than leaving the next reader to assume
+                     the note already excluded the machine. #}
+                  {% for notice in matrix.notices %}
+                  <p class="hint">{{ notice }}</p>
+                  {% endfor %}
                   {# #149: the engine key is part of *how the router reaches the engine* (sent
                      to the engine URL, direct or relayed by the tunnel agent), so it lives in
                      this section as plain fields — the standalone Engine API key group is gone.
@@ -1034,7 +1048,9 @@
             <h3>{{ _('Models') if owned else _('Models you can route to') }}</h3>
           </div>
           {% if owned %}
+            <details class="page-help"><summary>{% trans %}Model speed details{% endtrans %}</summary>
             <p class="muted models-cadence">{% trans hours=speed_hours, samples=speed_min_samples, tokens=speed_min_text_tokens %}Auto-refreshed each health cycle; new models are enriched on first sight. Refresh forces a full re-probe, and so does saving a setting the engine can answer differently — its URL, its key, its concurrency, its model set, its nested gate, or switching it back on. <em>Tok/s avg</em> is the mean of per-request rates over the last {{ hours }} h (prefill / decode); <em>cold</em> means fewer than {{ samples }} served requests for that model here, and <em>no text</em> means fewer than that many of them generated at least {{ tokens }} tokens — a shorter reply measures scheduling rather than generation. Neither is a zero.{% endtrans %}</p>
+            </details>
             {% if server_models %}
               <table class="data">
                 <thead>
@@ -1079,7 +1095,7 @@
                       </td>
                       <td>{{ m.context_length if m.context_length else '—' }}</td>
                       <td>{{ (m.capabilities_json | cap_list) or '—' }}</td>
-                      <td>{{ (m.capability_overlay_json | cap_overlay_notes) or '—' }}</td>
+                      <td>{% set cap_badges = m.capability_overlay_json | cap_overlay_badges %}{% if cap_badges %}<span class="cap-badges">{% for b in cap_badges %}<span class="tag {{ b.css }}" title="{{ b.title }}">{{ b.text }}</span>{% endfor %}</span>{% else %}—{% endif %}</td>
                       {# #203: the same separator rule as every other token/price surface (#112);
                          unpriced stays an em dash rather than a raw float or a fake 0. #}
                       <td class="num">{{ m.cost_in_per_mtok | nsep }} / {{ m.cost_out_per_mtok | nsep }}</td>
@@ -1107,6 +1123,9 @@
                         {% else %}
                           <span class="muted">—</span>
                         {% endif %}
+                        {% if bm and bm.requested_by_name %}
+                          <div><small class="muted">{% trans name=bm.requested_by_name %}asked by {{ name }}{% endtrans %}</small></div>
+                        {% endif %}
                         {% if not m.deleted_at %}
                           <form method="post" action="/servers/{{ s.id }}/benchmark">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -1129,7 +1148,9 @@
                and priced their engine; `GET /admin/api/v1/models` deliberately withholds them for
                a server the caller does not own (`models_catalog` scopes by `owner_id`), and the
                tombstoned rows are the owner's discovery history rather than a routing option. #}
+            <details class="page-help"><summary>{% trans %}Model speed details{% endtrans %}</summary>
             <p class="muted models-cadence">{% trans %}The ids this server offers you, and whether the router will dispatch them. Its load state, context, capabilities, cost and speed are its owner's, and so is its error log.{% endtrans %}</p>
+            </details>
             {% if live_models %}
               <table class="data">
                 <thead>

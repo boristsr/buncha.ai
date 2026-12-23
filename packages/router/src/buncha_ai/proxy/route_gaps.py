@@ -24,12 +24,16 @@ So this is a convenience memory, not a fact, and it is deliberately small:
   :func:`note_route_answered`, which says so once, on the request that ended the skip. The memory itself
   also reads back per server at ``GET /admin/api/v1/servers/{id}/route-gaps``;
 * **kept until something says the engine's route table may have moved** — the maintainer's decision on
-  #233 (2026-10-30), replacing the 15-minute timeout this module first shipped with. A gap is dropped
-  when the engine verdict is re-derived and the engine family or version actually changed
+  #233 (2026-10-30), replacing the 15-minute timeout this module first shipped with, **except for an
+  error-body gap** (#925, ruled 2026-12-23): a 404-shaped ``unsupported_endpoint`` gap stays permanent,
+  while a 200-with-error ``unsupported_error_body`` gap (the mid-swap lie #231/#340) expires after
+  :data:`GAP_ERROR_BODY_TTL_S` (15 minutes) so the host is re-probed. Every gap is dropped when the
+  engine verdict is re-derived and the engine family or version actually changed
   (``forgotten_version``), when a forced re-probe re-derives it with nothing changed
   (``forgotten_refresh``: an operator's *Refresh models*, or a tunnel agent reconnecting to its engine
-  and re-probing), when the server row is deleted (``forgotten_reset``), and when that path answers
-  with something other than a gap (``route_answered``). Nothing ages out on a clock;
+  and re-probing), when the server row is deleted (``forgotten_reset``), when that path answers with
+  something other than a gap (``route_answered``), or — error-body only — when its TTL runs out
+  (``expired``). Nothing else ages out on a clock;
 * kept *un-believed* rather than silently deleted: every drop records why it happened, so the attempt
   row that rediscovery produces can say whether the router had never tried this pair or had known and
   forgot it (#234 Part 2). That is what turns the Requests page into the answer to "why was this sent
@@ -55,6 +59,10 @@ GAP_ENDPOINT = "unsupported_endpoint"      # the engine answered 404 / 405 / 406
 GAP_ERROR_BODY = "unsupported_error_body"  # #231: a 200 whose top-level body is an `error` object
 GAP_ERROR_CLASSES = frozenset({GAP_ENDPOINT, GAP_ERROR_BODY})
 
+# #925: only the 200+error lie expires on a clock (15 minutes, the timeout #233 replaced). A real
+# 404 route-absent answer stays permanent as #233 ruled; a served 2xx still clears either for good.
+GAP_ERROR_BODY_TTL_S = 15 * 60.0
+
 # #234 Part 2 — why a gap attempt happened at all. A candidate whose gap is remembered is skipped
 # before its slot is grabbed (#233), so it spends no round trip and logs **no row**: every gap row in
 # the ledger is therefore an attempt that learned something new, and the question an operator asks at
@@ -77,8 +85,9 @@ GAP_FORGOT_REFRESH = "forgotten_refresh"     # a forced re-probe re-derived the 
                                              # agent reconnecting. The memory went because it was asked
                                              # to, not because anything moved
 GAP_FORGOT_RESET = "forgotten_reset"         # the server row was deleted, so its memory went with it
+GAP_EXPIRED = "expired"                      # #925: an unsupported_error_body gap reached its 15 min TTL
 GAP_REASONS = frozenset({GAP_KNOWN, GAP_NEVER_TRIED, GAP_ROUTE_ANSWERED, GAP_FORGOT_VERSION,
-                         GAP_FORGOT_REFRESH, GAP_FORGOT_RESET})
+                         GAP_FORGOT_REFRESH, GAP_FORGOT_RESET, GAP_EXPIRED})
 
 
 class RouteGapTable:
@@ -87,6 +96,9 @@ class RouteGapTable:
     def __init__(self) -> None:
         # server_id -> {upstream path: monotonic time of the gap answer}
         self._by_server: dict[int, dict[str, float]] = {}
+        # #925: which remembered pairs came from a 200+error lie (the only gaps that expire on a
+        # clock); a pair re-noted as a real 404-shaped gap is removed from this set.
+        self._error_body: dict[int, set[str]] = {}
         # #234 Part 2: gap answers that are no longer *believed*, with the reason they stopped being.
         # Dropping an entry silently is what made the ledger unable to answer "why was this sent to a
         # host that cannot do it", so the reason survives the drop. It says why this table was empty,
@@ -95,7 +107,8 @@ class RouteGapTable:
         # server_id -> {upstream path: (reason, monotonic time it was dropped)}
         self._forgotten: dict[int, dict[str, tuple[str, float]]] = {}
 
-    def note(self, server_id: int, path: str, *, now: float | None = None) -> None:
+    def note(self, server_id: int, path: str, *, error_class: str = GAP_ENDPOINT,
+             now: float | None = None) -> None:
         """Record an engine's own "no such route" answer for ``path`` on ``server_id``.
 
         The dispatch path calls :func:`note_gap` rather than this, so the mark reaches the log too; this
@@ -103,20 +116,39 @@ class RouteGapTable:
 
         Re-learning a gap also clears the *forgotten* marker for that pair: from now on the router
         knows again, so a later drop reports its own reason afresh rather than repeating an older one
-        (#66 — one row states one fact, not the history of how it got there).
+        (#66 — one row states one fact, not the history of how it got there). ``error_class`` records
+        whether this is a 404-shaped gap (permanent) or a 200+error lie (expires after
+        :data:`GAP_ERROR_BODY_TTL_S`, #925).
         """
         self._by_server.setdefault(server_id, {})[path] = now if now is not None else time.monotonic()
         self._forgotten.get(server_id, {}).pop(path, None)
+        if error_class == GAP_ERROR_BODY:
+            self._error_body.setdefault(server_id, set()).add(path)
+        else:
+            self._error_body.get(server_id, set()).discard(path)
 
-    def has(self, server_id: int, path: str) -> bool:
+    def _expire_if_due(self, server_id: int, path: str, now: float | None = None) -> bool:
+        """Drop an error-body gap once its TTL has elapsed; return whether it is still believed."""
+        seen = (self._by_server.get(server_id) or {}).get(path)
+        if seen is None:
+            return False
+        if path in (self._error_body.get(server_id) or set()):
+            current = now if now is not None else time.monotonic()
+            if current - seen >= GAP_ERROR_BODY_TTL_S:
+                self._drop(server_id, path, GAP_EXPIRED, current)
+                return False
+        return True
+
+    def has(self, server_id: int, path: str, *, now: float | None = None) -> bool:
         """Whether this server is currently known to have no ``path``.
 
-        There is no clock on this answer (#233, maintainer's decision 2026-10-30): an entry stands
-        until an event drops it — a changed engine verdict, a forced re-probe, a deleted server row, or
-        the path answering with something else. A skipped candidate logs no row, so the drop reason is
-        what the next attempt reports through :meth:`why_unknown`.
+        A 404-shaped gap stands until an event drops it — a changed engine verdict, a forced re-probe,
+        a deleted server row, or the path answering with something else (#233, maintainer's decision
+        2026-10-30). A 200+error liar's gap expires after 15 minutes instead (#925). A skipped
+        candidate logs no row, so the drop reason is what the next attempt reports through
+        :meth:`why_unknown`.
         """
-        return path in (self._by_server.get(server_id) or {})
+        return self._expire_if_due(server_id, path, now)
 
     def forget(self, server_id: int, *, reason: str = GAP_FORGOT_REFRESH,
                now: float | None = None) -> int:
@@ -149,6 +181,7 @@ class RouteGapTable:
         wiped database would otherwise describe a different server wearing the same id.
         """
         self._by_server.clear()
+        self._error_body.clear()
         self._forgotten.clear()
 
     def route_answered(self, server_id: int, path: str, *, now: float | None = None) -> bool:
@@ -167,19 +200,20 @@ class RouteGapTable:
         """
         had_gap = path in (self._by_server.get(server_id) or {})
         self._by_server.get(server_id, {}).pop(path, None)
+        self._error_body.get(server_id, set()).discard(path)
         self._forgotten.setdefault(server_id, {})[path] = (
             GAP_ROUTE_ANSWERED, now if now is not None else time.monotonic())
         return had_gap
 
-    def why_unknown(self, server_id: int, path: str) -> str:
+    def why_unknown(self, server_id: int, path: str, *, now: float | None = None) -> str:
         """Why this pair was not being skipped at dispatch — the attempt row's `gap_reason` (#234).
 
         Read *before* the gap answer is `note`d, so it describes the router's state at the moment it
         chose to ask. `known` means the entry appeared after that check — a concurrent request learned
         it while this attempt was in flight — which is the honest reading of a row that says the engine
-        was asked anyway.
+        was asked anyway. An expired error-body gap reads ``expired`` (#925).
         """
-        if path in (self._by_server.get(server_id) or {}):
+        if self._expire_if_due(server_id, path, now):
             return GAP_KNOWN
         marker = (self._forgotten.get(server_id) or {}).get(path)
         if marker is not None:
@@ -193,10 +227,17 @@ class RouteGapTable:
             gaps.pop(path, None)
             if not gaps:
                 self._by_server.pop(server_id, None)
+        error_body = self._error_body.get(server_id)
+        if error_body is not None:
+            error_body.discard(path)
+            if not error_body:
+                self._error_body.pop(server_id, None)
         self._forgotten.setdefault(server_id, {})[path] = (reason, now)
 
-    def paths(self, server_id: int) -> list[str]:
+    def paths(self, server_id: int, *, now: float | None = None) -> list[str]:
         """What is currently remembered about one server — for tests and diagnostics only."""
+        for path in list(self._by_server.get(server_id, {})):
+            self._expire_if_due(server_id, path, now)
         return sorted(self._by_server.get(server_id, {}))
 
     def remembered(self, server_id: int, *, now: float | None = None) -> list[tuple[str, float]]:
@@ -208,8 +249,10 @@ class RouteGapTable:
         Seconds are monotonic, which makes them this process's uptime rather than wall time: the memory
         dies with the process anyway.
         """
-        gaps = self._by_server.get(server_id) or {}
         current = now if now is not None else time.monotonic()
+        for path in list(self._by_server.get(server_id, {})):
+            self._expire_if_due(server_id, path, current)
+        gaps = self._by_server.get(server_id) or {}
         return sorted(((path, current - seen) for path, seen in gaps.items()),
                       key=lambda item: item[1], reverse=True)
 
@@ -246,8 +289,8 @@ def note_gap(server_id: int, path: str, *, error_class: str, caller_named: bool,
     Five call sites each repeating that ordering was five chances to get it the wrong way round, which is
     a row that blames the router's memory for a gap the engine just reported.
     """
-    reason = route_gaps.why_unknown(server_id, path)
-    route_gaps.note(server_id, path, now=now)
+    reason = route_gaps.why_unknown(server_id, path, now=now)
+    route_gaps.note(server_id, path, error_class=error_class, now=now)
     log.info(
         "route_gap_noted", server_id=server_id, path=path, error_class=error_class,
         caller_named=caller_named, gap_reason=reason,

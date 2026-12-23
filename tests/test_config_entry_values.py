@@ -909,6 +909,19 @@ def test_an_item_that_is_not_a_model_name_is_refused(section: str, field: str, v
     assert [p[0] for p in problems] == [field], (section, field, value, problems)
 
 
+def test_profile_params_are_validated_by_the_generation_params_rules() -> None:
+    """#992: a virtual profile's config `params` takes the same rules as the model-params doors."""
+    assert entry_value_problems("virtual_profiles", {
+        "name": "a", "params": {"temperature": 0.5, "top_k": 10}}) == []
+    for value in ("abc", [], 5, {"temperature": 99}, {"messages": []},
+                  {"temperature": float("nan")}, {"chat_template_kwargs": {"x": float("inf")}}):
+        problems = entry_value_problems("virtual_profiles", {"name": "a", "params": value})
+        assert [p[0] for p in problems] == ["params"], (value, problems)
+        assert problems[0][2] == "a JSON object of generation parameters"
+    assert entry_value_refusal({"version": 2, "virtual_profiles": [
+        {"name": "a", "entries": ["m"], "params": {"stream": True}}]}) is not None
+
+
 def test_a_string_is_not_a_list_of_one_character_models() -> None:
     """The specific garbage the ticket was filed for: `model_selection: "abc"` stored
     `["a", "b", "c"]`, so a typoed quote ruled the one-letter names in or out of that machine's

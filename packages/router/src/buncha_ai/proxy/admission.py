@@ -46,7 +46,9 @@ SWAP_COOLDOWN = "swap_cooldown"  # #333: serving this would mean a swap the cool
 AVAILABILITY = "availability"  # #99: the server's availability mode blocks that model
 PROTOCOL = "protocol"  # #192: that server's wires do not speak this request's dialect
 NOT_ADVERTISED = "not_advertised"  # no row for that model id: nothing advertises it
-OFFLINE = "offline"  # #32/#33: degraded, disconnected, or switched off by hand
+OFFLINE = "offline"  # #32/#33: degraded, disconnected, or switched off by hand. #938: the hand switch
+# writes `offline(disabled)` — the code stays one, so the note's grouping is untouched, and the gate that
+# fired rides in parentheses beside it.
 OWNER_PARKED = "owner_parked"  # #292: its owner's account is deactivated or tombstoned
 NOT_SHARED = "not_shared"  # §6.5/#141/#208: this key is not granted that server
 BLACKLISTED = "blacklisted"  # #691: this caller's routing opt-out rules the server out, whoever owns it
