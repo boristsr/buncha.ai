@@ -1139,6 +1139,10 @@ msgid "Total tokens"
 msgstr "All the tokens"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "All the tokens: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "Mean of the engine-side total time over these rows in the window, "
 "failures included — a failed attempt records the latency it did reach, so"
@@ -2442,6 +2446,10 @@ msgstr "Yer keys"
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Tokens"
 msgstr "Yer tokens"
+
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "The fine print"
 
 #: packages/router/src/buncha_ai/templates/base.html
 msgid "Admin tokens"
@@ -5571,20 +5579,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings"
-" and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: "
-"it is how you diagnose a server, and it identifies a network source, not "
-"an account here."
-msgstr ""
-"A row from another account runnin' on a hull ye own keeps its timings and"
-" token counts — that be yer load — and reads \"another user\" / \"another"
-" user's key\" instead o' namin' 'em. The client address stays: 'tis how "
-"ye diagnose a hull, and it identifies a network source, not an account "
-"here, matey."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one "
@@ -5937,8 +5931,9 @@ msgid ""
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
 "`forgotten_reset` — the server row was deleted, so the memory went with "
-"it. `known` — the answer arrived while this attempt was already in "
-"flight. No reason here means the row is older than this record, so the "
+"it. `expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so "
+"the host is tried again. `known` — the answer arrived while this attempt "
+"was already in flight. No reason here means the row is older than this record, so the "
 "router's state at dispatch is not recorded."
 msgstr ""
 "Why this host was asked for a route it does not mount. `never_tried` — it"
@@ -5950,8 +5945,9 @@ msgstr ""
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
 "`forgotten_reset` — the server row was scuttled, so the memory went with "
-"it. `known` — the answer arrived while this attempt was already in "
-"flight. No reason here means the row be older than this record, so the "
+"it. `expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so "
+"the host be tried again. `known` — the answer arrived while this attempt "
+"was already in flight. No reason here means the row be older than this record, so the "
 "router's state at dispatch be not recorded, arrr."
 
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -7548,6 +7544,10 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Models you can route to"
 msgstr "Models ye can steer toward"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "The speed particulars"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format

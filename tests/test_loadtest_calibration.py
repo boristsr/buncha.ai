@@ -54,14 +54,21 @@ def _row(**kw) -> dict:
         "id": 1, "status": 200, "router_work": False,
         "server_name": "box-a", "model_resolved": "model-x",
         "warm_gate_ms": None, "decode_ms": None, "completion_tokens": None,
-        "prefill_ms": None, "uncached_tokens": None,
+        "prefill_ms": None, "uncached_tokens": None, "prompt_tokens": None,
     }
     base.update(kw)
     return base
 
 
-def _one(rows: list[dict], machine: str = "box-a", model: str = "model-x") -> cal.MeasuredModel:
-    return cal.summarise(rows)[machine][model]
+def _one(rows: list[dict], machine: str = "box-a", model: str = "model-x", *,
+         gate: bool | None = True) -> cal.MeasuredModel:
+    """One pair's figures, read with the gate fact #928 D asks for.
+
+    `gate=True` by default because most fixtures here are about load and generation, which the gate does
+    not decide. A test that wants the refusal says `gate=False`, and one that wants the unknown state says
+    `gate=None` — a machine the servers read could not answer for, which is not "off" (#66).
+    """
+    return cal.summarise(rows, facts={machine: cal.ServerFact(single_model_mode=gate)})[machine][model]
 
 
 # --------------------------------------------------------------------------- the quantile rule
@@ -164,6 +171,103 @@ def test_a_prefill_rate_divides_by_what_the_engine_actually_processed() -> None:
     ])
     assert measured.prefill_samples == 1
     assert measured.prefill_ms_per_1k_p50 == pytest.approx(1000.0)
+    assert measured.prefill_prompt_token_samples == 0
+    assert "uncached tokens" in measured.prefill_report()
+
+
+def test_a_row_on_a_machine_with_no_warm_gate_is_refused_and_counted() -> None:
+    """#928 D: on a gate-less machine a model load has no column of its own, so time-to-first-token is a
+    load wearing a prefill unit and the sample is refused rather than priced.
+
+    This is `box-anon`'s measured shape (#910 comment 28040): the same weight, the same ~10.6 s wait before
+    the first token, 179.5 ms/1k while the gate ran and 66 921.6 ms/1k once it stopped being stamped. A
+    reader of the second window was pricing a 4 000-token prompt as a 4½-minute prefill.
+
+    The refusal is counted, because "no rows" and "no rows this ledger is allowed to produce" ask for
+    different remedies — a longer window versus a different machine.
+    """
+    measured = _one(
+        [_row(id=1, server_name="box-anon", prefill_ms=10_600, uncached_tokens=400)],
+        machine="box-anon", gate=False,
+    )
+    assert measured.prefill_ms_per_1k_p50 is None
+    assert measured.prefill_samples == 0
+    assert measured.prefill_gateless_rows == 1
+    assert "1 row(s) refused" in measured.prefill_report() and "#928 D" in measured.prefill_report()
+
+
+def test_an_unknown_gate_state_refuses_a_prefill_rather_than_assuming_one() -> None:
+    """#66 on the new rule: `None` means the servers read could not answer for the machine, and an
+    unverified gate is not a gate that runs. Assuming "on" here would let a narrower admin token silently
+    price loads as prefill."""
+    measured = _one([_row(id=1, server_name="unknown", prefill_ms=10_600, uncached_tokens=400)],
+                    machine="unknown", gate=None)
+    assert measured.prefill_ms_per_1k_p50 is None
+    assert measured.prefill_gateless_rows == 1
+
+
+def test_a_gate_on_row_is_priced_on_its_own_first_token_wait_never_minus_the_load() -> None:
+    """The amendment (#928 comment 30515): `warm_gate_ms` is never subtracted from the numerator.
+
+    #211 stamps the gate and then restarts the attempt clock (`proxy/router.py:5046`), so a row that paid
+    a load reports a first-token wait that never contained it — subtracting anyway under-reported every
+    row the gate proves: gate 500 ms, prefill 1 000 ms priced as 500. The row's own wait is the numerator
+    whole, whichever way the two columns compare.
+    """
+    paid_then_prefilled = _one([_row(id=1, prefill_ms=1_000, warm_gate_ms=500, uncached_tokens=400)])
+    assert paid_then_prefilled.prefill_ms_per_1k_p50 == pytest.approx(2_500.0)  # 1 000 ms over 400 tokens
+    assert paid_then_prefilled.prefill_samples == 1
+
+    wait_shorter_than_load = _one([_row(id=1, prefill_ms=400, warm_gate_ms=4_000, uncached_tokens=400)])
+    assert wait_shorter_than_load.prefill_ms_per_1k_p50 == pytest.approx(1_000.0)
+
+
+def test_a_missing_cache_count_divides_by_the_prompt_and_says_so() -> None:
+    """#928 E: no cached count means zero cached, which is the rule the router already applies to every
+    rate it shows (`monitor/analytics._uncached_prompt`, #486). #931's `box-anon` is this machine — 5 142
+    rows with a prefill clock and no cache column on any of them.
+
+    The estimate has a fixed error direction, and the pair says it: an engine that served part of the
+    prompt from its prefix cache and reported nothing has that work charged to it, so the rate reads slow.
+    """
+    measured = _one([
+        _row(id=1, prefill_ms=1_200, uncached_tokens=None, prompt_tokens=1_000),
+        _row(id=2, prefill_ms=1_000, uncached_tokens=None, prompt_tokens=1_000),
+        _row(id=3, prefill_ms=800, uncached_tokens=None, prompt_tokens=1_000),
+    ])
+    assert measured.prefill_samples == 3
+    assert measured.prefill_prompt_token_samples == 3
+    # Three turns of the same 1 000-token prompt at 1.2 s, 1.0 s and 0.8 s: the median rate is 1 000 ms/1k.
+    assert measured.prefill_ms_per_1k_p50 == pytest.approx(1000.0)
+    assert "whole-prompt denominator" in measured.prefill_report() and "#928 E" in measured.prefill_report()
+
+
+def test_a_row_with_both_columns_still_divides_by_the_uncached_count() -> None:
+    """E is the fallback, not a replacement: an engine that reports a cache count keeps its measured
+    denominator, and a prompt-token sample is only taken where no cached count arrived at all."""
+    measured = _one([_row(id=1, prefill_ms=1_200, uncached_tokens=200, prompt_tokens=1_000)])
+    assert measured.prefill_ms_per_1k_p50 == pytest.approx(6000.0)
+    assert measured.prefill_prompt_token_samples == 0
+
+
+def test_a_mixed_window_names_how_many_rows_used_the_prompt() -> None:
+    """Rows from one engine that started reporting cache counts mid-window: the median blends two
+    denominators, and the pair has to say how much of it is an estimate."""
+    measured = _one([
+        _row(id=1, prefill_ms=1_000, uncached_tokens=1_000, prompt_tokens=1_000),   # 1000 ms/1k
+        _row(id=2, prefill_ms=1_000, uncached_tokens=None, prompt_tokens=1_000),    # 1000 ms/1k
+    ])
+    assert measured.prefill_samples == 2
+    assert measured.prefill_prompt_token_samples == 1
+    assert "1 of them on the whole prompt" in measured.prefill_report()
+
+
+def test_a_fully_cached_row_still_prices_nothing() -> None:
+    """A `0` uncached count is an answer — the prompt came from cache and nothing was computed — and E
+    does not turn it into a prompt-token sample. That row measured a cache lookup, not a prefill."""
+    measured = _one([_row(id=1, prefill_ms=12, uncached_tokens=0, prompt_tokens=1_000)])
+    assert measured.prefill_samples == 0
+    assert measured.prefill_prompt_token_samples == 0
 
 
 # --------------------------------------------------------------------------- rows that are not traffic
@@ -229,7 +333,8 @@ def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) 
     prefill rate are a box bringing weights in or a remote API's turn timings, and "a machine with
     6.9 M ms/1k prefill" is not self-evidently the second. Schema 2 is refused the same way (#930): it
     names the kind but not whether that machine's ledger can show a model load at all, which is the field
-    that says whether its prefill figure is a prefill.
+    that says whether its prefill figure is a prefill. Schema 3 is refused for #928: its prefill rate is
+    time-to-first-token whole on every machine, so the number under that name is a different quantity.
     """
     path = tmp_path / "old.json"
     path.write_text(json.dumps({"schema": 0, "machines": {}}), encoding="utf-8")
@@ -245,7 +350,17 @@ def test_a_sidecar_of_an_unknown_version_is_refused_not_misread(tmp_path: Path) 
     before_gate.write_text(json.dumps({"schema": 2, "machines": {}}), encoding="utf-8")
     with pytest.raises(ValueError, match="warm gate"):
         cal.load(before_gate)
-    assert cal.CALIBRATION_SCHEMA == 3
+
+    before_rules = tmp_path / "schema-3.json"
+    before_rules.write_text(json.dumps({"schema": 3, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="prefill sample"):
+        cal.load(before_rules)
+
+    before_numerator = tmp_path / "schema-4.json"
+    before_numerator.write_text(json.dumps({"schema": 4, "machines": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="never less"):
+        cal.load(before_numerator)
+    assert cal.CALIBRATION_SCHEMA == 5
 
 
 def test_the_swap_accessor_takes_only_the_percentiles_the_sidecar_stores() -> None:
@@ -592,7 +707,10 @@ def test_a_fleet_spec_can_ask_for_a_machine_and_get_its_numbers(tmp_path: Path) 
     cal.save(sidecar, cal.sidecar_doc(
         [_row(id=1, warm_gate_ms=12345, decode_ms=1000, completion_tokens=50,
               prefill_ms=3000, uncached_tokens=1000)],
-        base_url="https://router.example", since=since, until=since + timedelta(days=7)))
+        base_url="https://router.example", since=since, until=since + timedelta(days=7),
+        # #928 D asks the gate fact before a row can be a prefill sample, so the fleet read that produced
+        # this file had to have seen the machine's own record. Without it the prefill is refused.
+        facts={"box-a": cal.ServerFact(single_model_mode=True)}))
     spec = tmp_path / "fleet.toml"
     spec.write_text(
         f'[[engine]]\nname = "box-a"\nport = 8121\nmodels = "model-x"\n'
@@ -621,7 +739,8 @@ def _sidecar_spec(tmp_path: Path, tier_line: str) -> Path:
     cal.save(sidecar, cal.sidecar_doc(
         [_row(id=1, warm_gate_ms=12345, decode_ms=1000, completion_tokens=50,
               prefill_ms=3000, uncached_tokens=1000)],
-        base_url="https://router.example", since=since, until=since + timedelta(days=7)))
+        base_url="https://router.example", since=since, until=since + timedelta(days=7),
+        facts={"box-a": cal.ServerFact(single_model_mode=True)}))
     spec = tmp_path / "fleet.toml"
     spec.write_text(
         f'[[engine]]\nname = "box-a"\nport = 8121\nmodels = "model-x"\n'
@@ -774,7 +893,7 @@ def test_the_engine_says_which_tier_it_is_running() -> None:
 # to 17 642 ms/1k on one machine, so any band wide enough to admit what is real excludes nothing. What it
 # can do is say *whose* the figures are, and put a machine's own measured loads side by side. Those are the
 # two instruments these tests guard. Whether the simulator may build an engine from a relay's figures at
-# all is #900's to decide, and nothing here answers it.
+# all is ruled (option A, 29355): it may — and these legs guard the flag that rides with it.
 
 
 def test_the_sidecar_records_what_kind_of_engine_each_machine_is(tmp_path: Path) -> None:
@@ -1021,14 +1140,14 @@ def test_the_read_prints_the_relay_and_each_machines_own_load_spread(monkeypatch
     # reading of its empty load column — "its loads are fast" — is wrong and would price a lease.
     assert "1 machine(s) have no warm gate" in printed, printed
     assert "box-anon" in printed.split("1 machine(s) have no warm gate")[1].split("\n")[0], printed
-    assert "#928 is the ruling on what makes a row a prefill sample" in printed, printed
+    assert "#928 D is the ruling that refuses" in printed, printed
 
 
 def test_a_calibration_from_a_machine_that_never_loads_weights_says_so() -> None:
     """The sentence an operator needs before the run, not after the report.
 
-    The figures are still applied — refusing them is #900's decision — but the notes that the sim prints at
-    start-up carry the reason a load window or a prefill rate off a relay is not one.
+    The figures are still applied — #900 ruled warn, not refuse (option A, 29355) — and the notes that the
+    sim prints at start-up carry the reason a load window or a prefill rate off a relay is not one.
 
     The wording says *"not a box the router watches loading weights"* rather than *"someone else's API"*
     because the live read found `box-anon` fingerprinted `openai` while advertising `kokoro`
@@ -1118,17 +1237,48 @@ def test_a_machine_with_its_warm_gate_off_is_not_reported_as_loading_cheaply() -
     """
     gateless = {"quiet-box": {"model-x": _measured(
         "quiet-box", "model-x", engine_type="strata", single_model_mode=False, samples=40,
-        decode_ms_per_token_p50=18.0, decode_samples=30, prefill_ms_per_1k_p50=63282.0,
-        prefill_samples=25)}}
-    profile = sim.Profile(name="sim-box", models={"model-x": 4000.0}, latency_ms=50.0)
+        decode_ms_per_token_p50=18.0, decode_samples=30, prefill_gateless_rows=25)}}
+    profile = sim.Profile(name="sim-box", models={"model-x": 4000.0}, latency_ms=50.0,
+                          prefill_ms_per_1k=250.0)
     calibrated, notes = sim.apply_calibration(profile, gateless, machine="quiet-box")
 
     assert calibrated.calibration_gate == "warm gate off"
     assert any("warm gate off on quiet-box" in n and "not its loads being cheap" in n
                for n in notes), notes
-    assert any("the prefill rate then divides by tokens" in n for n in notes), notes
-    # The figures are still applied — that decision is #900's, and nothing here takes it.
+    assert any("#928 D refuses its prefill rows" in n for n in notes), notes
+    # #928 D applied: the sidecar for a gate-less box carries no prefill rate at all, so the sim keeps the
+    # authored constant and says the rows were refused rather than missing.
+    assert calibrated.prefill_ms_per_1k_by_model.get("model-x") is None
+    assert calibrated.prefill_ms_per_1k == 250.0
+    assert any("25 row(s) refused" in n and "UNMEASURED prefill" in n for n in notes), notes
+    # The generation figure is still applied — that decision is #900's, and nothing here takes it.
     assert calibrated.decode_ms_per_token_by_model["model-x"] == 18.0
+
+
+def test_a_prefill_rate_over_the_whole_prompt_is_said_on_the_run() -> None:
+    """#928 E's cost, printed where the figure is used rather than only in the sidecar.
+
+    A rate divided by the whole prompt is usable and it is an estimate: an engine that hit its prefix cache
+    and said nothing has that work charged to it, so the number is a ceiling on the box's prefill speed. A
+    run that prices a hand-over should know which of the two it is holding, which is why the note names the
+    fraction of rows and not just the fact.
+    """
+    estimated = {"lmstudio": {"model-x": _measured(
+        "lmstudio", "model-x", engine_type="lmstudio", single_model_mode=True, samples=12,
+        swap_ms_p50=9000.0, swap_samples=4, prefill_ms_per_1k_p50=1200.0, prefill_samples=10,
+        prefill_prompt_token_samples=10)}}
+    calibrated, notes = sim.apply_calibration(_authored(), estimated, machine="lmstudio")
+    assert calibrated.prefill_ms_per_1k_by_model["model-x"] == 1200.0
+    assert any("over the **whole prompt** (10 of 10 rows)" in n and "#486" in n for n in notes), notes
+
+
+def test_a_measured_uncached_rate_collects_no_estimate_note() -> None:
+    """The ordinary box: a cached count arrived, so the denominator is measured and no sentence about an
+    estimate is printed. Asserted because the E note is worded like a warning, and a fleet read where most
+    machines report cache counts must not print it for all of them."""
+    calibrated, notes = sim.apply_calibration(_authored(), BOX)
+    assert calibrated.prefill_ms_per_1k_by_model["model-x"] == 2963.0
+    assert not any("whole prompt" in n for n in notes), notes
 
 
 def test_a_machine_the_read_could_not_answer_for_says_unknown_and_never_off() -> None:
@@ -1201,9 +1351,14 @@ def test_a_prefill_clock_with_no_denominator_is_named() -> None:
 
 def test_a_machine_that_reports_prompt_tokens_is_not_named() -> None:
     """One row with a denominator is enough to say the column is writable, which is the whole claim the
-    line makes. Naming a machine whose rate exists would turn a diagnosis into noise."""
+    line makes. Naming a machine whose rate exists would turn a diagnosis into noise.
+
+    #928 E widened what counts as a denominator: `prompt_tokens` is one, because a missing cached count now
+    means zero cached rather than unsamplable. This is `box-anon` after E — a real rate over the prompt,
+    named as an estimate, and no longer blind.
+    """
     rows = [_row(server_name="honest", model_resolved="model-x", prefill_ms=1_200, uncached_tokens=600),
-            _row(server_name="honest", model_resolved="model-x", prefill_ms=1_400, uncached_tokens=None)]
+            _row(server_name="estimate", model_resolved="model-x", prefill_ms=1_200, prompt_tokens=1_000)]
     assert cal.prefill_blind_machines(rows) == []
 
 
@@ -1265,11 +1420,46 @@ def test_the_reader_names_the_machine_that_could_never_divide(
                                       "--out", str(tmp_path / "calibration.json")])
     cal.main()
     printed = capsys.readouterr().out
-    assert "1 machine(s) never write uncached_tokens" in printed
-    assert "blind" in printed.split("never write uncached_tokens")[1].splitlines()[0]
-    assert "honest" not in printed.split("never write uncached_tokens")[1].splitlines()[0]
+    assert "1 machine(s) write a prefill clock and no token count at all" in printed
+    assert "blind" in printed.split("no token count at all")[1].splitlines()[0]
+    assert "honest" not in printed.split("no token count at all")[1].splitlines()[0]
     assert "#216's denominator" in printed
     # The swap reason line (#930) is a separate sentence about a separate column, and both machines above
     # have no load window either. Asserted together because the first version of this ticket's line
     # risked replacing that one rather than sitting beside it.
     assert "report swap=UNMEASURED" in printed
+
+
+def test_a_machine_that_only_lacks_a_cached_count_is_named_as_an_estimate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#928 E moves which line a machine lands on: no cached count is no longer "cannot be sampled", it is
+    "sampled over the prompt, and the figure is a ceiling". The two lines are printed in the same read, so
+    the split is what a reader actually sees.
+
+    `blind` reports no token count of either kind, so it stays on the first line. `lmstudio` reports prompt
+    tokens, so it moves to the estimate line and its rate exists.
+    """
+    token = tmp_path / "token"
+    token.write_text("an-admin-token", encoding="utf-8")
+    rows = [_row(server_name="blind", model_resolved="model-x", prefill_ms=1_200),
+            _row(server_name="lmstudio", model_resolved="model-x", prefill_ms=1_200, prompt_tokens=1_000)]
+
+    async def _rows(base: str, tok: str, since: datetime, until: datetime) -> list[dict]:
+        return list(rows)
+
+    async def _facts(base: str, tok: str) -> dict[str, cal.ServerFact]:
+        return {"blind": cal.ServerFact(single_model_mode=True),
+                "lmstudio": cal.ServerFact(single_model_mode=True)}
+
+    monkeypatch.setattr(cal, "read_rows", _rows)
+    monkeypatch.setattr(cal, "read_server_facts", _facts)
+    monkeypatch.setattr(sys, "argv", ["calibration", "--base-url", "https://router.example",
+                                      "--token-file", str(token), "--window", "7d",
+                                      "--out", str(tmp_path / "calibration.json")])
+    cal.main()
+    printed = capsys.readouterr().out
+    assert "1 machine(s) report no cached count" in printed
+    assert "lmstudio" in printed.split("report no cached count")[1].splitlines()[0]
+    assert "blind" not in printed.split("report no cached count")[1].splitlines()[0]
+    assert "silent cache hit" in printed

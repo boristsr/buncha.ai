@@ -50,6 +50,7 @@ from buncha_ai.models import (
     RequestLog,
     Server,
     ServerModel,
+    ServerStatus,
     ShareScope,
     User,
     VirtualProfile,
@@ -64,14 +65,16 @@ from buncha_ai.proxy.admission import (
     MAX_NOTE_CHARS,
     NOT_ADVERTISED,
     OFFLINE,
+    OWNER_PARKED,
     PROTOCOL,
     QUEUE_FULL,
     QUEUE_TIMEOUT,
     SERVER_OFFLINE,
     WARMING,
     AdmissionTrace,
+    parse_note,
 )
-from buncha_ai.proxy.eligibility import resolve_candidates_full
+from buncha_ai.proxy.eligibility import admission_offline_reason, resolve_candidates_full
 from buncha_ai.proxy.errors import OpenAIAPIError
 from buncha_ai.proxy.protocols import ANTHROPIC
 from buncha_ai.proxy.requirements import Requirements
@@ -354,6 +357,145 @@ async def test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_to
         assert refusals[0].admission_note == f"{server_id}:offline"
     finally:
         await rl._shutdown(router)
+
+
+async def _create_disabled_server(owner_id: int, name: str, model: str) -> int:
+    """A row the operator switched off while its health still reads online — #934's exact shape."""
+    factory = get_session_factory()
+    async with factory() as session:
+        server = Server(
+            owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+            engine_url=rl.DEAD_ENGINE, share_scope=ShareScope.all,
+            status=ServerStatus.online, enabled=False,
+        )
+        session.add(server)
+        await session.commit()
+        await session.refresh(server)
+        server_id = server.id
+        session.add(ServerModel(server_id=server_id, model_id=model))
+        await session.commit()
+        return server_id
+
+
+async def test_a_switched_off_machine_names_the_switch_in_the_note():
+    """#938 ruling B: the code stays `offline`, and the gate that fired rides beside it.
+
+    The string exists because of what #934 read on the live instance: a row whose `status` said
+    `online`, whose `online` said `true` and whose `enabled` said `false` produced `1:offline`, and the
+    operator went looking for a dead tunnel. `disabled` is the one gate no field *besides* the row's own
+    flag named, so it is the one that gets a suffix; the degraded machine above still reads bare
+    `offline`, because `status` says that on its own.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"note938-off-{uid}"
+    router = await rl._start(router_app)
+    router_port = router.port
+    try:
+        admin_id = await rl._admin_id()
+        key = await rl._create_key(admin_id)
+        server_id = await _create_disabled_server(admin_id, f"note938-off-{uid}", model)
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}") as client:
+            resp = await rl._chat(client, key, model)
+        assert resp.status_code == 503, resp.text
+        assert resp.json()["error"]["code"] == "model_unavailable"
+        rows = await rl._log_rows(model)
+        refusals = [r for r in rows if r.server_id is None]
+        assert len(refusals) == 1, rl._shape(rows)
+        assert refusals[0].admission_note == f"{server_id}:offline(disabled)"
+        # The caller's answer is untouched (#206): the note is an operator artefact, and a client that
+        # was never granted this machine must not learn its name or its switch from a refusal body.
+        assert str(server_id) not in resp.text and "disabled" not in resp.text
+    finally:
+        await rl._shutdown(router)
+
+
+def test_a_detail_suffix_never_splits_the_offline_group():
+    """Ruling B's whole cost: `offline(disabled)` ranks, folds and reads back as `offline`.
+
+    Old rows carry the bare code and new rows carry the suffix. If the suffix became its own bucket, the
+    Requests page's group-by and every saved filter would straddle the rename day-over-day — which is why
+    option A (a new `disabled` code) was rejected rather than merely unfavored.
+    """
+    trace = AdmissionTrace()
+    trace.exclude(3, OFFLINE)
+    trace.exclude(4, f"{OFFLINE}(disabled)")
+    assert trace.reason_codes() == [OFFLINE]
+    assert trace.ids_for(OFFLINE) == "3 4"
+    note = trace.render()
+    assert note == "3:offline 4:offline(disabled)"
+    assert parse_note(note)[0] == [(3, OFFLINE), (4, OFFLINE)]
+
+
+@pytest.mark.parametrize(
+    ("fields", "owner_active", "expected"),
+    [
+        # The switch is the only gate that gets a suffix, because it is the only one no field
+        # *besides* the row named on #934: `status` said `online`, `online` said `true`.
+        ({"enabled": False, "status": ServerStatus.online}, True, f"{OFFLINE}(disabled)"),
+        # A degraded mark is written on the row itself, so the bare code already says enough, and a
+        # suffix here would split the note's `offline` bucket for a cause the card shows anyway.
+        ({"enabled": True, "status": ServerStatus.degraded}, True, OFFLINE),
+        # A tunnel with no agent: the registry's own fact, and the row's `online` field carries it.
+        ({"enabled": True, "status": ServerStatus.online, "connect_mode": ConnectMode.tunnel},
+         True, OFFLINE),
+        # The account gate keeps its own code, unchanged (#292).
+        ({"enabled": False, "status": ServerStatus.online}, False, OWNER_PARKED),
+    ],
+)
+def test_only_the_hand_switch_grows_a_detail_suffix(fields: dict, owner_active: bool,
+                                                    expected: str) -> None:
+    """Ruling B's boundary: one code, and only the switch names itself inside it."""
+    server = Server(owner_id=1, name=f"suffix-{uuid.uuid4().hex[:8]}", engine_url=rl.DEAD_ENGINE,
+                    **{"connect_mode": ConnectMode.direct, **fields})
+    assert admission_offline_reason(server, owner_active=owner_active) == expected
+
+
+async def _switch_off(server_id: int) -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        server.enabled = False
+        session.add(server)
+        await session.commit()
+
+
+async def test_a_chain_refusal_blames_the_switch_in_the_note_too():
+    """The chain door names the switch the same way a fresh request does (#938), and the ledger's
+    re-home column keeps the bare code its own wording documents (#355).
+
+    #934's operator read a note. The chain path (`proxy/router.py`, the `previous_response_id` holder
+    check) writes that same note from the same gate, so it had the same misleading string: a turn
+    continued against a machine the operator switched off read `1:offline` beside a row whose `status`
+    said `online`. `ChainHolderUnavailable.cause` is a different artefact — it writes
+    `chain_rehome_reason`, whose documented vocabulary is the three bare names — so it is left alone.
+    """
+    uid = uuid.uuid4().hex[:8]
+    model = f"chain938-{uid}"
+    engine = await rl._start(rl._make_engine(model, responses=True))
+    router = await rl._start(router_app)
+    try:
+        admin_id = await rl._admin_id()
+        key = await rl._create_key(admin_id)
+        server_id = await rl._create_server(admin_id, engine.port, name=f"chain938-srv-{uid}")
+        headers = {"Authorization": f"Bearer {key}"}
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router.port}") as client:
+            first = await client.post("/v1/responses", headers=headers,
+                                      json={"model": model, "input": "hi"})
+            assert first.status_code == 200, first.text
+            await _switch_off(server_id)
+            second = await client.post(
+                "/v1/responses", headers=headers,
+                json={"model": model, "input": "again",
+                      "previous_response_id": first.json()["id"]},
+            )
+        assert second.status_code == 503, second.text
+        assert second.json()["error"]["code"] == "sticky_target_unavailable"
+        rows = await rl._log_rows(model)
+        refusal = next(r for r in rows if r.server_id is None)
+        assert refusal.admission_note == f"{server_id}:offline(disabled)"
+        assert refusal.chain_rehome_reason is None or "(" not in refusal.chain_rehome_reason
+    finally:
+        await rl._shutdown(engine, router)
 
 
 async def test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt():

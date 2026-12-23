@@ -37,6 +37,7 @@ from ..engine_keys import CredentialUnreadable
 from ..logging_config import get_logger, redact_url
 from ..settings_runtime import read_credential
 from .events import NotifyEvent
+from .transport import delivery_transport
 
 if TYPE_CHECKING:
     from ..config import Settings  # annotation only: `get_settings` is the runtime import above
@@ -179,6 +180,7 @@ async def send_gotify_message(
     priority: int,
     transport: httpx.AsyncBaseTransport | None = None,
     timeout_s: float = 5.0,
+    allow_private: bool = True,
 ) -> None:
     """POST one event to ``{url}/message``, authenticated with the app token in the header (#274).
 
@@ -190,7 +192,16 @@ async def send_gotify_message(
     The failure message is built from the code and the redacted URL rather than from
     `raise_for_status()`, whose text ends with the full request URL — the bus logs that text verbatim,
     and a URL that reaches a log pipeline is a URL somebody else can read (#274).
+
+    ``allow_private`` is the address rule for a dial this function has to build itself (#1011): the
+    deployment-wide Gotify keeps #955's exemption, so it defaults to True, while an account's channel
+    arrives with its own transport already carrying `allow_private_engine_urls` and never builds one
+    here.
     """
+    if transport is None:
+        # #1011: what the socket actually connected to is the address the rule governs, so production
+        # delivery dials through the guarded transport instead of httpx's default one.
+        transport = delivery_transport(allow_private=allow_private, surface="gotify")
     body = {
         "title": event.headline(),
         "message": _render_body(event),
