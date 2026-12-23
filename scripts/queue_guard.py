@@ -1071,15 +1071,17 @@ def _model_exposure(rows: list[Row]) -> dict[str, Any]:
     `queue_global_depth` block reads *"The bound that replaces it for exposure is `queue_per_key_depth`
     below; what remains open is the per-model bound, which gets its own ticket and its own name."* That
     ticket is #641, and no gate anywhere reads a model's depth — so this is the instrument, not the
-    gate. The number has to exist before a bound is worth arguing about, and #473's monopoly read is the
-    precedent for measuring a shape the admission path does not enforce.
+    gate. #648 ruled the per-model bound declined (2026-12-23) on these numbers; the read stays as
+    monitoring only, and #473's monopoly read is the precedent for measuring a shape the admission path
+    does not enforce.
 
     Counted by **requested** name, for the reason that column was added to `Row`: a refusal at a depth
     bound resolved no machine, so `model_resolved` is NULL on exactly this population (#133's silence),
     and measuring exposure on the resolved name would drop every refusal out of its own denominator. The
     cost of that choice is not hidden here: a virtual profile is its own bucket, so a fleet whose traffic
     arrives under a profile measures the *profile's* line — which is the thing a caller can flood, and so
-    the thing a per-model bound would have to bound. #641 is the ticket that rules which unit counts.
+    the thing a per-model bound would have had to bound. #648 ruled A (2026-12-23): no per-model bound;
+    this read stays a monitoring instrument, not a gate.
 
     `with_a_requested_model` is the denominator's health, and the number a reader must check before
     believing `top_model_share`. A router older than this read carries no requested name on the API path,
@@ -1191,9 +1193,8 @@ def check_refusals(rows: list[Row]) -> Check:
         "queue_timeout": len(timeout_refusals),
         "rows_naming_a_depth_refusal": noted,
         "waited_ms_on_depth_refusal": _pct(depth_refusals, lambda r: r.waited_ms),
-        # #641: the exposure the two admitted bounds do not bound. Read-only, and reported whatever the
-        # posture is, because the ruling that would set a bound has not arrived and the number is the
-        # only thing that can arrive first.
+        # #641's exposure read, kept after #648 ruling A declined the per-model bound: monitoring only,
+        # reported whatever the posture is, never a gate or a gap.
         "model_exposure_on_depth_refusal": exposure,
         "deepest_pair_as_residency_saw_it": deepest,
     }
@@ -1223,7 +1224,7 @@ def check_refusals(rows: list[Row]) -> Check:
                  # line the operator already reads, because an instrument nobody sees is the same as no
                  # instrument, and this one exists to make #641's ruling an easy call rather than a
                  # speculative one.
-                 + (f". Nothing bounds one model's share of those {len(depth_refusals)}: "
+                 + (f". No bound counts one model's share (per-model bound declined, #648 ruling A): "
                     f"{exposure['top_model']} took {exposure['top_model_refusals']} "
                     f"({exposure['top_model_share'] * 100:.1f} %) of them across "
                     f"{exposure['models']} model(s) that were refused at all"
@@ -1235,12 +1236,10 @@ def check_refusals(rows: list[Row]) -> Check:
                     if deepest["rows_with_the_sample"] else "")),
         metrics=metrics,
         hints=([f"{by_class} by class"] if len(by_class) > 1 else [])
-              + (["#641: no bound counts one model's waiting depth — `queue_global_depth` is the whole "
-                  "fleet's line and `queue_per_key_depth` one credential's share of it, so one warm "
-                  "model's crowd spends the fleet bound and every other model's traffic is refused "
-                  "beside it. The share above is what that unbounded exposure measured this window; "
-                  "whether it should be bounded, and per model fleet-wide or per model-on-machine "
-                  "(the unit #473 measures and SPEC-R1 retired as a cap), is the ruling #641 asks for"
+              + (["#648 ruling A: no bound counts one model's waiting depth — `queue_global_depth` is "
+                  "the whole fleet's line and `queue_per_key_depth` one credential's share of it; the "
+                  "per-model bound was declined on the SPEC-R1 read and this exposure figure stays a "
+                  "monitoring instrument (revisit only if the fleet bound starts firing)"
                   if depth_refusals else []]),
     )
 

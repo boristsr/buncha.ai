@@ -6,12 +6,11 @@ remains open is the per-model bound, which gets its own ticket and its own name.
 depth, so #641 filed both halves — the instrument, and the ruling on whether a bound belongs at all. This
 file pins the instrument.
 
-The read is deliberately an **instrument** and not a verdict: no ruling has admitted a per-model bound, so
-a window where one model takes every refusal is reported as a number, not as a `gap`. #641's remaining half
-is the maintainer's call on whether that number should bound anything, and on what unit it counts — one
-model fleet-wide, or one model on one machine, which is the unit #473 measures and the unit SPEC-R1
-explicitly retired as a cap. A check that coloured the concentration `gap` would be answering that question
-by writing a test.
+The read is deliberately an **instrument** and not a verdict: #648 ruled A (2026-12-23) declined a per-model
+bound on the live read, so a window where one model takes every refusal is reported as a number, not as a
+`gap`, and the read stays a monitoring instrument (revisit only if the fleet bound starts firing). The two
+units — one model fleet-wide, or one model on one machine (the unit #473 measures and SPEC-R1 retired as a
+cap) — stay recorded here as the rejected candidates, never averaged away.
 
 Two units are reported, and they disagree on purpose. Refusal concentration counts the model the caller
 **asked for**, because a request a depth bound turned away resolved no machine and so has no
@@ -84,15 +83,16 @@ def test_one_model_taking_every_depth_refusal_is_named_with_its_share() -> None:
 def test_the_instrument_never_invents_a_verdict_for_a_bound_that_was_never_ruled() -> None:
     """A window where one model takes *all* the refusals is still `match`, not a `gap`.
 
-    This is the pin that keeps #641's two halves apart. SPEC-R1's ruling admits two bounds and no
-    per-model one; the fleet behaving exactly as those two bounds imply is compliant however lopsided the
-    resulting distribution is. The day a bound is ruled, this test is the one that has to change, and it
-    changes in the commit that builds the gate rather than in a guard that guessed ahead of it.
+    This is the pin that keeps the declined bound from coming back as a guard verdict. SPEC-R1 admits two
+    bounds; #648 ruled A declined a per-model one, so the fleet behaving as those two bounds imply is
+    `match` however lopsided the resulting distribution is. A future ruling for a bound would change this
+    test in the commit that builds the gate, not in a guard that guessed ahead of it.
     """
     check = check_refusals(_depth(20, "model-a"))
     assert check.verdict == MATCH
     assert check.metrics["model_exposure_on_depth_refusal"]["top_model_share"] == 1.0
     assert any("no bound counts one model" in h for h in check.hints)
+    assert "declined" in check.summary.lower()
 
 
 def test_a_refusal_with_no_machine_still_counts_because_that_is_what_a_depth_refusal_is() -> None:

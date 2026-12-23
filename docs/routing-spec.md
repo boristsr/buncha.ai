@@ -1410,23 +1410,19 @@ plus #341's `admission_note`.
 **Measured:** the retirement is what the 137-refusal window could not show — none were `queue_full`,
 so the cap never fired and no ledger row named it. Measured at the scheduler instead: the design test
 above was xfail before this commit and passes after, which is the only instrument that ever reached the
-cap. What is still open under this id is not the machine's cap but the **per-model** bound #393's
-ruling deferred to its own ticket and its own name: that ticket is **#641**, and its instrument shipped
-while the ruling waits. SPEC-R1's guard read now reports how much of a window's depth refusals the one
-asked-for model took, and the deepest crowd #446 ever priced for a single (machine, model) pair, so the
-number exists before anyone argues about bounding it. `tests/test_queue_guard_model_exposure.py` pins what
-that read reports, including the two ways it is blind — a router that carried no requested model, and a
+cap. What is no longer open under this id is the **per-model** bound #393's ruling deferred to its own ticket
+and its own name. #641 built the instrument first, and #648 ruled **A — no per-model bound** on the live
+SPEC-R1 read of 2026-12-23 (build `b08a511`): 30 days / 348,928 rows had 25 depth refusals (0 at the fleet
+bound, 22 at one key's share, 3 unrecorded), the top asked-for model took 19 of 25 (76 %), the deepest pair
+crowd was 8 others; the 7-day window had 0 depth refusals and 2 `queue_timeout`. No bound, unit, or
+`queue_per_model_depth` setting is added; SPEC-R1 is complete as the two admitted bounds, and `config.py`
+now says the per-model bound was considered and declined. The guard's read stays as a **monitoring
+instrument** (revisit only if the fleet bound starts firing): `tests/test_queue_guard_model_exposure.py`
+pins what it reports, including the two ways it is blind — a router that carried no requested model, and a
 fleet with residency off, where the depth sample was never taken — and pins that a lopsided distribution
-is **never** a `gap` on its own, because no ruling has admitted a per-model bound. What #641 still needs
-is the decision: whether an admission bound belongs there at all, and whether it counts a model fleet-wide
-or a model on one machine. That question is now #648, split out as the ruling half, and the maintainer's
-answer of 2026-12-13 (comment 23118, Option D) is **defer** — no bound and no unit chosen, because this
-read has never run against this fleet's live numbers (the deployed build predates the instrument) and
-picking a unit before measuring is how the retired per-box cap arose. The deferral is a record, not a
-closure: SPEC-R1 stays open, `config.py`'s sentence about the per-model bound stands, and the read needs a
-deploy before it can be taken, so the trigger is the next deploy rather than a separate one. When it comes
-back, #324 (bounds the line, never the rate), #342's terms, and #513's displacement rule bind whichever way
-it goes. #548's half lives here too, on the same refusal:
+is **never** a `gap` on its own. The two candidate units — asked-for model fleet-wide, or engine model on
+one box — are recorded in that read only; #324 (bounds the line, never the rate), #342's terms, and #513's
+displacement rule bound any future proposal. #548's half lives here too, on the same refusal:
 `tests/test_queue_full_hint.py::test_an_unmeasured_candidate_does_not_answer_for_a_fleet_that_has_one`
 drives a mixed fleet — machine A warmed by the model only it advertises, machine B still inside its first
 turn — and asserts the all-candidates `Retry-After` is A's ~4 s drain rather than B's 1-second floor, and
