@@ -125,6 +125,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | public / private | 公开 / 私有 | | universal |
 | timeout | 超时 | 超时时间 | [volc-queue] |
 | priority | 优先级 | 优先权 | universal |
+| preferred order | 优先顺序 | 最佳 | #988 naming ruling 2026-12-23: the virtual-model strategy formerly called `best` means the owner's pool order; `best` is the rejected spelling (accepted only as a temporary write-path alias) |
 | health | 健康状态 | 健康度 | universal |
 | window / windowed | 窗口 / 按窗口 | 时间窗 | the analytics window; [k8s-topology] writes 拓扑感知路由 for routing |
 | average / avg | 平均 / 平均值 | 均值 | universal; 平均值 is the noun form of the same ruling, and the guide's own accepted answer for the windowed-average sentence writes it |
@@ -335,8 +336,8 @@ row that shows why a slash there has to mean a slash.
 | `Expired tokens` | 已过期令牌 | `token` | credential sense |
 | `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
-| `Full figure: %(figure)s tokens` | 完整数字：%(figure)s 令牌 | `token` | the dashboard/analytics token tile hover (#1077): a sentence naming the count, so the credential/prose sense of token applies |
 | `Total tokens: %(figure)s` | 总计 Tokens：%(figure)s | | the analytics tile's tooltip form of the same column (#1084) |
+| `Full figure: %(figure)s tokens` | 完整数字：%(figure)s Tokens | | the tile hover tooltip's unit figure (#1077): unit sense, like `Total tokens` |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
 | `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |

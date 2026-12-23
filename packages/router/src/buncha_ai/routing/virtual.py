@@ -51,7 +51,7 @@ def _reachable(server: Server) -> int:
     `model_status=ready`: the tier that was supposed to separate the corpse from the healthy boxes
     did not, because the corpse's row still said resident. The capability tier stays ahead of this
     one — that is a hard fact about the endpoint surface, and eligibility has already ordered the
-    pool by it. Every strategy reads this term: #557 ruled that `best`/`custom` step over an avoided
+    pool by it. Every strategy reads this term: #557 ruled that `preferred_order`/`custom` step over an avoided
     machine too, and it is the only term they add, so the owner's ranking decides everywhere else.
     """
     return 1 if unreachable(server) else 0
@@ -95,22 +95,22 @@ def order_pool(
     """Order a pool of concrete candidates by the profile's resolution strategy.
 
     `requirements` and `protocol` (#519) carry §6.9's capability tier through the strategies
-    that re-sort. Eligibility has already put a pool in capability order, and `best`/`custom`
+    that re-sort. Eligibility has already put a pool in capability order, and `preferred_order`/`custom`
     return it as it arrived, so the tier survives there on its own; `any` and `fastest` build a
     new order out of warmth, load and throughput, and would otherwise drop the tier exactly as
     `rank_candidates` did before #519.
 
     All four strategies rank a candidate the router is currently avoiding behind the ones it is not
-    (#556, and #557 for `best`/`custom`): one inside #32's offline-backoff window, or tripped by its own
+    (#556, and #557 for `preferred_order`/`custom`): one inside #32's offline-backoff window, or tripped by its own
     consecutive engine-side failures (`routing/reachability.py`). For `any`/`fastest` that sits below the
-    capability tier and above warmth. For `best`/`custom` it is the only term, and the sort is **stable**,
+    capability tier and above warmth. For `preferred_order`/`custom` it is the only term, and the sort is **stable**,
     which is what makes the owner's order survive it: every candidate the router still believes in keeps
     the place eligibility handed it, and the stepped-over ones keep their own relative order behind them.
     A pool that is unreachable all the way down therefore comes back exactly as it arrived — when every
     machine looks bad, the owner's ranking is all the router has left, and dropping candidates would
     strand traffic that the least-bad machine could still have served.
     """
-    if strategy in (VirtualStrategy.best, VirtualStrategy.custom):
+    if strategy in (VirtualStrategy.preferred_order, VirtualStrategy.custom):
         # #557: an owner's ranking chooses who is tried first **among the machines that can answer**.
         # The measured shape this closes is #556's: a profile whose first entry was unreachable spent one
         # of its two attempts (`_MAX_ATTEMPTS`) learning what the router already knew, on every request,

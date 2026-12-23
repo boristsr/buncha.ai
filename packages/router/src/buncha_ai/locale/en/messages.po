@@ -4366,24 +4366,6 @@ msgid "Virtual model id"
 msgstr "Virtual model id"
 
 #: packages/router/src/buncha_ai/templates/models.html
-msgid ""
-"How the pool ranks its members before it dispatches: `any` prefers a model "
-"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
-"loaded model, then the highest throughput, then cost; `best` and `custom` "
-"take the order you set in the pool itself, because there the list order is "
-"the ranking (§8). No strategy puts a machine the router is currently "
-"avoiding first, so your order chooses who is tried first among the machines"
-" that can answer."
-msgstr ""
-"How the pool ranks its members before it dispatches: `any` prefers a model "
-"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
-"loaded model, then the highest throughput, then cost; `best` and `custom` "
-"take the order you set in the pool itself, because there the list order is "
-"the ranking (§8). No strategy puts a machine the router is currently "
-"avoiding first, so your order chooses who is tried first among the machines"
-" that can answer."
-
-#: packages/router/src/buncha_ai/templates/models.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Strategy"
 msgstr "Strategy"
@@ -9456,26 +9438,12 @@ msgid "any (least loaded)"
 msgstr "any (least loaded)"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "best (pool order)"
-msgstr "best (pool order)"
-
-#: packages/router/src/buncha_ai/templates/virtual.html
 msgid "fastest (EWMA tok/s)"
 msgstr "fastest (EWMA tok/s)"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "custom (pool order)"
 msgstr "custom (pool order)"
-
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid ""
-"Add models below, then drag to reorder — that order is the routing ranking "
-"only for the best and custom strategies, which step over a machine the "
-"router is currently avoiding."
-msgstr ""
-"Add models below, then drag to reorder — that order is the routing ranking "
-"only for the best and custom strategies, which step over a machine the "
-"router is currently avoiding."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Search models…"
@@ -9560,18 +9528,6 @@ msgstr "Move %(model)s down"
 #, python-format
 msgid "Remove %(model)s"
 msgstr "Remove %(model)s"
-
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid ""
-"Pool order decides the first choice for the `best` and `custom` strategies;"
-" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
-" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
-" dragging is awkward; ✕ removes just that model."
-msgstr ""
-"Pool order decides the first choice for the `best` and `custom` strategies;"
-" `any` and `fastest` re-rank the pool, and a machine the router is avoiding"
-" goes last whichever strategy you pick. Drag to reorder, or use ↑ / ↓ where"
-" dragging is awkward; ✕ removes just that model."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "How pool re-ranking works"
@@ -9766,6 +9722,50 @@ msgstr "Full figure: %(figure)s USD"
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid "Full figure: %(figure)s"
 msgstr "Full figure: %(figure)s"
+
+#: packages/router/src/buncha_ai/templates/models.html
+msgid ""
+"How the pool ranks its members before it dispatches: `any` prefers a model "
+"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
+"loaded model, then the highest throughput, then cost; `preferred_order` and"
+" `custom` take the order you set in the pool itself, because there the list"
+" order is the ranking (§8). No strategy puts a machine the router is "
+"currently avoiding first, so your order chooses who is tried first among "
+"the machines that can answer."
+msgstr ""
+"How the pool ranks its members before it dispatches: `any` prefers a model "
+"already loaded, then free capacity, then the cheapest; `fastest` prefers a "
+"loaded model, then the highest throughput, then cost; `preferred_order` and"
+" `custom` take the order you set in the pool itself, because there the list"
+" order is the ranking (§8). No strategy puts a machine the router is "
+"currently avoiding first, so your order chooses who is tried first among "
+"the machines that can answer."
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "preferred order (pool order)"
+msgstr "preferred order (pool order)"
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid ""
+"Add models below, then drag to reorder — that order is the routing ranking "
+"only for the preferred order and custom strategies, which step over a "
+"machine the router is currently avoiding."
+msgstr ""
+"Add models below, then drag to reorder — that order is the routing ranking "
+"only for the preferred order and custom strategies, which step over a "
+"machine the router is currently avoiding."
+
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid ""
+"Pool order decides the first choice for the `preferred_order` and `custom` "
+"strategies; `any` and `fastest` re-rank the pool, and a machine the router "
+"is avoiding goes last whichever strategy you pick. Drag to reorder, or use "
+"↑ / ↓ where dragging is awkward; ✕ removes just that model."
+msgstr ""
+"Pool order decides the first choice for the `preferred_order` and `custom` "
+"strategies; `any` and `fastest` re-rank the pool, and a machine the router "
+"is avoiding goes last whichever strategy you pick. Drag to reorder, or use "
+"↑ / ↓ where dragging is awkward; ✕ removes just that model."
 
 #~ msgid "No account?"
 #~ msgstr "No account?"
@@ -10727,4 +10727,22 @@ msgstr "Full figure: %(figure)s"
 
 #~ msgid "Profiles"
 #~ msgstr "Profiles"
+
+
+#~ msgid ""
+#~ "Of the attempts that wanted to move,"
+#~ " how many the flip window held "
+#~ "back. Near 0 means the window is "
+#~ "never used and could be shorter; "
+#~ "near 100%% means these clients get "
+#~ "displaced repeatedly and the window is "
+#~ "doing its job."
+#~ msgstr ""
+#~ "Of the attempts that wanted to move,"
+#~ " how many the flip window held "
+#~ "back. Near 0 means the window is "
+#~ "never used and could be shorter; "
+#~ "near 100%% means these clients get "
+#~ "displaced repeatedly and the window is "
+#~ "doing its job."
 

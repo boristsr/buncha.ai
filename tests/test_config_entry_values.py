@@ -62,7 +62,7 @@ BAD_FIELDS = [
     ("servers", "share_scope", "everyone", "one of: owner, specific, all"),
     ("servers", "model_access_mode", "only", "one of: blocklist, allowlist, disabled"),
     ("servers", "max_concurrent", "eight", "a whole number"),
-    ("virtual_profiles", "strategy", "roundrobin", "one of: any, best, fastest, custom"),
+    ("virtual_profiles", "strategy", "roundrobin", "one of: any, preferred_order, fastest, custom"),
     ("virtual_profiles", "share_scope", "everyone", "one of: owner, specific, all"),
     ("model_costs", "cost_in_per_mtok", "free", "a number"),
 ]

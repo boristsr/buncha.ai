@@ -204,7 +204,8 @@ def test_the_cost_is_printed_by_the_money_filter_and_not_by_nsep():
         _login(client)
         html = client.get("/analytics").text
         stat = html[html.index("Cost (USD)") - 400:html.index("Cost (USD)")]
-        value = stat[stat.rindex("stat-value") + len('stat-value">'):]
+        value = stat[stat.rindex("stat-value"):]
+        value = value[value.index(">") + 1:]
         value = value[:value.index("<")]
         assert value.startswith("$"), f"cost value is not money-shaped: {value!r}"
         assert not value.startswith("$$"), f"the template and the filter both printed a currency: {value!r}"

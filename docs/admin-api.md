@@ -1999,7 +1999,7 @@ other recipients. Page equivalent: the **Notification channels** card on the Pro
 and remove, over the same code paths.
 
 ### Virtual models (`/virtual`)
-- `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], params?, share_scope, share_user_ids}`.
+- `POST /virtual` `{name, strategy(any|preferred_order|fastest|custom; the legacy alias `best` is accepted on write for this migration only), entries:[model ids], params?, share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
   model ids (bare or `server/model`). `params` is the profile's generation-defaults object (#992),
   validated by the same rules as `/model-params`; `PATCH` with `"params": null` or `{}` clears it,

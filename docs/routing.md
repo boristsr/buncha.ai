@@ -89,7 +89,7 @@ identifier and is compared byte-for-byte. A leading slash is stripped only as a 
 (#981): the exact string is tried first, a literal row named `/something` is never moved, interior
 doubled slashes are untouched, and the normalised spelling is what conversation identity and pins use.
 The 404 for a leading-slash miss names the stripped spelling as `did you mean '...'?`.
-A virtual model is an ordered pool plus a strategy — `any` (least-loaded, warm first), `best` (pool
+A virtual model is an ordered pool plus a strategy — `any` (least-loaded, warm first), `preferred_order` (pool
 order, the admin's ranking), `fastest` (highest EWMA tokens/sec, warm first), `custom` (pool order) —
 and its pool is ordered by `routing/virtual.py`, which **ignores the score weights of §5**. Where a
 server has a fresh last-used-model signal for that pool (`last_used_model_ttl_s`, `300`, boot-only),
@@ -105,7 +105,7 @@ a pre-outage EWMA that a failed attempt never clears. It sits below the capabili
 about the endpoint surface, and above warmth, because a residency claim about a machine that is not
 answering is a claim it cannot honour.
 
-`best` and `custom` apply the same step-over (#557, ruling option B) and add nothing else: **the owner's
+`preferred_order` and `custom` apply the same step-over (#557, ruling option B) and add nothing else: **the owner's
 order decides who is tried first among the machines the router currently believes can answer.** The sort
 is stable, so every believed-in member keeps the place eligibility handed it and the stepped-over ones
 keep their own order behind them; a pool that is unreachable all the way down comes back untouched,

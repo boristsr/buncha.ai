@@ -1193,9 +1193,9 @@ async def test_a_virtual_profile_round_trips_and_carries_both_of_its_identifiers
     """
     async with admin_client() as rc:
         entries = ["mcp-pool-a", "box-d/second"]
-        created = await rc.create_virtual_profile("mcp-pool", entries, strategy="best",
+        created = await rc.create_virtual_profile("mcp-pool", entries, strategy="preferred_order",
                                                   params={"temperature": 0.4})
-        assert created["strategy"] == "best"
+        assert created["strategy"] == "preferred_order"
         assert created["entries"] == entries, "pool order is the candidate order and is kept"
         assert created["params"] == {"temperature": 0.4}, "#992 profile defaults round-trip"
         assert created["public_id"] == f"{ADMIN_USER}/mcp-pool"
@@ -1267,7 +1267,7 @@ async def test_a_normal_account_cannot_read_another_accounts_pool_but_meets_403_
             await rc.get_virtual_profile(foreign_id)
         assert got.value.status_code == 404
 
-        for attempt in (rc.update_virtual_profile(foreign_id, strategy="best"),
+        for attempt in (rc.update_virtual_profile(foreign_id, strategy="preferred_order"),
                         rc.delete_virtual_profile(foreign_id)):
             with pytest.raises(RouterAPIError) as refused:
                 await attempt
@@ -1320,7 +1320,7 @@ async def test_a_deleted_pool_is_immutable_yet_releasing_and_idempotent_to_delet
             await rc.get_virtual_profile(pid)
         assert gone.value.status_code == 404
         with pytest.raises(RouterAPIError) as edit:
-            await rc.update_virtual_profile(pid, strategy="best")
+            await rc.update_virtual_profile(pid, strategy="preferred_order")
         assert edit.value.status_code == 410, "a deleted pool is immutable, unlike a deleted delete"
 
         again = await rc.create_virtual_profile("mcp-tomb", ["member/two"])
@@ -1343,13 +1343,13 @@ async def test_a_ghost_grantee_is_refused_before_the_write_touches_anything():
         assert create.value.status_code == 422
         assert len(await rc.list_virtual_profiles()) == before, "nothing was written"
 
-        pool = await rc.create_virtual_profile("mcp-grant", ["m/x"], strategy="best")
+        pool = await rc.create_virtual_profile("mcp-grant", ["m/x"], strategy="preferred_order")
         with pytest.raises(RouterAPIError) as edit:
             await rc.update_virtual_profile(pool["id"], share_scope="specific",
                                             share_user_ids=[999_999])
         assert edit.value.status_code == 422
         after = await rc.get_virtual_profile(pool["id"])
-        assert after["entries"] == ["m/x"] and after["strategy"] == "best" \
+        assert after["entries"] == ["m/x"] and after["strategy"] == "preferred_order" \
             and after["share_scope"] == "owner", "a refused grant edit changed nothing"
 
 
@@ -1376,7 +1376,7 @@ async def test_the_profile_tools_make_the_calls_the_routes_document():
             return httpx.Response(200, json={"id": 3, "name": "fast", "strategy": "any",
                                             "entries": ["a"], "owner": "u",
                                             "public_id": "u/fast", "share_scope": "owner"})
-        return httpx.Response(201, json={"id": 3, "name": "fast", "strategy": "best",
+        return httpx.Response(201, json={"id": 3, "name": "fast", "strategy": "preferred_order",
                                        "entries": ["a"], "owner": "u",
                                        "public_id": "u/fast", "share_scope": "owner"})
 
@@ -1389,10 +1389,10 @@ async def test_the_profile_tools_make_the_calls_the_routes_document():
         await rc.get_virtual_profile(3)
         assert calls[-1].url.path == "/admin/api/v1/virtual/3"
 
-        await rc.create_virtual_profile("fast", ["a"], strategy="best")
+        await rc.create_virtual_profile("fast", ["a"], strategy="preferred_order")
         assert calls[-1].method == "POST" and calls[-1].url.path == "/admin/api/v1/virtual"
         assert json.loads(calls[-1].content) == {
-            "name": "fast", "strategy": "best", "entries": ["a"], "share_scope": "owner"}, (
+            "name": "fast", "strategy": "preferred_order", "entries": ["a"], "share_scope": "owner"}, (
             "a create names every defaulted field rather than letting the route guess")
 
         await rc.update_virtual_profile(3, entries=["a", "b"])
@@ -1438,7 +1438,7 @@ async def test_the_profile_tools_carry_the_rules_the_routes_enforce():
     made = created.description
     assert "409" in made and "slug" in made, "name rules arrive before the create"
     assert "not checked" in made, "an unroutable entry is accepted and silent"
-    assert "`best`" in made and "resident" in made, "what a strategy does, and #82's override"
+    assert "`preferred_order`" in made and "resident" in made, "what a strategy does, and #82's override"
     assert "422" in made and "403" in made, "ghost grants (#168) and the deactivated gate (#292)"
     assert "request > profile > answering model row" in made, "#992 precedence is stated"
 
