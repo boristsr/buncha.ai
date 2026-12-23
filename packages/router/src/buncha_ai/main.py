@@ -60,6 +60,7 @@ from .proxy.errors import OpenAIAPIError
 from .proxy.protocols import ANTHROPIC
 from .proxy.upstream_clients import close_all as close_upstream_clients
 from .proxy.upstream_clients import register_write_hooks as register_upstream_write_hooks
+from .public_posture import log_public_posture
 from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writer_loop
 from .routing.metrics import load_scores_from_db, metrics_snapshot_loop, snapshot_to_db
 from .routing.pins import pin_table
@@ -173,6 +174,14 @@ async def lifespan(app: FastAPI):
     # Runtime settings overrides (§6.2): apply persisted values to the cached Settings
     # instance before any loop reads an interval/weight, so edits survive restarts.
     await load_runtime_settings()
+
+    # #1034: one WARNING names the lax public-address combinations, before any loop starts, so an
+    # operator configuring through an agent sees it in the startup output/logs. It sits here rather than
+    # beside the other startup lines because `settings` is the cached instance the call above just
+    # updated: run before it, this judged the environment only, so a box addressed publicly by a
+    # Settings-page row started silent while that same card warned (#1034's review). Keep it below
+    # `load_runtime_settings()` — `tests/test_public_posture.py` holds the order.
+    log_public_posture(settings, log)
 
     # Browser-session epoch (#247): read it, and honour BUNCHA_AI_SESSION_EPOCH. A new value in
     # the environment bumps it, which invalidates every cookie a browser holds — the half of a

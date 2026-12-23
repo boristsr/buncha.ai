@@ -27,7 +27,7 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
-"Generated-By: Babel 2.19.0\n"
+"Generated-By: Babel 2.17.0\n"
 
 #: packages/router/src/buncha_ai/admin/display.py
 msgid "unreachable"
@@ -6934,6 +6934,29 @@ msgid ""
 msgstr ""
 "若某一项的当前值并非受保护值，它会被标记为「<em>关闭防护</em>」。各项的默认值是有意不同的：私有引擎地址默认允许，因为这台路由器就是为了调用你自己的引擎而存在；cookie"
 " 在你以 HTTPS 提供服务之前不会被标记为「安全」；而在你指明之前，任何前端反向代理都不会被信任。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr "公开地址 <code>%(host)s</code>：此实例的生产安全配置较宽松——"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "当 public_url 为 https:// 时未启用安全 cookie"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "未设置 BUNCHA_AI_ENGINE_SECRET"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "未设置 BUNCHA_AI_SESSION_SECRET（重启后会话将失效）"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "公开注册已开启且没有邀请码限制"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"

@@ -8212,6 +8212,31 @@ msgstr ""
 "serve over HTTPS, and no front proxy be believed until ye name it, arrr."
 
 #: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr ""
+"Public address <code>%(host)s</code>: this box be flyin' lax production "
+"colours —"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "Secure cookies be off while public_url is https://"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "BUNCHA_AI_ENGINE_SECRET be unset"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "BUNCHA_AI_SESSION_SECRET be unset (sessions walk the plank on restart)"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "public signup be open with no invite gate"
+
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "protection off"
 msgstr "protection be down, arrr"
 

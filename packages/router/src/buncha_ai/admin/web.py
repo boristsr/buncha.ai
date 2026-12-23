@@ -128,6 +128,7 @@ from ..proxy.ssrf import (
     validate_tunnel_engine_url,
 )
 from ..proxy.stream_upstream import stream_to_upstream_state
+from ..public_posture import inspect_public_posture
 from ..reasoning import levels_view, parse_levels
 from ..routing import benchmark
 from ..routing.conversation import conversation_registry
@@ -7072,6 +7073,7 @@ async def settings_page(
         request, "settings.html", user=user,
         branding=branding, disclosure=disclosure, deployment=deployment, account=account,
         posture=posture,
+        public_lax=inspect_public_posture(settings),
         groups=groups,
         advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
         ungrouped=ungrouped,
