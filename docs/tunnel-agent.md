@@ -226,6 +226,7 @@ your hardware rather than on whatever else can serve that model.
 | --- | --- | --- |
 | `unauthorized` or `denied` while pulling | Not logged in, the token cannot see the package, or the token is fine-grained | `docker login ghcr.io -u <you>` with a **classic** `read:packages` token; have the owner confirm your name is on the package's access list |
 | The agent logs `connected`, then drops, and repeats with a growing `reconnect_in_s` | The token is wrong or has been rotated | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. Note this drops the running agent as its whole point |
+| The agent logs `handshake_refused` with `token_may_need_regenerating: true` and keeps retrying | The router refused the upgrade itself — 401/403/404, which is the token, not the network | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. The agent backs off instead of exiting, so a container restarted by `--restart unless-stopped` does not hammer a router that will keep refusing it (#960) |
 | `proxy_error` in the agent's log | The agent reached the router but cannot reach your engine | `ENGINE_URL` is the address *the agent dials*. On a bridge network that cannot be `127.0.0.1`; see §4 |
 | Online, `model_count: 0`, not routable | Your engine answers nothing at `/v1/models`, or the first probe has not run yet | `curl -s <ENGINE_URL>/v1/models` on the host; then wait one health cycle and reload |
 | The card reads online but carries a second badge — `disabled`, `guard off`, `address off` | Someone switched routing off, or a guard decided | Those are deliberate verdicts, not bugs: ask whoever operates the router. `disabled` in particular is an owner's switch and only your own account can flip it back |
@@ -244,6 +245,15 @@ Worth reading before you point a machine at somebody else's router.
   anything reachable from your host at that URL becomes reachable *through your machine* to the router's
   traffic. Point it at the inference endpoint. If `ENGINE_URL` names an admin console, a model store, or
   a host with other services on it, those are now in scope for whoever the router serves.
+* **It proxies only a path on your engine, never an address someone names.** A frame that asks for
+  `http://169.254.169.254/latest/meta-data/` — or any absolute URL, an authority, credentials, or a verb
+  outside `GET POST PUT PATCH DELETE HEAD OPTIONS` — is answered with `bad_request_frame` and never dialled
+  (#960). `ENGINE_URL` is the only destination this client will reach: an absolute path would have replaced
+  it, and httpx permits exactly that. The router sends engine paths today, so this is the second gate, not
+  the first — the same reasoning that makes the agent strip cookies (#950). A malformed frame is answered
+  the same way rather than raised: an exception in the receive loop would end the tunnel and fail every
+  other request riding on it. Answer bodies are framed in 4 MiB pieces so an oversized answer cannot push a
+  frame past the size limit the connection is read with and take the whole tunnel down with it.
 * **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
   image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
   measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow

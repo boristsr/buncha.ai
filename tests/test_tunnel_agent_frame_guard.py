@@ -1,0 +1,324 @@
+"""#960 (agent side): three doors the tunnel agent itself is missing.
+
+The agent runs on somebody else's inference host and reads a wire the router writes — but the router is
+not the only thing that can write that wire, and the review measured three places where the agent trusts
+what arrives without asking a question about it.
+
+1. **A frame can name any URL, not only its engine.** `connect_and_run` builds
+   `httpx.AsyncClient(base_url=engine_url)`, and httpx lets an absolute URL *replace* that base. A frame
+   naming `http://169.254.169.254/latest/meta-data/` is therefore dialled instead of the operator's
+   engine, which makes the agent an SSRF proxy on the host it runs on. The router sends only engine API
+   paths today; that is a fact about one implementation, not a contract. Same class as #950's cookie gate
+   in this file: the agent is the second gate, not the only one.
+2. **A malformed `req` frame raises, and an exception kills every other request.** `msg["method"]` and
+   `msg["path"]` were read unguarded, so a frame missing either raised inside `_serve`'s receive loop: the
+   multiplexed connection ends, and with it every other request riding on that tunnel. The router's own
+   loop refuses a bad frame and stays up (#265); the agent's loop did not answer at all.
+3. **An answer chunk can be bigger than the frame cap.** Request bodies are framed in 4 MiB pieces
+   (`tunnel.protocol.MAX_BODY_CHUNK_BYTES`) so base64 plus JSON stays under `MAX_MESSAGE_BYTES` = 16 MiB.
+   The answer side had no equivalent: `aiter_bytes()` yields whatever the engine handed over, and one
+   9 MiB chunk becomes ~12 MiB of base64 inside a JSON frame. The failure is not one request — the frame
+   is refused, the socket dies, and everything multiplexed on it fails.
+4. **A handshake refused at HTTP level exits the process.** The reconnect loop caught
+   `ConnectionClosed` and `OSError` only. `websockets.InvalidStatus` — what a 403 for a rotated or revoked
+   token raises — escaped it, so the agent exited and `--restart unless-stopped` began restarting it every
+   few seconds against a router that keeps refusing, on a machine nobody is watching, with a log line that
+   says nothing about the token.
+
+What is *not* here: the container's `--network host`, the token's placement in the command, the `ws://`
+default, and image pinning. Those change the command every operator pastes and are #1039. The router-side
+frame validation, the `/tunnel` pre-lookup bound, tunnel-mode `engine_url` validation, and the
+replaced-connection teardown race are the rest of #960.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+
+import httpx
+import pytest
+import websockets
+from structlog.testing import capture_logs
+
+from buncha_ai_tunnel import client as agent
+from buncha_ai_tunnel.client import (
+    ENGINE_METHODS,
+    MAX_BODY_CHUNK_BYTES,
+    RETRYABLE_CONNECTION_ERRORS,
+    _proxy,
+    _serve,
+    engine_request_path,
+    handshake_refusal,
+)
+
+ABSOLUTE = "http://169.254.169.254/latest/meta-data/"
+GOOD_PATH = "/v1/chat/completions"
+
+
+class _FakeWS:
+    """The two methods the agent uses on its socket, with the frames it sent kept parsed.
+
+    Not a real WebSocket: everything under test is a decision about a frame, and the socket is the thing
+    that must not be in the way.
+    """
+
+    def __init__(self, incoming: list[dict]) -> None:
+        self._incoming = list(incoming)
+        self.sent: list[dict] = []
+
+    async def send(self, payload: str) -> None:
+        self.sent.append(json.loads(payload))
+
+    def __aiter__(self):
+        async def _read():
+            for frame in self._incoming:
+                yield json.dumps(frame)
+
+        return _read()
+
+
+def _engine(body: bytes | dict | None = None) -> tuple[httpx.AsyncClient, list[str]]:
+    """An engine client whose base is this test's host, and the URLs it was actually asked for."""
+    dials: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        dials.append(f"{request.method} {request.url}")
+        if isinstance(body, dict):
+            return httpx.Response(200, json=body)
+        if body is not None:
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, json={"ok": True})
+
+    return httpx.AsyncClient(base_url="http://engine.test", transport=httpx.MockTransport(handler)), dials
+
+
+def _req(rid: int = 1, method: str = "POST", path: str = GOOD_PATH, **omit) -> dict:
+    frame: dict = {"type": "req", "id": rid, "method": method, "path": path, "headers": []}
+    for key in omit:
+        frame.pop(key, None)
+    return frame
+
+
+# ------------------------------------------------------------------ 1 and 2: what a frame may name
+@pytest.mark.parametrize("path", [
+    ABSOLUTE,
+    "https://attacker.example/v1",
+    "//attacker.example/v1",
+    "v1/models",
+    "",
+    "/v1/models\n",
+    "/v1/" + "x" * 3000,
+])
+def test_a_path_that_is_not_a_relative_engine_path_is_refused(path: str) -> None:
+    """The engine's base URL is the operator's machine; a frame must not be able to replace it."""
+    engine, dials = _engine()
+    ws = _FakeWS([_req(path=path), {"type": "req_data", "id": 1, "data": "", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert dials == [], f"the agent dialled the frame's address: {dials}"
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_request_frame"], ws.sent
+
+
+def test_a_frame_that_is_missing_method_or_path_is_answered_not_raised() -> None:
+    """A `KeyError` inside the receive loop ends the tunnel, so it costs every other request (#960).
+
+    Before the guard this raised and the exception propagated out of `_serve`, which is the failure the
+    router's own loop already refuses to have (#265).
+    """
+    engine, dials = _engine()
+    ws = _FakeWS([_req(method=None), _req(path=None), {"type": "ping", "ts": 1}])
+    ws._incoming[0].pop("method")
+    ws._incoming[1].pop("path")
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())  # must not raise
+    assert len([f for f in ws.sent if f["type"] == "error"]) == 2, ws.sent
+    assert dials == []
+
+
+@pytest.mark.parametrize("method", ["TRACE", "CONNECT", "post ", "", None])
+def test_a_method_the_engine_cannot_be_asked_with_is_refused(method: str | None) -> None:
+    """The verb set is closed rather than echoed: `CONNECT` asks the client to open a tunnel."""
+    engine, dials = _engine()
+    frame = _req(method="post " if method == "post " else method)
+    if method is None:
+        frame.pop("method")
+    ws = _FakeWS([frame, {"type": "req_data", "id": 1, "data": "", "fin": True}])
+
+    async def go() -> None:
+        await _serve(ws, engine, agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert dials == [], f"dialled with {method!r}"
+    assert any(f["type"] == "error" for f in ws.sent), ws.sent
+
+
+def test_an_ordinary_request_is_still_proxied_to_the_engine() -> None:
+    """The control, so the refusals above are not vacuous: a real frame reaches the engine.
+
+    Driven through `_proxy` rather than the receive loop, because `_serve` cancels whatever is still
+    in flight when its socket ends, and this assertion needs the request to have finished.
+    """
+    engine, dials = _engine({"ok": True})
+    ws = _FakeWS([])
+
+    async def go() -> None:
+        await _proxy(ws, engine, 1, "POST", GOOD_PATH, [], b"hi", agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert dials == [f"POST http://engine.test{GOOD_PATH}"], dials
+    assert ws.sent[0]["type"] == "res" and ws.sent[0]["status"] == 200, ws.sent
+    assert ws.sent[-1] == {"type": "res_data", "id": 1, "data": "", "fin": True}
+    body = b"".join(base64.b64decode(f["data"]) for f in ws.sent if f["type"] == "res_data")
+    assert json.loads(body) == {"ok": True}
+
+
+def test_the_proxy_itself_refuses_an_address_it_was_not_given() -> None:
+    """`_serve` checks first, and `_proxy` checks again: it is the door that actually dials (#960).
+
+    Called directly rather than through the receive loop, because the guard has to hold for whoever
+    calls `_proxy`, not only for the one caller that exists today.
+    """
+    engine, dials = _engine()
+    ws = _FakeWS([])
+
+    async def go() -> None:
+        await _proxy(ws, engine, 7, "GET", ABSOLUTE, [], b"", agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert dials == [], f"_proxy dialled the frame's address: {dials}"
+    assert [f["code"] for f in ws.sent if f["type"] == "error"] == ["bad_request_frame"], ws.sent
+
+
+def test_the_verb_set_excludes_the_verbs_that_ask_for_a_tunnel() -> None:
+    """Echoing the caller's method would let `CONNECT` open a tunnel through the engine."""
+    assert "CONNECT" not in ENGINE_METHODS
+    assert "TRACE" not in ENGINE_METHODS
+    assert {"GET", "POST"} <= ENGINE_METHODS
+
+
+def test_the_path_rule_is_about_url_parts_not_a_prefix() -> None:
+    """`urlsplit`, not `startswith("/")`: an authority and credentials have to be seen, not assumed away."""
+    assert engine_request_path(GOOD_PATH) == GOOD_PATH
+    assert engine_request_path("/v1/models?ctx=1") == "/v1/models?ctx=1"
+    assert engine_request_path(ABSOLUTE) is None
+    assert engine_request_path("//host/x") is None
+    assert engine_request_path("http://user:pass@host/x") is None
+
+
+# ------------------------------------------------------------------ 3: the size of an answer frame
+def test_an_answer_is_split_into_frames_the_connection_can_carry() -> None:
+    """One oversized chunk is not one failed request: the frame is refused and the socket dies (#960)."""
+    payload = b"z" * (MAX_BODY_CHUNK_BYTES * 2 + 17)
+    engine, dials = _engine(payload)
+    ws = _FakeWS([])
+
+    async def go() -> None:
+        await _proxy(ws, engine, 1, "POST", GOOD_PATH, [], b"", agent.get_logger("test"))
+
+    asyncio.run(go())
+    assert dials == [f"POST http://engine.test{GOOD_PATH}"]
+    data_frames = [f for f in ws.sent if f["type"] == "res_data" and f["data"]]
+    sizes = [len(base64.b64decode(f["data"])) for f in data_frames]
+    assert sum(sizes) == len(payload), "the answer did not reassemble"
+    assert all(size <= MAX_BODY_CHUNK_BYTES for size in sizes), (
+        f"an answer frame carried {max(sizes)} raw bytes; base64 plus JSON is over the 16 MiB cap "
+        f"above {MAX_BODY_CHUNK_BYTES}"
+    )
+    assert len(data_frames) == 3, f"expected three chunks, got {sizes}"
+    assert ws.sent[-1] == {"type": "res_data", "id": 1, "data": "", "fin": True}, ws.sent[-1]
+
+
+def test_the_agent_and_the_router_agree_on_the_chunk_size() -> None:
+    """This package ships without the router, so the agreement is stated in both places (#960)."""
+    from buncha_ai.tunnel.protocol import MAX_BODY_CHUNK_BYTES as ROUTER_CHUNK
+
+    assert ROUTER_CHUNK == MAX_BODY_CHUNK_BYTES
+
+
+# ------------------------------------------------------------------ 4: what a refused handshake does
+class _HandshakeResponse:
+    """The one attribute websockets reads off a rejected upgrade (`http11.Response.status_code`)."""
+
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+
+
+def _invalid_status(status: int) -> websockets.InvalidStatus:
+    return websockets.exceptions.InvalidStatus(_HandshakeResponse(status))
+
+
+def test_a_handshake_refusal_is_retryable_and_names_its_status() -> None:
+    """`InvalidStatus` was outside the caught tuple, so a revoked token exited the agent (#960)."""
+    for status in (400, 401, 403, 404, 500):
+        exc = _invalid_status(status)
+        assert isinstance(exc, RETRYABLE_CONNECTION_ERRORS), (
+            f"HTTP {status} escaped the reconnect loop, which ends the process"
+        )
+        assert handshake_refusal(exc) == status
+
+
+def test_a_dropped_socket_is_still_a_dropped_socket() -> None:
+    """The two log lines stay apart: a token problem must not read as a network failure, and the other
+    way round is just as bad — an operator who sees `handshake_refused` looks for a token.
+
+    Subclass relations rather than constructed sockets: `ConnectionClosed` is inside `WebSocketException`,
+    so the widened tuple still catches everything the old one did.
+    """
+    assert issubclass(websockets.ConnectionClosed, RETRYABLE_CONNECTION_ERRORS)
+    assert issubclass(websockets.ConnectionClosedOK, RETRYABLE_CONNECTION_ERRORS)
+    assert issubclass(OSError, RETRYABLE_CONNECTION_ERRORS)
+    assert handshake_refusal(websockets.WebSocketException("link dropped")) is None
+    assert handshake_refusal(OSError("connection refused")) is None
+
+
+@pytest.mark.slow
+def test_the_agent_backs_off_instead_of_exiting(monkeypatch) -> None:
+    """The restart-loop shape, measured: two refused handshakes and the process is still in its loop.
+
+    Long set (#737): the loop's own backoff is 1 s then 2 s, so this waits on the real timer rather than
+    a fake clock the loop does not use.
+    """
+    attempts: list[int] = []
+
+    class _Refusing:
+        async def __aenter__(self):
+            raise _invalid_status(403)
+
+        async def __aexit__(self, *args):
+            return False
+
+    def connect(*args, **kwargs):
+        attempts.append(1)
+        return _Refusing()
+
+    monkeypatch.setattr(agent.websockets, "connect", connect)
+    monkeypatch.setattr(agent.random, "uniform", lambda _a, _b: 0.0)
+
+    async def go() -> None:
+        task = asyncio.create_task(
+            agent.connect_and_run("ws://router.test/tunnel", "tok", "http://engine.test")
+        )
+        with capture_logs() as logs:
+            await asyncio.sleep(3.2)
+            still_running = not task.done()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        return len(attempts), still_running, [dict(line) for line in logs]
+
+    attempts_made, still_running, events = asyncio.run(go())
+    assert attempts_made >= 2, "the agent exited after the first refusal"
+    assert still_running, "the loop ended rather than backing off"
+    assert "handshake_refused" in [line["event"] for line in events], events
+    refused = [line for line in events if line["event"] == "handshake_refused"]
+    assert refused[0]["status"] == 403, refused[0]
+    assert refused[0]["token_may_need_regenerating"] is True, refused[0]

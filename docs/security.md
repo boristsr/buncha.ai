@@ -93,7 +93,10 @@ and reviewing it again should not re-file the ticket. Three reasons:
 
 The agent does not persist or log it: `buncha_ai_tunnel/client.py` drops hop-by-hop headers and the
 caller's cookies (`DROP_TO_ENGINE`, #950 — a session cookie for the router's own `/admin` has no job on
-someone else's engine), and the only log on that path, `proxy_error`, records the exception text rather
+someone else's engine), refuses a frame that names anything other than a relative engine path or a verb
+outside `GET POST PUT PATCH DELETE HEAD OPTIONS` (#960 — the client's base URL is the operator's engine
+and httpx lets an absolute URL replace it, which would make the agent an SSRF proxy on their host), and
+the only log on that path, `proxy_error`, records the exception text rather
 than the headers. What this design does
 *not* cover is a tunnel whose own link is plaintext — see `BUNCHA_AI_PUBLIC_URL` in
 `docs/deployment.md`, which is what makes generated agent commands `wss://`, and #284 for warning about

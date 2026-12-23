@@ -10,6 +10,7 @@ import asyncio
 import base64
 import json
 import random
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
@@ -21,12 +22,43 @@ from .buildinfo import agent_build
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE_BYTES = 16 * 1024 * 1024
+# Raw bytes per `res_data` frame (#960). The router sends request bodies in 4 MiB pieces
+# (`tunnel.protocol.MAX_BODY_CHUNK_BYTES`) so base64 plus JSON stays under the 16 MiB frame cap; the
+# answer side had no equivalent, and `aiter_bytes()` returns whatever the engine handed over. One
+# oversized chunk is not one failed request — the frame is refused, the socket dies, and every other
+# request multiplexed on that tunnel fails with it. The value matches the router's rather than being
+# chosen here: the two sides have to agree, and this package ships without the router.
+MAX_BODY_CHUNK_BYTES = 4 * 1024 * 1024
 
 
 def redact_url(url: str) -> str:
     """A URL that is safe to log: credentials and query string removed (#274, #275)."""
     parts = urlsplit(url)
     return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+# What a failed connection means for the retry loop (#960). The old handler caught
+# `ConnectionClosed` and `OSError` only, so a handshake refused at HTTP level — 403 for a rotated or
+# revoked token, 401 for a bad one — raised `websockets.InvalidStatus`, escaped the loop, and exited the
+# process. Under `--restart unless-stopped` that becomes an unretried, unbacked-off restart every few
+# seconds against a router that will keep refusing it, on a machine nobody is watching.
+# `WebSocketException` is the family: `InvalidStatus` and `InvalidMessage` are both inside it, and
+# `ConnectionClosed` is a subclass of it, so the tuple below is a superset of what was caught before.
+RETRYABLE_CONNECTION_ERRORS: tuple[type[BaseException], ...] = (
+    OSError, websockets.WebSocketException,
+)
+# Answers that will not change by asking again: the token is the thing being refused. Retrying is still
+# right — an administrator may regenerate it — but at the capped interval, and said in those words.
+PERMANENT_HANDSHAKE_STATUSES = frozenset({400, 401, 403, 404})
+
+
+def handshake_refusal(exc: BaseException) -> int | None:
+    """The HTTP status of a refused upgrade, or None when this is not a handshake refusal (#960)."""
+    status = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    return status if isinstance(status, int) else None
 
 
 HOP_BY_HOP = {
@@ -40,10 +72,52 @@ HOP_BY_HOP = {
 # is not hop-by-hop, which is why this is a separate name and `HOP_BY_HOP` stays what it says.
 DROP_TO_ENGINE = HOP_BY_HOP | {"cookie"}
 
+# What a frame may ask the local engine for (#960). `engine` is built with `base_url=engine_url`, and
+# httpx lets an absolute URL replace that base: a frame naming `http://169.254.169.254/latest/meta-data/`
+# would be dialled instead of the operator's engine, turning the agent into an SSRF proxy on the
+# inference host. The router sends only engine API paths today — but the agent runs on someone else's
+# machine and reads a wire another door could write, which is the same reasoning that makes the cookie
+# gate above the second gate rather than the only one.
+ENGINE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+ENGINE_PATH_MAX = 2048
+
+
+def engine_request_path(path: Any) -> str | None:
+    """The engine path a frame may name, or None when it names anything else (#960).
+
+    Relative, exactly one leading slash, no scheme, no authority, no credentials, no control character,
+    and bounded in length. `urlsplit` is the parser because the check has to be about the URL's parts
+    rather than about a prefix: `\\evil.example` starts with a slash and is not a path, and an absolute
+    URL is precisely what overrides `base_url`.
+    """
+    if not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        return None
+    if len(path) > ENGINE_PATH_MAX or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return None
+    parts = urlsplit(path)
+    if parts.scheme or parts.netloc or parts.username or parts.password:
+        return None
+    return path
+
 
 async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str,
                  headers: list[list[str]], body: bytes, log) -> None:
-    """Forward one request to the local engine and stream the response back."""
+    """Forward one request to the local engine and stream the response back.
+
+    The frame's method and path are checked before anything is dialled (#960): this client's base URL is
+    the operator's engine, and an absolute path would replace it.
+    """
+    if method.upper() not in ENGINE_METHODS or engine_request_path(path) is None:
+        log.warning("frame_refused", id=rid, method=method, path=redact_url(str(path)))
+        try:
+            await ws.send(json.dumps({
+                "type": "error", "id": rid, "code": "bad_request_frame",
+                "message": "the tunnel may name only a relative engine path and one of "
+                           f"{sorted(ENGINE_METHODS)}",
+            }))
+        except Exception:
+            pass
+        return
     try:
         fwd = [(k, v) for k, v in headers if k.lower() not in DROP_TO_ENGINE]
         async with engine.stream(method, path, content=body, headers=fwd) as resp:
@@ -51,7 +125,9 @@ async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str
                 "type": "res", "id": rid, "status": resp.status_code,
                 "headers": [[k, v] for k, v in resp.headers.items()],
             }))
-            async for chunk in resp.aiter_bytes():
+            # Sized, not whatever the engine yields: a 9 MiB chunk becomes ~12 MiB of base64 inside a
+            # JSON frame, which is over the cap the connection is read with (#960).
+            async for chunk in resp.aiter_bytes(MAX_BODY_CHUNK_BYTES):
                 await ws.send(json.dumps({
                     "type": "res_data", "id": rid,
                     "data": base64.b64encode(chunk).decode("ascii"), "fin": False,
@@ -82,8 +158,24 @@ async def _serve(ws, engine: httpx.AsyncClient, log) -> None:
         elif mtype == "pong":
             pass
         elif mtype == "req":
-            buffers[msg["id"]] = {
-                "method": msg["method"], "path": msg["path"],
+            rid = msg.get("id")
+            method = msg.get("method")
+            path = msg.get("path")
+            if (
+                rid is None
+                or not isinstance(method, str)
+                or method.upper() not in ENGINE_METHODS
+                or engine_request_path(path) is None
+            ):
+                # A frame the agent cannot serve is answered, not raised: an exception here ends the
+                # whole multiplexed connection and fails every other request riding on it (#960).
+                await ws.send(json.dumps({
+                    "type": "error", "id": rid, "code": "bad_request_frame",
+                    "message": "req must carry an id, an allowed method, and a relative engine path",
+                }))
+                continue
+            buffers[rid] = {
+                "method": method, "path": path,
                 "headers": msg.get("headers", []), "body": bytearray(),
             }
         elif mtype == "req_data":
@@ -161,8 +253,18 @@ async def connect_and_run(router_url: str, tunnel_token: str, engine_url: str,
                     await _serve(ws, engine, log)
             except asyncio.CancelledError:
                 raise
-            except (websockets.ConnectionClosed, OSError) as exc:
-                log.warning("disconnected", error=str(exc), reconnect_in_s=round(backoff, 1))
+            except RETRYABLE_CONNECTION_ERRORS as exc:
+                status = handshake_refusal(exc)
+                if status is not None:
+                    # Said as what to fix rather than as a dropped socket: a rotated token looks exactly
+                    # like a network failure in a log that only says "disconnected" (#960).
+                    log.warning(
+                        "handshake_refused", status=status, error=str(exc),
+                        token_may_need_regenerating=status in PERMANENT_HANDSHAKE_STATUSES,
+                        reconnect_in_s=round(backoff, 1),
+                    )
+                else:
+                    log.warning("disconnected", error=str(exc), reconnect_in_s=round(backoff, 1))
             delay = backoff + random.uniform(0, backoff * 0.25)
             await asyncio.sleep(delay)
             backoff = min(backoff * 2, 60.0)

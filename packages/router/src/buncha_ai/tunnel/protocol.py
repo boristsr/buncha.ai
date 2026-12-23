@@ -22,6 +22,16 @@ A frame the router cannot parse or act on — not JSON, not an object, a `res` h
 or `headers` have the wrong shape, a `res_data` body that is not base64 — is answered with
 `{"type": "error", "code": "bad_frame", "id": …}` and the connection stays up (#265). Tearing the
 connection down on a malformed frame charges a buggy agent's typo to its host as an outage.
+
+The agent's side of that rule is the same shape (#960): a `req` frame missing its id, naming a verb
+outside `GET POST PUT PATCH DELETE HEAD OPTIONS`, or naming anything other than a *relative* engine
+path is answered with `{"type": "error", "code": "bad_request_frame", "id": …}` and the connection
+stays up. The path rule is not decoration — the agent builds its client with `base_url=ENGINE_URL`, and
+httpx lets an absolute URL replace that base, so a frame naming `http://169.254.169.254/...` would be
+dialled on the operator's host instead of their engine. Bodies travel in `MAX_BODY_CHUNK_BYTES` pieces
+in **both** directions: the router frames requests that way, and the agent now frames answers the same
+way, so an answer chunk is never large enough to push a frame past `MAX_MESSAGE_BYTES` and take the
+whole multiplexed tunnel down.
 """
 from __future__ import annotations
 

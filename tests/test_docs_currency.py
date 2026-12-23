@@ -65,6 +65,7 @@ SELF_HOST_HTTPS = REPO / "docs" / "self-host-https.md"
 # A test file, not a document: #879's guard reads the settings pair it hardcodes, because that file is
 # `slow` and the inner loop therefore never checks its copy of the count.
 ACCOUNT_GATE_TEST = REPO / "tests" / "test_account_disable_gate.py"
+TUNNEL_AGENT = REPO / "docs" / "tunnel-agent.md"
 
 ADMIN_PREFIX = "/admin/api/v1"
 PROXY_PREFIX = "/v1"
@@ -652,6 +653,30 @@ def test_both_guides_say_signing_out_is_this_browser_only() -> None:
         assert revocation in bullet, f"{revocation} is not named in the logout statement"
     assert "#1021" in bullet, "the open question is not pointed at"
 
+
+
+# --------------------------------------------------------------------------- the agent's frame rule (#960)
+def test_the_agent_guide_says_what_a_frame_may_name() -> None:
+    """#960: what the agent will dial is a rule an operator reads before pointing a machine at a router.
+
+    §7 is that reading, so the guide and the client have to agree on two things the prose cannot be
+    trusted to keep current: the verb set a frame may use, and the refusal code the agent answers with.
+    A guide that names a code the client never sends, or a wider verb set than the one the client
+    accepts, is exactly the drift this file exists to catch — and it is the sentence someone uses to
+    decide whether to trust a router they do not operate.
+    """
+    from buncha_ai_tunnel.client import ENGINE_METHODS
+
+    client = (REPO / "packages/tunnel" / "src" / "buncha_ai_tunnel" / "client.py").read_text(encoding="utf-8")
+    text = TUNNEL_AGENT.read_text(encoding="utf-8")
+
+    listed = set(text.split("outside `")[1].split("`")[0].split())
+    assert listed == set(ENGINE_METHODS), (
+        f"the guide's verb set differs from the client's: {sorted(listed ^ set(ENGINE_METHODS))}"
+    )
+    for code in ("bad_request_frame", "handshake_refused"):
+        assert code in text, f"the guide does not name {code}"
+        assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
 
 # --------------------------------------------------------------------------- the session guide (#969)
 def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
