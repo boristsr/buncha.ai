@@ -426,7 +426,7 @@ def test_deleted_profiles_render_badged_in_collapsed_section():
 
             html = _virtual_html(c)
             assert 'class="deleted-profiles"' in html              # the tombstone section exists
-            assert "Deleted profiles (" in html
+            assert "Deleted virtual models (" in html
             assert f"<strong>{name}</strong>" in html              # badged by name…
             assert f'<span class="id-tag">#{pid}</span>' in html  # …and id, still recognizable
             assert 'status-offline">deleted' in html              # the deleted badge

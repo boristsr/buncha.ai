@@ -948,10 +948,10 @@ msgstr "By model"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
-"The model id as clients addressed it, so a virtual profile or an alias is "
+"The model id as clients addressed it, so a virtual model or an alias is "
 "counted under the name it was called by, not under the engine's own id."
 msgstr ""
-"The model id as clients addressed it, so a virtual profile or an alias is "
+"The model id as clients addressed it, so a virtual model or an alias is "
 "counted under the name it was called by, not under the engine's own id."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
@@ -1426,30 +1426,30 @@ msgstr "Refusals by model"
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
 "Requests the router refused before it had picked a server, grouped by the "
-"model or virtual-profile name the client asked for. These are already "
-"inside the error totals above, separated here because they are the router's"
-" admission decision rather than an engine fault: no server owns them, and "
+"model or virtual model name the client asked for. These are already inside "
+"the error totals above, separated here because they are the router's "
+"admission decision rather than an engine fault: no server owns them, and "
 "during an outage this is the demand that never reached one."
 msgstr ""
 "Requests the router refused before it had picked a server, grouped by the "
-"model or virtual-profile name the client asked for. These are already "
-"inside the error totals above, separated here because they are the router's"
-" admission decision rather than an engine fault: no server owns them, and "
+"model or virtual model name the client asked for. These are already inside "
+"the error totals above, separated here because they are the router's "
+"admission decision rather than an engine fault: no server owns them, and "
 "during an outage this is the demand that never reached one."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
-"The model or virtual-profile name the client asked for. The router refused "
+"The model or virtual model name the client asked for. The router refused "
 "before choosing a server, so this is the demand that never reached an "
 "engine, named as the client wrote it."
 msgstr ""
-"The model or virtual-profile name the client asked for. The router refused "
+"The model or virtual model name the client asked for. The router refused "
 "before choosing a server, so this is the demand that never reached an "
 "engine, named as the client wrote it."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
-msgid "Model / profile"
-msgstr "Model / profile"
+msgid "Model / virtual model"
+msgstr "Model / virtual model"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
@@ -1660,15 +1660,15 @@ msgstr "Routing by model"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
-"The model or profile name as clients asked for it, over this window rather "
-"than the last 24 hours the Dashboard quotes. A model on several servers is "
-"one row here: this answers how the fleet served the name, not how one "
-"machine did it."
+"The model or virtual-model name as clients asked for it, over this window "
+"rather than the last 24 hours the Dashboard quotes. A model on several "
+"servers is one row here: this answers how the fleet served the name, not "
+"how one machine did it."
 msgstr ""
-"The model or profile name as clients asked for it, over this window rather "
-"than the last 24 hours the Dashboard quotes. A model on several servers is "
-"one row here: this answers how the fleet served the name, not how one "
-"machine did it."
+"The model or virtual-model name as clients asked for it, over this window "
+"rather than the last 24 hours the Dashboard quotes. A model on several "
+"servers is one row here: this answers how the fleet served the name, not "
+"how one machine did it."
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
@@ -2661,15 +2661,15 @@ msgstr "Streamed"
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"The client asked for a virtual model profile, not an engine's model id. The"
-" colour and the mark keep the row recognisable in monochrome and to a "
-"colour-blind reader; the name after the arrow is the real model that served"
-" this request."
+"The client asked for a virtual model, not an engine's model id. The colour "
+"and the mark keep the row recognisable in monochrome and to a colour-blind "
+"reader; the name after the arrow is the real model that served this "
+"request."
 msgstr ""
-"The client asked for a virtual model profile, not an engine's model id. The"
-" colour and the mark keep the row recognisable in monochrome and to a "
-"colour-blind reader; the name after the arrow is the real model that served"
-" this request."
+"The client asked for a virtual model, not an engine's model id. The colour "
+"and the mark keep the row recognisable in monochrome and to a colour-blind "
+"reader; the name after the arrow is the real model that served this "
+"request."
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 #: packages/router/src/buncha_ai/templates/requests.html
@@ -3900,16 +3900,14 @@ msgid ""
 " the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the "
 "door re-answers this page the way that door's GET /v1/models would — only "
 "models an engine on that door can serve appear under Requestable now, and a"
-" Messages request names concrete engine models only, never a virtual "
-"profile."
+" Messages request names concrete engine models only, never a virtual model."
 msgstr ""
 "A door is one client-facing API surface on this address. The router serves "
 "two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of"
 " the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the "
 "door re-answers this page the way that door's GET /v1/models would — only "
 "models an engine on that door can serve appear under Requestable now, and a"
-" Messages request names concrete engine models only, never a virtual "
-"profile."
+" Messages request names concrete engine models only, never a virtual model."
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "Door:"
@@ -3953,11 +3951,11 @@ msgstr "username, blank means you"
 msgid ""
 "Privacy mode is the only thing that ever distinguishes a key from the "
 "account that owns it: such a key routes only to servers its owner owns. "
-"Sharing and profile access are per account, never per key."
+"Sharing and virtual-model access are per account, never per key."
 msgstr ""
 "Privacy mode is the only thing that ever distinguishes a key from the "
 "account that owns it: such a key routes only to servers its owner owns. "
-"Sharing and profile access are per account, never per key."
+"Sharing and virtual-model access are per account, never per key."
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "As a privacy-mode key"
@@ -4266,17 +4264,17 @@ msgid ""
 "bare id hosted by several servers becomes a single row, with every server "
 "offering it named under <em>Servers</em>. A bare id is requestable on its "
 "own: the router resolves it across the servers your key may use and picks "
-"one, so which machine answers is its choice. Virtual profiles are not "
-"listed here. <em>Tok/s avg</em> pools every server offering that id "
-"(prefill / decode over the last %(hours)s h)."
+"one, so which machine answers is its choice. Virtual models are not listed "
+"here. <em>Tok/s avg</em> pools every server offering that id (prefill / "
+"decode over the last %(hours)s h)."
 msgstr ""
 "Each engine's own model id, without the <code>server/</code> prefix. One "
 "bare id hosted by several servers becomes a single row, with every server "
 "offering it named under <em>Servers</em>. A bare id is requestable on its "
 "own: the router resolves it across the servers your key may use and picks "
-"one, so which machine answers is its choice. Virtual profiles are not "
-"listed here. <em>Tok/s avg</em> pools every server offering that id "
-"(prefill / decode over the last %(hours)s h)."
+"one, so which machine answers is its choice. Virtual models are not listed "
+"here. <em>Tok/s avg</em> pools every server offering that id (prefill / "
+"decode over the last %(hours)s h)."
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
@@ -4325,8 +4323,9 @@ msgid "No concrete models are advertised yet."
 msgstr "No concrete models are advertised yet."
 
 #: packages/router/src/buncha_ai/templates/models.html
-msgid "Virtual profiles"
-msgstr "Virtual profiles"
+#: packages/router/src/buncha_ai/templates/virtual.html
+msgid "Virtual models"
+msgstr "Virtual models"
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
@@ -4350,11 +4349,11 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
-"Request these as <code>username/profile</code>; the router picks a concrete"
-" model from the pool."
+"Request these as <code>username/name</code>; the router picks a concrete "
+"model from the pool."
 msgstr ""
-"Request these as <code>username/profile</code>; the router picks a concrete"
-" model from the pool."
+"Request these as <code>username/name</code>; the router picks a concrete "
+"model from the pool."
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
@@ -4371,8 +4370,8 @@ msgstr ""
 "either door, so naming it in a Messages request resolves too."
 
 #: packages/router/src/buncha_ai/templates/models.html
-msgid "Profile id"
-msgstr "Profile id"
+msgid "Virtual model id"
+msgstr "Virtual model id"
 
 #: packages/router/src/buncha_ai/templates/models.html
 msgid ""
@@ -4410,8 +4409,8 @@ msgid "this account"
 msgstr "this account"
 
 #: packages/router/src/buncha_ai/templates/models.html
-msgid "No virtual profiles yet."
-msgstr "No virtual profiles yet."
+msgid "No virtual models yet."
+msgstr "No virtual models yet."
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Profile"
@@ -5577,10 +5576,10 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
 "The model id exactly as the client asked for it, before the router resolved"
-" it — a virtual profile or an alias reads here as the client wrote it."
+" it — a virtual model or an alias reads here as the client wrote it."
 msgstr ""
 "The model id exactly as the client asked for it, before the router resolved"
-" it — a virtual profile or an alias reads here as the client wrote it."
+" it — a virtual model or an alias reads here as the client wrote it."
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
@@ -9085,11 +9084,11 @@ msgstr "enable"
 #: packages/router/src/buncha_ai/templates/users.html
 #, python-format
 msgid ""
-"Delete %(name)s? Their keys are revoked, their servers and virtual profiles"
-" are tombstoned, and request history is kept. It cannot be restored."
+"Delete %(name)s? Their keys are revoked, their servers and virtual models "
+"are tombstoned, and request history is kept. It cannot be restored."
 msgstr ""
-"Delete %(name)s? Their keys are revoked, their servers and virtual profiles"
-" are tombstoned, and request history is kept. It cannot be restored."
+"Delete %(name)s? Their keys are revoked, their servers and virtual models "
+"are tombstoned, and request history is kept. It cannot be restored."
 
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "delete"
@@ -9485,20 +9484,22 @@ msgstr "Virtual Models"
 #, python-format
 msgid ""
 "A virtual model is a pool of concrete model ids plus a strategy that picks "
-"which entry a request gets. Request your own profiles by their namespaced "
-"id <code>%(username)s/name</code>. Sharing one (scope <code>all</code>, or "
-"<code>specific</code> for named users) lets other users request it — over "
-"the pool entries hosted on servers they are allowed to use."
+"which entry a request gets. Request your own virtual models by their "
+"namespaced id <code>%(username)s/name</code>. Sharing one (scope "
+"<code>all</code>, or <code>specific</code> for named users) lets other "
+"users request it — over the pool entries hosted on servers they are allowed"
+" to use."
 msgstr ""
 "A virtual model is a pool of concrete model ids plus a strategy that picks "
-"which entry a request gets. Request your own profiles by their namespaced "
-"id <code>%(username)s/name</code>. Sharing one (scope <code>all</code>, or "
-"<code>specific</code> for named users) lets other users request it — over "
-"the pool entries hosted on servers they are allowed to use."
+"which entry a request gets. Request your own virtual models by their "
+"namespaced id <code>%(username)s/name</code>. Sharing one (scope "
+"<code>all</code>, or <code>specific</code> for named users) lets other "
+"users request it — over the pool entries hosted on servers they are allowed"
+" to use."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Create a profile"
-msgstr "Create a profile"
+msgid "Create a virtual model"
+msgstr "Create a virtual model"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "any (least loaded)"
@@ -9579,12 +9580,8 @@ msgid "specific users"
 msgstr "specific users"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Create profile"
-msgstr "Create profile"
-
-#: packages/router/src/buncha_ai/templates/virtual.html
-msgid "Profiles"
-msgstr "Profiles"
+msgid "Create virtual model"
+msgstr "Create virtual model"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format
@@ -9644,8 +9641,8 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format
-msgid "Delete profile %(name)s?"
-msgstr "Delete profile %(name)s?"
+msgid "Delete virtual model %(name)s?"
+msgstr "Delete virtual model %(name)s?"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Delete"
@@ -9656,13 +9653,13 @@ msgid "Empty pool."
 msgstr "Empty pool."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
-msgid "No virtual profiles yet. Create one above."
-msgstr "No virtual profiles yet. Create one above."
+msgid "No virtual models yet. Create one above."
+msgstr "No virtual models yet. Create one above."
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format
-msgid "Deleted profiles (%(count)s)"
-msgstr "Deleted profiles (%(count)s)"
+msgid "Deleted virtual models (%(count)s)"
+msgstr "Deleted virtual models (%(count)s)"
 
 #: packages/router/src/buncha_ai/templates/virtual.html
 #, python-format
@@ -10615,4 +10612,22 @@ msgstr "· owner deleted user"
 #~ "near 100%% means these clients get "
 #~ "displaced repeatedly and the window is "
 #~ "doing its job."
+
+#~ msgid "Model / profile"
+#~ msgstr "Model / profile"
+
+#~ msgid "Virtual profiles"
+#~ msgstr "Virtual profiles"
+
+#~ msgid "Profile id"
+#~ msgstr "Profile id"
+
+#~ msgid "Create a profile"
+#~ msgstr "Create a profile"
+
+#~ msgid "Create profile"
+#~ msgstr "Create profile"
+
+#~ msgid "Profiles"
+#~ msgstr "Profiles"
 

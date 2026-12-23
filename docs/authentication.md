@@ -182,7 +182,7 @@ replacement and revoke the old row.
   that some later query could match, and the point of this tier is that there is nothing to grant.
 - Every rule that needs an account therefore **refuses** the caller instead of guessing:
   servers of scope `owner` and `specific` and privacy-mode confinement
-  (`proxy/eligibility.py:130-162`), and every virtual profile — including one whose scope is
+  (`proxy/eligibility.py:130-162`), and every virtual model — including one whose scope is
   `all`, because a profile is a pool, a strategy and per-member defaults its owner chose
   (`proxy/eligibility.py`). `GET /v1/models` narrows by the same read, so a keyless
   listing offers only the models of servers shared with everyone.

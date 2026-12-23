@@ -357,7 +357,7 @@ ROUTING_HELP: dict[str, str] = {
     "realtime_max_queued_events": "How many events one realtime session may bank while its current turn is still running. Turns run one at a time, so frames sent during a turn wait — and each one waiting is a later engine request that will take a queue slot and be billed to that key. The WebSocket's own flow control bounds the bytes of what waits, never the count, so this is the count. A session that floods itself is answered with an `error` event and its excess frame dropped; the accepted events still run, and the session keeps serving. Generous by design: the point is a stated bound the client can read, not a throttle.",
     # #208: keyless access is an admission decision, so it sits beside the admission limits — and the
     # refusal below is why: the cap two rows up is what makes this knob safe to turn on at all.
-    "allow_anonymous_access": "Serve inference requests that carry no API key. Off by default, and turning it on is refused while the unauthenticated address limit below is 0 — keyless traffic that no bucket bounds is exactly what this must never create. When on, a keyless request reaches only servers whose sharing is set to everyone: another account runs invisible to it, its own specifically shared servers stay private, and a virtual profile cannot be requested without an account. Such a request queues behind every request that carries a key, whatever the client tries to claim in its priority header, so it is the first traffic to time out when a server is saturated. Both doors accept it, and the realtime session does not: one keyless session would hold a server slot for minutes. Its request rows carry no key and no account, so the Requests page reads them as anonymous rather than as an unnamed account.",
+    "allow_anonymous_access": "Serve inference requests that carry no API key. Off by default, and turning it on is refused while the unauthenticated address limit below is 0 — keyless traffic that no bucket bounds is exactly what this must never create. When on, a keyless request reaches only servers whose sharing is set to everyone: another account runs invisible to it, its own specifically shared servers stay private, and a virtual model cannot be requested without an account. Such a request queues behind every request that carries a key, whatever the client tries to claim in its priority header, so it is the first traffic to time out when a server is saturated. Both doors accept it, and the realtime session does not: one keyless session would hold a server slot for minutes. Its request rows carry no key and no account, so the Requests page reads them as anonymous rather than as an unnamed account.",
     "health_check_interval_s": "How often the router probes each server's GET /v1/models to check it is alive.",
     "health_failure_threshold": "Consecutive failed health probes before a server is marked degraded and excluded from routing until it recovers.",
     "warm_guard_enabled": "On a single-model server, hold the first request for a model until the engine has it loaded: read the engine's own load state where it publishes one, otherwise send a tiny warm-up request first. Client traffic never lands in the window where the engine rejects everything, so a model still warming is refused with 503 model_warming + Retry-After instead of reaching those instant errors. Turn off to route exactly as before this guard existed.",
@@ -699,7 +699,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "scoring", "Routing score weights",
-        "How the router chooses between the servers that can serve one plain model id: warm model first, then a score weighted over the factors below, and what counts as a fast node. A virtual profile ranks its own pool by its strategy and ignores these weights.",
+        "How the router chooses between the servers that can serve one plain model id: warm model first, then a score weighted over the factors below, and what counts as a fast node. A virtual model ranks its own pool by its strategy and ignores these weights.",
         (
             "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
             "node_fast_tps_threshold",
@@ -756,7 +756,7 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # knobs. The button needs no switch here — owner-or-admin and the idle-only rule are its switch.
     "benchmark_prompt_chars", "benchmark_output_tokens", "benchmark_max_runs_per_day",
     # Scoring internals: researched weights, and a wrong value quietly changes server selection.
-    # Virtual profiles ignore them entirely, which is the other reason they are not first-week
+    # Virtual models ignore them entirely, which is the other reason they are not first-week
     # knobs.
     "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
     "node_fast_tps_threshold",

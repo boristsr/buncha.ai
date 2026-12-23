@@ -2367,7 +2367,7 @@ async def _table_empty(model) -> bool:
 
 
 async def seed_config_from_yaml() -> dict[str, Any]:
-    """Seed settings/servers/virtual profiles from ``data/config.yaml`` on first boot only.
+    """Seed settings/servers/virtual models from ``data/config.yaml`` on first boot only.
 
     The seed gets no posture acknowledgement (#279): this file is written on the machine it seeds,
     by whoever owns that machine, so refusing a row that would take a protection off is the right

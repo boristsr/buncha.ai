@@ -253,7 +253,7 @@ def stored_capabilities(row: ServerModel, protocol: str | None = None) -> dict[s
 def merge_views(views: list[dict[str, bool]]) -> dict[str, bool]:
     """What every host of one advertised id agrees it can do (#64 step 4, intersection since #800).
 
-    An id that several servers host is served by whichever of them can answer, and a virtual profile
+    An id that several servers host is served by whichever of them can answer, and a virtual model
     dispatches across its pool, so what the entry may *claim* is a fact about all of those machines and
     not about the best of them. A capability is ``true`` only when every host that answered claims it,
     ``false`` when any host denies it, and absent when at least one host has not answered — the three

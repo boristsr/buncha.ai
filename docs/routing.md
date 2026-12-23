@@ -62,7 +62,7 @@ The rule that ties them together, and the reason the words are spelled once in
 
 A client key resolves to a principal. A keyless caller is admitted only when `allow_anonymous_access`
 is on (default off, #208), and is then held to `anonymous_max_request_body_bytes` (`1048576`) instead
-of `max_request_body_bytes` (`67108864`), sees no virtual profiles, and queues below every
+of `max_request_body_bytes` (`67108864`), sees no virtual models, and queues below every
 credentialed request (§9).
 
 Token-bucket rate limits are counted where the credential is authenticated: per key
@@ -86,7 +86,7 @@ The prefix folds (#797) — `box-anon/llama` is the machine advertised as `box-a
 pool offered as `alice/fast` — with an exact spelling winning whenever anything matches exactly, so an
 id copied from `GET /v1/models` is never re-routed; the half after the first slash is the engine's
 identifier and is compared byte-for-byte.
-A virtual profile is an ordered pool plus a strategy — `any` (least-loaded, warm first), `best` (pool
+A virtual model is an ordered pool plus a strategy — `any` (least-loaded, warm first), `best` (pool
 order, the admin's ranking), `fastest` (highest EWMA tokens/sec, warm first), `custom` (pool order) —
 and its pool is ordered by `routing/virtual.py`, which **ignores the score weights of §5**. Where a
 server has a fresh last-used-model signal for that pool (`last_used_model_ttl_s`, `300`, boot-only),
@@ -156,7 +156,7 @@ part of the behaviour: a host ruled out by an earlier rule never reaches a later
 
 1. **Authorization** (§6.5, #141, #208): share scope and privacy mode decide which servers a key may
    use at all. The list this rule produces is the envelope every later step selects from, including
-   the expansion of a virtual profile: a pool's entries choose *which models* are asked for inside the
+   the expansion of a virtual model: a pool's entries choose *which models* are asked for inside the
    envelope, never which machines join it, so a private key naming a pool of somebody else's models is
    refused rather than routed (#712, §11). #691's blacklist filters inside the same envelope rather
    than widening or replacing it: the caller's own opt-out — one server, or one account's whole
@@ -238,7 +238,7 @@ admission in a second worker as tightly as one in the worker that wrote (§11, #
 
 ## 5. Ordering — who is tried first
 
-`routing/scoring.py::rank_candidates` ranks a bare model id; a virtual profile's pool is ordered by
+`routing/scoring.py::rank_candidates` ranks a bare model id; a virtual model's pool is ordered by
 `routing/virtual.py` instead and never sees these weights.
 
 **Warmth beats score, always.** The final sort key is
@@ -568,7 +568,7 @@ Queue bounds and drain order:
   the per-model bound stays as it is until the answer lands, and when the answer comes it arrives bound by
   three rulings whichever way it goes — #324 (a bound bounds the line, never the rate), #342's terms, and
   #513's displacement rule. The unit is the hard half, and the two candidates are not interchangeable: the
-  caller's side counts the **asked-for name**, which folds a virtual profile into one line and is therefore
+  caller's side counts the **asked-for name**, which folds a virtual model into one line and is therefore
   the thing a caller can flood and the thing a bound would have to reach; the machine's side counts the
   **engine model on one box**, which is what a residency pair is and what #473's monopoly read measures —
   and which #497 already retired as a cap, because after a waiter became any machine's to award a depth
@@ -1885,7 +1885,7 @@ between.
    waiter onto another box, the gate is asked of the box that granted; if it owes a hold, the slot is returned
    before the wait and the caller stands in that box's queue at its original arrival until the hold ends. One
    re-admission per request, one hold ceiling per request, a full queue on the re-entry is a hop (#314) — and
-   a virtual profile and a direct `server/model` spelling are held the same way, because the ruling is about
+   a virtual model and a direct `server/model` spelling are held the same way, because the ruling is about
    which machine serves, not about how the model was named. The record half (#532, same day) puts both asks on
    the row: `residency_asked_server_id` names the box the walk queued against and `residency_reask_server_id`
    the box that granted, and #532's ruling of 2026-12-20 gave each of them its own wait column, so the seconds

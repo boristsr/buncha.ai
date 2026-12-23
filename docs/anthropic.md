@@ -215,7 +215,7 @@ model (base in / cached in) cannot express — cache writes are billed as ordina
 ## 10. Model-name alias mapping — **profiles as aliases** (no new schema)
 
 Claude Code requests `claude-*`-style names; engines host concrete ids. Decision: use the existing
-virtual-profile machinery (#82/#141/#168) as the alias surface — zero migration, zero new routing code.
+virtual model machinery (#82/#141/#168) as the alias surface — zero migration, zero new routing code.
 
 - Operators bake profiles whose **name is the alias** (`claude-sonnet-4-5-20250929` — valid profile slug
   `[A-Za-z0-9_.-]`), with a pool of concrete routable ids. Bake them via REST, web settings, config
@@ -286,7 +286,7 @@ see which member will answer (#800). See §11a for what this door can and cannot
 
 `GET /v1/models/{id}` retrieve honours the same header as **shape and filter** (#192 comment 5017's gap
 1 *and* 2, closed by #64): a model hosted only on OpenAI-only engines answers 404 here exactly as it is
-absent from the listing, and a virtual profile — deliberately omitted from this listing — is not
+absent from the listing, and a virtual model — deliberately omitted from this listing — is not
 retrievable on this door either.
 
 ## 11a. Capability shapes per door (#64, #192)

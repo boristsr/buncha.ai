@@ -194,7 +194,7 @@
   {% if by_model %}
     <table class="data">
       <thead><tr>
-        <th title="{% trans trimmed %}The model id as clients addressed it, so a virtual profile or an alias is counted under the name it was called by, not under the engine's own id.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}The model id as clients addressed it, so a virtual model or an alias is counted under the name it was called by, not under the engine's own id.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
         <th title="{% trans trimmed %}Logged attempts in the window, failures included.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
         <th title="{% trans trimmed %}The money this group's rows cost, from the stored per-model prices and the token counts the engines reported, by the same three-way rule the Cost (USD) stat above sums: cached input at the cached price when one is stored, the rest of the prompt at the base input price, completion at the output price. A model with no stored price contributes nothing, and so does a refusal the join cannot price.{% endtrans %}">{% trans %}Cost (USD){% endtrans %}</th>
       </tr></thead>
@@ -338,7 +338,7 @@
 
   <h2>{% trans %}Refusals by model{% endtrans %}</h2>
   <p class="muted">
-    {% trans trimmed %}Requests the router refused before it had picked a server, grouped by the model or virtual-profile
+    {% trans trimmed %}Requests the router refused before it had picked a server, grouped by the model or virtual model
     name the client asked for. These are already inside the error totals above, separated here because they are
     the router's admission decision rather than an engine fault: no server owns them, and during an outage this
     is the demand that never reached one.{% endtrans %}
@@ -346,7 +346,7 @@
   {% if refusals %}
     <table class="data">
       <thead><tr>
-        <th title="{% trans trimmed %}The model or virtual-profile name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine, named as the client wrote it.{% endtrans %}">{% trans %}Model / profile{% endtrans %}</th>
+        <th title="{% trans trimmed %}The model or virtual model name the client asked for. The router refused before choosing a server, so this is the demand that never reached an engine, named as the client wrote it.{% endtrans %}">{% trans %}Model / virtual model{% endtrans %}</th>
         <th title="{% trans trimmed %}Why the router refused, in its own admission terms: `model_unavailable` (no eligible server offers that model), `model_warming` (the engine is still loading it), `model_load_failed` (an engine spent real time failing to load it, and the router is not asking that machine again yet), `model_swap_cooldown` (a single-model machine is being kept on the model it holds rather than swapping for this one), `server_offline` (nothing reachable), `queue_full` (the queue is at its cap) or `queue_timeout` (a slot never came, §6). Not an engine's error, and no server owns it.{% endtrans %}">{% trans %}Refusal class{% endtrans %}</th>
         <th title="{% trans trimmed %}Requests refused in this class inside the window. They are already counted in the error totals above, and are separated here only because they are the router's decision rather than an engine fault.{% endtrans %}">{% trans %}Refused requests{% endtrans %}</th>
         {# #341: the note is part of this table's group key, so one name refused two ways is two rows —
@@ -407,7 +407,7 @@
   {% if routing_models %}
     <table class="data">
       <thead><tr>
-        <th title="{% trans trimmed %}The model or profile name as clients asked for it, over this window rather than the last 24 hours the Dashboard quotes. A model on several servers is one row here: this answers how the fleet served the name, not how one machine did it.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
+        <th title="{% trans trimmed %}The model or virtual-model name as clients asked for it, over this window rather than the last 24 hours the Dashboard quotes. A model on several servers is one row here: this answers how the fleet served the name, not how one machine did it.{% endtrans %}">{% trans %}Model{% endtrans %}</th>
         <th title="{% trans trimmed %}Every attempt logged against this name in the window, failures included. The two rates beside it are computed over the served ones only, so a window of failures moves this column and leaves them blank.{% endtrans %}">{% trans %}Requests{% endtrans %}</th>
         <th title="{% trans trimmed %}Of the served attempts that already had a connection pin, how many went back to the server the pin named (§6.4). A first request has no pin to hit, so it counts in neither side. A dash means no served attempt for this model had a pin at all.{% endtrans %}">{% trans %}Pin hit{% endtrans %}</th>
         <th title="{% trans trimmed %}Of the served attempts that recorded a model state, how many found the model already loaded on the engine. A dash means no engine on this model's path reported a state to record.{% endtrans %}">{% trans %}Warm rate{% endtrans %}</th>

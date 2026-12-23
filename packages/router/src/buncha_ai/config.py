@@ -494,7 +494,7 @@ class Settings(BaseSettings):
     client_disconnect_poll_s: float = 0.25
     pin_ttl_s: int = 600
     # Virtual-model stickiness (#82): how long a server's "last used model" signal stays fresh. A
-    # virtual profile prefers that model (known to be resident there) over a pool model that may have
+    # virtual model prefers that model (known to be resident there) over a pool model that may have
     # since unloaded, falling back to normal selection once the signal ages out.
     last_used_model_ttl_s: int = 300
     # Conversation identity telemetry (#165 Phase 1): fingerprints each chat request's message
@@ -756,7 +756,7 @@ class Settings(BaseSettings):
     # Keyless access to the inference API (#208). Off by default: a request with no credential
     # keeps answering 401 `missing_key` exactly as before. When on, such a request is admitted as
     # an anonymous principal that can reach only servers shared with everyone — never another
-    # account's `owner` or `specific` server, never a virtual profile — and it queues below every
+    # account's `owner` or `specific` server, never a virtual model — and it queues below every
     # credentialed request.
     # It refuses to turn on while `rate_limit_per_ip_unauth_per_min` is 0, and the read path
     # checks both again per request: keyless traffic no bucket bounds is precisely the traffic

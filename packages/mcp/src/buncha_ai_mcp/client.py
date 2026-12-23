@@ -600,7 +600,7 @@ class RouterClient:
         # No body to hand back: the route answers 204.
         await self._call("DELETE", f"{TOKENS_PATH}/{token_id}")
 
-    # ---- virtual profiles (§6.5, through MCP by #430) --------------------------------------
+    # ---- virtual models (§6.5, through MCP by #430) --------------------------------------
     async def list_virtual_profiles(self) -> list[dict[str, Any]]:
         """Every profile this caller may use: its own first, then those shared to it.
 
@@ -690,7 +690,7 @@ class RouterClient:
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:
         """The declarative config document (#279, #253): runtime settings the router runs with,
-        servers, virtual profiles, per-(server, model) prices and capability overlays.
+        servers, virtual models, per-(server, model) prices and capability overlays.
 
         `fmt="yaml"` returns the document as text, which is what `GET /config?format=yaml` answers.
         Deliberately no secrets in it — no tunnel tokens, engine keys, client keys, admin tokens —

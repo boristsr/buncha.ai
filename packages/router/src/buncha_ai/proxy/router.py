@@ -2977,7 +2977,7 @@ def _caller_named_server(requested: str | None, profile: object | None,
 
     `<server>/<model>` is a caller choosing a host (§6.4); a bare engine id is not, even when it
     contains a slash (`meta-llama/Llama-3` splits to a prefix that matches no server name), and
-    neither is a virtual profile whose members carry `server/` prefixes — that is the profile owner's
+    neither is a virtual model whose members carry `server/` prefixes — that is the profile owner's
     pin, not this client's choice, which is the same distinction #327's `caller_named` makes. The
     comparison is against the servers about to be dispatched to, so a prefix naming a server this
     principal may not use can never turn this on.
@@ -5842,7 +5842,7 @@ async def list_models(
     header — every Anthropic SDK sends it, no OpenAI client ever does, so existing clients
     see the byte-identical OpenAI shape. Both shapes honor protocol eligibility: a server
     that does not speak the request's wire contributes no models. The Anthropic shape lists
-    concrete engine models only — virtual profiles are router constructs with namespacing
+    concrete engine models only — virtual models are router constructs with namespacing
     semantics, not models an engine hosts (alias recipe: docs/anthropic.md §10).
 
     Every entry in either shape carries ``capabilities``, ``context_length`` and ``architecture``
@@ -5922,7 +5922,7 @@ async def retrieve_model(
 
     The ``anthropic-version`` header decides both the shape and the candidacy (#192 comment 5017):
     a model only an OpenAI-only engine hosts is not retrievable on the Messages door, exactly as it
-    is not listed there, and a virtual profile — which the Anthropic listing deliberately omits — is
+    is not listed there, and a virtual model — which the Anthropic listing deliberately omits — is
     not retrievable there either. ``capabilities``/``context_length``/``architecture`` come from the
     same helpers the listing uses, so neither read can say something the other does not: a qualified
     id reports its own server's values, and an id several machines answer for reports what every one

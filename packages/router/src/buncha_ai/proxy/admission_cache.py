@@ -34,7 +34,7 @@ window from here would be a reversal. Revoking a key is not this cache's job eit
 cache's eviction on both revoke surfaces (`auth/keys.py`, #449), so a dead key never reaches a read-set.
 Routing settings are not read here at all: eligibility answers from rows and account state, and
 residency/warmth/queue decisions read `get_settings()` later in the request, so a `Setting` write bumps
-nothing (#630's third bullet, said in code rather than assumed). Virtual-profile rows are outside this
+nothing (#630's third bullet, said in code rather than assumed). Virtual model rows are outside this
 ticket's read-set.
 
 **How it sees every write.** Two ORM hooks on the sync `Session` class, which is what every session in

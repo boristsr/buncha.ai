@@ -1,7 +1,7 @@
 # Admin REST API — guide for AI agents and scripts
 
 The router is fully manageable over HTTP. Every object an operator can change in the
-web panel — servers, client keys, users, virtual profiles, model prices, runtime
+web panel — servers, client keys, users, virtual models, model prices, runtime
 settings, and whole-config import/export — is available under a single
 token-authenticated REST API. This page is the contract an AI agent needs to
 **configure a live server** (and the rest of the system) without a browser.
@@ -236,7 +236,7 @@ carry the same bound; a browser asking for one it cannot read gets its list page
 of either framework refusal, which is #771's rule carried to path ids (#777, and the bullet below).
 
 **Integers in a body carry the same limit** (#778). Seven fields accepted one without bounding it —
-`waiting_bound` on key create and update, `share_user_ids` on a server edit and on a virtual profile
+`waiting_bound` on key create and update, `share_user_ids` on a server edit and on a virtual model
 create and update, `user_id` on `POST /tokens`, and `copy_from` on the model-params copy — and each
 answered `500` for a value past 64 bits, because Pydantic binds the value, the handler runs, and the
 driver is where it fails. They now answer the `422` that their bounded neighbours (`max_concurrent`,
@@ -319,7 +319,7 @@ reaches its handler when the box is cleared, so the framework answered it — an
 which *is* a value to the framework, used to be swallowed by a `strip() or <previous value>` fallback that
 flashed **"Server updated."** over an edit that had not happened. So the server card's `name`,
 `node_type` and `share_scope`, the Keys and Tokens name boxes, the Users username and password, Profile's
-two password boxes and the virtual-profile name are all refused in words, and a whitespace-only value is
+two password boxes and the virtual model name are all refused in words, and a whitespace-only value is
 the same refusal as an empty one (#755). Three mandatory fields keep the framework's `422` because they
 have no box an operator can clear: the card's hidden `enabled` — where a blank must not be read as
 "disable this server" — the benchmark button's hidden `model`, and the params page's integer `copy_from`.
@@ -388,7 +388,7 @@ raised minimum is a one-line change. Nothing grandfather: an account created bef
 raised keeps its short name until someone edits it, and no compatibility path exists for it.
 
 The two prefix namespaces are one namespace: a public model id is `<server-name>/<model>` and a
-virtual profile is
+virtual model is
 `<username>/<profile>`, both split on the first slash, so a server name is also unavailable
 when a live **account** owns it (#207), and since #958 an account name is unavailable when a live
 **server** owns it. That second direction is checked on all five doors that create or approve an
@@ -699,7 +699,7 @@ settings form, and a `POST /admin/api/v1/config` entry:
   fleet stays re-importable; the part that landed is recorded as an admin edit.
 
 **Grant-target validation (#168 gap 3).** Every REST grant list — server `share_user_ids` and
-virtual-profile create/`PATCH` alike — must name existing, **active** accounts. An unknown,
+virtual model create/`PATCH` alike — must name existing, **active** accounts. An unknown,
 tombstoned, or disabled target gets a `422` listing the offending ids, raised *before* any
 grant write, so a rejected edit never disturbs the existing grants and ghost grants can never
 exist. The SSR forms are validated by construction: they only ever write grantees drawn from
@@ -1086,7 +1086,7 @@ agreement is still what turns a `404` into a verdict. A shipped claim's equivale
 `since == until`, measured on a named host on a quoted date, so a build this fleet has not seen settles
 nothing and a wrong claim is one *Refresh models* away (#329). The exception is a caller that **names the machine**
 (`gpu-box/llama-3-8b`): that request is sent there, and the engine answers it in its own words. A bare id
-is not that exception, and neither is the router's sticky pin (`pin_ttl_s`) or a virtual profile's pool pin
+is not that exception, and neither is the router's sticky pin (`pin_ttl_s`) or a virtual model's pool pin
 — those are this router's bookkeeping and its owner's choice, not the caller's request. When every
 candidate is ruled out this way the client gets the `endpoint_not_supported` 404 **naming those servers**
 and saying **which source ruled each one out** (#330), and that *Refresh models* re-asks the engine —
@@ -1666,7 +1666,7 @@ same form from), `PATCH /admin/api/v1/model-params/{row_id}`,
 `GET /admin/api/v1/model-capabilities/fields` (the vocabulary, so a consumer can declare the same keys the
 UI offers), `PATCH /admin/api/v1/model-capabilities/{row_id}`
 
-**Virtual profiles** — `GET /admin/api/v1/virtual`, `POST /admin/api/v1/virtual`,
+**Virtual models** — `GET /admin/api/v1/virtual`, `POST /admin/api/v1/virtual`,
 `GET /admin/api/v1/virtual/{profile_id}` (answers for exactly the accounts routing would let use it: owner,
 grantee, or anyone when shared), `PATCH /admin/api/v1/virtual/{profile_id}`,
 `DELETE /admin/api/v1/virtual/{profile_id}` (#168 gap 2: tombstones, so a re-`PATCH` is 410)
@@ -1781,7 +1781,7 @@ answers `restore_skipped` — see §6a)
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope rather than a label: a key on
-  it resolves **every** request against its owner's own servers only, and a virtual profile's entries do
+  it resolves **every** request against its owner's own servers only, and a virtual model's entries do
   not widen it — a pool whose members live elsewhere answers `404 model_not_found` to such a key, naming
   the restriction (#712). `priority: "anonymous"` is a `422`, not a stored value:
   `anonymous` is #208's keyless queue tier, so minting it onto a key would hand that key the queue
@@ -1957,7 +1957,7 @@ one level below the bus's own provider isolation: a dead webhook must not silenc
 other recipients. Page equivalent: the **Notification channels** card on the Profile page — add, test
 and remove, over the same code paths.
 
-### Virtual profiles (`/virtual`)
+### Virtual models (`/virtual`)
 - `POST /virtual` `{name, strategy(any|best|fastest|custom), entries:[model ids], share_scope, share_user_ids}`.
 - `GET /virtual`, `PATCH /virtual/{id}`, `DELETE /virtual/{id}`. `entries` are ordered concrete
   model ids (bare or `server/model`).
@@ -2310,7 +2310,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   suspended account signs in, sees its Servers/Keys/Virtual/Params/Costs/Profile pages with a banner
   naming what the suspension stops, and keeps editing, hiding, disabling, revoking and deleting what
   it owns, including revoking a tunnel token an agent still holds. Creating anything is refused
-  `403`: a server, a client key, a virtual profile, an admin API token (#356), a regenerated tunnel
+  `403`: a server, a client key, a virtual model, an admin API token (#356), a regenerated tunnel
   credential, enabling a
   server (REST `/enable`, the PATCH `enabled` field, the SSR Enable form — the enable guard stays, so
   whoever suspended the account cannot keep its fleet running through the switch). A suspended admin
@@ -2326,7 +2326,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   A foreign disable or reactivation is recorded (`accountedit`) and announced to the owner
   (`account_disabled` / `account_enabled`), the same #243 D shape as a revocation below.
   *Delete* anonymizes the user into a tombstone, revokes their keys (cache cleared), tombstones their
-  servers and their virtual profiles, and deletes grants *to* them. Since #292 the tombstone's
+  servers and their virtual models, and deletes grants *to* them. Since #292 the tombstone's
   `deleted_at` — not `is_active` — is what makes a credential inert, because a merely suspended
   account now signs in and its admin token still resolves. Since #294 the erasure is an act with a record
   and an announcement like the other two: an `account_deleted` row on the account (`GET /users/{id}/edits`)
@@ -2346,7 +2346,7 @@ hides and routing refuses: an id copied off it 404'd. It now answers them separa
   - **the live tunnel socket is closed on tombstone** (`cascade.tombstone_server`), so the agent's
     WebSocket drops at once instead of surviving until its next handshake, and reconnects are refused
     because the token hash is wiped;
-  - **virtual profiles are tombstoned with their grant rows wiped** (`cascade.tombstone_profile`), so
+  - **virtual models are tombstoned with their grant rows wiped** (`cascade.tombstone_profile`), so
     a shared pool cannot outlive its owner and keep routing their servers;
   - **that account's cached keys are evicted on disable** (`admin/account_lifecycle.set_account_active`,
     called from both the REST PATCH and the panel toggle, via `evict_user_keys` — #449: an administrator
@@ -4095,7 +4095,7 @@ re-apply any of the fleet it owns: the route refused the *account*, not the row.
 that pair narrowed to one account, added as a second pair **beside** the admin routes rather than as a
 relaxation of them.
 
-- `GET /admin/api/v1/config/account` — the caller's own servers, virtual profiles, and the prices and
+- `GET /admin/api/v1/config/account` — the caller's own servers, virtual models, and the prices and
   capability overlays on servers it owns. Same document shape, with `scoped: true` and **no `settings`
   key at all**: instance settings are admin-only in every shape (#159), and the key is absent rather
   than `{}` because an empty section reads to anyone trusting a round trip as "clear the overrides".

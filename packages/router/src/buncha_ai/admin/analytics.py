@@ -204,7 +204,7 @@ async def get_refusals(
     """Out-of-queue refusals per requested name (#133): count per error class, how many of them
     arrived on a streaming request (#215), and when that name was last refused. These rows carry
     no server — the router refused before selecting one — so this is the queryable record of
-    capacity loss, and a refused virtual profile is keyed by the profile name, which is what
+    capacity loss, and a refused virtual model is keyed by the profile name, which is what
     "which profile is capacity-starved?" needs. Rows are ranked by count and cut at 12 groups.
 
     Each group also carries ``admission_note`` (#341), the ``server_id:reason`` pairs saying which
@@ -467,7 +467,7 @@ async def get_speed(
     a rate where that difference is large is not comparable with one where it is zero.
 
     Per-model-on-server groups by the concrete model actually served (`model_resolved`), while
-    `/routing/models` groups by the name the client asked for — a virtual profile appears there and
+    `/routing/models` groups by the name the client asked for — a virtual model appears there and
     not here.
     """
     since, until = _range(window, frm, to)

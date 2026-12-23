@@ -132,7 +132,7 @@
                  administrator keeps here is see-and-revoke over every account's rows on /tokens. #}
               {% if u.id != user.id %}
                 <form method="post" action="/users/{{ u.id }}/delete" class="inline"
-                      data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual profiles are tombstoned, and request history is kept. It cannot be restored.{% endtrans %}">
+                      data-confirm="{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their servers and virtual models are tombstoned, and request history is kept. It cannot be restored.{% endtrans %}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <button type="submit" class="link danger">{% trans %}delete{% endtrans %}</button>
                 </form>

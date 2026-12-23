@@ -349,7 +349,7 @@ def test_both_documents_state_where_a_profile_requests_defaults_live():
     root = Path(__file__).resolve().parents[1]
     admin_api = (root / "docs" / "admin-api.md").read_text(encoding="utf-8")
 
-    profiles = admin_api.split("### Virtual profiles (`/virtual`)")[1].split("### Model prices")[0]
+    profiles = admin_api.split("### Virtual models (`/virtual`)")[1].split("### Model prices")[0]
     assert "#701" in profiles, "the profile surface says nothing about generation defaults"
     assert "model-params" in profiles, "the profile section does not point at where defaults live"
     # No new word for an old rule: the profile section repeats #150's own wording.

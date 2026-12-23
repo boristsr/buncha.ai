@@ -582,7 +582,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
         Five things to get right, because the route is strict in places and permissive in others:
 
-        * **`model` is a concrete model, never a virtual profile's name (#701).** Defaults live on the model's
+        * **`model` is a concrete model, never a virtual model's name (#701).** Defaults live on the model's
           row and a profile is a pointer that carries none: a request naming a profile is filled from the
           defaults of the model that answers it. Set them per model, and expect one profile to serve with
           different values when its entries differ.
@@ -688,7 +688,7 @@ def build_server(client: RouterClient) -> MCPServer:
 
         The key belongs to the account this credential belongs to — a normal account mints a key for
         itself, and an admin's mint lands on the admin's own account, not somebody else's. Which servers
-        and virtual profiles it may reach is decided per request, from what that account owns or has been
+        and virtual models it may reach is decided per request, from what that account owns or has been
         shared (#206). A deactivated account is refused `403` (#292): its existing keys already refuse
         inference, so minting one would only hand out a credential that cannot work.
 
@@ -751,7 +751,7 @@ def build_server(client: RouterClient) -> MCPServer:
           picker can offer, and the flags in it are the router's own capability verdict (#64).
 
         `model` and `include_params` need a **qualified, live id this key may route to**. A bare model
-        id or a virtual profile id renders plain snippets with no note that nothing was injected, so
+        id or a virtual model id renders plain snippets with no note that nothing was injected, so
         check the output rather than assuming your pins landed. The catalog and pins resolve from the
         **key's** row, not the caller's, so an admin looking at somebody else's key sees what *that key*
         can route to (#350). A key that is not yours is `404` to a normal account.

@@ -238,7 +238,7 @@ contract in `docs/api.md` §10. Where the prediction and the implementation diff
   `max_tokens` present; system blocks, tool schemas, thinking history and sampling params ride through
   unparsed and byte-identical), `x-api-key` is accepted as a client credential with Bearer keeping
   precedence (`auth/keys.py:172-180`), router-raised errors answer in the Anthropic envelope
-  (`proxy/errors.py:29,73-80`), the response echoes the model name the client asked for so a virtual profile
+  (`proxy/errors.py:29,73-80`), the response echoes the model name the client asked for so a virtual model
   answers `claude-*` names with zero renaming, and `count_tokens` falls back to a documented
   `max(1, ceil(chars / 4))` estimate marked `estimated: true` with a token-NULL log row when no authorized
   engine serves the route (`proxy/router.py:1060-1072,1776-1784`).

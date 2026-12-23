@@ -126,7 +126,7 @@ class AdmissionTrace:
     def kept(self, server_id: int | None) -> None:
         """Forget every exclusion of a host that turned out to be a candidate after all.
 
-        A virtual-profile pool asks its members one at a time, so one server can be ruled out for an
+        A virtual model pool asks its members one at a time, so one server can be ruled out for an
         early entry and survive on a later one; leaving the early exclusion in the note would blame a
         host this request could have been served by (#341's "no verdict the router did not earn").
         """

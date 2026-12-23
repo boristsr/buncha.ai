@@ -519,7 +519,7 @@ class AccountDeleted:
         tail = f". Shared routes now gone: {shared}" if shared else ""
         return (
             f"Account deleted by {who}: {self.servers} server(s) tombstoned, {self.keys} client "
-            f"key(s) revoked, {self.profiles} virtual profile(s) removed{tail}"
+            f"key(s) revoked, {self.profiles} virtual model(s) removed{tail}"
         )
 
 

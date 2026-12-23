@@ -253,7 +253,7 @@ see golden rule 5.
 - **`401`** on any admin call — token missing/invalid/expired. Re-mint; expired tokens are rejected at auth.
 - **`403`** — the route needs an admin: users, settings, invite-codes, `/tokens` and config
   import/export are admin-only; or you widened sharing on someone else's server (#141), or you are
-  editing a virtual profile you do not own.
+  editing a virtual model you do not own.
 - **`404` on an admin object read/write** — the object is not yours, or it does not exist: the
   servers, keys and profile-read routes answer `404` rather than `403` to a stranger on purpose, so
   a wrong token and a foreign object look identical. A **deleted** server answers `410`.

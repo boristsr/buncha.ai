@@ -73,7 +73,7 @@ _COUNTS: tuple[tuple[str, str, str | None, str | None], ...] = (
     ("client keys", "clientkey", "revoked_at IS NULL", "revoked"),
     ("admin tokens", "admin_api_token", "expires_at IS NULL OR expires_at > :now", "expired"),
     ("model rows", "servermodel", "deleted_at IS NULL", "tombstoned"),
-    ("virtual profiles", "virtual_profile", "deleted_at IS NULL", "deleted"),
+    ("virtual models", "virtual_profile", "deleted_at IS NULL", "deleted"),
     ("request log rows", "requestlog", None, None),
     ("server edit rows", "serveredit", None, None),
 )

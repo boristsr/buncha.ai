@@ -26,7 +26,7 @@ case variants is why it stays a check rather than an index.
 The two tables share ONE prefix namespace, because a public model id is split on its first
 slash: ``<server-name>/<model>`` and ``<username>/<profile>``. So a server name is unavailable
 when an active server *or* a live account already owns it (#207) — otherwise a server named
-``alice`` would shadow alice's virtual profiles in ``proxy.eligibility``, which resolves a
+``alice`` would shadow alice's virtual models in ``proxy.eligibility``, which resolves a
 prefix as a server first and a profile owner second.
 """
 from __future__ import annotations

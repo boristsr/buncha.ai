@@ -1,6 +1,6 @@
 ---
 name: Debug a routing or capability problem on a live buncha.ai router
-description: The investigation order for a routing, capability or refusal problem on a running router — fully qualified model first, then the virtual model, so the reader learns whether the fault is in the backing engine or in the virtual-profile layer
+description: The investigation order for a routing, capability or refusal problem on a running router — fully qualified model first, then the virtual model, so the reader learns whether the fault is in the backing engine or in the virtual model layer
 ---
 
 ## Overview
@@ -8,7 +8,7 @@ description: The investigation order for a routing, capability or refusal proble
 Use this skill when an operator or an agent reports that a request **did not behave** on a live
 router: a model refused, a server never saw traffic, a capability answer looked wrong, a queue
 behaved unexpectedly. The router's behaviour lives in three layers — the backing engine, the
-server's advertisement of itself, and the virtual-profile layer on top — and a report that does
+server's advertisement of itself, and the virtual model layer on top — and a report that does
 not say **which layer** the fault is in sends the investigation to the wrong one first.
 
 ## Step one: fully qualified model, then virtual model
@@ -25,10 +25,10 @@ Do it in this order, because the order is the diagnosis:
 1. **Send the same request to the fully qualified model id** — the real model id on the backing
    server, the one carrying that server's name as its prefix. If it fails too, the fault is in the
    **backing engine or the server's own advertisement**: route matrix, capability tags, residency,
-   load. The virtual-profile layer is exonerated; do not spend time there.
+   load. The virtual model layer is exonerated; do not spend time there.
 2. **Then send it to the virtual model id** — the profile that lists other servers' models (the
-   product's word is *virtual profile*). If the fully qualified id worked and the virtual id does
-   not, the fault is in the **virtual-profile layer**: the profile's model list, its defaults, or
+   product's word is *virtual model*). If the fully qualified id worked and the virtual id does
+   not, the fault is in the **virtual model layer**: the profile's model list, its defaults, or
    how the profile's routing resolves to the backing servers.
 
 A report that says "model X failed" without naming which id X was has not told you which layer to

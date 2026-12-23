@@ -461,7 +461,7 @@ async def delete_user(
     attribution, while the account becomes unusable: a unique tombstone username, email cleared, a
     password hash that can never verify, and the admin and active flags cleared. Its client keys are
     revoked rather than deleted (per-key stats survive, and the key cache is flushed), its servers and
-    virtual profiles are tombstoned with their grant rows dropped, and access it held on other people's
+    virtual models are tombstoned with their grant rows dropped, and access it held on other people's
     servers and profiles is removed (#168). Their agents' live sockets close at once, because a
     tombstoned server's token is gone and its reconnect is refused (#168 gap 1). Admin API tokens stay on
     the row but go inert — the auth layer refuses any credential for a *deleted* account (#292 makes

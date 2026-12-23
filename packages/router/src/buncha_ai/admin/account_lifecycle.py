@@ -255,7 +255,7 @@ class AccountDeletion:
         if self.self_service:
             return (
                 f"Your account is deleted. Your {self.keys} client key(s) are revoked, your "
-                f"{self.servers} server(s) and {self.profiles} virtual profile(s) are tombstoned, and "
+                f"{self.servers} server(s) and {self.profiles} virtual model(s) are tombstoned, and "
                 "request history is kept. This cannot be undone, and this browser is signed out."
             )
         shared = (
@@ -264,14 +264,14 @@ class AccountDeletion:
             else ""
         )
         return (
-            f"Account deleted — {self.servers} server(s) and {self.profiles} virtual profile(s) "
+            f"Account deleted — {self.servers} server(s) and {self.profiles} virtual model(s) "
             f"tombstoned{shared}, {self.keys} client key(s) revoked. Request history is kept, and the "
             "account cannot be restored."
         )
 
 
 async def _profiles(db: AsyncSession, user_id: int) -> int:
-    """Live virtual profiles this account owns; tombstoned ones already left routing (#168 gap 2)."""
+    """Live virtual models this account owns; tombstoned ones already left routing (#168 gap 2)."""
     return int(
         await db.scalar(
             select(func.count())
@@ -368,7 +368,7 @@ async def delete_account(db: AsyncSession, target: User, actor: User) -> Account
     # Plain sentences for whoever reads the row later (#243 D's shape), naming servers rather than
     # anybody: the erased account's own name is gone, and a grantee's question is which hosts went.
     changes = [
-        f"erased this account: {len(servers)} server(s) and {profiles} virtual profile(s) tombstoned, "
+        f"erased this account: {len(servers)} server(s) and {profiles} virtual model(s) tombstoned, "
         f"{keys} client key(s) revoked"
     ]
     if shared:

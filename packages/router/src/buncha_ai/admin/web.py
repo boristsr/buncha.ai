@@ -416,7 +416,7 @@ templates.env.filters["model_state_label"] = _model_state_label
 
 
 def _pool_state_label(value: str) -> str:
-    """The badge on a virtual profile's pool entry: ``ok``, ``offline`` or ``unknown`` (#537).
+    """The badge on a virtual model's pool entry: ``ok``, ``offline`` or ``unknown`` (#537).
 
     ``virtual.html`` builds the string in Python and prints it, and its header comment had recorded that
     leaving it English was deliberate because ``babel.cfg`` could not reach it. That reasoning was about
@@ -1480,7 +1480,7 @@ def _reauthentication_note(tokens: int, keys: int) -> str:
 # ends with its socket (#168 gap 1) and only a direct server's in-flight request is left unruffled.
 # Saying "everything drains" would promise a graceful finish the tunnel path does not have.
 SELF_DELETE_CONSEQUENCE = (
-    "Your keys are revoked, your servers and virtual profiles are tombstoned, and request history is "
+    "Your keys are revoked, your servers and virtual models are tombstoned, and request history is "
     "kept. A request already running on a direct server finishes; work still running or queued on a "
     "tunnel server ends when its agent disconnects. This cannot be undone, and an "
     "administrator cannot restore the account."
@@ -2116,7 +2116,7 @@ _PAGE_ID_SPACES: dict[str, tuple[str, str]] = {
     "/servers": ("/servers", "server"),
     "/tokens": ("/tokens", "session"),
     "/users": ("/users", "account"),
-    "/virtual": ("/virtual", "virtual profile"),
+    "/virtual": ("/virtual", "virtual model"),
 }
 
 
@@ -5843,7 +5843,7 @@ async def virtual_create(
     if too_long is not None:
         return await _redirect(request, "/virtual", category="error", message=too_long)
     if not is_slug(name):
-        return await _redirect(request, "/virtual", category="error", message=f"Profile name: {SLUG_HINT}")
+        return await _redirect(request, "/virtual", category="error", message=f"Virtual model name: {SLUG_HINT}")
     # #168 gap 2: the slot is active-scoped, so a tombstone frees it. #677: the match folds case.
     if await profile_name_taken(db, user.id, name):
         return await _redirect(request, "/virtual", category="error", message="You already have a profile with that name.")
@@ -5873,7 +5873,7 @@ async def virtual_create(
             if uid != user.id and uid in valid_ids:
                 db.add(ProfileUser(profile_id=profile.id, user_id=uid))
         await db.commit()
-    return await _redirect(request, "/virtual", category="success", message=f"Profile {public_id(user.username, name)} created.")
+    return await _redirect(request, "/virtual", category="success", message=f"Virtual model {public_id(user.username, name)} created.")
 
 
 @router.post("/virtual/{profile_id}")
@@ -5899,7 +5899,7 @@ async def virtual_update(
 
     profile = await _owned_profile(profile_id, user, db)
     if profile is None:
-        return await _redirect(request, "/virtual", category="error", message="Profile not found.")
+        return await _redirect(request, "/virtual", category="error", message="Virtual model not found.")
     models = [m.strip() for m in entries.splitlines() if m.strip()]
     # Both enum fields are read before anything is mutated (#660), for the same reason #325 and #658
     # refuse a config document whole: a request that changes the pool's strategy and then is refused over
@@ -5940,7 +5940,7 @@ async def virtual_update(
             if uid != profile.owner_id and uid in valid_ids:
                 db.add(ProfileUser(profile_id=profile.id, user_id=uid))
     await db.commit()
-    return await _redirect(request, "/virtual", category="success", message="Profile updated.")
+    return await _redirect(request, "/virtual", category="success", message="Virtual model updated.")
 
 
 @router.post("/virtual/{profile_id}/delete")
@@ -5956,12 +5956,12 @@ async def virtual_delete(
     validate_csrf(request, csrf_token)
     profile = await _owned_profile(profile_id, user, db, include_deleted=True)
     if profile is None:
-        return await _redirect(request, "/virtual", category="error", message="Profile not found.")
+        return await _redirect(request, "/virtual", category="error", message="Virtual model not found.")
     # #168 gap 2: tombstone instead of hard-deleting; tombstone_profile also wipes the
     # ProfileUser grant rows and no-ops on an already-deleted profile (idempotent delete).
     await tombstone_profile(db, profile.id)
     await db.commit()
-    return await _redirect(request, "/virtual", category="success", message="Profile deleted.")
+    return await _redirect(request, "/virtual", category="success", message="Virtual model deleted.")
 
 
 # --------------------------------------------------------------------------- model cost (§6.5, §10.1)
@@ -6588,7 +6588,7 @@ async def models_page(
 
     Filters: ``protocol`` picks the door, OpenAI by default — the same rule the wire applies from the
     ``anthropic-version`` header, so the Messages view lists concrete engine models only and omits
-    virtual profiles (#163). ``privacy`` previews the identity as a privacy-mode key: that flag is the
+    virtual models (#163). ``privacy`` previews the identity as a privacy-mode key: that flag is the
     only thing that ever distinguishes a key from its owner, because sharing and profile access are
     per user and never per key; a value that is not one of the page's yes-or-no words falls back to off
     and says so (#771). ``as_user`` renders another account's view, for an admin only; it is a
@@ -6707,7 +6707,7 @@ async def models_page(
 
         # Bare engine ids (#34): the model id without the `server/` prefix. The same bare id hosted by
         # several authorized servers is grouped into one row listing every server that offers it, so a
-        # repeated id is not duplicated. Virtual profiles are excluded — this is concrete engine ids
+        # repeated id is not duplicated. Virtual models are excluded — this is concrete engine ids
         # only. A bare id is itself requestable: resolve_candidates_full matches it against concrete
         # models across the viewer's authorized servers (and lets the router choose among them).
         bare_map: dict[str, list[str]] = {}

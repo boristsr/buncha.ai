@@ -290,7 +290,7 @@ def test_a_cleared_profile_name_is_the_slug_hint():
                                     "share_scope": "owner", "csrf_token": _csrf(client, page)},
                         follow_redirects=False)
         assert r.status_code == 303, r.text
-        assert "Profile name:" in _error_flash(client, r.headers["location"])
+        assert "Virtual model name:" in _error_flash(client, r.headers["location"])
         assert _count(VirtualProfile) == before
 
         # The ordinary create still creates, so the refusal did not swallow the route.

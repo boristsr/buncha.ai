@@ -137,12 +137,12 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | slot | 空闲并发位 | 槽位 | #533 decision 4b |
 | drain | 排空 | 清空 | #533 decision 4b; [k8s-drain] writes 清空 for draining a *node*, another concept |
 | would-flip | 预计翻转 | | #533 decision 4b, one entry |
-| virtual profile | 虚拟档案 | 虚拟配置 | #533 decision 4b; 配置 collides with 设置 |
+| virtual model | 虚拟模型 | 虚拟档案 · 虚拟配置 | #994 ruling 2026-12-23 (English term) and #1006 re-coin (Chinese term): the concept formerly called *virtual profile* is 虚拟模型; `virtual profile` and 虚拟档案 are the rejected spellings, and 配置 collides with 设置 |
 | proxy / reverse proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01 |
 | agent (the tunnel process) | 代理 | 客户端 | 31 ids say it; the guide already writes it in four ruled credential ids — #550 approved 2026-12-01 |
 | admin / administrator | 管理员 | 超级管理员 | 39 + 19 ids; 超级管理员 names a superuser role this product does not have — #550 approved 2026-12-01 |
-| profile | 档案 | 配置文件 | consistency with the ruling this file already carries: `Virtual` → 虚拟档案 — #550 approved 2026-12-01 |
-| virtual | 虚拟 | | 9 ids, and the header `Virtual` is already ruled — #550 approved 2026-12-01 |
+| profile | 档案 | 配置文件 | the account's own Profile page (not the virtual-model concept, which is virtual model → 虚拟模型 after #1006) — #550 approved 2026-12-01 |
+| virtual | 虚拟 | | the modifier in 虚拟模型; the nav header `Virtual` is ruled under Ruled entries — #1006 |
 | completion (tokens) | 输出 | 补全 | this file already rules `Completion tokens` → 输出 Tokens, so a tooltip that says the same quantity has to use the same word — #550 approved 2026-12-01 |
 | cooldown | 冷却 | 降温 | 10 ids, all model-swap copy — #550 approved 2026-12-01 |
 | benchmark | 基准测试 | 跑分 | 1 id — #550 approved 2026-12-01 |
@@ -357,7 +357,7 @@ row that shows why a slash there has to mean a slash.
 | `Digest` | 摘要 | | the email digest |
 | `Leaderboard` | 排行榜 | | the nav item for the leaderboard page; a ranking of accounts, servers, keys and models by usage |
 | `Leaders` | 领先者 | | #990's heading over the ranked bars, which names the top entries of the board a reader is already on rather than the page. It must not be 排行榜: that is `Leaderboard`, the nav item, so a heading repeating it says nothing about which part of the page it is, and MT folds the two together. 领先者 is what Chinese league and sales tables write for the entries at the top of a ranking. |
-| `Virtual` | 虚拟档案 | `virtual profile` | the nav item for the virtual-profiles page; the ruled coinage, not shortened to something that collides with 设置 |
+| `Virtual` | 虚拟模型 | virtual model | the nav item for the virtual-models page; #1006 re-coined from 虚拟档案 to match the English rename, and it is not shortened to something that collides with 设置 |
 | `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
 | `Language` | 语言 | | the top bar's language control |
 | `Automatic` | 自动 | | that control's default: follow the browser, which is not the same as choosing 英语 |
@@ -380,7 +380,7 @@ row that shows why a slash there has to mean a slash.
 | `offline` | 离线 | | same; also the pool chip's state, one id for both badges |
 | `unreachable` | 无法访问 | | #115's operator word for `degraded`, and the chip a degraded engine prints; 不可达 is a network error, not a fleet state |
 | `degraded` | 已降级 | | #533 decision 4a. The badge prints `unreachable`; `degraded` survives inside the tooltip sentence, which is **pending #537**'s rewording, so this row has no id of its own yet |
-| `ok` | 正常 | | the virtual-profile pool chip, an id through `pool_state_label` (#537) |
+| `ok` | 正常 | | the virtual model pool chip, an id through `pool_state_label` (#537) |
 | `unknown` | 未知 | | the same chip's third state: nobody asked the engine, so it is not 离线 |
 | `ready` | 就绪 | | the engine's word for a model resident in memory; warmth, not availability — 可用 would collide with the Routing column |
 | `loading` | 加载中 | | `load` is ruled 加载 above; 载入 would give one page two verbs for it |
@@ -393,7 +393,7 @@ row that shows why a slash there has to mean a slash.
 | `routable` | 可路由 | | #533 decision 4a |
 | `hidden` | 已隐藏 | | #533 decision 4a |
 | `Model id` | 模型 ID | | #561's ruling (comment 23256): a name-shaped header — 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, so the ecosystem prints `ID` as a name and the header keeps it |
-| `Profile id` | 档案 ID | | #561's ruling, the name-shaped header shape: 档案 is the ruled word for profile, and the id keeps `ID` |
+| `Virtual model id` | 虚拟模型 ID | | #994/#1006: the header names the virtual-model concept, not the account profile; the id keeps `ID` (#561) |
 | `Key id` | 密钥 ID | | #561's ruling, name-shaped; 密钥 is the ruled word for the credential, so only `ID` is the name |
 | `Bare model id` | 裸模型 ID | | #561's ruling, name-shaped; 裸模型 follows the mainland register for bare metal (裸金属), so the engine's own id keeps `ID` |
 | `Bare model ids` | 裸模型 ID | | the plural of the row above; Chinese does not mark the plural here, and both spellings print the same name |

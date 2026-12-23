@@ -1169,7 +1169,7 @@ async def refusals_by_model(
 ) -> list[dict]:
     """Out-of-queue refusals (#133) grouped by the model/profile name the client asked for:
     refusal count per class and the last occurrence — the per-model refusal rate the hourly
-    error timeline motivates but cannot attribute by itself. A refused virtual-profile pick
+    error timeline motivates but cannot attribute by itself. A refused virtual model pick
     is keyed by the profile name (the refusal happened before the profile's members were
     consulted), which is exactly what "which profile is capacity-starved?" needs.
 
@@ -1565,7 +1565,7 @@ async def most_used_models(
 
     #334's demand input: a router-wide count and nothing else — no session history, no per-user
     signal, no prediction. Counted on `model_resolved` rather than `model_requested` because the
-    answer must name the engine model a machine would load, and a virtual profile or alias is not
+    answer must name the engine model a machine would load, and a virtual model or alias is not
     one. Ties break on the model id so a cadence ranks the same list twice rather than alternating.
     """
     rows = (
@@ -3265,7 +3265,7 @@ async def speed_report(
     """Tokens-per-second at three granularities: per model, per server, per (server, model).
 
     Per-model-on-server groups by ``model_resolved`` — the concrete model actually served — not
-    ``model_requested`` (which may name a virtual profile). Returns the three lists plus the
+    ``model_requested`` (which may name a virtual model). Returns the three lists plus the
     ``window`` start and the ``min_samples`` gate so callers can reason about confidence.
     ``min_text_tokens`` (#216) is the completion-token floor a sample must clear to count towards a
     generation rate, reported back alongside ``min_samples`` so a surface can say *why* a rate is
@@ -4442,7 +4442,7 @@ async def leaderboard_models(
     used" stays true after the flag is set.
 
     Grouped on `model_requested`, the name the client asked for, because that is the name on the
-    board a reader recognises; `model_resolved` would name an engine model behind a virtual profile
+    board a reader recognises; `model_resolved` would name an engine model behind a virtual model
     and put a different thing on the page than the one the request asked for.
     """
     hidden = await _leaderboard_hidden_user_ids(db)

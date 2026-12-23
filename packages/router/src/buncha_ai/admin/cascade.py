@@ -1,7 +1,7 @@
 """Soft-deletion and account-lifecycle helpers (§16.8).
 
 Deleting an entity must never destroy analytics history. Servers, users, and (since
-#168 gap 2) virtual profiles are tombstoned — ``deleted_at`` stamped, secrets wiped,
+#168 gap 2) virtual models are tombstoned — ``deleted_at`` stamped, secrets wiped,
 status deactivated — rather than removed, and client keys are revoked rather than
 deleted. Because the parent rows survive, ``RequestLog`` and ``ServerMetrics`` keep
 their server / key / user attribution, and the §9 foreign keys (declared without ON
@@ -83,7 +83,7 @@ async def tombstone_server(db: AsyncSession, server_id: int) -> None:
 
 
 async def tombstone_profile(db: AsyncSession, profile_id: int) -> None:
-    """Deactivate a virtual profile; keep the row and name for analytics (#168 gap 2).
+    """Deactivate a virtual model; keep the row and name for analytics (#168 gap 2).
 
     Mirrors ``tombstone_server`` semantics: stamp ``deleted_at`` — which excludes the pool
     from routing resolution (via ``profile_is_accessible``), from the REST/SSR lists, and
@@ -124,7 +124,7 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     unusable: a unique tombstone username, no email, an unverifiable password hash,
     and ``is_admin``/``is_active`` cleared. Their client keys are revoked (kept, so
     per-key stats survive), their servers are tombstoned (kept, so per-server stats
-    survive), and their virtual profiles are tombstoned with grant rows wiped (#168
+    survive), and their virtual models are tombstoned with grant rows wiped (#168
     gap 2). Admin API tokens are left in place but become inert.
 
     #292 is why the tombstone clears ``deleted_at`` and not just ``is_active``: a *suspended*
@@ -177,7 +177,7 @@ async def deactivate_user(db: AsyncSession, user_id: int) -> None:
     ).all():
         await tombstone_server(db, server.id)
 
-    # Tombstone (do not delete) their virtual profiles; their grant rows are wiped too.
+    # Tombstone (do not delete) their virtual models; their grant rows are wiped too.
     for profile in (
         await db.exec(
             select(VirtualProfile).where(

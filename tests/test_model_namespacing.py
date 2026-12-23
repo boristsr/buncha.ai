@@ -431,7 +431,7 @@ def test_models_page_lists_bare_ids_grouped_and_excludes_virtual():
         # Slice to just the bare section (the intro paragraph also mentions "Virtual profiles",
         # so anchor on the <h2> headings, not the bare words).
         start = html.find("<h2>Bare model ids")
-        end = html.find("<h2>Virtual profiles")
+        end = html.find("<h2>Virtual models")
         assert start != -1 and end != -1 and end > start
         bare = html[start:end]
 

@@ -99,7 +99,7 @@ async def create_key(
 
     The plaintext `key` appears once in the response and is stored only as SHA-256, so it cannot be
     recovered: a lost key is revoked and replaced, never looked up. Any **active** logged-in account
-    may mint one, and it belongs to that account: which servers and virtual profiles it may reach is
+    may mint one, and it belongs to that account: which servers and virtual models it may reach is
     what that account owns or has been shared, decided per request (#10.3). A deactivated account is
     refused 403 (#292) — its existing keys are already refusing inference, so minting one would hand
     out a credential that cannot work, and revoking what it holds stays available. `priority` (low / medium / high) bounds
@@ -388,7 +388,7 @@ async def key_snippets(
     understands with the rest as a comment, and the generic curl body. That lookup needs the
     qualified id, un-tombstoned rows, and a server **this key** may route to — the authorized set
     eligibility resolves for the key, not the caller's own servers (#350), so a model shared to the
-    key's owner still receives its pins. A bare model id, or a virtual profile id, renders plain
+    key's owner still receives its pins. A bare model id, or a virtual model id, renders plain
     snippets with no note that nothing was injected.
     ``include_models`` writes every id this key addresses into OpenCode's ``models`` block (#350):
     OpenCode discovers nothing for a custom OpenAI-compatible provider, so that block is the only

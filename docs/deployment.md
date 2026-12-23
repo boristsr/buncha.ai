@@ -1498,7 +1498,7 @@ host that mounts the volume.
 a build change — the config export below, the two signing secrets, and the revision the file currently
 carries.
 
-Configuration (settings, servers, virtual profiles, model costs) can also be exported as
+Configuration (settings, servers, virtual models, model costs) can also be exported as
 JSON/YAML via `GET /admin/api/v1/config` and re-imported with `POST /admin/api/v1/config`
 (never secrets, users, keys, or logs — see `TechnicalPlan.md` §10.2). Re-importing a document with
 `?restore=true` (#286) is the *differential* restore: it writes configuration back across the owner

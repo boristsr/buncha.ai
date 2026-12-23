@@ -271,7 +271,7 @@ the app too.
 
 ### Wiping secrets on deletion
 
-Deleting a server, user, or (since #168 gap 2) virtual profile is a **soft tombstone** (§16.8),
+Deleting a server, user, or (since #168 gap 2) virtual model is a **soft tombstone** (§16.8),
 not a hard delete — analytics history is preserved — but every secret attached to the entity
 is wiped at tombstone time:
 
@@ -284,7 +284,7 @@ is wiped at tombstone time:
   `deleted_at` is stamped — which is what makes every credential inert. Since #292 the auth layer
   reads `deleted_at`, not `is_active`, for that decision: a *merely suspended* account now signs in
   and keeps its admin token resolving, so only deletion means "credential-inert" (§4).
-- **Virtual profile (#168 gap 2):** pools carry no secrets, so tombstoning stamps `deleted_at`
+- **Virtual model (#168 gap 2):** pools carry no secrets, so tombstoning stamps `deleted_at`
   and wipes every `ProfileUser` grant row (and, when the *owner's account* is deleted, also
   the tombstoned account's grants on foreign pools). A tombstoned pool resolves for nobody,
   releases its `(owner, name)` slot, and shows only as a badged tombstone card on the
@@ -364,7 +364,7 @@ socket, and "deleted" would come to mean two things. What that cascade does:
   replaced by the `deleted-<id>-<rand>` tombstone, `is_admin`/`is_active` cleared, `deleted_at` stamped —
   which is what makes admin API tokens, client keys and browser sessions inert (§2 "Wiping secrets on
   deletion"), and what `auth/deps.py` reads.
-- **Client keys are revoked, not deleted**, and **servers and virtual profiles are tombstoned, not
+- **Client keys are revoked, not deleted**, and **servers and virtual models are tombstoned, not
   removed**, so `ServerMetrics` and `RequestLog` keep their attribution and the §9 foreign keys are never
   orphaned. Grant rows (`ServerUser`, `ProfileUser`) go, and the live tunnel sockets close (#168 gap 1) —
   an erased account's agent cannot reconnect, unlike a suspended one. The erasure drops that account's
@@ -736,7 +736,7 @@ and the owner's edit trail did not grow.
 
 What the refusal says is part of the assertion, not incidental. A stranger gets the same *"no such
 object"* an owner gets for a row that does not exist (#141: a foreign object must not be
-distinguishable from a missing one), except on the virtual profiles, which have always answered
+distinguishable from a missing one), except on the virtual models, which have always answered
 *"not yours"* (403), and on model capacity, which answers #83's *"No live server offers this model"*
 — true of the caller, and worded so it cannot name the account that does offer it. Pages refuse with
 their own redirect and an error flash (#229), never a page of JSON. Eight rows are the pages an
@@ -793,7 +793,7 @@ So a suspension is now a **gate on live account state**, never a write to the fl
 |---|---|
 | Routing to any server the account owns — its own, and every grantee's | `proxy/eligibility.inactive_owner_ids`, one query per request; `is_live`/`_is_live` take an explicit `owner_active` so no caller can default a parked server to live |
 | Its client keys authenticating on `/v1` | `auth/keys.py` (bounded by the ≤60 s cache window above) |
-| Creating a server, minting a client key, creating a virtual profile, minting an admin API token, regenerating a tunnel credential, enabling a server, adding a notification channel, adding a routing exclusion | `auth/deps.require_active_account` on the REST routes, `_refuse_suspended_write` on the panel forms (#956 added the two Profile doors that had the REST gate and not the page one, including *Send a test*, which dials the stored target); `admin/cascade.owner_account_active` keeps the enable guard. Revoking stays open on every credential, including `DELETE /admin/api/v1/tokens/{id}` (#356) — a parked account keeps the levers that reduce its exposure |
+| Creating a server, minting a client key, creating a virtual model, minting an admin API token, regenerating a tunnel credential, enabling a server, adding a notification channel, adding a routing exclusion | `auth/deps.require_active_account` on the REST routes, `_refuse_suspended_write` on the panel forms (#956 added the two Profile doors that had the REST gate and not the page one, including *Send a test*, which dials the stored target); `admin/cascade.owner_account_active` keeps the enable guard. Revoking stays open on every credential, including `DELETE /admin/api/v1/tokens/{id}` (#356) — a parked account keeps the levers that reduce its exposure |
 | The health cycle probing or re-probing its engines, and `POST /servers/{id}/refresh` | `monitor/health.py` skips the server **without advancing the offline backoff** (#32 — a suspension says nothing about the machine), `proxy/discovery.discover_server` returns before dialling, and both surfaces answer `403` rather than `502`/unreachable |
 | A model hosted only on a parked fleet | `403 owner_disabled` (§9) with no `Retry-After`: retrying cannot change an account's state. A model with at least one genuinely retryable host still answers `503` `model_unavailable` (#64's "retrying is honest" rule) |
 | Its administrative authority — every door that lets one account act on another's objects | `auth/account_state.admin_authority_holds`, read by `require_admin`, `_require_admin_page` **and every owner-or-admin helper and fleet-wide scope** (`#944`, see below). Safe because the last-active-admin guard means an active administrator always exists (§10.4) |
@@ -807,7 +807,7 @@ if server is None or (server.owner_id != user.id and not user.is_admin):   # adm
 ```
 
 A suspended administrator therefore kept a working cookie or bearer token and kept another account's
-servers, client keys, virtual profiles, model params, capabilities and costs, fleet-wide analytics and
+servers, client keys, virtual models, model params, capabilities and costs, fleet-wide analytics and
 the request ledger. Every one of those decisions now asks `admin_authority_holds(user)` — 75 call sites
 across the admin modules — so the question has one answer. The amendment (#944, comment 29261) caught
 the last four that still read the flag: the Model Costs page's scope, the Model Params listing's scope,
@@ -1818,7 +1818,7 @@ import skips the key and logs `config_setting_skipped` with the reason.
 
 What an admitted keyless request can reach is the narrowest view the router has, because every
 access rule except `share_scope = all` is a grant to a *named account* and there is no account to
-ask about: only servers shared with everyone, no virtual profiles (not even one shared with
+ask about: only servers shared with everyone, no virtual models (not even one shared with
 everyone — a profile is a pool its owner chose), queue rank 10 below every credentialed request with
 its `x-priority` header ignored — and that tier cannot be granted to a key, so a client cannot mint
 its way into it or ask for it in a header — no connection pin, no Responses-API chain, no conversation

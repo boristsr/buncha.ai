@@ -15,7 +15,7 @@ models are unpriced is part of fleet cost reporting, while a normal user lists o
 they own. A grantee (#206) sees nothing about a server they do not own.
 
 A price is only meaningful on a row that can still route, so this surface treats a dead row the way
-#168 treats a deleted virtual profile (#229): the list hides it and every write refuses it with
+#168 treats a deleted virtual model (#229): the list hides it and every write refuses it with
 ``410``. "Dead" is either half of the pair — the model row tombstoned because its engine stopped
 advertising it (#88), or the server that hosts it deleted — which is the same rule the Costs page has
 used since #217, so the page and the API list the same rows for the first time. Nothing is deleted
@@ -61,7 +61,7 @@ async def _priceable_row(db: AsyncSession, row_id: int, user: User) -> tuple[Ser
     """Load a row this caller may price, or refuse it with the code that says why (#229, #243).
 
     404 for an id that never existed and 410 for one that exists but is dead — #168's split for
-    tombstoned virtual profiles, kept identical here so a client sees one vocabulary across the admin
+    tombstoned virtual models, kept identical here so a client sees one vocabulary across the admin
     API. Both halves of the pair are checked: a tombstoned model row is a model no engine advertises
     any more (#88), and a live row whose server is gone belongs to a machine that no longer exists, so
     either way a price written to it would route to nothing and appear on no page.

@@ -1312,5 +1312,5 @@ def test_the_documented_rules_match_the_code():
     auth_doc = (root / "docs" / "authentication.md").read_text(encoding="utf-8")
     assert "deactivated account cannot mint" in " ".join(auth_doc.split())
     assert "`DELETE /tokens/{id}` takes\n  `require_user`" in auth_doc or "require_user" in auth_doc
-    assert "Creating a server, minting a client key, creating a virtual profile, minting an admin API token" \
+    assert "Creating a server, minting a client key, creating a virtual model, minting an admin API token" \
         in security, "the security table's refusal list must name this mint (#356)"

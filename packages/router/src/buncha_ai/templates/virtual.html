@@ -25,7 +25,7 @@
   <h1>{% trans %}Virtual Models{% endtrans %}</h1>
   <p class="muted">
     {% trans trimmed username=user.username %}A virtual model is a pool of concrete model ids plus a strategy that picks which entry a request gets.
-    Request your own profiles by their namespaced id <code>{{ username }}/name</code>. Sharing one
+    Request your own virtual models by their namespaced id <code>{{ username }}/name</code>. Sharing one
     (scope <code>all</code>, or <code>specific</code> for named users) lets other users request it — over
     the pool entries hosted on servers they are allowed to use.{% endtrans %}
   </p>
@@ -48,7 +48,7 @@
     </form>
   </noscript>
 
-  <h2>{% trans %}Create a profile{% endtrans %}</h2>
+  <h2>{% trans %}Create a virtual model{% endtrans %}</h2>
   <form method="post" action="/virtual" class="card">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>{% trans %}Name{% endtrans %} 
@@ -160,10 +160,10 @@
         <small class="muted">{% trans %}No other users to share with.{% endtrans %}</small>
       {% endif %}
     </div>
-    <button type="submit">{% trans %}Create profile{% endtrans %}</button>
+    <button type="submit">{% trans %}Create virtual model{% endtrans %}</button>
   </form>
 
-  <h2>{% trans %}Profiles{% endtrans %}</h2>
+  <h2>{% trans %}Virtual models{% endtrans %}</h2>
   {% if profiles %}
     {# #916: the profile cards are a list, so the list carries the gap between them. The page's
        rhythm is the `<h2>`, and N cards under one h2 stacked flush without a rule of their own. #}
@@ -301,7 +301,7 @@
             <button type="submit">{% trans %}Save{% endtrans %}</button>
           </form>
           <form method="post" action="/virtual/{{ p.id }}/delete" class="inline"
-                data-confirm="{% trans name=public %}Delete profile {{ name }}?{% endtrans %}">
+                data-confirm="{% trans name=public %}Delete virtual model {{ name }}?{% endtrans %}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <button type="submit" class="link danger">{% trans %}Delete{% endtrans %}</button>
           </form>
@@ -324,14 +324,14 @@
     {% endfor %}
     </div>
   {% else %}
-    <p class="muted">{% trans %}No virtual profiles yet. Create one above.{% endtrans %}</p>
+    <p class="muted">{% trans %}No virtual models yet. Create one above.{% endtrans %}</p>
   {% endif %}
   {% if tombstones %}
     {# #168 gap 2: tombstoned profiles live in their own collapsed, badged section below
        (the #95 server-page design), never interspersed. Immutable: no editor, no picker,
        no delete form — only the name, id, and pool stay visible for recognizability. #}
     <details class="deleted-profiles">
-      <summary>{% trans count=tombstones | length %}Deleted profiles ({{ count }}){% endtrans %}</summary>
+      <summary>{% trans count=tombstones | length %}Deleted virtual models ({{ count }}){% endtrans %}</summary>
       {% for p in tombstones %}
         <div class="card server-deleted">
           <div class="server-head">

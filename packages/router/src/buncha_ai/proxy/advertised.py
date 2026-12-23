@@ -16,7 +16,7 @@ The rules here are the router's own decisions restated, not new ones:
   drops its models from an OpenAI listing;
 * a tombstoned row is not presented (#88) and a model its server's availability mode hides is not
   presented (#99) — neither is routable, so neither may be offered as a copyable id;
-* virtual profiles appear on the OpenAI door only: they are router constructs, not engine models,
+* virtual models appear on the OpenAI door only: they are router constructs, not engine models,
   and the Messages listing deliberately omits them (#163, ``docs/anthropic.md`` §11);
 * the modality facts an id may present are the engine's own ``architecture`` object for a concrete id,
   and for an id several machines answer for, only the modalities every one of them published
@@ -52,15 +52,15 @@ class AdvertisedEntry:
     """One advertised id exactly as the listing presents it.
 
     ``rows`` is whatever answers for the id: its own row when it is a concrete model, the pool's
-    dispatchable members when it is a virtual profile. That set is what decides the capabilities and
+    dispatchable members when it is a virtual model. That set is what decides the capabilities and
     the context window the id may claim — see ``advertised_view``.
     """
 
     public_id: str
     # Server name for a concrete id, profile owner's username for a pool: the listing's `owned_by`.
     owner: str
-    model_id: str | None      # bare engine id; None for a virtual profile
-    server_id: int | None     # hosting server; None for a virtual profile
+    model_id: str | None      # bare engine id; None for a virtual model
+    server_id: int | None     # hosting server; None for a virtual model
     rows: list[ServerModel]
     updated_at: datetime | None   # the concrete row's update; None for a pool
     strategy: str | None = None   # pool strategy; None for a concrete row
@@ -71,7 +71,7 @@ def advertised_view(rows: list[ServerModel], protocol: str) -> tuple[dict[str, b
     """What one advertised id may claim on ``protocol``: its capabilities and its context window.
 
     A single row answers for itself. Several — a bare id hosted on more than one server, or a
-    virtual profile's pool — answer as what every host agrees to: a capability is claimed only when
+    virtual model's pool — answer as what every host agrees to: a capability is claimed only when
     every host that answered claims it, denied when any host denies it, and absent while one host has
     not answered (`capabilities.merge_views`, intersection since #800), while the window is the
     smallest across hosts, because routing does not narrow by context and anything larger is a lie

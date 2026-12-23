@@ -223,7 +223,7 @@ def _copyable_ids(fragment: str) -> set[str]:
 def _requestable_ids(html: str) -> set[str]:
     """Every id the page offers to copy: the concrete rows plus the profile ids listed beside them."""
     concrete = _section(html, "Requestable now", "<h2>Bare model ids")
-    pools = _section(html, "Virtual profiles", "</main>")
+    pools = _section(html, "Virtual models", "</main>")
     return _copyable_ids(concrete) | _copyable_ids(pools)
 
 
@@ -532,7 +532,7 @@ def test_the_messages_view_says_a_pool_still_resolves_on_that_wire():
         _seed_model(sid, f"served-{tag}")
         _seed_profile(_admin_id(), f"alias-{tag}", [f"mb-pool-{tag}/served-{tag}"])
 
-        pools = _section(c.get("/models?protocol=anthropic").text, "Virtual profiles", "</main>")
+        pools = _section(c.get("/models?protocol=anthropic").text, "Virtual models", "</main>")
         assert "gap in the listing, not in the wire" in pools
         assert "resolves through the same protocol-filtered path" in pools
         assert "lists concrete engine models only" in pools, "the old true sentence still has to be true"
@@ -548,7 +548,7 @@ def test_the_profile_id_column_says_the_router_answers_it_on_either_door():
         _seed_model(sid, f"served-{tag}")
         _seed_profile(_admin_id(), f"tip-{tag}", [f"mb-tip-{tag}/served-{tag}"])
 
-        pools = _section(c.get("/models").text, "Virtual profiles", "</main>")
+        pools = _section(c.get("/models").text, "Virtual models", "</main>")
         assert "no engine answers it" not in pools
         assert "the router answers it on either door" in pools
 
@@ -568,4 +568,4 @@ def test_the_door_tooltip_explains_what_a_door_is_and_what_changing_it_means():
     assert "Anthropic Messages (/v1/messages)" in page
     assert "Switching the door re-answers this page" in page
     assert "only models an engine on that door can serve appear under Requestable now" in page
-    assert "a Messages request names concrete engine models only, never a virtual profile" in page
+    assert "a Messages request names concrete engine models only, never a virtual model" in page

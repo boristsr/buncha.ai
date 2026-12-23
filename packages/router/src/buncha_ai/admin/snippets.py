@@ -192,7 +192,7 @@ wire_api = "responses"  # router-native /v1/responses; use "chat" for older Code
             "The router speaks the Anthropic Messages API natively at /v1/messages for every "
             "server declared anthropic-capable (#163) — Claude Code connects directly, no shim. "
             "Model names must be ids the router resolves for this key: GET /v1/models with an "
-            "anthropic-version header lists them, and a virtual profile named as a Claude-style "
+            "anthropic-version header lists them, and a virtual model named as a Claude-style "
             "alias (docs/anthropic.md §10) can answer claude-* names with zero renaming."
         ),
         "snippet": """{key_export}
@@ -546,7 +546,7 @@ async def pinned_params(
     which the key can route to and would receive the router's defaults for, rendered a snippet with
     none of them. Returns None — and the snippets stay minimal — when no model is named, the id is
     not a qualified ``<server>/<model>``, its server is outside the key's set, or nothing is pinned.
-    A virtual profile id has no row of its own (#150 pins are per engine model), so it also
+    A virtual model id has no row of its own (#150 pins are per engine model), so it also
     renders plain."""
     if not public_model:
         return None

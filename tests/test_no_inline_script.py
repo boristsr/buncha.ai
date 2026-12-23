@@ -402,14 +402,14 @@ def test_every_confirmation_that_was_inline_is_now_attribute_markup() -> None:
                        "brings back exactly what they had enabled. They still sign in and manage "
                        "what they own.{% endtrans %}",
                        "{% trans name=u.username %}Delete {{ name }}? Their keys are revoked, their "
-                       "servers and virtual profiles are tombstoned, and request history is kept. "
+                       "servers and virtual models are tombstoned, and request history is kept. "
                        "It cannot be restored.{% endtrans %}",
                        "{% trans name=inv.name or inv.code %}Expire invite {{ name }} now?{% endtrans %}"],
         # #391 wrapped this one too, so the attribute carries the trans block rather than the bare
         # sentence — the same shape `keys.html` above. The public id still travels with the question,
         # which is what this guard is for: `Delete profile X?` names the profile being destroyed, and
         # a locale that reorders the sentence cannot lose the name.
-        "virtual.html": ["{% trans name=public %}Delete profile {{ name }}?{% endtrans %}"],
+        "virtual.html": ["{% trans name=public %}Delete virtual model {{ name }}?{% endtrans %}"],
         # #294 added the tenth: an account erasing itself asks in the attribute and explains on the
         # page, so the question here is short and the consequence is the paragraph above it.
         # #391 wrapped it with `{{ _(...) }}` rather than `{% trans %}` — a one-line sentence with no
@@ -488,7 +488,7 @@ def test_the_prose_asks_about_the_thing_being_destroyed():
     pages = _pages()
     assert "Client keys, admin API tokens and tunnel agent connections keep working" in pages["/settings"]
     assert "Its metrics and history are kept" in pages["/servers"]
-    assert "Their keys are revoked, their servers and virtual profiles are tombstoned, and request " \
+    assert "Their keys are revoked, their servers and virtual models are tombstoned, and request " \
         "history is kept. It cannot be restored" in pages["/users"]
     # #292 rewrote the disable confirmation, because the sentence it told was false: nothing is
     # written to the account's servers, and the account does not lose its own pages.
@@ -506,7 +506,7 @@ def test_the_prose_asks_about_the_thing_being_destroyed():
         _login_as(own, _seed(uuid.uuid4().hex[:8])["off"], USER_PASS)
         own_profile = own.get("/profile").text
     assert 'action="/profile/delete"' in own_profile
-    assert "Your keys are revoked, your servers and virtual profiles are tombstoned, and request " \
+    assert "Your keys are revoked, your servers and virtual models are tombstoned, and request " \
         "history is kept" in own_profile
     assert "This cannot be undone" in own_profile
 

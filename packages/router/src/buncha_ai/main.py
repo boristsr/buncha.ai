@@ -161,7 +161,7 @@ async def lifespan(app: FastAPI):
 
     await bootstrap_admin()
 
-    # First-boot seed from data/config.yaml (§10.2): settings/servers/virtual profiles.
+    # First-boot seed from data/config.yaml (§10.2): settings/servers/virtual models.
     await seed_config_from_yaml()
 
     # Runtime settings overrides (§6.2): apply persisted values to the cached Settings

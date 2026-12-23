@@ -1,4 +1,4 @@
-"""Virtual-model profile CRUD (§6.5, §10.1).
+"""virtual model CRUD (§6.5, §10.1).
 
 A profile is a user-owned, shareable pool of concrete model ids plus a strategy. Routing reads
 these rows live on every request, so edits take effect immediately. Entries are stored as an

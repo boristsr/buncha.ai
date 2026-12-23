@@ -10,7 +10,7 @@ whichever engine you have registered. An endpoint being listed here means the ro
 it and knows how to route it; whether a request succeeds still depends on the engine.
 
 This document covers the **client** (`/v1`) surface inference callers hit. To configure the
-router itself — register servers, keys, virtual profiles, settings, including from an AI agent —
+router itself — register servers, keys, virtual models, settings, including from an AI agent —
 see the admin REST API guide, [`docs/admin-api.md`](admin-api.md).
 
 ---
@@ -260,7 +260,7 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
 ## 4. Model resolution
 
 - `server/model` pins to that server's copy of the model.
-- `username/profile` resolves a virtual profile.
+- `username/profile` resolves a virtual model.
 - A bare id matches concrete models first, then a uniquely-named shared profile.
 - **The prefix folds; the model half does not (#797).** `box-anon/llama-3` reaches the machine advertised
   as `box-anon/llama-3`, and `ALICE/Fast` the pool offered as `alice/fast`: #677 ruled a name is one name
@@ -270,7 +270,7 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   registers a server whose name is that org in some case, which is the cost the ruling accepted.
   Everything after the first slash is the engine's identifier and is compared byte-for-byte, the catalog
   keeps offering the stored spelling, and the request log records the string the client sent.
-- **Virtual profiles prefer the model last used on a server** (#82). Models unload on engines over
+- **Virtual models prefer the model last used on a server** (#82). Models unload on engines over
   time, so when a profile resolves to a concrete model on a given server, the router biases toward the
   model that most recently served a request successfully there (a short-lived signal, TTL
   `last_used_model_ttl_s`, default 300s) when that model is still offered by the server — falling back
@@ -284,7 +284,7 @@ traffic (#208). The realtime socket takes the same header on its upgrade handsha
   and that is the rule rather than an inconsistency to fix: the pointer has nothing to contribute. Send the
   field yourself if you want one value every time; a value you sent is never overwritten. Where defaults
   live and who may write them is `docs/admin-api.md` § *Model generation params*.
-- **A virtual profile never widens a private key (#712).** A pool chooses *which models* a request is
+- **A virtual model never widens a private key (#712).** A pool chooses *which models* a request is
   asked for, never *which machines* are allowed to answer: the entries are resolved inside the caller's
   authorization envelope, so a key with `privacy_mode` sees only its own servers serving them and gets
   the 404 below when none of them does. The router does not quietly route a private key onto the
@@ -473,7 +473,7 @@ version, measured host, quoted date, and nothing settled for a build the fleet h
 The one exemption is a caller that **names the machine**: `gpu-box/llama-3-8b` asks for that host, not for
 a host that supports the surface, so the request is sent there and the engine answers the client itself —
 byte-for-byte the exchange #327 replaced. A bare id is not a named machine, and neither is the router's own
-sticky pin (`pin_ttl_s`) or a virtual profile's pool pin: those are this router's bookkeeping and its
+sticky pin (`pin_ttl_s`) or a virtual model's pool pin: those are this router's bookkeeping and its
 owner's choice, not the caller's request. A turn carrying `previous_response_id` is the one hard route that
 is not narrowed (§6.8): the conversation state it continues exists only on the machine that produced that
 id, so sending the turn elsewhere would strand the chain — and in practice that host answers the Responses
@@ -647,7 +647,7 @@ the same conditions in the Anthropic envelope — §10.)
 | `model_not_found` | 404 | No authorized server hosts that model — or its host blocks it under the #99 availability control (§4), or a sticky chain's model was blocked after the chain was created. A private key's version of this sentence names its own restriction, because for that credential the restriction *is* the reason (#699, §4). |
 | `model_unavailable` | 503 | Model is cached on a server the key may use, but that server is currently offline / degraded / disabled; `Retry-After` gives the next retry time (#32). The sentence adds which of the two the caller's own fleet is in — nothing in their view is online, or their live machines simply do not offer this model (#699, §4) — and says nothing about a machine the caller may not use. |
 | `capability_not_supported` | 400 | Every authorized server answers `false` for a capability this request needs (#64, §4). `param` is `model`, the message names the capability and why the request needed it, and no engine was contacted — an engine's own opaque "unsupported task type" never tells the client which capability it lacked. |
-| `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual profile (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211) — unless its caller had already hung up during that wait, which is recorded as `499 client_cancelled` on that machine instead (#361). |
+| `model_warming` | 503 | The warm gate (#103) refuses a request aimed at a model that is cold or mid-swap on the only server that can serve it. `Retry-After` says when to retry, and the refusal is recorded with the warming model even when the client named a virtual model (`proxy/router.py:1289-1299`). The refusal row is a null-server row (#133) and carries no load window; when the gate did touch the engine before refusing, the attempt it made leaves its own `warm_probe_failed` row carrying `warm_gate_ms` — the seconds spent on the load (#211) — unless its caller had already hung up during that wait, which is recorded as `499 client_cancelled` on that machine instead (#361). |
 | `model_load_failed` | 503 | A machine spent real time **failing to load** this model — a warm-up probe that ran long and failed, or a load the engine reported as `loading` whose wait (`warm_wait_timeout_s`) ran out — and is skipped while that failure is remembered for `warm_cooldown_s` (#312). A load is the expensive failure in this fleet, so the requests queued behind a doomed attempt are refused rather than each paying for another one; the skip happens before the slot, so this costs no queue time, no warm-up probe and no engine round trip, and leaves no attempt row. `Retry-After` is the rest of that window, which is why this is a different code from `model_warming`: a wait that can end, not a load in progress. Which machines is the operator's log line (`model_load_failed_all_candidates`), not this message — #206 withholds a foreign shared server's load state. The memory ends early when the engine reports the model resident, a request is served, a probe answers, or the server is rediscovered after an outage. |
 | `model_swap_cooldown` | 503 | The router declined to **make a single-model machine swap** in order to serve this request (#333). Two per-machine guards: a model this router evicted within `model_swap_cooldown_s` is not loaded back onto that machine (the ping-pong shape — two callers alternating between two models pay a load every turn and neither ever gets a warm answer), and no machine may make more than `model_swap_cooldown_max_swaps` router-caused swaps per `model_swap_cooldown_window_s`. Both bind only where a load requires eviction, so an idle engine bringing up its first model and a host that really holds several models pay nothing. Like #312's load-failure skip the candidate is passed over **before its slot**: no queue time, no warm-up probe, no engine round trip, no attempt row, and the walk moves to the next machine. `Retry-After` is the rest of the hold — the moment the oldest swap leaves the window for the rate guard — so this is a different code from `model_warming`, which promises a load that is happening. Neither guard may starve a caller: the ping-pong hold gives way to a waiter on that machine for that model that has already waited as long as the hold still has to run, and the rate cap gives way once the machine has served nothing for a whole window. Which machines, and which guard, is the operator's fact (`model_swap_cooldown_all_candidates`), not this message (#206). A third swap rule (#400's quiet period, §6) is **not** in this code: it queues on the machine rather than passing it over, so its cost appears as `queue_wait_ms`. |
 | `server_misconfigured` | 500 | A candidate's stored engine API key cannot be decrypted with any key this router accepts (#247) — so no engine was reached and the request cannot succeed until the config is fixed. The message names the server and the remedy (re-enter that server's engine key, or restore the previous `BUNCHA_AI_ENGINE_SECRET` in `BUNCHA_AI_ENGINE_SECRET_PREVIOUS`). There is deliberately **no** `Retry-After`: this is not load and not a cold model, and retrying cannot help. The attempt is recorded against that server as `error_class="decrypt_failed"`. |
@@ -729,7 +729,7 @@ pins ("not worth the pin when idle candidates sit behind it") applied to every c
 step one toward the single dispatch queue (#315), where what a machine can serve decides what a waiting
 request is handed to.
 
-The visible consequence for a virtual profile is that a pool entry's position is now a *preference*
+The visible consequence for a virtual model is that a pool entry's position is now a *preference*
 rather than a hard commitment while that machine cannot start: a `custom` pool listing a busy server
 first sends the request to the idle second entry, and `fastest`/`best` lose their first choice to an
 idle peer for the duration of the busy one's queue. The order still decides between machines that are
@@ -1068,7 +1068,7 @@ hosts; the router injects each engine's own credential in that wire's shape (Ant
 get both `x-api-key` and `Authorization`). `anthropic-version` and `anthropic-beta` ride
 through to the engine untouched; query strings are not routed.
 
-**Model names.** Concrete ids and `username/profile` virtual profiles all resolve as in §4. On
+**Model names.** Concrete ids and `username/profile` virtual models all resolve as in §4. On
 this door the JSON answer echoes the model name **as asked** — a profile named
 `claude-sonnet-4-5-20250929` lets Claude Code type Claude-style names with zero renaming,
 while the engine only ever sees the concrete pool id (RequestLog records both, #33; alias
@@ -1081,7 +1081,7 @@ request carries an `anthropic-version` header; without it the shipped OpenAI lis
 byte-identical. That header selects the **door**, not merely the shape (#192 comment 5017's gap 2,
 closed by #64): `GET /v1/models/{model}` retrieve renders the same shape *and* applies the same
 candidacy, so a model hosted only on OpenAI-only engines is not retrievable here either — it answers
-404 `not_found_error`, exactly as it is invisible in the listing — and a virtual profile, which this
+404 `not_found_error`, exactly as it is invisible in the listing — and a virtual model, which this
 listing deliberately omits, is not retrievable on this door at all.
 
 Every entry in **both** shapes carries `capabilities`, `context_length` and `architecture`, read for the

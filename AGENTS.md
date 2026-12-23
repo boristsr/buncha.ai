@@ -1,7 +1,7 @@
 # AGENTS.md — driving buncha.ai from an AI agent
 
 This file points an AI agent at the right contract for **operating** the router over
-its API (registering servers, keys, virtual profiles, settings). For *contributing to
+its API (registering servers, keys, virtual models, settings). For *contributing to
 the codebase* — editing the source, running the tests, adding a migration — see the
 development guide: [`docs/development.md`](docs/development.md).
 
@@ -56,7 +56,7 @@ development guide: [`docs/development.md`](docs/development.md).
     — the investigation order for a routing, capability or refusal problem on a live router: the
     maintainer's ruled first step (#735) is to check whether the problem happens on the **fully
     qualified model** or **only on the virtual model**, because that split says whether the fault is
-    in the backing engine or in the virtual-profile layer; the skill then points at where the
+    in the backing engine or in the virtual model layer; the skill then points at where the
     evidence lives (the requestlog's refusal reasons, `docs/routing.md` §4–§6, loadtest `probe`,
     `queue_guard`). Load it with the `skill` tool (id `router-debug`) or `@router-debug`.
 11. **Load-test tooling:** [`scripts/loadtest/README.md`](scripts/loadtest/README.md) — `list` / `probe` /

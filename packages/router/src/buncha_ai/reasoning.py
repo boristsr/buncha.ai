@@ -304,7 +304,7 @@ def offered_levels(rows: list[ServerModel]) -> tuple[list[str], bool]:
     an answer about the model, not the absence of one.
 
     #502 stores a menu per model row, but a client's id is not always one row: a bare id hosted on
-    several servers, or a virtual profile's pool, spreads it over machines whose templates answer
+    several servers, or a virtual model's pool, spreads it over machines whose templates answer
     differently. The client cannot choose which machine its request lands on — routing does not ask
     it — so the only menu it is safe to offer is the one every host accepts. Offering `#medium` because
     *one* host takes it is a variant the other host refuses, the exact half-fact #502 exists to stop,

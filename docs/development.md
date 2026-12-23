@@ -265,7 +265,7 @@ name.
 
 Match these when adding code; several are backed by DB constraints or shared helpers.
 
-- **Namespaced ids.** Virtual profiles and discovered models are namespaced (e.g. `server/model`)
+- **Namespaced ids.** Virtual models and discovered models are namespaced (e.g. `server/model`)
   so the same bare model name on two servers stays distinct. Reuse the existing helpers rather than
   hand-rolling separators.
 - **Surrogate ids.** Internal entities get an integer autoincrement primary key — SQLite's rowid

@@ -1397,7 +1397,7 @@ class RequestDayStats(SQLModel, table=True):
     day: str = Field(max_length=10, index=True)
     server_id: int = Field(default=0)
     # The model actually served, falling back to the one asked for (`coalesce(model_resolved,
-    # model_requested)`), which is what `usage_by_model` groups on. A virtual profile's name never
+    # model_requested)`), which is what `usage_by_model` groups on. A virtual model's name never
     # appears here: the resolved model is the thing that cost the engine's time.
     model: str = Field(default="", max_length=190)
     requests: int = Field(default=0)
@@ -1566,7 +1566,7 @@ class VirtualProfile(SQLModel, table=True):
 
 
 class ProfileUser(SQLModel, table=True):
-    """share_scope == specific: which users may request a virtual profile."""
+    """share_scope == specific: which users may request a virtual model."""
 
     __tablename__ = "profile_user"
     profile_id: int = Field(foreign_key="virtual_profile.id", primary_key=True)

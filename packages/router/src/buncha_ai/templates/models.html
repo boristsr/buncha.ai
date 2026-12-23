@@ -32,7 +32,7 @@
     {% trans %}Show:{% endtrans %}
     <a class="chip {% if view == 'key' %}chip-active{% endif %}" href="{{ href('key', protocol) }}">{% trans %}Requestable now{% endtrans %}</a>
     <a class="chip {% if view == 'all' %}chip-active{% endif %}" href="{{ href('all', protocol) }}">{% trans %}All known rows{% endtrans %}</a>
-    · <span title="{% trans trimmed %}A door is one client-facing API surface on this address. The router serves two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the door re-answers this page the way that door's GET /v1/models would — only models an engine on that door can serve appear under Requestable now, and a Messages request names concrete engine models only, never a virtual profile.{% endtrans %}">{% trans %}Door:{% endtrans %}</span>
+    · <span title="{% trans trimmed %}A door is one client-facing API surface on this address. The router serves two: OpenAI-compatible /v1 (chat, embeddings, images, audio and the rest of the OpenAI shape) and Anthropic Messages (/v1/messages). Switching the door re-answers this page the way that door's GET /v1/models would — only models an engine on that door can serve appear under Requestable now, and a Messages request names concrete engine models only, never a virtual model.{% endtrans %}">{% trans %}Door:{% endtrans %}</span>
     <a class="chip {% if protocol == 'openai' %}chip-active{% endif %}" href="{{ href(view, 'openai') }}">{% trans %}OpenAI /v1{% endtrans %}</a>
     <a class="chip {% if protocol == 'anthropic' %}chip-active{% endif %}" href="{{ href(view, 'anthropic') }}">{% trans %}Anthropic Messages{% endtrans %}</a>
     <span class="muted">({% if privacy %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}, as a privacy-mode key{% endtrans %}{% else %}{% trans %}as you, as a privacy-mode key{% endtrans %}{% endif %}{% else %}{% if viewing_as_other %}{% trans name=identity_label %}as {{ name }}{% endtrans %}{% else %}{% trans %}as you{% endtrans %}{% endif %}{% endif %})</span>
@@ -49,7 +49,7 @@
         <input type="search" name="as_user" value="{{ as_user }}" placeholder="{% trans %}username, blank means you{% endtrans %}">
       </label>
     {% endif %}
-    <label title="{% trans trimmed %}Privacy mode is the only thing that ever distinguishes a key from the account that owns it: such a key routes only to servers its owner owns. Sharing and profile access are per account, never per key.{% endtrans %}">
+    <label title="{% trans trimmed %}Privacy mode is the only thing that ever distinguishes a key from the account that owns it: such a key routes only to servers its owner owns. Sharing and virtual-model access are per account, never per key.{% endtrans %}">
       <input type="checkbox" name="privacy" value="on" {% if privacy %}checked{% endif %}>
       {% trans %}As a privacy-mode key{% endtrans %}
     </label>
@@ -209,7 +209,7 @@
       {% trans trimmed hours=speed_hours %}Each engine's own model id, without the <code>server/</code> prefix. One bare id hosted by several
       servers becomes a single row, with every server offering it named under <em>Servers</em>. A bare id is
       requestable on its own: the router resolves it across the servers your key may use and picks one, so
-      which machine answers is its choice. Virtual profiles are not listed here. <em>Tok/s avg</em> pools
+      which machine answers is its choice. Virtual models are not listed here. <em>Tok/s avg</em> pools
       every server offering that id (prefill / decode over the last {{ hours }} h).{% endtrans %}
     </p>
     {% if bare %}
@@ -239,7 +239,7 @@
       <p class="muted">{% trans %}No concrete models are advertised yet.{% endtrans %}</p>
     {% endif %}
 
-    <h2>{% trans %}Virtual profiles{% endtrans %}</h2>
+    <h2>{% trans %}Virtual models{% endtrans %}</h2>
     {% if protocol == 'anthropic' %}
       <p class="muted">
         {% trans trimmed %}The Anthropic Messages door lists concrete engine models only: a pool id is a router construct,
@@ -249,11 +249,11 @@
         back to OpenAI to see the pool ids this account may request.{% endtrans %}
       </p>
     {% elif profiles %}
-      <p class="muted">{% trans %}Request these as <code>username/profile</code>; the router picks a concrete model from the pool.{% endtrans %}</p>
+      <p class="muted">{% trans %}Request these as <code>username/name</code>; the router picks a concrete model from the pool.{% endtrans %}</p>
       <div class="table-scroll">
       <table class="data model-browser">
         <thead><tr>
-          <th title="{% trans trimmed %}A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It is listed on the OpenAI door only, because a pool has no engine-side display name and no discovery date to list — the router answers it on either door, so naming it in a Messages request resolves too.{% endtrans %}">{% trans %}Profile id{% endtrans %}</th>
+          <th title="{% trans trimmed %}A model id you invent rather than one an engine hosts: a client requests it and the router chooses among the concrete models behind the pool (§8). It is listed on the OpenAI door only, because a pool has no engine-side display name and no discovery date to list — the router answers it on either door, so naming it in a Messages request resolves too.{% endtrans %}">{% trans %}Virtual model id{% endtrans %}</th>
           <th title="{% trans trimmed %}How the pool ranks its members before it dispatches: `any` prefers a model already loaded, then free capacity, then the cheapest; `fastest` prefers a loaded model, then the highest throughput, then cost; `best` and `custom` take the order you set in the pool itself, because there the list order is the ranking (§8). No strategy puts a machine the router is currently avoiding first, so your order chooses who is tried first among the machines that can answer.{% endtrans %}">{% trans %}Strategy{% endtrans %}</th>
           {# `Owner` is a column header, so it keeps its word; `this account` is copy the page speaks in
              the cell below it, so it takes the word rules and comes back as `this ship` — the same
@@ -275,7 +275,7 @@
       </table>
       </div>
     {% else %}
-      <p class="muted">{% trans %}No virtual profiles yet.{% endtrans %}</p>
+      <p class="muted">{% trans %}No virtual models yet.{% endtrans %}</p>
     {% endif %}
   {% endif %}
 

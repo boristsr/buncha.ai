@@ -1,6 +1,6 @@
 """Short-lived per-server "last used model" signal (#82).
 
-Models unload on inference engines over time. When a virtual profile resolves to a concrete model on
+Models unload on inference engines over time. When a virtual model resolves to a concrete model on
 a given server, the pool may name a model that is no longer resident there, so the request fails or
 forces a slow reload. This registry remembers, per server, the concrete model that most recently
 served a request successfully — a known-good/loaded signal — so virtual-model selection can prefer it

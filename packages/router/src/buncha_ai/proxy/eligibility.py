@@ -727,7 +727,7 @@ async def profile_is_accessible(db: AsyncSession, user_id: int | None, profile: 
 
 
 async def accessible_profiles(db: AsyncSession, user_id: int | None) -> list[VirtualProfile]:
-    """Virtual profiles this user may request: own + share_scope==all + specific grants.
+    """Virtual models this user may request: own + share_scope==all + specific grants.
 
     ``None`` is #208's keyless caller: there is no account to own or be granted a profile, so the
     answer is empty without reading the table at all.
@@ -753,7 +753,7 @@ async def _match_model(
     matched as a bare engine id (which may itself contain slashes, e.g. ``org/model``).
 
     #327: the pinned branch is the caller naming a machine, so it is exempt from the route axis.
-    ``caller_named=False`` is how a virtual profile pool says otherwise — its entries may carry a
+    ``caller_named=False`` is how a virtual model pool says otherwise — its entries may carry a
     ``server/`` prefix, but that is the profile *owner* pinning a member, and the client in front of
     this request asked for an alias, not for that machine, so a host with no such route is still
     dropped.
@@ -1099,7 +1099,7 @@ async def resolve_candidates_full(
     requirements: Requirements | None = None, *, engine_path: str | None = None,
     client_path: str | None = None, trace: AdmissionTrace | None = None,
 ) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
-    """Concrete candidates (with their `ServerModel`) + the virtual profile, if any.
+    """Concrete candidates (with their `ServerModel`) + the virtual model, if any.
 
     Accepts both the namespaced form (``server/model`` or ``username/profile``) and the bare
     form. A ``server/`` prefix pins to that server; a ``username/`` prefix resolves that user's
@@ -1183,7 +1183,7 @@ async def resolve_candidates_full(
             if cands:
                 return cands, None
             raise await _fail([requested])
-        # 2) A prefix naming a user resolves their shared virtual profile `<username>/<name>`.
+        # 2) A prefix naming a user resolves their shared virtual model `<username>/<name>`.
         owner_profile = await _profile_by_prefixed_name(db, principal, prefix, rest)
         if owner_profile is not None:
             out = await _profile_candidates(
@@ -1201,7 +1201,7 @@ async def resolve_candidates_full(
             return cands, None
         raise await _fail([requested])
 
-    # Bare id: concrete models first, then a virtual profile requested by its bare name.
+    # Bare id: concrete models first, then a virtual model requested by its bare name.
     cands = await candidates_for_model(db, servers, requested, protocol, requirements,
                                        engine_path=engine_path, trace=trace)
     if cands:
