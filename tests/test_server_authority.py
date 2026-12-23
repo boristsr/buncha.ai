@@ -33,6 +33,7 @@ import json
 import os
 import re
 import uuid
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
@@ -61,6 +62,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 USER_PASS = "passw0rd123"
 DEAD_ENGINE = "http://127.0.0.1:59999"
 OTHER_ENGINE = "http://127.0.0.1:59998"
+_CSS = Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai/static/style.css"
 
 
 def _login(client: TestClient) -> None:
@@ -473,6 +475,75 @@ def test_a_foreign_card_shows_the_owner_only_settings_disabled_and_saves_no_wron
         assert after.single_model_mode is True                 # a disabled box submits nothing
         assert after.allow_nested_router is True
         assert after.name == server.name
+
+
+def _css_declarations(selector: str) -> str:
+    """The body of the first `style.css` rule naming `selector`.
+
+    Deliberately a substring hunt rather than a CSS parser: what the callers ask is "does this rule say
+    this", and a parser would let a rewrite of the rule satisfy the test by moving the declaration
+    somewhere else. Pass a leading newline to anchor a short selector at the start of a line.
+    """
+    css = _CSS.read_text()
+    if selector not in css:
+        raise AssertionError(f"style.css has no rule naming {selector!r}")
+    brace = css.index("{", css.index(selector))
+    return css[brace + 1:css.index("}", brace)]
+
+
+def test_a_field_that_is_not_the_admins_to_move_looks_not_movable():
+    """#976: #671 greyed a foreign card's owner-only fields, and nothing on the screen showed it.
+
+    #671's marker was a dashed border plus a `--well` fill — on a control whose *editable* neighbours
+    are filled with `--well` and bordered in the same colour. Measured in Chromium on a rendered foreign
+    card, the disabled engine URL and the editable Max concurrent box beside it came back with the same
+    text colour rgb(23,29,38), the same fill rgb(238,241,245), and borders of the same colour
+    rgb(214,219,228) differing only in dash pattern. One pixel of dash pattern is not a signal, and the
+    maintainer's read of that card was the correct one: "nothing greys them out so it's visually clear
+    they are read only".
+
+    Pixels cannot be asserted from `TestClient`, so this pins the two things a suite can hold. First the
+    markup each viewer is handed: the fields are `disabled` for the admin and editable for the owner,
+    and the notice explaining them renders on the foreign card and not on the owner's own. Then the rule
+    those `disabled` attributes meet, which must differ from what an editable field is painted with —
+    not by dash pattern, but by giving up the well and the frame, by cursing the pointer, and by
+    restoring the value's own text fill (Blink paints a disabled control's text at 33 % alpha once the
+    native widget is gone, which is the trap that turned "grey it out" into "print nothing"). A checkbox
+    gets an outline because it has no frame to take away, and an unchecked read-only box would otherwise
+    be identical to an unchecked editable one.
+    """
+    _ensure_tables()
+    owner = f"own-vis-{uuid.uuid4().hex[:8]}"
+    with TestClient(app) as c:
+        _login(c)
+        uid = _create_user(c, owner)
+        sid = _seed_server(uid, connect_mode=ConnectMode.direct, single_model=True)
+        card = re.sub(r"\s+", " ", _card(c.get("/servers").text, sid))
+        assert f'name="engine_url" value="{DEAD_ENGINE}" disabled' in card
+        assert "readonly-note" in card, "a foreign card must carry the caption its inert fields need"
+        assert "The greyed fields below are shown" in card
+
+    with TestClient(app) as o:
+        _login_as(o, owner)
+        own = re.sub(r"\s+", " ", _card(o.get("/servers").text, sid))
+    assert f'name="engine_url" value="{DEAD_ENGINE}"' in own
+    assert f'name="engine_url" value="{DEAD_ENGINE}" disabled' not in own
+    assert "readonly-note" not in own, "an owner's own card has no inert fields to caption"
+
+    disabled = _css_declarations(".server-form input:disabled")
+    assert "var(--well)" not in disabled, (
+        "#671's no-op: every editable input is already filled with --well, so tinting a disabled one "
+        "with the same variable was the difference nobody could see"
+    )
+    assert "background: transparent" in disabled and "border-radius: 0" in disabled
+    assert "cursor: not-allowed" in disabled
+    assert "-webkit-text-fill-color" in disabled, (
+        "with the native widget gone, Blink's own :disabled rule paints the value at 33 % alpha"
+    )
+    assert "var(--well)" in _css_declarations("\ninput {"), (
+        "the editable baseline above is only meaningful while an editable field still takes --well"
+    )
+    assert "outline" in _css_declarations('input[type="checkbox"]:disabled')
 
 
 def test_a_foreign_card_never_orders_its_reader_to_do_the_owners_work():

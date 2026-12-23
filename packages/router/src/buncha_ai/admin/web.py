@@ -41,7 +41,7 @@ from ..auth.tokens import (
     key_prefix,
 )
 from ..capabilities import parse_flags, parse_overlay
-from ..command import generate_docker_command
+from ..command import PUBLIC_URL_DERIVED_WARNING, generate_docker_command, tunnel_ws_url_with_source
 from ..config import REPO_URL, get_settings
 from ..db import get_session_factory, session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
@@ -87,6 +87,7 @@ from ..models import (
 )
 from ..monitor import analytics
 from ..names import (
+    MAX_NAME_LEN,
     MIN_USERNAME_LEN,
     SLUG_HINT,
     is_generated_name,
@@ -181,6 +182,7 @@ from .digest import digest_text, human_ms
 from .display import status_display, status_note
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import identify_own_key, last_used_by_key, owner_names_by_key
+from .last_admin_guard import has_other_admin, reserve_admin_slot
 from .login_guard import (
     charge_key_identify,
     charge_login_address,
@@ -204,6 +206,7 @@ from .name_checks import (
     email_taken,
     fold_name,
     free_server_name,
+    pending_signup_by_name,
     profile_name_taken,
     server_name_taken,
 )
@@ -219,6 +222,7 @@ from .server_authority import (
     foreign_edit_refusal,
     latest_edits,
     params_applied_summary,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -320,6 +324,50 @@ def _cap_overlay_notes(raw: str | None) -> str:
 
 
 templates.env.filters["cap_overlay_notes"] = _cap_overlay_notes
+
+
+def _cap_overlay_badges(raw: str | None) -> list[dict[str, str]]:
+    """One badge per overlay verdict: scope, capability, and whether it is supported or an explicit no.
+
+    #1072: the same facts `_cap_overlay_notes` flattens into one line, split so the page renders each
+    verdict as its own chip with a tooltip naming how it ranks (#64: declared > observed > engine floor).
+    The text keeps the `scope: flag` / `scope: no flag` wording the existing surfaces promise.
+    """
+    overlay = parse_overlay(raw)
+    badges: list[dict[str, str]] = []
+
+    def add(scope: str, flags: dict[str, bool], *, declared: bool) -> None:
+        for flag in CAP_KEYS:
+            if flag not in flags:
+                continue
+            supported = flags[flag]
+            verdict = flag if supported else f"no {flag}"
+            if declared:
+                title = (
+                    f"Operator declaration on every door: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It overrides the engine's answer and any wire observation."
+                )
+            else:
+                title = (
+                    f"Observed on the {scope} wire: {flag} is "
+                    + ("supported" if supported else "not supported (explicit no)")
+                    + ". It outranks the engine's own answer but not an operator declaration."
+                )
+            badges.append({
+                "text": f"{scope}: {verdict}",
+                "css": "tag-supported" if supported else "tag-refused",
+                "title": title,
+            })
+
+    if overlay.declared:
+        add("declared", overlay.declared, declared=True)
+    for door in sorted(overlay.protocols):
+        add(door, overlay.protocols[door], declared=False)
+    return badges
+
+
+templates.env.filters["cap_overlay_badges"] = _cap_overlay_badges
 
 
 def _reasoning_notes(raw: str | None) -> str:
@@ -601,6 +649,7 @@ templates.env.filters["money"] = _money
 # the "At least N characters" hints on the signup, Users and profile pages state the server's own
 # rule instead of text kept in sync by hand.
 templates.env.globals["MIN_USERNAME_LEN"] = MIN_USERNAME_LEN
+templates.env.globals["MAX_NAME_LEN"] = MAX_NAME_LEN
 templates.env.globals["MIN_PASSWORD_LEN"] = MIN_PASSWORD_LEN
 
 router = APIRouter()
@@ -655,23 +704,66 @@ def _locale_choice_notice(stored: str | None) -> tuple[str, str]:
     return ("success", f"Language set to {i18n.locale_label(stored)}.")
 
 
+def _on_this_origin(value: str) -> bool:
+    r"""Whether `value` can only be read as a path on this origin (#963).
+
+    Three shapes have to fail, and the old single test caught one of them:
+
+    * a scheme or an authority — `https://evil.example/x`, and the protocol-relative `//evil.example`
+      a browser resolves against the current scheme;
+    * a **backslash**. `\evil.example` starts with a slash and is not `//`, so the previous guard
+      returned it, and Chrome, Firefox and Safari all normalise a backslash in a `Location` header
+      into a slash — which makes the response a redirect to another host while the router believes it
+      wrote a path on this one. That is a phishing shape the panel must not offer, even though the
+      form carries a CSRF token (#448): a token is trivial to obtain on any page of the panel.
+    * a **control character**. A tab, CR, LF or NUL inside the value is a header-splitting shape, not
+      part of a path, and nothing rejects it when the response header is written.
+
+    `urlsplit` decides the first shape rather than a prefix test, because there are several ways to
+    spell a host and a prefix test has to guess which one the caller picked. The query and fragment
+    survive: switching language should not lose the board or window someone was reading.
+    """
+    # Checked before stripping: a control character in the posted field means the caller did not
+    # send a path, and a stripped value would answer as though they had.
+    if not value or "\\" in value:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return False
+    value = value.strip()
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # `//[::1` and `http://[::1` are neither a path nor a whole host: `urlsplit` raises rather than
+        # answering, and a raise here is a 500 on a page whose only job is to set a language. Refusing
+        # is the answer the guard already gives a value it cannot read, and it is the safe one — the
+        # caller goes to `/`, not somewhere the router never decided on (#964's amendment names the
+        # same hole in the origin floor).
+        return False
+    if parts.scheme or parts.netloc:
+        return False
+    # `//host` reaches here with no scheme, and a browser turns it into one.
+    return value.startswith("/") and not value.startswith("//")
+
+
 def _locale_return_path(request: Request, candidate: str) -> str:
     """Where the language switch sends the viewer back, restricted to a path on this origin.
 
     The form carries the page it was pressed on, because switching language should not navigate
     anyone away from what they were reading. That makes the value caller-supplied, so it is checked
-    rather than trusted: a leading slash, not a protocol-relative `//host`, and no scheme or host —
-    an attacker who could get a viewer to post this form must not be able to send their browser
-    somewhere else with it. With no usable value, the referer's own path is the answer, and `/` is
-    the last resort.
+    rather than trusted — :func:`_on_this_origin` lists the shapes that must not come back. With no
+    usable value the referer's own path is the answer, judged by the same rule: a referer is
+    caller-supplied too, and its path can carry a backslash or a doubled leading slash that a
+    leading-slash test accepts as a path on this origin. `/` is the last resort.
     """
-    path = candidate.strip()
-    if path.startswith("/") and not path.startswith("//"):
-        return path
+    if _on_this_origin(candidate):
+        return candidate.strip()
     referer = request.headers.get("referer", "")
     if referer:
-        path = urlsplit(referer).path
-        if path.startswith("/") and not path.startswith("//"):
+        try:
+            path = urlsplit(referer).path
+        except ValueError:
+            return "/"          # an unparseable referer is no evidence of a page to return to
+        if _on_this_origin(path):
             return path
     return "/"
 
@@ -975,7 +1067,13 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
     the friendly check above and here, which is precisely the window this closes.
     """
     async with get_session_factory()() as session:
-        claim = await session.execute(
+        # `exec`, not `execute`: SQLModel deprecates its session's inherited `execute()`, and `ty`
+        # (the third gate, `make tycheck`) fails the build on it even though mypy passes. `exec()` is
+        # what the rest of this repo does for a write — `routing/pins.py::clear_persisted` reads
+        # `result.rowcount` off it the same way — and it keeps #947's two properties: the session is
+        # empty here, so autoflush writes nothing ahead of the claim, and the account insert below
+        # stays in this transaction.
+        claim = await session.exec(
             update(InviteCode)
             .where(InviteCode.code == code,
                    InviteCode.expires_at > utcnow(),
@@ -988,7 +1086,7 @@ async def _redeem_invite_for_account(code: str, username: str, email: str | None
         session.add(user)
         await session.flush()
         session.add(InviteUse(code=code, user_id=user.id))
-        await session.execute(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
+        await session.exec(update(InviteCode).where(InviteCode.code == code).values(used_by=user.id))
         await session.commit()
         return user
 
@@ -1127,10 +1225,12 @@ async def signup_submit(
         if not allow_public:
             general.append("Signup is invite-only right now — enter a valid invite code.")
         elif not auto_approve:
-            pending = (
-                await db.exec(select(PendingSignup).where(PendingSignup.username == username))
-            ).first()
-            if pending is not None:
+            # #677's fold, applied to the queue (#968). Comparing bytes here let `alice` queue beside
+            # `Alice`, which is the shadowing that rule exists to stop: two rows on the Users page that
+            # read as one account, and the second could never be approved because the approve door asks
+            # `account_name_taken()`, which is folded. The refusal wording is unchanged (#237).
+            queued = await pending_signup_by_name(db, username)
+            if queued is not None:
                 general.append("A signup request for that username is already pending approval.")
     else:
         # A valid invite code pre-approves the account: created immediately, valid for one sign-up.
@@ -1205,6 +1305,12 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     One read of the account's own rows, target names resolved beside them: the page shows a name,
     never a bare id, and a tombstoned target still resolves (server and user rows are tombstoned,
     not deleted, so the name survives for the entry to be read and removed by).
+
+    A server the viewer cannot see is the exception (#962). An entry can be created over REST by
+    `server_id` alone, so an account that guessed an id naming a machine it neither owns nor holds a
+    grant for would otherwise read that machine's name here — a name #206 withholds from it on every
+    other page. `analytics.server_is_visible()` is the same predicate the Analytics and Servers reads
+    use, and the row falls back to its id, which is still enough to remove the entry.
     """
     rows = (
         await db.exec(
@@ -1216,7 +1322,10 @@ async def _blacklist_view(db: AsyncSession, user: User) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
     for row in rows:
         if row.server_id is not None:
-            server = await db.get(Server, row.server_id)
+            visible = await analytics.server_is_visible(
+                db, row.server_id, user_id=user.id, is_admin=admin_authority_holds(user)
+            )
+            server = await db.get(Server, row.server_id) if visible else None
             entries.append({
                 "id": row.id,
                 "kind": "server",
@@ -1308,6 +1417,31 @@ async def profile_locale(
         clear_locale_cookie(response)
     else:
         set_locale_cookie(response, stored)
+    return response
+
+
+@router.post("/profile/sign-out-all")
+async def profile_sign_out_all(
+    request: Request,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Sign out every browser on this account (#1021, ruled 2026-12-23).
+
+    Distinct from `/logout` (this browser only): this stamps the same per-account cut-off a password
+    change uses, so every cookie issued before this click is refused from its next request. Admin API
+    tokens and client keys are separate credentials and keep working.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    user.sessions_invalidated_at = utcnow()
+    db.add(user)
+    await db.commit()
+    response = await _redirect(request, "/login", category="info",
+                               message="Signed out of all browsers.")
+    clear_session_cookie(response)
     return response
 
 
@@ -1480,7 +1614,7 @@ async def profile_delete(
     if not await verify_password_async(user.password_hash, password):
         return await _redirect(request, "/profile", category="error", message=SELF_DELETE_REFUSAL)
     refund_password_verify(user.id)
-    if await _has_other_admin(db, user):
+    if await reserve_admin_slot(db, user):              # #967, as on the Users page doors
         facts = await delete_account(db, user, user)
         response = await _redirect(request, "/login", category="success", message=facts.message())
         clear_session_cookie(response)  # the account this cookie belongs to no longer exists
@@ -1690,10 +1824,19 @@ async def _benchmark_cells(db: AsyncSession, server_ids: list[int]) -> dict[tupl
     English in Python would put untranslatable prose into a translated surface (#353).
     """
     rows = await benchmark.latest_benchmarks(db, server_ids)
+    requester_ids = {row.requested_by for row in rows.values() if row.requested_by is not None}
+    requester_names = (
+        {u.id: u.username for u in (
+            await db.exec(select(User).where(User.id.in_(requester_ids)))
+        ).all()}
+        if requester_ids else {}
+    )
     out: dict[tuple[int, str], dict[str, Any]] = {}
     for (server_id, model_id), row in rows.items():
         cell = {
             "at": row.at,
+            "requested_by": row.requested_by,
+            "requested_by_name": requester_names.get(row.requested_by),
             "ok": row.ok,
             "status": row.status,
             "note": row.note,
@@ -2214,8 +2357,9 @@ async def analytics_page(
     by_model = await analytics.usage_by_model(db, since=since, until=until, user_id=scope)
     by_user = await analytics.usage_by_user(db, since=since, until=until, user_id=scope)
     by_key = await analytics.usage_by_key(db, since=since, until=until, user_id=scope)
-    routing = await analytics.routing_report(db, since=since, until=until, user_id=scope)
-    routing_models = await analytics.routing_by_model(db, since=since, until=until, user_id=scope)
+    routing, routing_models = await analytics.routing_overview(
+        db, since=since, until=until, user_id=scope
+    )
     # #352: the pin-displacement shadow over the same period as every other table here, so the
     # cost of a flip can be read against the queue waits this page already quotes.
     flips = await analytics.flip_report(db, since=since, until=until, user_id=scope)
@@ -2338,11 +2482,18 @@ async def leaderboard_page(
     # or the first of those clicks would answer a wider question than the one they asked. Empty when the
     # board is un-narrowed, so no link carries a dangling `&model=`.
     model_query = f"&amp;model={quote(narrowed, safe='')}" if narrowed else ""
+    # The graph and the table are the same rows (#990): the bars are the leading entries of `rows`,
+    # sized against the leader. Assembled here rather than in the template because "which key of a
+    # board row holds this metric's figure" is the analytics module's knowledge — it is the same
+    # mapping `LEADERBOARD_METRICS` and `_LEADERBOARD_ORDER` encode for SQL — and a template that
+    # restated it would be a third copy to disagree when the next metric lands.
+    leaders, ranked_total = analytics.leaders_chart(rows, metric)
     return render(
         request, "leaderboard.html", user=user, window=window, metric=metric,
         metric_asked=metric_asked, metric_fell_back=bool(metric_asked) and metric_asked != metric,
         board=board_label,
         metrics=list(analytics.LEADERBOARD_METRICS),
+        leaders=leaders, ranked_total=ranked_total,
         rows=rows, period=_period_label(since, until), note=note,
         period_scope=_period_scope(since, until, window),
         view_query=_bounds_query(since, until, window),
@@ -2436,8 +2587,12 @@ async def profile_blacklist_add(
                 )
             )
         ).first()
-        if server_match is None:
-            errors.append(f"No live server is named \"{server_wanted}\".")
+        # #1017: a server the caller cannot see is refused with the same sentence as one that does
+        # not exist, so this form cannot distinguish "not live" from "not yours".
+        if server_match is None or not await analytics.server_is_visible(
+            db, server_match.id, user_id=user.id, is_admin=admin_authority_holds(user)
+        ):
+            errors.append(f"No server you can see is named \"{server_wanted}\".")
         elif (
             await db.exec(
                 select(UserBlacklist).where(
@@ -3270,6 +3425,7 @@ async def _owned_server(
 async def _render_servers(
     request, user, db, *, command=None, created_name=None, renamed_from=None, status_code=200,
     status="all", enabled="all", share_q="", nested_notice=None, nested_refused=False,
+    router_url_derived=False,
 ):
     servers = await _list_servers(user, db)
     models = await _server_models_map(db, servers)
@@ -3413,7 +3569,15 @@ async def _render_servers(
     # query for the whole page, newest edit per server. Only the owner is told: rows are filtered to
     # servers they own, so a grantee never reads another account's operating history (#206's read
     # rule), and an owner's own edits write no rows, so a clean server carries no line.
-    admin_edits = await latest_edits(db, [s.id for s in servers if s.owner_id == user.id and s.id is not None])
+    owned = [s for s in servers if s.owner_id == user.id and s.id is not None]
+    admin_edits = await latest_edits(
+        db,
+        [s.id for s in owned],
+        # #978: the owner's dismiss stamp per server, so a line they have dismissed stays gone until
+        # somebody edits the machine again. Only servers they own carry a stamp, because only they can
+        # see the line.
+        {s.id: s.edits_acknowledged_at for s in owned if s.edits_acknowledged_at is not None},
+    )
     return render(
         request, "servers.html", user=user, servers=servers, models=models,
         server_rows=server_rows,
@@ -3438,6 +3602,8 @@ async def _render_servers(
         route_matrix_map=route_matrix_map,
         node_preference=NODE_PREFERENCE,
         command=command, created_name=created_name, renamed_from=renamed_from,
+        router_url_derived=router_url_derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING,
         # #296: the nested-router outcome, said at the action rather than three minutes later on a tag.
         nested_notice=nested_notice, nested_refused=nested_refused,
         suggested_name=suggested_server_name(),
@@ -3503,6 +3669,57 @@ async def server_edit_trail(    request: Request,
         limit=_TRAIL_PAGE_LIMIT,
         mine=server.owner_id == user.id,
         deleted=server.deleted_at is not None,
+    )
+
+
+@router.post("/servers/{server_id}/edits/dismiss")
+async def server_edit_dismiss(
+    request: Request,
+    server_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """#978: stamps "I have read the administrator's changes to this machine" on the owner's server.
+
+    Owner only, not owner-or-admin. The card's line exists so an owner learns that somebody else
+    touched their machine; an administrator clearing it for them would remove the notice before the
+    person it is addressed to has read it, which is the opposite of what #243 D ruled. An administrator
+    who wants to see the trail has the trail page and the REST door, and needs no stamp.
+
+    Writes one timestamp and nothing else. The recorded rows are audit (#243 D) and stay readable
+    everywhere; a dismiss that cleared nothing says so with an `info` flash rather than claiming a
+    success the reader cannot see, the pattern `clear_sign_in_failures` uses.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    server = await _owned_server(server_id, user, db, include_deleted=True)
+    if server is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if server.owner_id != user.id:
+        return await _redirect(
+            request, "/servers", category="error",
+            message="Only the owner can dismiss this notice. The changes are recorded either way — "
+                    "you can read the full trail, but clearing the alert is the owner's decision.",
+        )
+    sid = server.id
+    if sid is None:
+        return await _redirect(request, "/servers", category="error", message="Server not found.")
+    latest = await latest_edits(db, [sid])
+    if not latest:
+        # Nothing to acknowledge: an owner's own edits write no rows, so a clean card never shows the
+        # line and reaching here means the card changed under the click.
+        return await _redirect(
+            request, "/servers", category="info",
+            message="There is nothing to dismiss on this server — no administrator has changed it.",
+        )
+    server.edits_acknowledged_at = utcnow()
+    await db.commit()
+    return await _redirect(
+        request, "/servers", category="success",
+        message=f"Hid the notice about {latest[sid]['actor_name']}'s changes. A later change "
+                "to this server shows it again.",
     )
 
 
@@ -3717,9 +3934,11 @@ async def servers_register(
         command = None
     else:
         command = generate_docker_command(get_settings(), token, engine_url, request, server.name, server.id)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request) if command else (False, False)
     return await _render_servers(request, user, db, command=command, created_name=name,
                                  renamed_from=renamed_from, nested_notice=nested_notice,
-                                 nested_refused=nested_refused)
+                                 nested_refused=nested_refused,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}")
@@ -4138,7 +4357,9 @@ async def servers_regenerate(
     if conn is not None:
         await conn.close(1000, "token regenerated")
     command = generate_docker_command(get_settings(), token, server.engine_url, request, server.name, server.id)
-    return await _render_servers(request, user, db, command=command, created_name=server.name)
+    _, derived = tunnel_ws_url_with_source(get_settings(), request)
+    return await _render_servers(request, user, db, command=command, created_name=server.name,
+                                 router_url_derived=derived)
 
 
 @router.post("/servers/{server_id}/roll-name")
@@ -4256,15 +4477,13 @@ async def servers_set_enabled(
             reason="panel switch" if server.owner_id == user.id else "administrator")
     elif want_enabled and not was_enabled:
         return_to_service(server.id)
-    # #328: an enable is a save like any other, so it re-asks the engine the same questions
-    # *Refresh models* does. A row that sat disabled got no fresh answer while it was off — its
-    # models, context lengths and route verdicts are all as old as the switch — and putting it back
-    # into rotation is the moment the operator wants them current. The other direction is not a
-    # question for the engine: nothing routes to a disabled server, so probing it would spend
-    # engine time no request can use. A tunnel row is not probed by the switch in either direction,
-    # and that is not #636: its agent's discovery cycles keep running while the row is disabled
-    # (#245), so the switch has nothing left to learn, and with the agent away there is nobody to ask.
-    if want_enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # #328/#636/#1044: an enable is a save like any other, so it re-asks the engine the questions
+    # *Refresh models* does whenever the engine can be asked right now — direct rows always, tunnel
+    # rows whose agent is connected (#1044 removed the direct-only skip: a disabled row gets no
+    # periodic probes, so a re-enabled tunnel row would otherwise keep its stale list). The off
+    # direction asks nothing: nothing routes to a disabled server, so probing it would spend engine
+    # time no request can use. With the tunnel agent away there is nobody to ask.
+    if want_enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server.id, force_reprobe=True)
         await db.refresh(server)
     state = "enabled" if server.enabled else "disabled"
@@ -4382,6 +4601,7 @@ async def servers_benchmark(
         # Every refusal says which one it was, because the four have different answers: wait and press
         # again, raise the bound, or stop asking for a model this machine does not have.
         return await _redirect(request, "/servers", category="error", message=refused.message)
+    await record_benchmark_press(db, server, user, model, source=EDIT_SOURCE_WEB)
     if row.ok:
         # The flash names one figure and points at the column. A flash is read while the page reloads, so
         # the card is where the three figures belong — and a gap there prints as `—`, which a flash
@@ -5133,9 +5353,9 @@ async def _require_admin_page(request: Request, user: User | None):
         return await _redirect(request, "/", category="error", message="Admin access required.")
     # #292: administrative authority travels with the account's live state, not with the flag. A
     # suspended admin keeps their own pages — Servers, Keys, Profile — and loses the Users and
-    # Settings surfaces, where one account acts on everybody else's. `_has_other_admin` and
-    # `_ensure_not_last_admin` guarantee an active administrator always exists, so this can never be
-    # the router's lockout; the same rule is on the REST side in `auth/deps.require_admin`.
+    # Settings surfaces, where one account acts on everybody else's. `last_admin_guard` guarantees an
+    # active administrator always exists, so this can never be the router's lockout; the same rule is
+    # on the REST side in `auth/deps.require_admin`.
     if not admin_authority_holds(user):
         return await _redirect(request, "/", category="error", message=DISABLED_ADMIN_REFUSAL)
     return None
@@ -5255,7 +5475,9 @@ async def users_toggle_admin(
     target = await db.get(User, user_id)
     if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
-    if target.is_admin and not await _has_other_admin(db, target):
+    # #967: the decision is the reservation itself, so two administrators demoting each other at
+    # the same moment cannot both pass a count taken before either committed.
+    if not await reserve_admin_slot(db, target):
         return await _redirect(request, "/users", category="error", message="Cannot remove the last admin.")
     target.is_admin = not target.is_admin
     db.add(target)
@@ -5277,7 +5499,7 @@ async def users_toggle_active(
     target = await db.get(User, user_id)
     if target is None or target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User not found.")
-    if target.is_active and not await _has_other_admin(db, target):
+    if not await reserve_admin_slot(db, target):        # #967, as on the toggle above
         return await _redirect(request, "/users", category="error", message="Cannot deactivate the last admin.")
     # #292: the same function the REST half calls, so the panel cannot drift from it — the key-cache
     # flush, #276's session stamp on a reactivation, the `accountedit` row and the owner's
@@ -5313,7 +5535,7 @@ async def users_delete(
         )
     if target.deleted_at is not None:
         return await _redirect(request, "/users", category="error", message="User is already deleted.")
-    if not await _has_other_admin(db, target):
+    if not await reserve_admin_slot(db, target):        # #967, as on the toggles above
         return await _redirect(request, "/users", category="error", message="Cannot delete the last admin.")
     facts = await delete_account(db, target, user)
     return await _redirect(request, "/users", category="success", message=facts.message())
@@ -5345,17 +5567,49 @@ async def users_mint_token(
 
 
 async def _has_other_admin(db: AsyncSession, target: User) -> bool:
-    """True if removing target's admin/active status leaves at least one active admin."""
-    from sqlalchemy import func
+    """True if removing target's admin/active status leaves at least one active admin.
 
-    if not (target.is_admin and target.is_active):
-        return True
-    count = await db.scalar(
-        select(func.count()).select_from(User).where(
-            User.is_admin == True, User.is_active == True  # noqa: E712
-        )
-    )
-    return (count or 0) > 1
+    Read-only on purpose (#967): this is the hint that decides whether the Profile page shows the
+    erasure control (#294), and a page render must not take SQLite's write lock. The doors that
+    *change* something go through `reserve_admin_slot()`, which decides the same question inside the
+    statement it writes — the version of the rule a concurrent act cannot slip between.
+    """
+    return await has_other_admin(db, target)
+
+
+@router.post("/users/pending/deny-older")
+async def users_deny_pending_older(
+    request: Request,
+    days: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Bulk-deny pending signup requests older than N days (#1041).
+
+    Only `PendingSignup` rows are deleted — never a live account — and the form carries a confirm
+    step naming that boundary. Retention expiry (#1023) still bounds the queue on its own; this is
+    the operator's fast way to clear a backlog before it ages out.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+    try:
+        n = int((days or "").strip())
+    except ValueError:
+        n = 0
+    if n < 1 or n > 3650:
+        return await _redirect(request, "/users", category="error",
+                               message="Enter a whole number of days between 1 and 3650.")
+    cutoff = utcnow() - timedelta(days=n)
+    result = await db.exec(delete(PendingSignup).where(PendingSignup.requested_at < cutoff))
+    await db.commit()
+    count = int(result.rowcount or 0)
+    if count == 0:
+        return await _redirect(request, "/users", category="info",
+                               message=f"No pending requests are older than {n} day(s).")
+    return await _redirect(request, "/users", category="success",
+                           message=f"Denied {count} pending request(s) older than {n} day(s).")
 
 
 @router.post("/users/pending/{pending_id}/approve")
@@ -5643,9 +5897,12 @@ async def virtual_page(
         ) = await _share_candidates(db, q=share_q, exclude_rows=exclude_rows, is_admin=admin_authority_holds(user))
     # Known model ids on servers this user can route to, offered as prefixed `server/model`
     # ids so a pool entry can pin a specific server (or stay bare to span servers).
+    # #944: the pool page offers `server/model` ids from every machine this caller may route to, and
+    # an admin's principal spans the fleet. On the raw flag a suspended administrator was still
+    # offered another account's servers as pool candidates.
     principal = KeyPrincipal(
         key_id=0, user_id=user.id, priority=KeyPriority.medium,
-        privacy_mode=False, is_admin=user.is_admin,
+        privacy_mode=False, is_admin=admin_authority_holds(user),
     )
     servers = await authorized_servers(db, principal)
     server_names = {s.id: s.name for s in servers}
@@ -5672,8 +5929,11 @@ async def virtual_page(
     # Per-model offline highlight (#36): classify every pool entry against what a request would hit.
     all_entries = [m for pool in entries.values() for m in pool]
     entry_status = await _entry_availability(db, principal, all_entries)
+    # #992: each profile's stored generation defaults, rendered with the shared knob fieldset.
+    param_views = {p.id: _params_fields(stored_params(p)) for p in profiles}
     return render(
         request, "virtual.html", user=user, profiles=profiles, entries=entries,
+        fields=list(KNOWN_PARAM_FIELDS.values()), param_views=param_views,
         tombstones=tombstones,
         share_selected=share_selected, share_candidates=share_candidates,
         share_remaining=share_remaining, share_more=share_more, share_q=share_q,
@@ -5728,10 +5988,15 @@ async def virtual_create(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form()) or "{}"
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     profile = VirtualProfile(
         owner_id=user.id, name=name,
         strategy=strategy_choice or VirtualStrategy.any,
         entries_json=json.dumps([{"model": m} for m in models]),
+        params_json=params_json,
         share_scope=scope or ShareScope.owner,
     )
     db.add(profile)
@@ -5796,9 +6061,15 @@ async def virtual_update(
     scope, error = _enum_choice(ShareScope, share_scope, "share scope")
     if error is not None:
         return await _redirect(request, "/virtual", category="error", message=error)
+    try:
+        params_json = _profile_params_from_form(await request.form())
+    except ParamsError as exc:
+        return await _redirect(request, "/virtual", category="error", message=str(exc))
     if strategy_choice is not None:
         profile.strategy = strategy_choice
     profile.entries_json = json.dumps([{"model": m} for m in models])
+    if params_json is not None:
+        profile.params_json = params_json
     if scope is not None:
         profile.share_scope = scope
     db.add(profile)
@@ -5873,7 +6144,10 @@ async def model_costs_page(
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
         .order_by(Server.name, ServerModel.model_id)
     )
-    if not user.is_admin:
+    # #944: `is_admin` is the flag, `admin_authority_holds` is the rule. A suspended administrator
+    # keeps the flag, and this page reads the whole fleet on it — every account's prices, which is
+    # exactly the fleet-wide read #292 says an offboarded account no longer has.
+    if not admin_authority_holds(user):
         stmt = stmt.where(Server.owner_id == user.id)
     pairs = list((await db.exec(stmt)).all())
     total = len(pairs)
@@ -6104,7 +6378,7 @@ async def _visible_model_rows(db: AsyncSession, user: User) -> list[tuple[Server
         .join(User, User.id == Server.owner_id)
         .where(ServerModel.deleted_at.is_(None), Server.deleted_at.is_(None))
     )
-    if not user.is_admin:
+    if not admin_authority_holds(user):        # #944, as on the costs page
         stmt = stmt.where(Server.owner_id == user.id)
     return list((await db.exec(stmt.order_by(Server.name, ServerModel.model_id))).all())
 
@@ -6118,7 +6392,7 @@ async def _visible_model_row(
     server = await db.get(Server, row.server_id)
     if server is None or server.deleted_at is not None:
         return None
-    if not user.is_admin and server.owner_id != user.id:
+    if not admin_authority_holds(user) and server.owner_id != user.id:   # #944
         return None
     return row, server
 
@@ -6178,26 +6452,41 @@ def _param_input_text(value: object) -> str:
     return str(value)
 
 
-def _param_model_view(row: ServerModel) -> dict:
-    """Split a row's stored blob into the structured-field inputs' values and the advanced-JSON
-    remainder, plus the collapsed-summary chip — empty for a model that stores nothing, in which
-    case the card renders no chip at all (#170). A known knob holding something an input cannot
-    represent (an old hand-edited blob) rides in the advanced section and its input stays
-    Default — the next save forces it to resolve, so the structured view never silently drops
-    a stored value."""
-    stored = stored_params(row)
+def _params_fields(stored: dict) -> dict:
+    """Split a stored generation-params blob into the structured-field inputs' values, the
+    advanced-JSON remainder, and the collapsed-summary chip — shared by the Model params page and
+    the virtual-model cards (#992). A known knob holding something an input cannot represent (an
+    old hand-edited blob) rides in the advanced section and its input stays Default — the next
+    save forces it to resolve, so the structured view never silently drops a stored value."""
     values = {k: _param_input_text(v) for k, v in stored.items()
               if k in KNOWN_PARAM_FIELDS and _is_param_scalar(v)}
     extras = {k: v for k, v in stored.items() if k not in values}
     chips = [f"{k} {_param_input_text(v)}" if _is_param_scalar(v)
              else f"{k} {json.dumps(v, separators=(',', ':'))}" for k, v in stored.items()]
     return {
-        "row": row,
         "values": values,
         "extra_json": json.dumps(extras) if extras else "",
         "summary": " · ".join(chips),  # no stored defaults -> empty summary -> no chip (#170)
         "has_defaults": bool(stored),
     }
+
+
+def _param_model_view(row: ServerModel) -> dict:
+    """One model row's view for the Model params page (#170)."""
+    return {"row": row, **_params_fields(stored_params(row))}
+
+
+def _profile_params_from_form(form: Any) -> str | None:
+    """Parse the /virtual form's shared generation-params fields (#992).
+
+    Returns None when the submission carried none of the params inputs (an older/partial POST), so
+    an update that did not name them leaves the stored blob alone; otherwise runs build_params on
+    the same structured knobs + custom-fields box the Model params page uses.
+    """
+    if not (any(f"f_{key}" in form for key in KNOWN_PARAM_FIELDS) or "params_extra" in form):
+        return None
+    known_raw = {key: str(form.get(f"f_{key}") or "") for key in KNOWN_PARAM_FIELDS}
+    return build_params(known_raw, str(form.get("params_extra") or ""))
 
 
 @router.post("/model-params/{row_id}")

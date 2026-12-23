@@ -154,6 +154,23 @@ msgstr[1] "%(count)d unsupported routes"
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+#, python-format
+msgid "More about %(key)s"
+msgstr "More about %(key)s"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Default"
+msgstr "Default"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "Custom fields"
+msgstr "Custom fields"
+
+#: packages/router/src/buncha_ai/templates/_param_fields.html
+msgid "engine extras, JSON"
+msgstr "engine extras, JSON"
+
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
 msgid ""
@@ -522,6 +539,12 @@ msgid ""
 msgstr ""
 "Owned by %(name)s. As an admin you read this server in full: its capacity, "
 "load, models and metrics are all shown to you."
+
+#: packages/router/src/buncha_ai/templates/_server_stats.html
+#: packages/router/src/buncha_ai/templates/model_params.html
+#, python-format
+msgid "owned by %(name)s"
+msgstr "owned by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -1099,6 +1122,10 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Total tokens"
 msgstr "Total tokens"
+
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Total tokens: %(figure)s"
+msgstr "Total tokens: %(figure)s"
 
 #: packages/router/src/buncha_ai/templates/analytics.html
 msgid ""
@@ -2388,6 +2415,10 @@ msgstr "Keys"
 msgid "Tokens"
 msgstr "Tokens"
 
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Details"
+msgstr "Details"
+
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 #: packages/router/src/buncha_ai/templates/servers.html
@@ -3486,6 +3517,28 @@ msgstr ""
 "href=\"%(profile_url)s\">Change this on your Profile page</a>."
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid "Leaders"
+msgstr "Leaders"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+msgid ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+msgstr ""
+"Each bar is drawn against the leader's figure, so a half-length bar is half"
+" the leader."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+msgstr "Showing %(shown)s of %(total)s ranked; the table below lists them all."
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
+#, python-format
+msgid "The bars show: %(word)s"
+msgstr "The bars show: %(word)s"
+
+#: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "#"
 msgstr "#"
 
@@ -3789,28 +3842,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/model_params.html
 msgid "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
 msgstr "Filtered to one server — <a href=\"/model-params\">show all servers</a>."
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "owned by %(name)s"
-msgstr "owned by %(name)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-#, python-format
-msgid "More about %(key)s"
-msgstr "More about %(key)s"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Default"
-msgstr "Default"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "Custom fields"
-msgstr "Custom fields"
-
-#: packages/router/src/buncha_ai/templates/model_params.html
-msgid "engine extras, JSON"
-msgstr "engine extras, JSON"
 
 #: packages/router/src/buncha_ai/templates/model_params.html
 #, python-format
@@ -4759,6 +4790,26 @@ msgstr ""
 " and client keys keep working unless you tick the box above."
 
 #: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sessions"
+msgstr "Sessions"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out every browser signed in to this account?"
+msgstr "Sign out every browser signed in to this account?"
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+msgstr ""
+"This signs out every browser signed in to this account, including a copied "
+"session cookie. Admin API tokens and client keys keep working."
+
+#: packages/router/src/buncha_ai/templates/profile.html
+msgid "Sign out all browsers"
+msgstr "Sign out all browsers"
+
+#: packages/router/src/buncha_ai/templates/profile.html
 msgid "Agent tokens"
 msgstr "Agent tokens"
 
@@ -5463,20 +5514,6 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/requests.html
 msgid ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-msgstr ""
-"A row from another account that ran on a server you own keeps its timings "
-"and token counts — that is your load — and reads \"another user\" / "
-"\"another user's key\" instead of naming them. The client address stays: it"
-" is how you diagnose a server, and it identifies a network source, not an "
-"account here."
-
-#: packages/router/src/buncha_ai/templates/requests.html
-msgid ""
 "The ledger row for this attempt, and the link to the page that shows "
 "everything the router recorded about it — the shadow verdicts, the "
 "admission note in full, the conversation identity. A failover logs one row "
@@ -5821,8 +5858,10 @@ msgid ""
 "version, so the engine&#8217;s route table may have moved. "
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
 "reason here means the row is older than this record, so the router's state "
 "at dispatch is not recorded."
 msgstr ""
@@ -5834,8 +5873,10 @@ msgstr ""
 "version, so the engine&#8217;s route table may have moved. "
 "`forgotten_refresh` — a forced re-probe found the same engine, so the "
 "memory was cleared because someone asked for a fresh look. "
-"`forgotten_reset` — the server row was deleted, so the memory went with it."
-" `known` — the answer arrived while this attempt was already in flight. No "
+"`forgotten_reset` — the server row was deleted, so the memory went with it. "
+"`expired` — a 200-with-error gap&#8217;s 15-minute memory ran out, so the host "
+"is tried again. `known` — the answer arrived while this attempt was already "
+"in flight. No "
 "reason here means the row is older than this record, so the router's state "
 "at dispatch is not recorded."
 
@@ -6050,6 +6091,14 @@ msgstr ""
 #, python-format
 msgid "“%(old)s” was already taken, so this server was registered as “%(name)s”."
 msgstr "“%(old)s” was already taken, so this server was registered as “%(name)s”."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
+msgstr ""
+"This address came from your request; set public_url if you are behind a "
+"proxy."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Register a server"
@@ -6591,6 +6640,20 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Full edit history"
 msgstr "Full edit history"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+msgstr ""
+"Hide this line. Nothing is deleted: every change stays on the full edit "
+"history page and over the API, and a new change to this server shows this "
+"line again."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "Dismiss"
+msgstr "Dismiss"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Settings &amp; models"
@@ -7368,6 +7431,10 @@ msgid "Models you can route to"
 msgstr "Models you can route to"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+msgid "Model speed details"
+msgstr "Model speed details"
+
+#: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
 msgid ""
 "Auto-refreshed each health cycle; new models are enriched on first sight. "
@@ -7546,6 +7613,11 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "run incomplete"
 msgstr "run incomplete"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid "asked by %(name)s"
+msgstr "asked by %(name)s"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
@@ -9193,6 +9265,22 @@ msgstr "approve"
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "deny"
 msgstr "deny"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+msgstr ""
+"Deny every pending signup request older than this many days? Live accounts "
+"are not affected."
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny pending requests older than (days)"
+msgstr "Deny pending requests older than (days)"
+
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "Deny old pending requests"
+msgstr "Deny old pending requests"
 
 #: packages/router/src/buncha_ai/templates/users.html
 msgid "No pending requests."

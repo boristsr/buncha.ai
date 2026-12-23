@@ -303,6 +303,8 @@ def test_the_model_browser_shows_the_overlay_beside_the_engine_floor():
         assert "declared: no tools" in html, "a declared exclusion is the fact the operator added"
         assert "anthropic: no embedding" in html, "the door's own observation, named by its door"
         assert "no vision" in html, "an engine's explicit false is rendered, because #64 acts on it"
+        assert 'class="tag tag-supported" title="Operator declaration on every door: embedding is supported' in html
+        assert 'class="tag tag-refused" title="Observed on the anthropic wire: embedding is not supported' in html
 
 
 def test_the_server_card_shows_the_same_two_columns():

@@ -144,6 +144,12 @@ SWEEP: list[dict] = [
     {"method": "GET", "path": "/servers/{server_id}/edits", "kind": "page",
      "owner": 200, "stranger": (303, "redirect"), "body": None,
      "overrides": {"{server_id}": "page_server"}},
+    # #978: dismissing the card's administrator-edit line. The stranger is refused as everywhere else,
+    # and the owner gets its 303 because the fixture server carries a recorded edit for the sweep's
+    # owner — a dismiss of nothing would flash `info` instead, which is still a 303 either way.
+    {"method": "POST", "path": "/servers/{server_id}/edits/dismiss", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{server_id}": "page_server"}},
     {"method": "POST", "path": "/servers/{server_id}", "kind": "page",
      "owner": 303, "stranger": (303, "redirect"),
      # The body the card really posts. #755 makes Name, node type and share scope mandatory boxes, so

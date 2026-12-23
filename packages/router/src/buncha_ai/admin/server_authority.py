@@ -44,7 +44,9 @@ rather than refusing one, because there is nothing on that surface to refuse.
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from math import inf
 from typing import Any, Literal, cast
 
@@ -64,6 +66,7 @@ from ..models import (
     ShareScope,
     User,
     edit_source_label,
+    utcnow,
 )
 from ..notify import ServerEditedByAdmin, emit
 from ..proxy.eligibility import model_is_available
@@ -879,6 +882,44 @@ def params_applied_summary(model: str, moved: list[str]) -> list[str]:
     return [f"applied model '{model}' defaults to {len(moved)} other model(s): {listed}"]
 
 
+BENCHMARK_ACTION_PREFIX = "benchmarked model"
+
+
+async def record_benchmark_press(
+    db: AsyncSession, server: Server, actor: User, model: str, *, source: str,
+    now: datetime | None = None,
+) -> bool:
+    """Record a foreign administrator's benchmark press and batch the owner notification (#1038).
+
+    An admin may benchmark a machine they do not own, and #243's shape applies: every press writes a
+    durable `serveredit` row naming the actor and the model (an owner's own press writes nothing, as
+    with any other edit), while the `server_edited_by_admin` announcement is batched to **one per
+    server per rolling 24 hours** so a calibration sweep is not a notification storm. Returns whether
+    this press emitted the announcement.
+    """
+    if server.owner_id == actor.id:
+        return False
+    from ..models import ServerEdit
+
+    current = now or utcnow()
+    since = current - timedelta(hours=24)
+    recent = (
+        await db.exec(
+            select(ServerEdit.id).where(
+                ServerEdit.server_id == server.id,
+                ServerEdit.at >= since,
+                ServerEdit.changes_json.like(f"%{BENCHMARK_ACTION_PREFIX}%"),
+            ).limit(1)
+        )
+    ).first()
+    announce = recent is None
+    await record_edit(
+        db, server, actor, [], source=source,
+        action=f"{BENCHMARK_ACTION_PREFIX} '{model}'", announce=announce,
+    )
+    return announce
+
+
 async def record_edit(
     db: AsyncSession,
     server: Server,
@@ -984,8 +1025,18 @@ async def edit_history(db: AsyncSession, server_id: int, limit: int = 50) -> lis
     return [_row_out(row) for row in rows]
 
 
-async def latest_edits(db: AsyncSession, server_ids: list[int]) -> dict[int, dict[str, Any]]:
-    """The most recent recorded edit per server, for the cards (one query, no N+1)."""
+async def latest_edits(
+    db: AsyncSession,
+    server_ids: list[int],
+    cutoffs: Mapping[int, datetime] | None = None,
+) -> dict[int, dict[str, Any]]:
+    """The most recent recorded edit per server, for the cards (one query, no N+1).
+
+    `cutoffs` (#978) is the owner's dismiss stamp per server: a server whose newest edit is at or before
+    its stamp contributes nothing, which is what makes the card's alert line clearable. Rows are never
+    deleted — `edit_history` above is the trail page and the REST door, and it sees every row whatever
+    the stamp says — and a later foreign edit is above the cutoff, so the line comes back on its own.
+    """
     if not server_ids:
         return {}
     rows = (
@@ -997,6 +1048,10 @@ async def latest_edits(db: AsyncSession, server_ids: list[int]) -> dict[int, dic
     ).all()
     latest: dict[int, dict[str, Any]] = {}
     for row in rows:  # ordered newest-first, so the first row per server is the latest
-        if row.server_id not in latest:
-            latest[row.server_id] = _row_out(row)
+        if row.server_id in latest:
+            continue
+        cutoff = cutoffs.get(row.server_id) if cutoffs else None
+        if cutoff is not None and row.at <= cutoff:
+            continue  # the owner dismissed everything up to this instant
+        latest[row.server_id] = _row_out(row)
     return latest

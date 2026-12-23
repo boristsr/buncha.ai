@@ -147,7 +147,10 @@ network's own range (e.g. `172.18.0.0/16`) is the wider of the two answers. Seed
 `BUNCHA_AI_TRUSTED_PROXY_CIDRS` on the service's Environment Variables page sets the same field before
 boot. A client that reaches the container's port directly is not believed: an unlisted peer keeps its TCP
 address whatever it puts in the header, which is what #443 changed from the old switch, and the chain is
-read from the right so a client's own entry is never the one returned. Full text, including Caddy and
+read from the right so a client's own entry is never the one returned. That last guarantee depends on the
+router starting uvicorn with its own forwarded-header middleware off (`proxy_headers=False`, #982):
+uvicorn ships it on and trusts `127.0.0.1,::1` by default, so a service whose peer is loopback would have
+had that peer's header believed whatever this list says. Full text, including Caddy and
 nginx: [`deployment.md` § The client address your front proxy hides](deployment.md).
 
 ## 4. Environment variables

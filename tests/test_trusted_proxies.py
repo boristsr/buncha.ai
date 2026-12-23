@@ -13,20 +13,30 @@ instead of letting the request log quietly start naming one address again.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+from typing import Any
 
+import httpx
+import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, select
+from starlette.datastructures import Headers
 from structlog.testing import capture_logs
 
+import live_uvicorn
 from behind_proxy import behind_proxy
+from buncha_ai import main
+from buncha_ai.admin.snippets import client_base_url
 from buncha_ai.auth.keys import clear_key_cache
 from buncha_ai.auth.tokens import generate_client_key, hash_token, key_prefix
+from buncha_ai.command import tunnel_ws_url
 from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ClientKey, Setting, User
-from buncha_ai.net import client_ip, parse_allowlist
+from buncha_ai.net import client_ip, client_scheme, parse_allowlist
 from buncha_ai.security import hash_password
 from buncha_ai.settings_runtime import (
     POSTURE_SETTINGS,
@@ -50,11 +60,18 @@ class _Peer:
 
 
 class _Request:
-    """The two attributes `client_ip` reads off a Request or a WebSocket handshake."""
+    """The two attributes `client_ip` reads off a Request or a WebSocket handshake.
+
+    Starlette's own `Headers` rather than a dict: a dict cannot hold two entries with the same name,
+    so a stub built from one can never express the shape #965 is about, and `getlist()` is not a
+    method a dict has.
+    """
 
     def __init__(self, peer: str | None, forwarded: str | None = None) -> None:
         self.client = _Peer(peer) if peer is not None else None
-        self.headers = {"x-forwarded-for": forwarded} if forwarded is not None else {}
+        self.headers = (
+            Headers({"x-forwarded-for": forwarded}) if forwarded is not None else Headers({})
+        )
 
 
 LOCAL = ["127.0.0.1/32"]
@@ -330,6 +347,114 @@ def test_an_unlisted_peer_cannot_choose_the_address_the_allow_list_checks() -> N
     finally:
         settings.ip_allowlist, settings.trusted_proxy_cidrs = original
         clear_key_cache()
+
+
+# --------------------------------------------------------------------------- the launch
+def test_the_launch_turns_uvicorns_forwarded_header_middleware_off(monkeypatch) -> None:
+    """`proxy_headers=False` is where the router's rule stops competing with uvicorn's (#982).
+
+    uvicorn ships `proxy_headers=True`. Its middleware rewrites `scope["client"]` from
+    `X-Forwarded-For` whenever the TCP peer is in `forwarded_allow_ips` (default `127.0.0.1,::1`), and it
+    runs before this app sees the request — so behind a same-host proxy an empty `trusted_proxy_cidrs`
+    would still believe a caller's header, and TestClient cannot observe that because no uvicorn is in
+    the loop. Asserted the way #268 and #281 assert their launch arguments: call `serve()` with
+    `uvicorn.run` captured.
+    """
+    captured: dict[str, Any] = {}
+
+    def fake_run(target: str, **kwargs: Any) -> None:
+        captured.update(kwargs)
+
+    monkeypatch.setattr(main.uvicorn, "run", fake_run)
+    main.serve()
+
+    assert captured["proxy_headers"] is False, (
+        "uvicorn's default is True, which rewrites the peer from X-Forwarded-For for a loopback "
+        "connection and defeats `net.client_ip`'s rule (#443)"
+    )
+    # The suite's own servers launch the same way, so no test can pass on middleware behaviour the
+    # shipped launch does not have.
+    assert live_uvicorn.UVICORN_LAUNCH == {"proxy_headers": False}
+
+
+@pytest.mark.asyncio
+async def test_a_forged_header_from_loopback_does_not_become_the_client_address() -> None:
+    """End-to-end proof of the flag above: four requests, one answer, `127.0.0.1`.
+
+    Measured on uvicorn 0.54.0 with the flag left at its default, against a loopback bind and an empty
+    `trusted_proxy_cidrs`: `X-Forwarded-For: 8.8.8.8` reached `net.client_ip` as `8.8.8.8`, and
+    `X-Forwarded-For: unknown` reached it as the string `unknown` — an address the IP allow list decides
+    on and the rate buckets key on, both typed by the caller. With the flag off all four read the peer.
+    """
+    seen: list[str] = []
+
+    async def probe(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await send({"type": "http.response.start", "status": 405, "headers": []})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        answer = client_ip(Request(scope), trusted_proxies=[]) or ""
+        seen.append(answer)
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": json.dumps({"client_ip": answer}).encode()})
+
+    live = await live_uvicorn.start(probe, lifespan="off")  # type: ignore[arg-type]
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{live.port}", timeout=10.0) as c:
+            for forwarded in (None, "8.8.8.8", "8.8.8.8, 127.0.0.1", "unknown"):
+                headers = {} if forwarded is None else {"X-Forwarded-For": forwarded}
+                assert (await c.get("/", headers=headers)).json()["client_ip"] == "127.0.0.1", (
+                    f"a caller's {forwarded!r} became the client address through uvicorn's middleware"
+                )
+    finally:
+        await live_uvicorn.stop(live)
+
+    assert seen == ["127.0.0.1"] * 4
+
+
+# --------------------------------------------------------------------------- the scheme half (#982)
+class _ProtoRequest:
+    """A request with the three attributes the public-URL builders read."""
+
+    def __init__(self, peer: str | None, proto: str | None, scheme: str = "http") -> None:
+        self.client = _Peer(peer) if peer is not None else None
+        self.headers = {"x-forwarded-proto": proto} if proto is not None else {}
+        self.url = type("Url", (), {"scheme": scheme, "netloc": "router.test"})()
+
+
+def test_the_scheme_follows_the_same_list_as_the_address() -> None:
+    """`X-Forwarded-Proto` is worth what the operator's proxy is worth, and no more (#982)."""
+    assert client_scheme(_ProtoRequest("127.0.0.1", "https"), trusted_proxies=LOCAL) == "https"
+    assert client_scheme(_ProtoRequest("203.0.113.7", "https"), trusted_proxies=LOCAL) == "http"
+    assert client_scheme(_ProtoRequest("127.0.0.1", "https"), trusted_proxies=[]) == "http"
+    # Right-to-left, like the address: the entry the listed proxy itself saw.
+    assert client_scheme(_ProtoRequest("127.0.0.1", "http, https"), trusted_proxies=LOCAL) == "https"
+    # A value that is not a scheme is skipped, not advertised.
+    assert client_scheme(_ProtoRequest("127.0.0.1", "unknown"), trusted_proxies=LOCAL) == "http"
+    # The connection's own scheme still answers, including a socket's `wss`.
+    assert client_scheme(_ProtoRequest("203.0.113.7", None, "wss"), trusted_proxies=LOCAL) == "https"
+
+
+def test_the_public_urls_advertise_a_listed_proxys_scheme() -> None:
+    """The https in a copied-out snippet has to come from the proxy, not from whoever typed it.
+
+    uvicorn used to rewrite `request.url.scheme` from `X-Forwarded-Proto` for any peer in its
+    `forwarded_allow_ips` (loopback by default). Turning that middleware off would have made every
+    TLS-fronted deployment with a blank `public_url` hand out `http://` bases and `ws://` tunnel URLs,
+    so both builders read `net.client_scheme` instead (#982).
+    """
+    settings = get_settings()
+    original = (list(settings.trusted_proxy_cidrs), settings.public_url)
+    try:
+        settings.public_url = ""
+        settings.trusted_proxy_cidrs = ["127.0.0.1/32"]
+        assert client_base_url(settings, _ProtoRequest("127.0.0.1", "https")) == "https://router.test"
+        assert tunnel_ws_url(settings, _ProtoRequest("127.0.0.1", "https")).startswith("wss://router.test")
+        assert client_base_url(settings, _ProtoRequest("203.0.113.7", "https")) == "http://router.test"
+        assert tunnel_ws_url(settings, _ProtoRequest("203.0.113.7", "https")).startswith("ws://router.test")
+    finally:
+        settings.trusted_proxy_cidrs, settings.public_url = original
 
 
 # --------------------------------------------------------------------------- fixtures

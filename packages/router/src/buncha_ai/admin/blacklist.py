@@ -8,6 +8,12 @@ nothing on this surface touches another account's state).
 
 The evaluation lives in `proxy/eligibility.py::authorized_servers`, inside the share-scope
 envelope and after the private-key confinement, per the ruling (ticket #691, comment 23293).
+
+#1017 amended #691's target rule for servers: a server can be excluded only when the caller can see it
+(`analytics.server_is_visible()` — own, `share_scope: all`, or a grant), so a missing id and an
+invisible one answer the same `404` and the endpoint cannot be used to enumerate the fleet. The owner
+half is unchanged: every username is public on the Leaderboard (#645), so an owner id is not a secret.
+Entries written before the amendment still resolve their targets with #962's withholding rule.
 """
 from __future__ import annotations
 
@@ -15,22 +21,42 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..db import session_scope
 from ..models import Server, User, UserBlacklist
+from ..monitor.analytics import server_is_visible
 from ..schemas.admin import BlacklistCreate, BlacklistEntryOut
 from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1/blacklist", tags=["admin-blacklist"])
 
 
-async def _entry_out(db: AsyncSession, row: UserBlacklist) -> BlacklistEntryOut:
-    """One row with its target's name resolved; a tombstoned target still has a name."""
+async def _entry_out(db: AsyncSession, row: UserBlacklist, viewer: User) -> BlacklistEntryOut:
+    """One row with its target's name resolved **when the viewer may see that target** (#962).
+
+    A server's name is its public-id prefix, and #206 withholds a foreign server's identity from an
+    account that neither owns it nor holds a grant for it. An entry can be created by `server_id`
+    alone, so resolving the name unconditionally turned the caller's own list into a read of somebody
+    else's machine: `POST /blacklist {"server_id": 7}` then `GET /blacklist` answered with that
+    server's name to a caller who could not see it anywhere else. `analytics.server_is_visible()` is
+    the fleet rule's single-row form, so this door and the Servers and Analytics pages answer the
+    visibility question the same way; a withheld name is `None`, never a guess, and the id is still
+    returned because the entry needs to be readable and removable by something.
+
+    An account's username is not withheld. The Leaderboard publishes usernames to every signed-in
+    account by ruling (#645), so naming a fleet the caller excluded tells them nothing the roster
+    they can already read does not.
+    """
     server_name: str | None = None
     owner_name: str | None = None
     if row.server_id is not None:
-        server = await db.get(Server, row.server_id)
-        server_name = server.name if server is not None else None
+        seen = await server_is_visible(
+            db, row.server_id, user_id=viewer.id, is_admin=admin_authority_holds(viewer)
+        )
+        if seen:
+            server = await db.get(Server, row.server_id)
+            server_name = server.name if server is not None else None
     if row.owner_id is not None:
         owner = await db.get(User, row.owner_id)
         owner_name = owner.username if owner is not None else None
@@ -57,7 +83,7 @@ async def list_blacklist(
             .order_by(UserBlacklist.id)
         )
     ).all()
-    return [await _entry_out(db, row) for row in rows]
+    return [await _entry_out(db, row, user) for row in rows]
 
 
 @router.post("", response_model=BlacklistEntryOut, status_code=201)
@@ -68,13 +94,13 @@ async def create_blacklist_entry(
 ) -> BlacklistEntryOut:
     """Add one exclusion. Exactly one of `server_id` / `owner_id`; a duplicate answers 409.
 
-    The target must exist and not be tombstoned: an exclusion of a row that no longer exists
-    would be a row nothing can ever act on, and the account deserves the refusal rather than a
-    silent no-op. Blacklisting *yourself* as an owner is refused — the ruling's ask is excluding
-    another account's fleet, and a row excluding one's own servers wholesale would take the
-    account's own traffic down with no one to tell it why. Blacklisting one of your own servers
-    is allowed: the ruling says "independent of who owns them", and an account that wants its
-    own machine out of its own rotation has said so in as many words.
+    The target must exist and not be tombstoned, and a server target must be visible to the caller
+    (#1017): an invisible server and a missing id both answer `404`, so ids cannot be walked to
+    enumerate the fleet. Blacklisting *yourself* as an owner is refused — the ruling's ask is
+    excluding another account's fleet, and a row excluding one's own servers wholesale would take
+    the account's own traffic down with no one to tell it why. Blacklisting one of your own servers
+    is allowed: an account that wants its own machine out of its own rotation has said so in as many
+    words.
     """
     if (body.server_id is None) == (body.owner_id is None):
         raise HTTPException(
@@ -91,7 +117,9 @@ async def create_blacklist_entry(
         )
     if body.server_id is not None:
         server = await db.get(Server, body.server_id)
-        if server is None or server.deleted_at is not None:
+        if server is None or server.deleted_at is not None or not await server_is_visible(
+            db, server.id, user_id=user.id, is_admin=admin_authority_holds(user)
+        ):
             raise HTTPException(status_code=404, detail="Server not found")
         existing = (
             await db.exec(
@@ -122,7 +150,7 @@ async def create_blacklist_entry(
     db.add(row)
     await db.commit()
     await db.refresh(row)
-    return await _entry_out(db, row)
+    return await _entry_out(db, row, user)
 
 
 @router.delete("/{entry_id}", status_code=204)

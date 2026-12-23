@@ -374,7 +374,13 @@ table; the numbers above are from the 2026-11-06 run recorded on #354.
   conversation, residency, pins, warmth (including its event-loop-bound locks), health failure state —
   then the bootstrap admin is re-seeded through the app's own `bootstrap_admin()`, and the log
   writer's buffer is reset first so an unflushed row from the previous module cannot land in this
-  module's counts. A module therefore behaves exactly as it would when run alone: that is why a test
+  module's counts. The live `Settings` object is reset with them (#1019): a runtime setting is applied
+  by `setattr` on the one `lru_cache`d instance, so a test that saves `server_name=Galloping` through
+  `POST /settings` and never restores it would leave that name in charge for whichever module runs
+  next — the repro was #546's page guard reporting an undeclared English word in the landing page's
+  `h1`, on a template nobody had changed. Rebuilding the database alone was not enough because the
+  stored row went and the applied value stayed.
+  A module therefore behaves exactly as it would when run alone: that is why a test
   that passes alone must also pass in the full run, and why an order-dependent failure is a bug in
   the test rather than an artefact of the suite.
 - **SSR / admin-UI tests** use `TestClient(app)` and the CSRF login pattern:

@@ -16,7 +16,8 @@ from typing import Any, cast
 
 # #764: `select` is sqlmodel's, imported below — naming it here as well shadowed it, which ruff
 # and mypy both flagged on the filter surface's first landing.
-from sqlalchemy import ColumnElement, and_, case, false, func, literal, or_
+from sqlalchemy import ColumnElement, Integer, and_, case, false, func, literal, or_
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.orm import aliased
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -595,56 +596,51 @@ async def summary(
     estimate is a 200 with no machine behind it, so it is out of this figure and in that column.
     """
     conds = _window([], since, user_id, until)
-    total = await db.scalar(select(func.count()).select_from(RequestLog).where(*conds)) or 0
-    # #125: the error count follows `_faults` so a status-0 transport failure (engine never
-    # answered) counts like an upstream 5xx instead of hiding in the percentage. #234: it is
-    # `_faults` rather than `_failed` — an engine's "no such route" answer is capability
-    # vocabulary and is reported as `unsupported` beside it, never as a fault.
-    errors = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(*_faults(list(conds)))
-    ) or 0
-    # #234: the third reading an operator needs. A chat-only host asked for speech is not failing;
-    # it is missing a route, and that is a fact about the fleet worth counting on its own.
-    unsupported = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(*_unsupported(list(conds)))
-    ) or 0
-    # #133: the capacity-loss headline — refusals the router answered before selecting a
-    # server (`_ADMISSION_ROWS`; see `_failed`). They are already inside `errors`; this
-    # count separates them, so an outage window reads as refusals rather than engine faults.
-    # Refusals stay on `_failed` rather than `_faults`: a refusal is by definition not a route gap
-    # (it has no server and no gap class), so the two predicates agree here (#234).
-    #
-    # #831: the null-server spelling is `_NULL_SERVER_ROWS`, and this figure is not it. §9's estimate row
-    # is a 200 the router answered itself, so it is out of a heading that says Refusals; it stays in
-    # `total` and in the listing, where a caller really was answered.
-    refusals = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(
-            *_failed(list(conds)), _ADMISSION_ROWS,
-        )
-    ) or 0
-    # #215: refusals are now countable per transport. A 503 on the SSE path and a JSON refusal
-    # are different faults (#126), so the headline split is `refusals_streamed` vs the remainder;
-    # a window whose refusals are all plain HTTP reads 0, which is a measurement, not a gap.
-    refusals_streamed = await db.scalar(
-        select(func.count()).select_from(RequestLog).where(
-            *_failed(list(conds)), _ADMISSION_ROWS, RequestLog.streamed.is_(True),
-        )
-    ) or 0
-    avg_lat = await db.scalar(select(func.avg(RequestLog.latency_ms)).where(*conds))
-    avg_ttft = await db.scalar(select(func.avg(RequestLog.ttft_ms)).where(*conds))
-    in_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(*conds)) or 0
-    out_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.completion_tokens), 0)).where(*conds)) or 0
-    # Cached input tokens (#66): only rows where the engine reported a cached count contribute;
-    # a NULL (not reported) counts as 0 here, so `uncached` is "prompt minus known-cached".
-    cached_tok = await db.scalar(select(func.coalesce(func.sum(RequestLog.cached_tokens), 0)).where(*conds)) or 0
-    # #786: the denominator the cached slice came from. `prompt_tokens` below is every row in the window,
-    # so `cached_tokens` over it is a blend of cache behaviour and how much of the traffic ran on engines
-    # that publish no cache counter at all (LM Studio, #437). A caller that wants the share the reporting
-    # engines achieved divides against this; 0 here means nothing was reported, not that nothing hit.
-    cached_prompt_tok = await db.scalar(
-        select(func.coalesce(func.sum(RequestLog.prompt_tokens), 0)).where(
-            *conds, RequestLog.cached_tokens.is_not(None))
-    ) or 0
+    # #1082: one aggregate query for the headline numbers. This was twelve separate SELECTs over the
+    # same window, so a 30-day page scanned the ledger twelve times before the other tables even
+    # started. The expressions are the same predicates the grouped views use, kept as SQL `case`
+    # sums/avgs/counts over one pass.
+    refusal_flag = case((
+        and_(
+            or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
+            _NOT_ROUTER_OWNED, _NULL_SERVER_ROWS, _NOT_ROUTER_ANSWER,
+        ), 1,
+    ), else_=0)
+    refusal_streamed_flag = case((
+        and_(
+            or_(RequestLog.status >= 400, RequestLog.error_class.is_not(None)),
+            _NOT_ROUTER_OWNED, _NULL_SERVER_ROWS, _NOT_ROUTER_ANSWER,
+            RequestLog.streamed.is_(True),
+        ), 1,
+    ), else_=0)
+    row = (await db.exec(
+        select(
+            func.count(),
+            func.coalesce(func.sum(_FAULT_FLAG), 0),
+            func.coalesce(func.sum(_GAP_FLAG), 0),
+            func.coalesce(func.sum(refusal_flag), 0),
+            func.coalesce(func.sum(refusal_streamed_flag), 0),
+            func.avg(RequestLog.latency_ms),
+            func.avg(RequestLog.ttft_ms),
+            func.coalesce(func.sum(RequestLog.prompt_tokens), 0),
+            func.coalesce(func.sum(RequestLog.completion_tokens), 0),
+            func.coalesce(func.sum(RequestLog.cached_tokens), 0),
+            func.coalesce(func.sum(case(
+                (RequestLog.cached_tokens.is_not(None), RequestLog.prompt_tokens), else_=0,
+            )), 0),
+        ).select_from(RequestLog).where(*conds)
+    )).one()
+    (total, errors, unsupported, refusals, refusals_streamed, avg_lat, avg_ttft,
+     in_tok, out_tok, cached_tok, cached_prompt_tok) = row
+    total = int(total or 0)
+    errors = int(errors or 0)
+    unsupported = int(unsupported or 0)
+    refusals = int(refusals or 0)
+    refusals_streamed = int(refusals_streamed or 0)
+    in_tok = int(in_tok or 0)
+    out_tok = int(out_tok or 0)
+    cached_tok = int(cached_tok or 0)
+    cached_prompt_tok = int(cached_prompt_tok or 0)
     # #681: costs from stored prices and token counts, summed **in SQL** rather than row by row.
     #
     # A window is not small. This instance's 2026-11-04 ledger carried 140,742 rows in one hour (#338),
@@ -711,22 +707,28 @@ async def usage_over_time(
     that separately.
     """
     conds = _window([], since, user_id, until)
-    rows = (await db.exec(select(RequestLog.ts, RequestLog.status, RequestLog.error_class).where(*conds))).all()
-    buckets: dict[datetime, dict[str, int]] = defaultdict(
-        lambda: {"count": 0, "errors": 0, "unsupported": 0}
-    )
-    for ts, status, cls in rows:
-        key = ts.replace(minute=0, second=0, microsecond=0)
-        if bucket_hours > 1:
-            key = key.replace(hour=(key.hour // bucket_hours) * bucket_hours)
-        buckets[key]["count"] += 1
-        if _is_gap(cls):  # #234: capability vocabulary, counted beside the faults, not among them
-            buckets[key]["unsupported"] += 1
-        elif status >= 400 or cls is not None:  # #125: transport failures count as errors too
-            buckets[key]["errors"] += 1
+    # #1082: bucket in SQLite rather than pulling every row of a 30-day window into Python. One row
+    # per bucket comes back instead; the epoch floor keeps the bucket boundaries UTC and matches the
+    # old hour-floor/day-floor arithmetic.
+    width_s = max(1, int(bucket_hours)) * 3600
+    epoch = sql_cast(func.strftime("%s", RequestLog.ts), Integer)
+    bucket_epoch = (epoch // width_s) * width_s
+    rows = (await db.exec(
+        select(
+            bucket_epoch.label("bucket"),
+            func.count(),
+            func.coalesce(func.sum(_FAULT_FLAG), 0),
+            func.coalesce(func.sum(_GAP_FLAG), 0),
+        ).where(*conds).group_by(bucket_epoch).order_by(bucket_epoch)
+    )).all()
     return [
-        {"bucket": k, "count": v["count"], "errors": v["errors"], "unsupported": v["unsupported"]}
-        for k, v in sorted(buckets.items())
+        {
+            "bucket": datetime.fromtimestamp(int(epoch_s), UTC),
+            "count": int(count or 0),
+            "errors": int(errors or 0),
+            "unsupported": int(unsupported or 0),
+        }
+        for epoch_s, count, errors, unsupported in rows
     ]
 
 
@@ -1264,6 +1266,37 @@ async def _visible_servers(db: AsyncSession, *, user_id: int | None, is_admin: b
             granted,
         ))
     return list((await db.exec(stmt)).all())
+
+
+async def server_is_visible(db: AsyncSession, server_id: int, *, user_id: int | None, is_admin: bool) -> bool:
+    """Whether this viewer may see this one server's identity at all (#206, #962).
+
+    The single-row form of :func:`_visible_servers`, for surfaces that resolve one target rather than
+    a fleet — the routing blacklist names the machine its caller excluded, and an entry can be created
+    by `server_id` over REST, so a stranger can put an id in a row and read the name back off it
+    (#962). The three ways to qualify are deliberately the fleet rule's three: the viewer owns it, it
+    is shared with everybody, or a specific grant names this account. A second, looser copy of the
+    rule is how a name gets through a door that the Servers and Analytics pages close.
+
+    A tombstoned row is judged by the same predicate: it is no longer in `_visible_servers`, and its
+    grants were removed with it, so a stranger cannot read a deleted machine's name either. The
+    caller's own tombstoned server still qualifies by ownership, which is what keeps the Profile
+    page's own entries readable and removable.
+    """
+    if is_admin:
+        return True
+    granted = (
+        select(ServerUser.server_id)
+        .where(ServerUser.server_id == Server.id, ServerUser.user_id == user_id)
+        .exists()
+    )
+    found = await db.exec(
+        select(Server.id).where(
+            Server.id == server_id,
+            or_(Server.owner_id == user_id, Server.share_scope == ShareScope.all, granted),
+        )
+    )
+    return found.first() is not None
 
 
 async def server_status(db: AsyncSession, *, user_id: int | None, is_admin: bool) -> list[dict]:
@@ -1863,6 +1896,34 @@ async def relay_failures_by_server(
         )
     ).all()
     return {int(server_id): int(count) for server_id, count in rows}
+
+
+async def routing_overview(
+    db: AsyncSession, *, since: datetime, until: datetime | None = None, user_id: int | None = None,
+    limit: int = 20,
+) -> tuple[dict, list[dict]]:
+    """`routing_report` and `routing_by_model` from one scan of the window (#1082).
+
+    The Analytics page asks both over the same rows; reading the ledger twice for the same window
+    doubled its cost on a long window. One select carries `model_requested` beside the routing columns,
+    and the overall report and the per-model grouping are folded from the same Python rows.
+    """
+    conds = _window([], since, user_id, until)
+    rows = (await db.exec(
+        select(RequestLog.model_requested, *_ROUTING_COLS)
+        .outerjoin(Server, RequestLog.server_id == Server.id)
+        .where(*conds)
+    )).all()
+    report = _routing_metrics([row[1:] for row in rows])
+    groups: dict[str, list[tuple]] = defaultdict(list)
+    for row in rows:
+        groups[row[0]].append(row[1:])
+    by_model = [
+        {"model": model, **_routing_metrics(members)}
+        for model, members in groups.items()
+    ]
+    by_model.sort(key=lambda d: d["requests"], reverse=True)
+    return report, by_model[:limit]
 
 
 async def routing_by_model(
@@ -4071,6 +4132,69 @@ _LEADERBOARD_ORDER: dict[str, ColumnElement[Any]] = {
     "tokens_out": func.coalesce(func.sum(RequestLog.completion_tokens), literal(0)),
     "requests": func.count(),
 }
+
+
+# Which key of a board row carries each metric's figure. The board readers return `count`,
+# `completion_tokens` and `total_tokens` because those are the `RequestLog` columns they aggregate;
+# the metric names are what `?metric=` accepts. Two spellings of one fact is a cost, and it is
+# smaller than the alternative — a third name invented here that neither end of the page uses.
+LEADERBOARD_METRIC_KEYS: dict[str, str] = {
+    "total_tokens": "total_tokens",
+    "tokens_out": "completion_tokens",
+    "requests": "count",
+}
+
+# How many entries the page draws as bars (#990). Twelve is the point where a bar per row is still
+# one line each on a laptop without scrolling, because the graph is the shape of the board, not the
+# board: the table underneath it keeps every row it was given.
+LEADERS_CHART_LIMIT = 12
+
+
+def leaders_chart(
+    rows: list[dict], metric: str = DEFAULT_LEADERBOARD_METRIC,
+    limit: int = LEADERS_CHART_LIMIT,
+) -> tuple[list[dict], int]:
+    """The board's leading entries as bars, each sized against the leader. Returns ``(bars, ranked)``.
+
+    Used by the page to draw the ranking as length as well as order (#990). The bars are percentages
+    of the **leader**, so a half-length bar is half the leader's figure and the graph keeps reading
+    correctly when the board's units change from requests to tokens.
+
+    Three rules this half owns, each because a page that guessed them got one wrong somewhere:
+
+    * **Nothing is drawn when the leader is zero.** A row with a 0 in the ranked column is a real
+      entry — a board of accounts that made requests but whose engines reported no usage — and a
+      graph of twelve equal empty tracks answers no question, so the page draws the table alone.
+      Returning no bars rather than zero-width ones is what lets the template ask one question.
+    * **`ranked` is the count of rows in, not of bars out.** The caption has to say how much of the
+      board the graph leaves out, and a caller that asks for `len(bars)` to learn that gets the
+      number of bars twice.
+    * **The order is the reader's, unchanged.** The board readers already sort by the metric's SQL
+      expression, and re-sorting here by the rounded percentage would let two rows tie on a
+      percentage and lose the tie-break the query applied.
+    """
+    key = LEADERBOARD_METRIC_KEYS.get(metric, LEADERBOARD_METRIC_KEYS[DEFAULT_LEADERBOARD_METRIC])
+    total = len(rows)
+    if not rows:
+        return [], total
+    # `max`, not `rows[0]`: the readers do sort by the metric, and a bar over 100 % is impossible
+    # today — but the one thing a graph must never do is print a 3 000 % bar, and reading the scale
+    # off the largest figure costs one pass instead of trusting the caller's ordering.
+    top = max(int(row.get(key) or 0) for row in rows)
+    if top <= 0:
+        return [], total
+    bars = [
+        {
+            "label": row["label"],
+            "label_id": row.get("label_id"),
+            "value": int(row.get(key) or 0),
+            # Rounded to one decimal so a bar that is 1/3 of the leader does not read as 33.33% of
+            # anything; the fill has a 2 px floor, so a nonzero figure never disappears entirely.
+            "pct": round(int(row.get(key) or 0) / top * 100, 1),
+        }
+        for row in rows[:limit]
+    ]
+    return bars, total
 
 
 def parse_leaderboard_metric(value: str | None) -> str:

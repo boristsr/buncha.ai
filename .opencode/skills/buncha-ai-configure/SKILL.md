@@ -127,6 +127,13 @@ curl -s "${AUTH[@]}" "$BASE/admin/api/v1/servers/7"
 sleep until `routable: true` before sending any traffic. `online` is tunnel-specific (an agent
 connection is present); a direct server is live unless `status` is `degraded`.
 
+While it is false, read **`routable_reason`** rather than working the conjunction out for yourself
+(#934): it is the first rule routing would decline this machine on — `owner_parked`, `disabled`,
+`degraded`, `link_down`, `no_available_model`, `deleted` — and `null` once the row routes. It exists
+because the five fields it summarises are each true on their own while their conjunction is false: a
+row reading `status: online`, `online: true`, `model_count: 1`, `routable: false` was reported as a
+dead tunnel, and its switch had been off for a month.
+
 ### 5. Mint a client key and run a test inference
 
 Client keys authenticate the `/v1` proxy (a *different* credential from the admin token):
@@ -251,11 +258,14 @@ see golden rule 5.
   servers, keys and profile-read routes answer `404` rather than `403` to a stranger on purpose, so
   a wrong token and a foreign object look identical. A **deleted** server answers `410`.
 - **`409` / `422`** on create — name already taken among active rows, or not a valid slug.
-- **`routable` stays false** — the agent never connected (check the docker container is running and
-  `ROUTER_URL`/`TUNNEL_TOKEN` are correct), or the engine has no models / `engine_url` is wrong, or
-  `enabled` is false: read `disabled_by_guard` before debugging the engine, since `private_engine_urls`
-  means the private-engine URL switch put the row out of rotation (#277) and it comes back when that
-  switch returns, not from an `enable` call.
+- **`routable` stays false** — read **`routable_reason`** (#934) and go at that half, rather than working
+  the conjunction out from five fields: `link_down` the agent never connected (check the docker container
+  is running and `ROUTER_URL`/`TUNNEL_TOKEN` are correct); `no_available_model` the engine has no models
+  or `engine_url` is wrong; `disabled` somebody switched it off — read `disabled_by_guard` next, since
+  `private_engine_urls` means the private-engine URL switch put the row out of rotation (#277) and it
+  comes back when that switch returns, not from an `enable` call; `degraded` the health loop marked the
+  engine unreachable behind a live link (#556); `owner_parked` its owner's account is deactivated (#292);
+  `deleted` it is a tombstone.
 - **`404 model_not_found` on `/v1`** — no server this key may use hosts that name. A bare engine id
   is fine and becomes a candidate on *every* authorized server hosting it, with scoring choosing
   among them; `server/model` pins to one server, and note that a bare HF-style `org/model` is read

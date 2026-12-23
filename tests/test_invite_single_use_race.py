@@ -29,13 +29,19 @@ the window the defect sits in is between two awaits inside the request handler, 
 running in one loop, which is what the real deployment has. The hasher is replaced with a slow one in the
 racy tests so the window is where the arrivals land instead of being a few milliseconds that a test passes
 by luck.
+
+One check here is not about the race: the claim this file exists to test was first written with the session
+method SQLModel deprecates, which only `make tycheck` notices, so the last test guards that idiom too
+(#1001).
 """
 from __future__ import annotations
 
 import asyncio
 import os
+import re
 import uuid
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -236,3 +242,36 @@ async def test_one_ordinary_signup_still_creates_a_signable_account() -> None:
 
     assert used_by != 0
     assert await _account_count(username) == 1
+
+
+# --------------------------------------------------------------------------- the session idiom
+#: Names this repo binds a SQLModel `AsyncSession` to. Scoped by name on purpose: `conn.execute(text(...))`
+#: is correct, load-bearing code in `schema_gate.py`, `restore_preflight.py`, `db.py`, and
+#: `monitor/ledger_reader.py`, and SQLAlchemy Core / DBAPI connections have no `exec()` to move to.
+_SESSION_NAMES = ("session", "db", "async_session")
+
+
+def test_a_sqlmodel_session_never_calls_the_deprecated_execute() -> None:
+    """#1001: this file's own claim used `session.execute`, and only one of the three gates saw it.
+
+    #947's conditional `UPDATE` was written with the session method SQLModel deprecates, so
+    `make tycheck` fails on devnext's tip while `make lint` and `make typecheck` both pass — and
+    `.github/workflows/checks.yml` runs all three, so every later PR inherits a red gate. mypy does not
+    model the deprecation, which is why the second witness lives here rather than in the type checker.
+
+    The fix is `session.exec()`, which is what the rest of this repo already does for a write:
+    `routing/pins.py::clear_persisted` and `monitor/retention.py` both read `result.rowcount` off an
+    `exec()` result, which is the only reason this file's claim needs the object back.
+    """
+    root = Path(__file__).resolve().parents[1] / "packages/router/src/buncha_ai"
+    pattern = re.compile(rf"\b({'|'.join(_SESSION_NAMES)})\.execute\(")
+    offenders = [
+        f"{path.relative_to(root)}:{lineno}: {line.strip()}"
+        for path in sorted(root.rglob("*.py"))
+        for lineno, line in enumerate(path.read_text().splitlines(), start=1)
+        if pattern.search(line)
+    ]
+    assert not offenders, (
+        "SQLModel deprecates `execute()` on its sessions and `ty` fails the build on it: use "
+        f"`exec()`, as `routing/pins.py` does. Offenders:\n{chr(10).join(offenders)}"
+    )

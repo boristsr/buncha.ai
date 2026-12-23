@@ -25,7 +25,12 @@ from .. import share_windows
 from ..auth.account_state import account_may_route, admin_authority_holds
 from ..auth.deps import require_active_account, require_user
 from ..auth.tokens import generate_tunnel_token, hash_token
-from ..command import container_name, generate_docker_command, tunnel_ws_url
+from ..command import (
+    PUBLIC_URL_DERIVED_WARNING,
+    container_name,
+    generate_docker_command,
+    tunnel_ws_url_with_source,
+)
 from ..config import get_settings
 from ..db import session_scope
 from ..engine_keys import encrypt_engine_key
@@ -43,7 +48,7 @@ from ..models import (
 )
 from ..names import SLUG_HINT, is_slug, public_id
 from ..proxy.discovery import discover_server, engine_can_be_asked_now, nested_router_verdict
-from ..proxy.eligibility import model_is_available
+from ..proxy.eligibility import liveness_reason, model_is_available
 from ..proxy.protocols import stored_protocols
 from ..proxy.route_gaps import route_gaps
 from ..proxy.route_matrix import (
@@ -89,6 +94,7 @@ from .server_authority import (
     edit_history,
     engine_answers_may_have_moved,
     foreign_edit_refusal,
+    record_benchmark_press,
     record_edit,
     snapshot,
     token_mint_refusal,
@@ -137,6 +143,39 @@ def _windows_of(server: Server) -> list[dict[str, Any]]:
     return share_windows.payloads_of(server.share_windows_json)
 
 
+# The two halves that are not liveness, so `proxy/eligibility.py` has nothing to say about them (#934).
+# Spelled here for the same reason the liveness codes are spelled there: one place, one string, and a
+# reader of the row learns which of the two modules to go and fix.
+ROUTABLE_DELETED = "deleted"
+ROUTABLE_NO_AVAILABLE_MODEL = "no_available_model"
+
+
+def routable_reason(
+    server: Server, *, owner_active: bool, model_count: int
+) -> str | None:
+    """Why this row routes nothing, or `None` when it routes something.
+
+    `routable` (#61) is a conjunction of five facts, and before #934 a row reported only the conjunction:
+    every fact but one was true, and nothing named the one that was not. This names it, in the order
+    routing declines the machine — the tombstone, then eligibility's four gates in their own order
+    (`proxy/eligibility.py::liveness_reason`), then the #99 model count — so the reason a caller reads is
+    the first rule the request path would hit, not an arbitrary member of the failing set.
+
+    Deliberately **one** code, not the list of everything that is wrong. The question this answers is "what
+    do I do first", and a row with two faults still routes nothing until the first is cleared. The
+    remaining facts stay readable on the same row as their own fields (`enabled`, `status`, `online`,
+    `model_count`, `owner_active`, `deleted`); this field is the pointer, not the summary.
+    """
+    if server.deleted_at is not None:
+        return ROUTABLE_DELETED
+    reason = liveness_reason(server, owner_active=owner_active)
+    if reason is not None:
+        return reason
+    if model_count <= 0:
+        return ROUTABLE_NO_AVAILABLE_MODEL
+    return None
+
+
 def _to_out(
     server: Server, model_count: int, *, owner_active: bool, route_matrix: str
 ) -> ServerOut:
@@ -148,22 +187,14 @@ def _to_out(
     `load_matrices` for a list.
     """
     online = registry.is_online(server.id)
-    # Live mirrors eligibility (_is_live): a tunnel server is live only with an online agent
-    # connection **and** without the degraded mark (#556); a direct server is live unless it is
-    # degraded. The two halves answer different failures — a dead tunnel link, and a dead engine
-    # behind a live link — and both disqualify, because #121's degraded mark is documented as the
-    # thing that excludes a server from routing, in both modes.
-    live = (
-        server.status != ServerStatus.degraded
-        and (server.connect_mode != ConnectMode.tunnel or online)
-    )
-    # `routable` is the confirm signal an agent polls for (#61): enabled + live + at least one
-    # *available* model (#99) + an owner whose account may route (#292). `owner_active` is a required
-    # parameter for the same reason `is_live` takes one — a default of True would let a caller that
-    # never looked at the account report a parked server as routable.
-    routable = bool(
-        owner_active and server.enabled and live and model_count > 0 and server.deleted_at is None
-    )
+    # `routable` is the confirm signal an agent polls for (#61) and `routable_reason` is the sentence beside
+    # it (#934). One call produces both, and `routable` is read off the reason rather than computed beside
+    # it: the field an agent polls and the field that explains it then cannot disagree about a row, which is
+    # the failure #934 measured — a server reading `status: online`, `online: true`, `model_count: 1` and
+    # `routable: false` with nothing naming the false half, so the operator went looking for a dead tunnel
+    # and the machine's switch had been off for a month. See `routable_reason` for the vocabulary.
+    reason = routable_reason(server, owner_active=owner_active, model_count=model_count)
+    routable = reason is None
     # #434: the lever's stored value, what it means in effect, and whose verdict that was — computed once
     # here so the API, the page and the proxy cannot disagree about a row.
     stream_effective, stream_reason = stream_to_upstream_state(server)
@@ -206,6 +237,7 @@ def _to_out(
         nested_router=nested_router_verdict(server),
         model_count=model_count,
         routable=routable,
+        routable_reason=reason,
         model_access_mode=server.model_access_mode,
         model_selection=_selection_list(server),
         single_model_mode=server.single_model_mode,
@@ -501,6 +533,7 @@ async def create_server(
         await db.refresh(server)
 
     model_count = await _model_count(db, server)
+    _, derived = tunnel_ws_url_with_source(settings, request) if command else (False, False)
     return ServerCreated(
         **_to_out(
             server,
@@ -510,6 +543,8 @@ async def create_server(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 
@@ -662,12 +697,12 @@ async def server_route_gaps(
     machine was healthy for one hour and forty-nine minutes and read as an idle one, and nothing an
     operator could open said why.
 
-    `gaps` is what is being skipped now, oldest mark first. The age is there because #233 rules out an
-    expiry, so "how long has this stood?" has no other answer, and it is this process's uptime: the
-    memory is never written to disk, so a restart empties both lists and the next attempt on a pair reads
-    `never_tried` (#234 Part 2). `forgotten` is the other half of the story the ledger row already tells —
-    which routes were being skipped and what cleared them: an engine that moved, an operator's *Refresh
-    models*, a deleted server row, or the route answering again.
+    `gaps` is what is being skipped now, oldest mark first. The age is how long the mark has stood (this
+    process's uptime; the memory is never written to disk, so a restart empties both lists and the next
+    attempt reads `never_tried`, #234 Part 2). A 404-shaped gap stands until an event drops it (#233); a
+    200+error lie's gap expires after 15 minutes (#925), so `forgotten` can also name `expired` beside the
+    other endings: an engine that moved, an operator's *Refresh models*, a deleted server row, or the route
+    answering again.
 
     Owner-or-admin only, like this server's other operating detail: a user it is merely shared with gets
     404 (#141), and a tombstoned server 410s, since its memory went with the cascade and there is nothing
@@ -705,7 +740,7 @@ async def connect_instructions(
     """
     server = await _get_owned(server_id, user, db)
     settings = get_settings()
-    router_url = tunnel_ws_url(settings, request)
+    router_url, derived = tunnel_ws_url_with_source(settings, request)
     cname = container_name(settings, server.name, server.id)
     if server.connect_mode == ConnectMode.tunnel:
         command = generate_docker_command(
@@ -721,10 +756,14 @@ async def connect_instructions(
             "tunnel_token returned when the server was created; if it is lost, call "
             "regenerate-token to mint a fresh one (that invalidates the previous token)."
         )
+        warning = PUBLIC_URL_DERIVED_WARNING if derived else None
+        if warning:
+            note = f"{note} {warning}"
         return ServerConnectOut(
             server_id=server.id, name=server.name, connect_mode=server.connect_mode,
             engine_url=server.engine_url, router_url=router_url, needs_agent=True,
             container_name=cname, docker_command=command, note=note,
+            router_url_from_request=derived, router_url_warning=warning,
         )
     note = "Direct mode: no agent is required — the router connects to engine_url directly."
     return ServerConnectOut(
@@ -1035,6 +1074,7 @@ async def regenerate_token(
     await db.refresh(server)
     await _close_live(server_id)  # force the agent to reconnect with the new token
     command = generate_docker_command(settings, token, server.engine_url, request)
+    _, derived = tunnel_ws_url_with_source(settings, request)
     model_count = await _model_count(db, server)
     return ServerCreated(
         **_to_out(
@@ -1045,6 +1085,8 @@ async def regenerate_token(
         ).model_dump(),
         tunnel_token=token,
         docker_command=command,
+        router_url_from_request=derived,
+        router_url_warning=PUBLIC_URL_DERIVED_WARNING if derived else None,
     )
 
 
@@ -1156,10 +1198,10 @@ async def _set_enabled(server_id: int, user: User, db: AsyncSession, enabled: bo
     # verdicts are as old as the switch — and putting it back into rotation is when the operator wants
     # them current. The off direction asks nothing: no request routes to a disabled server, so a probe
     # would spend engine time (and on a single-model-mode card, a model swap) for nothing. Tunnel
-    # servers ask nothing in either direction, and that is not #636's bug: while a tunnel row is
-    # disabled its agent's discovery cycles keep running and keep the model rows current (#245), so
-    # an enable has nothing left to learn, and with the agent away there is nobody to ask.
-    if enabled and not was_enabled and server.connect_mode == ConnectMode.direct:
+    # #1044: a tunnel row whose agent is connected can be asked like a direct row; one whose agent
+    # is away is enabled without a probe because nobody can answer. A disabled row gets no periodic
+    # probes, so enabling a reachable tunnel row is when its stale list is refreshed.
+    if enabled and not was_enabled and engine_can_be_asked_now(server):
         await discover_server(server_id, force_reprobe=True)
         await db.refresh(server)
     # #243 D: an admin switching a foreign server off is the one enable/disable direction they own
@@ -1192,9 +1234,12 @@ async def enable_server(
     servers, and reactivating the account does not re-enable them — each server comes back deliberately).
     Enabling makes the server a routing candidate again without touching its agent, its models or its
     in-flight work, and without re-admitting anything: #406's cut released this machine's waiters, so the
-    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes nothing. A real 0→1 on a **direct** server
-    also re-probes it (#328), because a row that sat disabled got no fresh answer while it was off:
-    the response therefore carries the answers this call just re-asked rather than the stale ones.
+    row becoming eligible again is what brings traffic. Already-enabled is accepted and changes
+    nothing. A real 0→1 re-probes the engine whenever it can be asked (#328, #636, #1044): always for
+    a direct server, and for a tunnel server whose agent is connected. A row that sat disabled got no
+    fresh answer while it was off, so the response carries the answers this call just re-asked rather
+    than the stale ones; with a tunnel agent away no probe is attempted and the enable succeeds on the
+    cached list.
     """
     return await _set_enabled(server_id, user, db, True)
 
@@ -1350,6 +1395,7 @@ async def benchmark_server_model(
         # The status code is the refusal's own, because the three answers differ: wait and ask again,
         # raise the bound, or stop asking about a model this machine does not serve.
         raise HTTPException(status_code=refused.status_code, detail=refused.message) from None
+    await record_benchmark_press(db, server, user, body.model, source=EDIT_SOURCE_REST)
     return BenchmarkOut(
         id=row.id, requested_by=row.requested_by,
         server_id=row.server_id, model_id=row.model_id, at=row.at, ok=row.ok, status=row.status,

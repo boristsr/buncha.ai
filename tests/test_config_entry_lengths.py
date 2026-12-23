@@ -6,7 +6,7 @@ Measured on a throwaway router 2026-12-12, the same entry through both doors:
 |---|---|---|---|
 | `name: "x" * 300` | 200, `servers_created: 1` | a row whose name is 300 characters | 422 `String should have at most 120 characters` |
 | `display_name: "z" * 300` | 200, `servers_created: 1` | a 300-character label | 422 the same |
-| `virtual_profiles[].name: "p" * 300` | 200, `profiles_created: 1` | a pool named with 300 characters | 422 `String should have at most 80 characters` |
+| `virtual_profiles[].name: "p" * 300` | 200, `profiles_created: 1` | a pool named with 300 characters | 422 `String should have at most 120 characters` |
 | `name: "a/b"` | 200, entry skipped, `config_server_skipped` | nothing | 422 the slug rule |
 
 The middle column is the finding. The importer runs the slug rule (#207) and the SSRF rule (§11) by
@@ -18,7 +18,7 @@ card on the Servers page. #298 closed the same divergence for the capability ove
 
 Each bound is read off the schema the other door validates against, not copied into the importer,
 because two copies of a number are two numbers that can drift — and these two are not even the same
-number: a server slug allows 120 characters, a pool name 80.
+number. #1014 unifies them at 120 characters for both.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 ADMIN_POST = "/admin/api/v1/config?format=json"
 SCOPED_POST = "/admin/api/v1/config/account?format=json"
 BOUND = 120
-POOL_BOUND = 80
+POOL_BOUND = 120
 
 
 def _name(prefix: str = "len788") -> str:
@@ -129,9 +129,8 @@ def test_the_bound_the_importer_uses_is_the_one_the_rest_door_declares() -> None
     }
     for (section, field), length in declared.items():
         assert CONFIG_ENTRY_VALUE_KINDS[section][field].max_length == length, (section, field)
-    # The two name bounds are deliberately different numbers, which is the reason neither one is
-    # written as a literal in the importer.
-    assert declared[("servers", "name")] != declared[("virtual_profiles", "name")]
+    # #1014 unifies the server and pool name bounds at the same 120-character ceiling.
+    assert declared[("servers", "name")] == declared[("virtual_profiles", "name")] == 120
 
 
 def test_an_over_long_name_or_label_is_named_with_the_bound() -> None:
@@ -301,7 +300,7 @@ def test_the_virtual_door_refuses_the_same_value_with_its_own_bound() -> None:
         r = client.post("/admin/api/v1/virtual", json={"name": "p" * 300,
                                                        "strategy": "any", "entries": []})
         assert r.status_code == 422, r.text[:200]
-        assert "at most 80 characters" in r.text, r.text[:200]
+        assert "at most 120 characters" in r.text, r.text[:200]
 
 
 def test_the_seed_skips_an_over_long_pool_and_still_boots() -> None:
@@ -322,7 +321,7 @@ def test_the_seed_skips_an_over_long_pool_and_still_boots() -> None:
         skips = [e for e in logs if e["event"] == "config_seed_entry_skipped"]
         assert [e["field"] for e in skips] == ["name"], skips
         assert skips[0]["section"] == "virtual_profiles"
-        assert "at most 80 characters" in skips[0]["expected"]
+        assert "at most 120 characters" in skips[0]["expected"]
         names = _pool_names()
         assert good in names, "the over-long pool must not cost the good one"
         assert bad not in names

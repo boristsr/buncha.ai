@@ -20,7 +20,11 @@ The rules here are the router's own decisions restated, not new ones:
   and the Messages listing deliberately omits them (#163, ``docs/anthropic.md`` §11);
 * the modality facts an id may present are the engine's own ``architecture`` object for a concrete id,
   and for an id several machines answer for, only the modalities every one of them published
-  (``advertised_architecture``, #800) — so the listing never promises a feature some member lacks.
+  (``advertised_architecture``, #800) — so the listing never promises a feature some member lacks;
+* the thinking levels an id takes (``advertised_reasoning_levels``, #1031) are the same intersection read
+  from ``ServerModel.reasoning_levels_json`` (#501, #502): what every host serving the id accepts, which
+  is what :func:`buncha_ai.reasoning.offered_levels` already decides for the snippet picker, so the wire
+  and the picker cannot offer two different menus for one id.
 
 Listing order is preserved — concrete rows in catalog order, then profiles — so the OpenAI shape
 keeps the entry order clients have always seen. A concrete public id and a profile public id cannot
@@ -38,6 +42,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from ..capabilities import merge_views
 from ..models import Server, ServerModel, User
 from ..names import public_id
+from ..reasoning import offered_levels, stored_levels
 from .eligibility import (
     accessible_profiles,
     capability_view,
@@ -156,6 +161,41 @@ def advertised_architecture(rows: list[ServerModel]) -> dict[str, object] | None
             shared = [item for item in shared if item in other]
         merged[key] = shared
     return merged or None
+
+
+def advertised_reasoning_levels(rows: list[ServerModel]) -> dict[str, object] | None:
+    """The thinking levels one advertised id may offer a caller (#1031), or None when nobody has said.
+
+    #501 read these off the engine and #502 stored them per row, but only the admin surface ever showed
+    them, so a client had to hardcode an effort vocabulary the router already knew — and the engine would
+    400 the level its template rejects. This is that same stored fact on the wire, with the same names the
+    admin row uses: ``levels``, ``default``, ``rejected``, plus ``off`` for the toggle a picker renders.
+
+    The menu is :func:`buncha_ai.reasoning.offered_levels`, unchanged: the levels every host serving this
+    id accepts, with anything any host rejects removed, and the off-spelling reported separately. A bare
+    id on two machines, or a profile's pool, is the case that makes the intersection necessary — routing
+    does not ask the caller which machine answers, so a menu offering a level one host raises on is a
+    refusal the router advertised (#503's rule, stated there).
+
+    ``None`` means *nothing known*, and it is kept distinct from ``{"levels": [], …}``, which means an
+    engine answered "this template takes none" (#66's rule, the one every advertised key follows).
+    ``default`` is reported only when every host that spoke names the same one: two machines with two
+    defaults is not one default, and a caller that sets nothing gets whichever machine answers.
+    ``rejected`` is the union, because a refusal on any host is a refusal the caller may meet.
+    """
+    if not rows:
+        return None
+    views = [stored_levels(row) for row in rows]
+    if any(not view.known for view in views):
+        return None  # a host that has not answered withdraws the promise, rather than agreeing (#64)
+    menu, off = offered_levels(rows)
+    defaults = {view.default for view in views if view.default}
+    return {
+        "levels": menu,
+        "off": off,
+        "default": next(iter(defaults)) if len(defaults) == 1 else None,
+        "rejected": sorted({name for view in views for name in view.rejected}),
+    }
 
 
 def servers_at_door(servers: list[Server], protocol: str) -> list[Server]:

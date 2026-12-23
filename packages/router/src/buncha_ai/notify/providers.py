@@ -37,6 +37,7 @@ from ..engine_keys import CredentialUnreadable
 from ..logging_config import get_logger, redact_url
 from ..settings_runtime import read_credential
 from .events import NotifyEvent
+from .transport import delivery_transport
 
 if TYPE_CHECKING:
     from ..config import Settings  # annotation only: `get_settings` is the runtime import above
@@ -179,6 +180,7 @@ async def send_gotify_message(
     priority: int,
     transport: httpx.AsyncBaseTransport | None = None,
     timeout_s: float = 5.0,
+    allow_private: bool = True,
 ) -> None:
     """POST one event to ``{url}/message``, authenticated with the app token in the header (#274).
 
@@ -190,7 +192,16 @@ async def send_gotify_message(
     The failure message is built from the code and the redacted URL rather than from
     `raise_for_status()`, whose text ends with the full request URL — the bus logs that text verbatim,
     and a URL that reaches a log pipeline is a URL somebody else can read (#274).
+
+    ``allow_private`` is the address rule for a dial this function has to build itself (#1011): the
+    deployment-wide Gotify keeps #955's exemption, so it defaults to True, while an account's channel
+    arrives with its own transport already carrying `allow_private_engine_urls` and never builds one
+    here.
     """
+    if transport is None:
+        # #1011: what the socket actually connected to is the address the rule governs, so production
+        # delivery dials through the guarded transport instead of httpx's default one.
+        transport = delivery_transport(allow_private=allow_private, surface="gotify")
     body = {
         "title": event.headline(),
         "message": _render_body(event),
@@ -202,20 +213,28 @@ async def send_gotify_message(
         # writes its own filter should know the key is now `buncha_ai_event`.
         "extras": {"buncha_ai_event": event.event_name, **event.payload()},
     }
-    async with httpx.AsyncClient(
-        timeout=timeout_s,
-        transport=transport,
-        headers={"X-Gotify-Key": token},
-    ) as client:
-        response = await client.post(f"{url}/message", json=body)
-    if response.status_code >= 400:
-        raise httpx.HTTPStatusError(
-            f"Gotify answered {response.status_code}"
-            f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
-            f" for {redact_url(str(response.request.url))}",
-            request=response.request,
-            response=response,
-        )
+    async with (
+        httpx.AsyncClient(
+            timeout=timeout_s,
+            transport=transport,
+            headers={"X-Gotify-Key": token},
+        ) as client,
+        # Streamed, and never read (#1003) — the same change as the Discord delivery in
+        # `notify/channels.py`, and for the same reason: `client.post` buffers the target's entire body
+        # before the status line is available, and the only things this path uses are `status_code`,
+        # `reason_phrase` and the request URL. A Gotify server answering a notification with a large
+        # body therefore held that body in the router's RAM for no purpose, on a path that runs for
+        # every alert somebody is subscribed to.
+        client.stream("POST", f"{url}/message", json=body) as response,
+    ):
+        if response.status_code >= 400:
+            raise httpx.HTTPStatusError(
+                f"Gotify answered {response.status_code}"
+                f"{f' {response.reason_phrase}' if response.reason_phrase else ''}"
+                f" for {redact_url(str(response.request.url))}",
+                request=response.request,
+                response=response,
+            )
 
 
 class GotifyProvider:

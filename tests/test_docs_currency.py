@@ -42,6 +42,7 @@ import httpx
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from buncha_ai import __version__, cli, settings_catalog
+from buncha_ai.auth.serializers import FLASH_SALT, SESSION_SALT
 from buncha_ai.config import Settings
 from buncha_ai.main import app
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
@@ -56,6 +57,7 @@ DEPLOYMENT = REPO / "docs" / "deployment.md"
 REFERENCE = REPO / "docs" / "settings.md"
 SECURITY = REPO / "docs" / "security.md"
 DEVELOPMENT = REPO / "docs" / "development.md"
+AUTHENTICATION = REPO / "docs" / "authentication.md"
 ROUTING = REPO / "docs" / "routing.md"
 ENV_EXAMPLE = REPO / ".env.example"
 AGENTS = REPO / "AGENTS.md"
@@ -63,6 +65,7 @@ SELF_HOST_HTTPS = REPO / "docs" / "self-host-https.md"
 # A test file, not a document: #879's guard reads the settings pair it hardcodes, because that file is
 # `slow` and the inner loop therefore never checks its copy of the count.
 ACCOUNT_GATE_TEST = REPO / "tests" / "test_account_disable_gate.py"
+TUNNEL_AGENT = REPO / "docs" / "tunnel-agent.md"
 
 ADMIN_PREFIX = "/admin/api/v1"
 PROXY_PREFIX = "/v1"
@@ -604,6 +607,127 @@ def test_the_env_guide_guard_fails_on_a_secret_it_never_names() -> None:
         "deleting every mention of the vault secret left it looking documented"
     )
     assert undocumented_boot_only() == [], "the real guide should not trip it"
+
+
+# --------------------------------------------------------------------------- the one-replica rule (#970)
+def test_every_per_minute_guard_is_named_in_the_multi_worker_paragraph() -> None:
+    """#970: the deployment guide counts the guards a second worker would duplicate.
+
+    Every `*_per_min` setting is a counter in a process-local dictionary — the failed-sign-in guard, the
+    three `/v1` buckets, the two sign-up caps, the identify door (#793), the password re-verification
+    door (#954), the notification storm guard. The one-replica rule is stated in terms of that list, so
+    a guard added without a line there leaves the paragraph reading complete while the budget an
+    attacker gets from a second worker is unstated for the newest guard — the exact shape that makes a
+    "supported: single replica" note quietly stop being true.
+    """
+    keys = sorted(name for name in Settings.model_fields if name.endswith("_per_min"))
+    assert keys, "no per-minute setting exists, so this guard needs a different subject"
+    text = DEPLOYMENT.read_text(encoding="utf-8")
+    start = text.index("**One replica is also what makes every rate guard hold")
+    # The section is the marker's paragraph plus its bullet list, and the next section also opens with
+    # a bold run, so `\n\n**` is where this one ends.
+    paragraph = text[start:text.index("\n\n**", start)]
+    missing = [key for key in keys if key not in paragraph]
+    assert missing == [], f"guards not named in the multi-worker paragraph: {missing}"
+
+
+# --------------------------------------------------------------------------- logout semantics (#966)
+def test_both_guides_describe_both_sign_out_operations() -> None:
+    """#966, #1021: current-browser sign-out and all-browsers sign-out are two distinct operations."""
+    auth_text = AUTHENTICATION.read_text(encoding="utf-8")
+    sec_text = SECURITY.read_text(encoding="utf-8")
+    assert "There are two sign-out operations" in auth_text
+    assert "Sign out all browsers" in auth_text and "Sign out all browsers" in sec_text
+    assert "sessions_invalidated_at" in auth_text and "sessions_invalidated_at" in sec_text
+    assert "Logout deletes the cookie locally." not in auth_text
+    bullet = auth_text[auth_text.index("There are two sign-out operations"):][:1200]
+    for revocation in ("password change", "deletion", "session epoch", "session_secret"):
+        assert revocation in bullet, f"{revocation} is not named in the logout statement"
+    assert "#1021" in bullet
+
+
+
+# --------------------------------------------------------------------------- the agent's frame rule (#960)
+def test_the_agent_guide_says_what_a_frame_may_name() -> None:
+    """#960: what the agent will dial is a rule an operator reads before pointing a machine at a router.
+
+    §7 is that reading, so the guide and the client have to agree on two things the prose cannot be
+    trusted to keep current: the verb set a frame may use, and the refusal code the agent answers with.
+    A guide that names a code the client never sends, or a wider verb set than the one the client
+    accepts, is exactly the drift this file exists to catch — and it is the sentence someone uses to
+    decide whether to trust a router they do not operate.
+    """
+    from buncha_ai_tunnel.client import ENGINE_METHODS
+
+    client = (REPO / "packages/tunnel" / "src" / "buncha_ai_tunnel" / "client.py").read_text(encoding="utf-8")
+    text = TUNNEL_AGENT.read_text(encoding="utf-8")
+
+    listed = set(text.split("outside `")[1].split("`")[0].split())
+    assert listed == set(ENGINE_METHODS), (
+        f"the guide's verb set differs from the client's: {sorted(listed ^ set(ENGINE_METHODS))}"
+    )
+    for code in ("bad_request_frame", "handshake_refused", "bad_frame", "body_too_large",
+                 "too_many_requests"):
+        assert code in text, f"the guide does not name {code}"
+        assert f'"{code}"' in client, f"the client does not emit {code}, so the guide is promising it"
+
+
+def test_the_proxy_guide_says_what_a_res_head_may_name() -> None:
+    """#960: the head bounds an agent author codes against belong to the two relay layers.
+
+    `docs/api.md` states which status a `res` head may carry and what bytes a header name and value may
+    hold. Those are not house style: httpx encodes header values as ASCII, and uvicorn writes headers
+    through h11, which refuses a value with CR or LF and a status outside 200-999. A guide naming other
+    bounds is a promise the endpoint does not keep, and the person it misleads is writing an agent that
+    will not know why its answers stop arriving.
+    """
+    endpoint = (REPO / "packages" / "router" / "src" / "buncha_ai" / "tunnel" / "endpoint.py").read_text(encoding="utf-8")
+    text = (REPO / "docs" / "api.md").read_text(encoding="utf-8")
+
+    # One definition each: a second `_is_response_status` silently shadows the first, which is how the
+    # range this guard checks nearly drifted out of sync with the prose.
+    for name in ("_is_response_status", "_is_header_pairs", "_is_header_pair"):
+        assert len(re.findall(rf"^def {name}\(", endpoint, re.M)) == 1, (
+            f"{name} is defined twice; the later one silently wins"
+        )
+    assert "200 <= value <= 599" in endpoint, (
+        "the status guard moved and the guide still states the range it replaced"
+    )
+    assert "200 to 599" in text, "the guide no longer states the status range the endpoint enforces"
+    assert "token production" in endpoint, "the header-name guard no longer names what it accepts"
+    for phrase in ("token production", "printable ASCII", "CR or LF", "1008"):
+        assert phrase in text, f"the guide no longer says {phrase!r}"
+    assert "tunnel_hello_not_json" in endpoint and "tunnel_hello_not_an_object" in endpoint, (
+        "the hello-frame refusals are unlogged, so the guide's 1008 sentence has no counterpart"
+    )
+
+# --------------------------------------------------------------------------- the session guide (#969)
+def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
+    """#969: the guide told incident response the opposite of what #276 does.
+
+    `admin/web.py` stamps `sessions_invalidated_at` when a password is written and `admin/users.py`
+    stamps it for an administrator's reset, and `auth/deps.py` refuses a cookie issued before the stamp.
+    A responder following the old sentence would rotate a compromised account's password and leave every
+    other browser of that account signed in, because the sentence said they age out on their own.
+    """
+    text = AUTHENTICATION.read_text(encoding="utf-8")
+    assert "Changing a password does **not** sign existing sessions out" not in text
+    bullets = [line for line in text.splitlines() if "Changing a password" in line]
+    assert len(bullets) == 1, f"the rule is stated {len(bullets)} times, not once"
+    assert "#276" in bullets[0], "the bullet no longer names the ruling it describes"
+
+
+def test_the_session_guide_names_no_salt_the_code_lacks() -> None:
+    """#969: the guide named three salts, and the code signs cookies with two.
+
+    The third was `buncha-ai.csrf`, which stopped existing in #804: the CSRF cookie is an opaque random
+    token compared field-to-cookie, so it has no serializer and no salt. A doc that promises a salt an
+    operator can rotate is worse than silence — rotating a string that is not in a signature signs
+    nobody out and reads as having done something.
+    """
+    named = set(re.findall(r"`(buncha-ai\.[a-z]+)`", AUTHENTICATION.read_text(encoding="utf-8")))
+    missing = named - {SESSION_SALT, FLASH_SALT}
+    assert missing == set(), f"the guide names salts the serializers do not use: {sorted(missing)}"
 
 
 # --------------------------------------------------------------------------- security settings reference

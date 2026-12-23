@@ -369,12 +369,12 @@ async def test_an_engines_cookie_does_not_walk_to_the_next_caller():
         markers = _markers(2)
         echoed: list[str] = []
         async with httpx.AsyncClient(base_url=f["base"], timeout=30.0) as client:
-            for marker in markers:
+            for key, marker in zip(f["keys"], markers, strict=True):
                 r = await client.post("/v1/chat/completions",
                                       json={"model": f["models"][0],
                                             "messages": [{"role": "user",
                                                          "content": f"{marker}|1"}]},
-                                      headers={"Authorization": f"Bearer {f['keys'][0]}"})
+                                      headers={"Authorization": f"Bearer {key}"})
                 assert r.status_code == 200, r.text
                 echoed.append(r.json()["choices"][0]["message"]["content"])
                 assert "set-cookie" not in r.headers, (

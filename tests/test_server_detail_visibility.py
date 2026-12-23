@@ -19,6 +19,16 @@ that a grantee spends that machine's capacity and may want to know whose, and an
 to be identified to the people it shares with need not share. The name and nothing beside it —
 `owner_id` and every operating figure above stay withheld, which is what most of this suite checks.
 
+#979 is about the **word on the chip**, which is a different question from what a viewer may read: both
+kinds of foreign row used to say `shared`, and `_visible_servers` filters only for a non-admin, so an
+administrator sees every server in the fleet whatever its owner shares. A machine registered
+`share_scope: owner` with no grant rows was therefore labelled as shared on the Dashboard, the Servers
+table and Analytics — the shape `_seed` above could never produce, which is why this suite held the bug.
+The chip now states the viewer's relationship: no chip on the owner's row, `shared` on a grantee's (their
+foreign row exists *because* something shares it), and the owner's name on an admin's, through the message
+id `model_params.html` already prints for that statement so the two pages cannot name one fact two ways.
+`_seed_private` is the fixture that can say "shared" wrongly.
+
 Seeded state: `peer-srv` is owned by the non-admin `peer`, shared to `grant` only, with live
 scheduler/metrics state (3 active, 7 queued, batching `peer-secret-model`) and traffic from both
 `peer` and `grant` in the window — so a withheld number has a real value behind it, and a
@@ -192,6 +202,37 @@ def _seed(tag: str) -> dict:
         "sid": sid, "name": name, "admin": admin_id, "outsider": f"out-{tag}",
         "peer": f"peer-{tag}", "grant": f"grant-{tag}", "peer_id": peer, "grant_id": grant,
     }
+
+
+def _seed_private(tag: str) -> dict:
+    """`lonely-srv`, owned by `lonely` and offered to nobody — `share_scope: owner`, no grant rows.
+
+    #979's fixture: the row an admin sees and a grantee cannot. The existing `peer-srv` is shared to
+    `grant`, so on an admin's table its `shared` chip happened to be true — which is why the bug survived
+    every test here. A server with no grant rows is the only shape that can say "shared" wrongly.
+    """
+    admin_id = _ensure_admin()
+    lonely = _mk_user(f"lonely-{tag}")
+    _mk_user(f"nosy-{tag}")
+    name = f"lonely-srv-{tag}"
+
+    async def _go() -> int:
+        factory = get_session_factory()
+        async with factory() as session:
+            srv = Server(
+                owner_id=lonely, name=name, connect_mode=ConnectMode.direct,
+                engine_url="http://127.0.0.1:9/", status=ServerStatus.online,
+                max_concurrent=4, share_scope=ShareScope.owner,
+            )
+            session.add(srv)
+            await session.commit()
+            await session.refresh(srv)
+            sid = srv.id
+            assert sid is not None
+            return sid
+
+    return {"sid": asyncio.run(_go()), "name": name, "admin": admin_id,
+            "lonely": f"lonely-{tag}", "nosy": f"nosy-{tag}"}
 
 
 def _login_viewer(client: TestClient, info: dict, key: str) -> None:
@@ -374,9 +415,10 @@ def test_the_owner_and_admin_pages_read_the_same_row_in_full():
         admin_html = c.get("/").text
     admin = _stats_row(admin_html, info["sid"])
     # Every figure an admin reads about a foreign server is the owner's own view of it. Since #489
-    # the grantee's tag names the owner too, so the two rows differ only by what `owned` withholds.
+    # the grantee's tag names the owner too; #979 is what still separates the two tags — the words.
     assert admin[1:] == owner[1:]
-    assert f'shared · {info["peer"]}' in admin[0]
+    assert f'owned by {info["peer"]}' in admin[0]
+    assert "shared" not in admin[0], admin[0]  # an admin is granted nothing, so nothing says "shared"
     assert "shared" not in owner[0]
     # The tag's tooltip describes the viewer: an admin is told they read the row in full, a grantee
     # that the name is shared and the numbers are not. Checked in the raw markup — a tooltip is an
@@ -391,6 +433,42 @@ def test_a_server_not_shared_with_the_viewer_is_absent_entirely():
         html = c.get("/").text
     assert info["name"] not in html
     assert f'#{info["sid"]}' not in html
+
+
+def test_an_admin_reading_a_server_nobody_shares_is_not_told_it_is_shared():
+    """#979: the chip said `shared` for every foreign row, including ones offered to nobody.
+
+    `analytics._visible_servers` filters only for a non-admin, so an administrator sees every server in
+    the fleet whatever its owner shares. With one word for both kinds of foreign row, a machine registered
+    `share_scope: owner` — no grant rows, refused to every other account — carried the same label as a
+    genuinely shared one, and the maintainer read the whole fleet that way: "Any other user server labels
+    are shared even if they're not actually set up for sharing." The chip now states the viewer's
+    relationship: an owner gets nothing, a grantee gets `shared`, an admin gets who owns it.
+    """
+    info = _seed_private(uuid.uuid4().hex[:8])
+    with TestClient(app) as c:
+        _login_as(c, ADMIN_USER, ADMIN_PASS)
+        dash = c.get("/").text
+        servers = c.get("/servers").text
+
+    assert info["name"] in dash            # the admin's table really does hold the whole fleet
+    assert f"owned by {info['lonely']}" in _stats_row(dash, info["sid"])[0]
+    assert "shared" not in _stats_row(dash, info["sid"])[0]
+    # The Servers page renders the same macro above its cards, so the two pages cannot say two things
+    # about one machine (#204's rule, which is why the chip lives in the shared partial at all).
+    assert "shared" not in _stats_row(servers, info["sid"])[0]
+
+    # The owner's own row carries no ownership chip: it is theirs, and #206 gives them every figure.
+    with TestClient(app) as c:
+        _login_viewer(c, info, "lonely")
+        own = _stats_row(c.get("/").text, info["sid"])[0]
+    assert "shared" not in own and "owned by" not in own
+
+    # A stranger sees no row at all, so there is nothing on their page to mislabel either way.
+    with TestClient(app) as c:
+        _login_viewer(c, info, "nosy")
+        html = c.get("/").text
+    assert info["name"] not in html
 
 
 def test_analytics_page_hides_the_per_server_numbers_of_a_foreign_server():

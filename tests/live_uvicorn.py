@@ -51,6 +51,16 @@ from typing import NamedTuple
 import uvicorn
 from fastapi import FastAPI
 
+#: How the suite launches uvicorn, so a test server behaves like `main.serve()` (#982).
+#:
+#: uvicorn ships `proxy_headers=True`, and its middleware rewrites `scope["client"]` from
+#: `X-Forwarded-For` whenever the TCP peer is in `forwarded_allow_ips` (default `127.0.0.1,::1`). Every
+#: test server here binds loopback, so leaving that on would let a test name the client address with a
+#: header while the router's own rule (#443, `net.client_ip`) says an empty `trusted_proxy_cidrs` trusts
+#: none — the suite would pass on a behaviour the shipped launch does not have. `main.serve()` passes the
+#: same flag; `tests/test_trusted_proxies.py` asserts the two agree.
+UVICORN_LAUNCH = {"proxy_headers": False}
+
 #: How long to wait for uvicorn to report `started`. 20 s rather than the 10 s the first version of this
 #: helper allowed: #932 saw one failure in four full-suite runs on an 8 vCPU box, and a ceiling a saturated
 #: box can reach is not worth keeping whatever else is fixed.
@@ -92,7 +102,8 @@ async def start(
     Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it, and
     `log_level` when the test reads uvicorn's own access log and needs it turned up to see the line.
     """
-    config = uvicorn.Config(app, host=host, port=0, log_level=log_level, lifespan=lifespan)
+    config = uvicorn.Config(app, host=host, port=0, log_level=log_level, lifespan=lifespan,
+                            **UVICORN_LAUNCH)
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     loop = asyncio.get_running_loop()
@@ -131,7 +142,8 @@ def start_blocking(app: FastAPI, *, lifespan: str = "on") -> Live:
     bound. `.task` is the `threading.Thread` here rather than an `asyncio.Task`, so the teardown is
     `stop_blocking`, not `stop`.
     """
-    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan)
+    config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan,
+                            **UVICORN_LAUNCH)
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True, name="live-uvicorn")
     thread.start()

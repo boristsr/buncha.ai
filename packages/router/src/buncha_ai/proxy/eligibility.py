@@ -61,20 +61,41 @@ from .route_matrix import (
     route_absence_source,
 )
 
+# The four gates below, one code each (#934). `proxy/admission.py`'s note vocabulary deliberately collapses
+# three of them into one `offline`, because a per-request note only answers "why was there no candidate",
+# and to that question the three are the same answer. A server **row** answers the operator's different
+# question — which half of a row that reads `status: online` to fix — and #934 is what that costs when the
+# row cannot say: a machine whose switch was simply off was reported as a lost tunnel, because
+# `enabled`, `online`, `status`, `model_count` and `owner_active` were each true on their own while their
+# conjunction was false. `owner_parked` reuses admission's string, because that one is the same fact in
+# both places; the other three are spelled here and not there, for the reason just stated.
+LIVE_OWNER_PARKED = OWNER_PARKED  # "owner_parked"
+LIVE_DISABLED = "disabled"
+LIVE_DEGRADED = "degraded"
+LIVE_LINK_DOWN = "link_down"
 
-def _is_live(server: Server, *, owner_active: bool) -> bool:
+
+def liveness_reason(server: Server, *, owner_active: bool) -> str | None:
+    """The first gate a row fails, in the order routing declines it — or `None` when it fails none.
+
+    The single definition of liveness: `_is_live` below is this function read as a boolean, and the admin
+    row reports the string (#934), so the gate that excludes a machine from routing and the reason written
+    on its card are the same code and cannot disagree about which half moved. Order is the order the gates
+    have always been checked in, and it is the order an operator should be told: the account, then the
+    switch, then the health mark, then the wire.
+    """
     # #292: an account that is not live cannot have a routable server — "no user, no server"
     # (#142) as a gate rather than a write, so nothing about the server is lost when its owner is
     # deactivated and a re-enabled owner's fleet comes back on its own. Ordered *before* the
     # manual switch because it is the reason a disabled owner's green-looking row serves nothing.
-    # Checked against a caller-supplied set rather than read here: this function runs per candidate
+    # Checked against a caller-supplied set rather than read here: this runs per candidate
     # on a hot path, and the owner's row is one small query for the whole candidate list.
     if not owner_active:
-        return False
+        return LIVE_OWNER_PARKED
     # Manual disable (#33) overrides health: a disabled server is never eligible, whatever its
     # tunnel connection or probe status says.
     if not server.enabled:
-        return False
+        return LIVE_DISABLED
     # #556: the degraded mark excludes a server from routing **whatever its connect mode**. The health
     # loop probes a tunnel server while its agent is connected (#121: probes "catch an engine down
     # *inside* a live tunnel — same threshold rule"), so a tunnel machine whose engine stopped
@@ -83,10 +104,40 @@ def _is_live(server: Server, *, owner_active: bool) -> bool:
     # said unreachable. A dead *link* is still the registry's own fact (the WS close flips it at once);
     # a dead *engine behind a live link* is the health loop's fact, and both now disqualify.
     if server.status == ServerStatus.degraded:
-        return False
+        return LIVE_DEGRADED
     # Direct mode has no persistent connection: an `offline` row is usable once created (#556's shape
     # is only about the mark the health loop wrote).
-    return server.connect_mode != ConnectMode.tunnel or registry.is_online(server.id)
+    if server.connect_mode == ConnectMode.tunnel and not registry.is_online(server.id):
+        return LIVE_LINK_DOWN
+    return None
+
+
+def _is_live(server: Server, *, owner_active: bool) -> bool:
+    """Boolean form of `liveness_reason` — see that function for the gates and their order."""
+    return liveness_reason(server, owner_active=owner_active) is None
+
+
+def admission_offline_reason(server: Server, *, owner_active: bool) -> str:
+    """The note's `offline` code, with the switch named when the switch is what stopped the machine (#938).
+
+    Three gates collapse into one code here on purpose (#32/#33): a per-request note answers "why was
+    there no candidate", and to that question degraded, link-down and switched-off are the same answer.
+    The collapse is also what misled on #934 — an operator read `1:offline` against a row whose `status`
+    said `online`, whose `online` said `true` and whose `enabled` said `false`, and concluded the tunnel
+    was lost. Ruling B keeps the one code and appends the gate as evidence, in the form
+    `capability(tools,vision)` and `route(origin-answer)` already use: `_rank`, `reason_codes` and
+    `parse_note` all read the code before the first `(`, so ordering, the Analytics group-by and every
+    saved filter keep grouping exactly as they did, and no historical row changes meaning.
+
+    Only the hand switch grows a suffix today. `degraded` and `link_down` are already legible from the
+    row's own `status` and `online`; a suffix on those would split the note's `offline` bucket for a
+    cause an operator can read elsewhere, and the switch was the one fact no field beside it named.
+    """
+    if not owner_active:
+        return OWNER_PARKED
+    if liveness_reason(server, owner_active=True) == LIVE_DISABLED:
+        return f"{OFFLINE}({LIVE_DISABLED})"
+    return OFFLINE
 
 
 def is_live(server: Server, *, owner_active: bool) -> bool:
@@ -425,8 +476,11 @@ async def authorized_servers(
             if trace is not None:
                 # Two different reasons look the same here: an owner who is gone parks the whole
                 # account (#292), while a green row that serves nothing is the server's own state
-                # (#32/#33). Naming them apart is what makes the note actionable.
-                trace.exclude(server.id, OWNER_PARKED if not live else OFFLINE)
+                # (#32/#33). Naming them apart is what makes the note actionable, and #938 names the
+                # switch inside the code as `offline(disabled)` for the same reason: `offline` alone,
+                # read against a row whose `status` says `online`, is how #934's machine was mistaken
+                # for a lost tunnel.
+                trace.exclude(server.id, admission_offline_reason(server, owner_active=live))
             continue
         # #693: *when* a share is in force. `share_scope` says who may use a machine; its schedule says
         # at which minutes that answer applies, and this is the one place the minute is read — the
@@ -869,7 +923,7 @@ def _view_hint(principal: KeyPrincipal, live_in_view: int) -> str:
     )
 
 
-def _not_found(requested: str, principal: KeyPrincipal) -> OpenAIAPIError:
+def _not_found(requested: str, principal: KeyPrincipal, *, suggestion: str | None = None) -> OpenAIAPIError:
     """404 for a model this key cannot resolve, naming the caller's restriction when there is one.
 
     Reached only after :func:`_unavailable_error` found no authorized host of the model — live,
@@ -877,10 +931,16 @@ def _not_found(requested: str, principal: KeyPrincipal) -> OpenAIAPIError:
     a guess. For a privacy-mode key that is the whole answer, and the one #699's reporter needed: the
     pool pointed at models its owner's machines do not serve, and the bare 404 read like the router
     had failed to look.
+
+    #981 C: when a leading-slash spelling matched nothing (even after the fallback), the refusal
+    offers the stripped spelling as the nearest candidate so a client that glued a slash on can fix
+    its config from the error.
     """
     message = f"The model '{requested}' is not available to this key"
     if principal.privacy_mode:
         message += f": this key is restricted to {_caller_view_phrase(principal)}, and none of them serves it"
+    if suggestion is not None:
+        message += f" — did you mean '{suggestion}'?"
     return OpenAIAPIError(
         404, message,
         "invalid_request_error", code="model_not_found", param="model",
@@ -1066,7 +1126,7 @@ async def _every_route_absent(
     )
 
 
-async def resolve_candidates_full(
+async def _resolve_candidates_exact(
     db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
     requirements: Requirements | None = None, *, engine_path: str | None = None,
     client_path: str | None = None, trace: AdmissionTrace | None = None,
@@ -1193,6 +1253,84 @@ async def resolve_candidates_full(
     if not out:
         raise await _fail(_profile_models(chosen))
     return out, chosen
+
+
+async def normalise_requested_model(
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
+) -> str:
+    """#981 A: the last-chance leading-slash normalisation, once, before the pin lookup.
+
+    A caller's string is tried exactly as sent first. A leading-slash string can only ever name a
+    literal engine row (the prefix before its first slash is empty, so it names no server and no
+    profile); if no authorized server literally advertises that exact id, the slash is removed so
+    the ordinary matching (server prefix, profile prefix, bare engine id) can run. Interior doubled
+    slashes are never collapsed, and a literal row named `/something` is never moved.
+
+    Returning the caller's string when even the stripped spelling matches nothing keeps the original
+    spelling for #981 C's refusal hint (`did you mean '...'?`). When the stripped spelling does name
+    something — even a refusal such as 503/400 rather than a candidate — that normalised spelling is
+    returned so conversation identity and the connection pin are keyed on one spelling whichever way
+    the caller typed it (#439).
+    """
+    if not requested.startswith("/") or len(requested) < 2:
+        return requested
+    servers = await authorized_servers(db, principal)
+    if servers:
+        literal = (await db.exec(
+            select(ServerModel.id).where(
+                ServerModel.model_id == requested,
+                ServerModel.server_id.in_([s.id for s in servers]),
+                ServerModel.deleted_at.is_(None),
+            )
+        )).first()
+        if literal is not None:
+            return requested
+    stripped = requested[1:]
+    try:
+        await _resolve_candidates_exact(db, principal, stripped, protocol)
+    except OpenAIAPIError as exc:
+        if exc.status == 404 and exc.code == "model_not_found":
+            return requested
+    return stripped
+
+
+async def resolve_candidates_full(
+    db: AsyncSession, principal: KeyPrincipal, requested: str, protocol: str = OPENAI,
+    requirements: Requirements | None = None, *, engine_path: str | None = None,
+    client_path: str | None = None, trace: AdmissionTrace | None = None,
+) -> tuple[list[tuple[Server, ServerModel]], VirtualProfile | None]:
+    """Resolve candidates, with #981 A's leading-slash fallback as the last chance.
+
+    The exact string is tried first (``_resolve_candidates_exact``); only a plain 404
+    ``model_not_found`` — meaning the raw spelling named nothing at all — retries once with one
+    leading ``/`` removed. Any other answer (candidates, a profile, 503 unavailable, a capability or
+    route refusal) belongs to the raw string and is returned unchanged. When the stripped spelling
+    also matches nothing, the refusal keeps the caller's original spelling and names the stripped
+    one as the nearest candidate (#981 C).
+    """
+    if requested.startswith("/") and len(requested) > 1:
+        try:
+            return await _resolve_candidates_exact(
+                db, principal, requested, protocol, requirements, engine_path=engine_path,
+                client_path=client_path, trace=trace,
+            )
+        except OpenAIAPIError as exc:
+            if exc.status != 404 or exc.code != "model_not_found":
+                raise
+            stripped = requested[1:]
+            try:
+                return await _resolve_candidates_exact(
+                    db, principal, stripped, protocol, requirements, engine_path=engine_path,
+                    client_path=client_path, trace=trace,
+                )
+            except OpenAIAPIError as exc2:
+                if exc2.status == 404 and exc2.code == "model_not_found":
+                    raise _not_found(requested, principal, suggestion=stripped) from None
+                raise
+    return await _resolve_candidates_exact(
+        db, principal, requested, protocol, requirements, engine_path=engine_path,
+        client_path=client_path, trace=trace,
+    )
 
 
 async def resolve_candidates(

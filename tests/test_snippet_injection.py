@@ -56,6 +56,7 @@ from buncha_ai.admin.snippets import (
     validated_model_override,
 )
 from buncha_ai.auth.tokens import generate_client_key, hash_token
+from buncha_ai.config import get_settings
 from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ClientKey, User
@@ -236,15 +237,23 @@ def test_a_setting_that_is_an_address_but_not_an_argument_is_said_not_printed() 
 
     `http://host/a b` names a host, so #780 accepts it and this page derived a base from it. Printed
     into Claude Code's unquoted line it splits into an assignment plus a command, and every key owner's
-    card carries it. The page now says what is wrong with the setting instead of rendering cards.
+    card carries it. #1008 now refuses the value at the write door with the same character set; the
+    page still says what is wrong with the setting instead of rendering cards if a bad value reaches it.
     """
     key_id = _ensure_key()
     with TestClient(app) as c:
         _login(c)
         put = c.put("/admin/api/v1/settings", json={"public_url": "http://testserver/a b"})
-        assert put.status_code == 200, put.text
-        page = c.get(f"/keys/{key_id}/config").text
-        api = c.get(f"/admin/api/v1/keys/{key_id}/snippets")
+        assert put.status_code == 422, put.text
+        assert "public_url" in put.json()["detail"]
+        settings = get_settings()
+        original = settings.public_url
+        settings.public_url = "http://testserver/a b"
+        try:
+            page = c.get(f"/keys/{key_id}/config").text
+            api = c.get(f"/admin/api/v1/keys/{key_id}/snippets")
+        finally:
+            settings.public_url = original
     assert 'class="flash flash-error"' in page
     assert 'id="sn-claude-code"' not in page
     assert api.status_code == 422

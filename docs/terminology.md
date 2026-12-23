@@ -335,6 +335,7 @@ row that shows why a slash there has to mean a slash.
 | `Expired tokens` | 已过期令牌 | `token` | credential sense |
 | `App token` | 应用令牌 | `token` | #683's Gotify field: the thing a person types here **is** the credential, so 令牌 the credential sense (#533 decision 3), with 应用 naming the Gotify app it belongs to |
 | `Total tokens` | 总计 Tokens | | [bailian-stream] heads the same column 总计 Tokens |
+| `Total tokens: %(figure)s` | 总计 Tokens：%(figure)s | | the analytics tile's tooltip form of the same column (#1084) |
 | `Total tokens (24h)` | 24 小时总计 Tokens | | the windowed form of the same column |
 | `Prompt tokens` | 输入 Tokens | | [bailian-stream] writes 输入 Tokens |
 | `Completion tokens` | 输出 Tokens | | [bailian-stream] writes 输出 Tokens |
@@ -356,6 +357,7 @@ row that shows why a slash there has to mean a slash.
 | `Users` | 用户 | | universal |
 | `Digest` | 摘要 | | the email digest |
 | `Leaderboard` | 排行榜 | | the nav item for the leaderboard page; a ranking of accounts, servers, keys and models by usage |
+| `Leaders` | 领先者 | | #990's heading over the ranked bars, which names the top entries of the board a reader is already on rather than the page. It must not be 排行榜: that is `Leaderboard`, the nav item, so a heading repeating it says nothing about which part of the page it is, and MT folds the two together. 领先者 is what Chinese league and sales tables write for the entries at the top of a ranking. |
 | `Virtual` | 虚拟档案 | `virtual profile` | the nav item for the virtual-profiles page; the ruled coinage, not shortened to something that collides with 设置 |
 | `Home` | 首页 | | the landing link in the collapsed menu; 概览 names the page itself, 首页 the way back to it |
 | `Language` | 语言 | | the top bar's language control |
