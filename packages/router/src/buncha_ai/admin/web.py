@@ -2507,8 +2507,12 @@ async def profile_blacklist_add(
                 )
             )
         ).first()
-        if server_match is None:
-            errors.append(f"No live server is named \"{server_wanted}\".")
+        # #1017: a server the caller cannot see is refused with the same sentence as one that does
+        # not exist, so this form cannot distinguish "not live" from "not yours".
+        if server_match is None or not await analytics.server_is_visible(
+            db, server_match.id, user_id=user.id, is_admin=admin_authority_holds(user)
+        ):
+            errors.append(f"No server you can see is named \"{server_wanted}\".")
         elif (
             await db.exec(
                 select(UserBlacklist).where(

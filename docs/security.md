@@ -638,9 +638,11 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   fleet rule the Analytics and Servers pages already use: own it, it is shared with everybody, or a
   specific grant names this account. A withheld name is `null` on the API and `server #<id>` on the
   page, and an entry pointing at a deleted server keeps its name for the owner and loses it for
-  everybody else. A username is still named, because #645 publishes usernames to every signed-in
-  account; whether `POST /blacklist` should answer differently for a target the caller cannot see,
-  rather than confirming that the id exists, is a ruling on #691's own wording and is its own ticket.
+  everybody else. #1017 (amending #691's target rule) restricts server targets to servers the caller
+  can see: `POST /blacklist` and the Profile page's by-name form refuse an invisible target the same
+  way they refuse a missing one (`404` / the same sentence), so ids cannot confirm existence; entries
+  written before the change still follow the withholding rule above. The owner half is unchanged: a
+  username is still named, because #645 publishes usernames to every signed-in account.
 * **The last active administrator cannot be removed by a race (#967).** §10.4's lockout guard counted
   the active administrators and then applied the change, so two administrators demoting each other at the
   same moment both read the same count and both writes landed — measured on two admin rows and two

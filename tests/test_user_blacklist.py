@@ -262,7 +262,7 @@ def test_anonymous_callers_have_no_list_and_are_unaffected():
 def test_rest_lifecycle_create_list_remove():
     _create_user("alice-bl7")
     bob = _create_user("bob-bl7")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
 
     with TestClient(app) as client:
         _login(client, "alice-bl7")
@@ -298,7 +298,7 @@ def test_rest_owner_entry_resolves_the_owner_name():
 def test_rest_duplicate_entry_is_409():
     _create_user("alice-bl9")
     bob = _create_user("bob-bl9")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
 
     with TestClient(app) as client:
         _login(client, "alice-bl9")
@@ -310,7 +310,7 @@ def test_rest_duplicate_entry_is_409():
 def test_rest_exactly_one_target_is_required():
     _create_user("alice-bl10")
     bob = _create_user("bob-bl10")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
 
     with TestClient(app) as client:
         _login(client, "alice-bl10")
@@ -341,7 +341,7 @@ def test_rest_unknown_targets_are_404():
 def test_rest_entries_are_private_state():
     _create_user("alice-bl13")
     bob = _create_user("bob-bl13")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
 
     with TestClient(app) as alice_client:
         _login(alice_client, "alice-bl13")
@@ -362,7 +362,7 @@ def test_rest_entries_are_private_state():
 def test_profile_page_adds_and_removes_by_name():
     alice = _create_user("alice-bl14")
     bob = _create_user("bob-bl14")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
     name = _server_name(srv)
 
     with TestClient(app) as client:
@@ -425,7 +425,7 @@ def test_profile_page_refuses_an_unknown_server_name():
             data={"server": "no-such-server-here", "csrf_token": _csrf(client)},
         )
         assert r.status_code == 422, r.text
-        assert "No live server is named" in r.text
+        assert "No server you can see is named" in r.text
 
 
 def test_profile_page_refuses_self_as_owner():
@@ -444,7 +444,7 @@ def test_profile_page_refuses_self_as_owner():
 def test_profile_page_refuses_a_duplicate():
     _create_user("alice-bl17")
     bob = _create_user("bob-bl17")
-    srv = _seed_server(bob)
+    srv = _seed_server(bob, share=ShareScope.all)
     name = _server_name(srv)
 
     with TestClient(app) as client:

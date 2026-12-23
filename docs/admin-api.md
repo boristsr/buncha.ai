@@ -1900,10 +1900,13 @@ answers `restore_skipped` — see §6a)
   exclusion and answers `201` with the resolved entry. `owner_id` excludes that account's whole
   fleet, **present and future servers alike**: the row names the owner, not a list of machines, so a
   server minted after the blacklist is covered without anyone extending it (the ruling, comment
-  23293). The target must exist and not be tombstoned (`404`); a duplicate answers `409`; an
-  account cannot blacklist **itself** as an owner (`422` — the exclusion exists to keep *another*
-  account's fleet out). Blacklisting one of your own servers is allowed: the ruling says "independent
-  of who owns them".
+  23293). A `server_id` target must exist, not be tombstoned, and be visible to the caller
+  (`analytics.server_is_visible()` — own, `share_scope: all`, or a grant); a missing or invisible
+  server both answer `404` (#1017, amending #691's target rule), so the endpoint cannot enumerate the
+  fleet. An `owner_id` target must be a live account (`404`) — every username is already public on the
+  Leaderboard (#645), so the owner half is unchanged. A duplicate answers `409`; an account cannot
+  blacklist **itself** as an owner (`422` — the exclusion exists to keep *another* account's fleet
+  out). Blacklisting one of your own servers is allowed.
 - `DELETE /blacklist/{entry_id}` — removes one of the caller's own exclusions (`204`). An entry that
   is not this account's answers `404`, as does an unknown id.
 - **Evaluation** is `proxy/eligibility.py::authorized_servers`, inside the share-scope envelope and
@@ -1913,7 +1916,8 @@ answers `restore_skipped` — see §6a)
   sharing grant: it never widens who may serve whom — #141, #570 and #208 are untouched — and it
   binds the account's own requests only, so an anonymous caller (which has no account and no list)
   is unaffected. Page equivalent: the **Routing blacklist** card on the Profile page, which adds and
-  removes by name (resolved case-insensitively among live rows, #677's fold).
+  removes by name (resolved case-insensitively among live rows, #677's fold); a server the caller
+  cannot see gets the same "No server you can see is named …" refusal as a missing one (#1017).
 
 ### Notification channels (`/channels`) — one's own alert destinations (#683)
 
