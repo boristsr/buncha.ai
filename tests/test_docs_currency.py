@@ -630,6 +630,29 @@ def test_every_per_minute_guard_is_named_in_the_multi_worker_paragraph() -> None
     assert missing == [], f"guards not named in the multi-worker paragraph: {missing}"
 
 
+# --------------------------------------------------------------------------- logout semantics (#966)
+def test_both_guides_say_signing_out_is_this_browser_only() -> None:
+    """#966: a user who signs out on a shared machine must be told what that did not do.
+
+    There is no server-side session store, so `/logout` clears this browser's cookie and leaves a
+    copied `lr_session` valid until it expires or one of the four revocations reaches it. The review's
+    alternative (a per-account generation checked per request) is #1021, so the honest shipped answer
+    is the plain statement — and a guard, because "Logout deletes the cookie locally" reads like a
+    revocation to anyone doing incident response.
+    """
+    auth_text = AUTHENTICATION.read_text(encoding="utf-8")
+    sec_text = SECURITY.read_text(encoding="utf-8")
+    assert "Signing out ends this browser, not the account" in auth_text
+    assert "Signing out is this browser only" in sec_text
+    assert "Logout deletes the cookie locally." not in auth_text
+    # The four acts that really do revoke, named beside the statement, or the sentence leaves the
+    # reader with no recovery path at all.
+    bullet = auth_text[auth_text.index("Signing out ends this browser"):][:900]
+    for revocation in ("password change", "deletion", "session epoch", "session_secret"):
+        assert revocation in bullet, f"{revocation} is not named in the logout statement"
+    assert "#1021" in bullet, "the open question is not pointed at"
+
+
 # --------------------------------------------------------------------------- the session guide (#969)
 def test_the_session_guide_says_a_password_change_revokes_sessions() -> None:
     """#969: the guide told incident response the opposite of what #276 does.

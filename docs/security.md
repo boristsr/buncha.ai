@@ -606,6 +606,12 @@ recovery path for a lost credential — is in [`authentication.md`](authenticati
   the origin floor in `admin/origin_guard.py` (#964), described in §10.
 * The admin **server-rendered** pages use a double-submit CSRF token (`lr_csrf` cookie plus a
   hidden form field) on every mutating form.
+* **Signing out is this browser only (#966).** `/logout` clears the cookie and writes nothing
+  server-side — there is no session store — so a copied `lr_session` stays valid until its 12 h expiry
+  or until one of the four revocations reaches it: a password change (#276), a deletion (#292), a
+  raised session epoch (#247), or a rotated `session_secret`. A per-account session generation checked
+  on every request is the alternative the review suggested; it is a policy choice and is #1021 rather
+  than a change made here.
 * Ownership is enforced on servers, keys, and profiles: a non-admin only sees and edits their
   own resources. An administrator editing a server they do **not** own is bounded the other way:
   they may reduce it, never re-point or re-credential it, and every accepted change is recorded

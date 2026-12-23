@@ -74,6 +74,34 @@ def test_logout_clears_session():
         assert c.get("/admin/api/v1/me").status_code == 401
 
 
+def test_signing_out_leaves_a_copy_of_the_cookie_working():
+    """#966: signing out ends this browser, and this is that sentence's behaviour.
+
+    There is no server-side session store (`auth/sessions.py`), so nothing marks a cookie as spent: a
+    copy taken before signing out keeps authenticating until it expires (12 h) or until one of the four
+    revocations reaches it — a password change (#276), a deletion (#292), a raised session epoch (#247),
+    or a rotated `session_secret`. `docs/authentication.md` §1 and `docs/security.md` §4 say exactly
+    that, and `tests/test_docs_currency.py` guards the wording; this guards the fact underneath it, so
+    the sentence cannot become a promise. The alternative the review suggested — a per-account session
+    generation checked on every request — is #1021 and is deliberately not assumed here: if that lands,
+    this test is what names the change. The revocation side is already proven beside it, in
+    `tests/test_session_epoch.py::test_bumping_the_epoch_invalidates_a_live_session` and
+    `tests/test_session_invalidation.py::test_a_password_change_refuses_every_browser_signed_in_before_it`.
+    """
+    with TestClient(app) as c:
+        _login(c)
+        copied = c.cookies.get("lr_session")
+        assert copied, "no session cookie to copy"
+        c.post("/logout", data={"csrf_token": c.cookies.get("lr_csrf")}, follow_redirects=False)
+        assert c.get("/admin/api/v1/me").status_code == 401, "the browser that signed out stayed signed in"
+
+        with TestClient(app) as other:
+            other.cookies.set("lr_session", copied)
+            r = other.get("/admin/api/v1/me")
+            assert r.status_code == 200, f"the copy stopped working: HTTP {r.status_code}"
+            assert r.json()["username"] == ADMIN_USER
+
+
 def test_signup_without_code_creates_pending_request():
     # §10.4: signup with no invite code submits a pending request (not a direct account).
     with TestClient(app) as c:
