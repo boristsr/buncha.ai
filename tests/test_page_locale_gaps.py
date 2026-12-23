@@ -562,7 +562,7 @@ def test_a_placeholder_is_an_example_and_not_copy():
     Reading placeholders as copy would declare half the form fields in the build as translation gaps without
     translating one word the reader is asked to read.
     """
-    report = _judge('<input placeholder="e.g. qwen or box-anon"><p>说明</p>')
+    report = _judge('<input placeholder="e.g. qwen or box-d-lms"><p>说明</p>')
     assert report.total == 0, report.residue
 
 

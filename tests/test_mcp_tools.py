@@ -1192,7 +1192,7 @@ async def test_a_virtual_profile_round_trips_and_carries_both_of_its_identifiers
     credential belongs to.
     """
     async with admin_client() as rc:
-        entries = ["mcp-pool-a", "box-anon/second"]
+        entries = ["mcp-pool-a", "box-d/second"]
         created = await rc.create_virtual_profile("mcp-pool", entries, strategy="preferred_order",
                                                   params={"temperature": 0.4})
         assert created["strategy"] == "preferred_order"

@@ -2026,16 +2026,8 @@ msgid "Models"
 msgstr "模型列表"
 
 #: packages/router/src/buncha_ai/templates/base.html
-msgid "Params"
-msgstr "参数"
-
-#: packages/router/src/buncha_ai/templates/base.html
 msgid "Costs"
 msgstr "费用"
-
-#: packages/router/src/buncha_ai/templates/base.html
-msgid "Virtual"
-msgstr "虚拟档案"
 
 #: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
@@ -8273,6 +8265,66 @@ msgstr "拒绝早于以下天数的待处理请求（天）"
 msgid "Deny old pending requests"
 msgstr "拒绝旧的待处理请求"
 
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Admin tokens"
+msgstr "管理员令牌"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Parameters"
+msgstr "参数"
+
+#: packages/router/src/buncha_ai/templates/base.html
+msgid "Virtual models"
+msgstr "虚拟模型"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, python-format
+msgid ""
+"Public address <code>%(host)s</code>: this box has lax production posture"
+" —"
+msgstr "公开地址 <code>%(host)s</code>：此实例的生产安全配置较宽松——"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Secure cookies are off while public_url is https://"
+msgstr "当 public_url 为 https:// 时未启用安全 cookie"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_ENGINE_SECRET is unset"
+msgstr "未设置 BUNCHA_AI_ENGINE_SECRET"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
+msgstr "未设置 BUNCHA_AI_SESSION_SECRET（重启后会话将失效）"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "public signup is open with no invite gate"
+msgstr "公开注册已开启且没有邀请码限制"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s tokens"
+msgstr "完整数字：%(figure)s 令牌"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s ms"
+msgstr "完整数字：%(figure)s ms"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s requests"
+msgstr "完整数字：%(figure)s 条请求"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s USD"
+msgstr "完整数字：%(figure)s USD"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/analytics.html
+msgid "Full figure: %(figure)s"
+msgstr "完整数字：%(figure)s"
+
 #~ msgid ""
 #~ "nested router: allowed — you have "
 #~ "told the router this server's engine "
@@ -9645,6 +9697,15 @@ msgstr "拒绝旧的待处理请求"
 #~ msgstr ""
 #~ "在想要移动的尝试中，有多少被翻转窗口拦截。接近 0 表示从不使用该窗口，窗口可以更短；接近 100%%"
 #~ " 表示这些客户端被反复抢占，窗口正在发挥作用。"
+
+#~ msgid ""
+#~ "%(first)s ms defending the machine this"
+#~ " request first queued on, then "
+#~ "%(second)s ms more defending the machine"
+#~ " that gave it the slot after "
+#~ "the fleet award moved it."
+#~ msgstr ""
+
 
 #~ msgid ""
 #~ "%(first)s ms defending the machine this"

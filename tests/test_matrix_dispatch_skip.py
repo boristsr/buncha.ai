@@ -224,7 +224,7 @@ def _omlx_origin(tag: str, model: str, *, version: str = "0.7.2",
     `0.1.0` would match no band (`tests/test_route_knowledge.py`'s mock does the same for the reason
     stated there). At `0.7.2` the shipped table settles all nine surfaces (#329), so discovery's battery
     asks this origin **nothing** about a route and the verdict routing later acts on is the shipped claim
-    — `images: unsupported`, measured on `box-anon` on 2026-11-03. At any version the table has not
+    — `images: unsupported`, measured on `box-d-omlx` on 2026-11-03. At any version the table has not
     measured, the band matches nothing, the battery dials all nine, and the origin's own answer decides
     (#329's fail-open scope).
 
@@ -277,7 +277,7 @@ def _omlx_origin(tag: str, model: str, *, version: str = "0.7.2",
 
     # The two requests #64's capability overlay owes the OpenAI door. The validation sentence naming
     # `input` is what makes it report `embedding: true` rather than a refusal, so the door answers the
-    # way box-anon did instead of adding a second exclusion these tests are not measuring.
+    # way box-d-omlx did instead of adding a second exclusion these tests are not measuring.
     @app.post("/v1/embeddings")
     async def _embeddings(request: Request):
         count("/v1/embeddings")
@@ -769,7 +769,7 @@ async def test_a_shipped_verdict_excludes_a_host_the_battery_never_asked():
     and queuing so requests are only dispatched to what can handle it."* A `known-by-version` verdict
     therefore rules its host out beside an engine's own refusal. The premise is the whole point of the
     case: this origin was asked **nothing** about `/v1/images/generations`, so the only thing excluding it
-    is this router's knowledge of oMLX 0.7.2 — measured on `box-anon`, never on this mock."""
+    is this router's knowledge of oMLX 0.7.2 — measured on `box-d-omlx`, never on this mock."""
     tag = "shipped-images"
     model = f"matrix-shipped-{uuid.uuid4().hex[:6]}"
     engine = await _start(_omlx_origin(tag, model))

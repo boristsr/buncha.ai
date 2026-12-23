@@ -452,16 +452,16 @@ def test_the_profiles_page_contains_its_content_at_the_longest_model_id():
     """
     admin = _admin_id()
     tag = uuid.uuid4().hex[:8]
-    long_id = f"box-anon/qwen3.8-flash-next-unsloth-ud-iq4_xs-{tag}"
+    long_id = f"box-b/qwen3.8-flash-next-unsloth-ud-iq4_xs-{tag}"
     live = _seed_server(f"long-{tag}", admin)
     _seed_model(live, long_id.split("/", 1)[1])
-    pid = _seed_profile(admin, f"long-{tag}", [f"box-anon/{long_id.split('/', 1)[1]}"])
+    pid = _seed_profile(admin, f"long-{tag}", [f"box-b/{long_id.split('/', 1)[1]}"])
     try:
         with TestClient(app) as c:
             _login(c)
             html = _virtual_html(c)
 
-        public = f"box-anon/{long_id.split('/', 1)[1]}"
+        public = f"box-b/{long_id.split('/', 1)[1]}"
         assert f'data-model="{public}"' in html                     # the long row rendered
         assert "min-width: 0" in _rule(_css(), ".pool")             # the container may shrink…
         assert "overflow-wrap: anywhere" in _rule(_css(), ".pool-model")  # …and the id wraps

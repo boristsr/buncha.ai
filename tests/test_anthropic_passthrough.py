@@ -133,7 +133,7 @@ _USAGE_START = {"input_tokens": 11, "cache_read_input_tokens": 3, "output_tokens
 _USAGE_DELTA = {"output_tokens": 7}
 
 # #231: what LM Studio's Anthropic shim actually answers a count request with — HTTP 200 whose body
-# is a top-level ``error`` object (recorded live against server 12, ``box-anon``). The router
+# is a top-level ``error`` object (recorded live against server 12, ``box-d-lms``). The router
 # matches the *shape*, not this wording; the mock reproduces the real body so the acceptance shows
 # the engine's own lie rather than a stand-in.
 def _error_body_json(path: str) -> JSONResponse:
@@ -1444,7 +1444,7 @@ def test_anthropic_scanner_reads_both_usage_events():
 
 # --- #198: a Messages stream reports its counters twice, in different shapes ------------
 
-# Captured live from box-anon on 2026-10-27 (`/v1/messages`, stream=true, with a
+# Captured live from box-d-omlx on 2026-10-27 (`/v1/messages`, stream=true, with a
 # `cache_control` breakpoint): message_start carries only the input side, and the cache
 # counters arrive in message_delta *beside* a repeat of input_tokens.
 _OMLX_START = {"input_tokens": 0, "output_tokens": 0}

@@ -19,7 +19,7 @@ PATCH /admin/api/v1/virtual/{id}                {"share_user_ids": […]}       
 POST  /admin/api/v1/model-params/{id}/copy      {"copy_from": 9223372036854775808}          -> 500
 ```
 
-Bounding is not new here — `max_concurrent` (`ge=1, le=64`) and `max_uses` beside these fields have
+Bounding is not new here — `max_concurrent` (`ge=0`, `le=4096` since #995) and `max_uses` beside these fields have
 always answered `422` naming the bound. The fix gives the seven the storage's own range, so the answer is
 that same `422` and the value never reaches the driver.
 

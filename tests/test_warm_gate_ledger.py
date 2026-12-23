@@ -335,6 +335,12 @@ ROUTE_NOTE_REVISION_FILE = "c7e2f4a0b3d5_route_verdict_note.py"
 # holding the profile's JSON-object defaults, with `{}` as the server default.
 VIRTUAL_PARAMS_REVISION = "c4f2a8b6d1e3"
 VIRTUAL_PARAMS_REVISION_FILE = "c4f2a8b6d1e3_virtual_profile_params.py"
+# #985's singleton worker lease table, re-parented on #992's head so the chain stays single-headed.
+WORKER_LEASE_REVISION = "d9b3e7a1c5f2"
+WORKER_LEASE_REVISION_FILE = "d9b3e7a1c5f2_worker_lease.py"
+# #1037's public-address verdict column, re-parented after #985's worker lease so the chain stays one head.
+ENGINE_PUBLIC_REVISION = "f1c8d4a7b2e6"
+ENGINE_PUBLIC_REVISION_FILE = "f1c8d4a7b2e6_engine_address_public.py"
 # #988: the `best` → `preferred_order` strategy rename data migration, re-parented onto #992's head.
 PREFERRED_ORDER_REVISION = "d4f1a7c2e9b3"
 PREFERRED_ORDER_REVISION_FILE = "d4f1a7c2e9b3_preferred_order_strategy.py"

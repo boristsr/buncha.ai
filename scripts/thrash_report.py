@@ -13,7 +13,7 @@ the two paths are named on every server line, because they are not the same kind
 
     python -m scripts.thrash_report                       # last 24h, text report
     python -m scripts.thrash_report --window 7d --json    # machine-readable
-    python -m scripts.thrash_report --data-dir ~/router-data --server box-anon
+    python -m scripts.thrash_report --data-dir ~/router-data --server box-d
 
 SQLite in WAL mode supports concurrent readers, so this can run against a live router's
 database without disturbing it. The same numbers are on the admin API as

@@ -55,6 +55,12 @@ request waits for a free slot before the router answers 504.
 """
 
 
+@pytest.fixture(autouse=True)
+def _docwriter_endpoint(monkeypatch):
+    """The tool has no built-in host, so tests that call a model name an endpoint the way a run must."""
+    monkeypatch.setenv("DOCWRITER_BASE_URL", "https://router.example")
+
+
 def _write(root: Path, name: str, content: str) -> Path:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -586,19 +592,27 @@ def test_a_missing_context_file_names_itself_rather_than_the_context_flag(tmp_pa
     assert "no such --context-file" in err and "absent.md" in err
 
 
-def test_the_default_endpoint_is_the_named_router_and_the_env_can_move_it(monkeypatch):
+def test_there_is_no_built_in_endpoint_and_a_missing_one_names_the_env_vars(tmp_path, monkeypatch, capsys):
     """The copy pass must not depend on the instance this checkout builds: it is a client of an endpoint.
 
-    A hard-coded model id named one model on one server, so `auto` asks that endpoint which Gemma it
-    serves instead.
+    No host is compiled into the public tree, so a run without --base-url and without an environment
+    variable refuses before any model call and says which variables or secret files configure one.
     """
     for name in ("DOCWRITER_BASE_URL", "DOCWRITER_API_KEY", "DOCWRITER_MODEL",
                  "BUNCHA_AI_BASE_URL", "BUNCHA_AI_API_KEY", "BUNCHA_AI_DOCWRITER_MODEL"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DOCWRITER_API_KEY", "sk-lr-test")
+    assert not hasattr(gemma, "DEFAULT_BASE_URL")
     args = build_parser().parse_args(["rewrite", "--text", "x", "--context", "c"])
-    assert args.base_url == gemma.DEFAULT_BASE_URL
+    assert args.base_url is None
     assert args.model == gemma.DEFAULT_MODEL == "auto"
-    assert gemma.api_origin(args.base_url) == gemma.DEFAULT_BASE_URL
+    with pytest.raises(SystemExit) as raised:
+        main(["rewrite", "--text", "x", "--context", "c"], completer=_fake_completer("x"))
+    assert raised.value.code == 2
+    err = capsys.readouterr().err
+    assert "DOCWRITER_BASE_URL" in err and "BUNCHA_AI_BASE_URL" in err
+    assert ".secrets" in err and "secure_content" in err
 
     monkeypatch.setenv("BUNCHA_AI_BASE_URL", "http://localhost:8000")
     monkeypatch.setenv("DOCWRITER_BASE_URL", "http://elsewhere:8000")
@@ -610,6 +624,18 @@ def test_the_default_endpoint_is_the_named_router_and_the_env_can_move_it(monkey
     assert moved.model == "my-gemma"
 
 
+def test_the_base_url_can_come_from_a_secret_file(tmp_path, monkeypatch):
+    for name in ("DOCWRITER_BASE_URL", "BUNCHA_AI_BASE_URL", "LOCALE_AUTHOR_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    secret = tmp_path / ".secrets" / "docwriter-base-url"
+    secret.parent.mkdir()
+    secret.write_text("https://router.example\n", encoding="utf-8")
+    assert gemma.configured_base_url() == "https://router.example"
+    monkeypatch.setenv("DOCWRITER_BASE_URL", "https://env.example")
+    assert gemma.configured_base_url() == "https://env.example", "an exported value overrides the file"
+
+
 def test_the_key_can_come_from_a_file_named_by_the_environment(tmp_path, monkeypatch):
     """The tool's own key for the maintainer's router sits in `secure_content/`, named once in the env.
 
@@ -618,7 +644,7 @@ def test_the_key_can_come_from_a_file_named_by_the_environment(tmp_path, monkeyp
     """
     for name in ("DOCWRITER_API_KEY", "BUNCHA_AI_API_KEY", "DOCWRITER_KEY_FILE"):
         monkeypatch.delenv(name, raising=False)
-    key_file = tmp_path / "router.example-docwriter-key"
+    key_file = tmp_path / "router-docwriter-key"
     key_file.write_text("sk-lr-from-the-file\n", encoding="utf-8")
     monkeypatch.setenv("DOCWRITER_KEY_FILE", str(key_file))
     reply = _fake_completer("A request that waits too long gets 504.")
@@ -1471,12 +1497,12 @@ class _Client:
 def test_the_call_is_one_completion_request_through_the_proxy():
     client = _Client(_Response(200, {"choices": [{"message": {"content": "  The new text.  "}}]}))
     text = gemma.complete("Old [[P0]] text", base_url="http://router", api_key="sk-lr-x",
-                          model="box-anon/gemma-4-26B-A4B-it-MLX-8bit", context="A hint.",
+                          model="box-d-omlx/gemma-4-26B-A4B-it-MLX-8bit", context="A hint.",
                           client=client)
     assert text == "The new text."
     assert client.request["url"] == "/v1/chat/completions"
     assert client.request["headers"]["Authorization"] == "Bearer sk-lr-x"
-    assert client.request["json"]["model"] == "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
+    assert client.request["json"]["model"] == "box-d-omlx/gemma-4-26B-A4B-it-MLX-8bit"
     assert client.closed is False, "an injected client is the caller's; the tool closes only its own"
 
 
@@ -1487,12 +1513,12 @@ def test_an_endpoint_copied_with_a_v1_suffix_is_not_asked_twice():
     appended to it: `https://host/v1` was asked for `/v1/v1/chat/completions`, which is a 404 that reads
     like a missing model.
     """
-    for written in ("https://router.example.example", "https://router.example.example/", "https://router.example.example/v1",
-                    "https://router.example.example/v1/"):
+    for written in ("https://router.example", "https://router.example/", "https://router.example/v1",
+                    "https://router.example/v1/"):
         with httpx.Client(base_url=gemma.api_origin(written)) as client:
             request = client.build_request("POST", gemma.CHAT_PATH)
             assert request.url.path == "/v1/chat/completions"
-            assert request.url.host == "router.example.example"
+            assert request.url.host == "router.example"
     assert gemma.api_origin("http://127.0.0.1:8000") == "http://127.0.0.1:8000"
 
 
@@ -1502,7 +1528,7 @@ def test_auto_takes_the_first_model_the_endpoint_advertises_as_a_gemma():
         _Response(200, {"choices": [{"message": {"content": "The new text."}}]}),
         models=_Response(200, {"data": [{"id": "some-embedding"}, {"id": "gpu1/gemma-4-26B-A4B-it"}]}),
     )
-    text = gemma.complete("Old text", base_url="https://router.example.example/v1", api_key="sk-lr-x",
+    text = gemma.complete("Old text", base_url="https://router.example/v1", api_key="sk-lr-x",
                           model="auto", context="A hint.", client=client)
     assert text == "The new text."
     assert client.gets == [gemma.MODELS_PATH]
@@ -1513,21 +1539,21 @@ def test_auto_prefers_the_maintainer_models_by_name_whatever_server_hosts_them()
     """The maintainer named two models for the copy pass; the prefix is fleet state, not the choice.
 
     The router serves ids as `<server>/<model>`, so the preference matches the name: today
-    `box-anon/gemma-4-26B-A4B-it-MLX-8bit`, tomorrow the same weights on another host.
+    `box-d/gemma-4-26B-A4B-it-MLX-8bit`, tomorrow the same weights on another host.
     """
-    models = [{"id": "box-anon/gemma-4-12B-it-MLX-8bit"}, {"id": "w10/google/gemma-4-e4b"},
-              {"id": "gpu2/gemma-4-31B-it-MLX-8bit"}, {"id": "box-anon/gemma-4-26B-A4B-it-MLX-8bit"}]
+    models = [{"id": "box-d/gemma-4-12B-it-MLX-8bit"}, {"id": "box-e/google/gemma-4-e4b"},
+              {"id": "gpu2/gemma-4-31B-it-MLX-8bit"}, {"id": "box-d/gemma-4-26B-A4B-it-MLX-8bit"}]
     client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
                      models=_Response(200, {"data": models}))
-    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+    gemma.complete("x", base_url="https://router.example", api_key="k", model="auto", context="c",
                    client=client)
-    assert client.request["json"]["model"] == "box-anon/gemma-4-26B-A4B-it-MLX-8bit"
+    assert client.request["json"]["model"] == "box-d/gemma-4-26B-A4B-it-MLX-8bit"
 
     # And the second preference when the first is not on offer.
     client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
-                     models=_Response(200, {"data": [{"id": "box-anon/gemma-4-12B-it-MLX-8bit"},
+                     models=_Response(200, {"data": [{"id": "box-d/gemma-4-12B-it-MLX-8bit"},
                                                       {"id": "gpu2/gemma-4-31B-it-MLX-8bit"}]}))
-    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+    gemma.complete("x", base_url="https://router.example", api_key="k", model="auto", context="c",
                    client=client)
     assert client.request["json"]["model"] == "gpu2/gemma-4-31B-it-MLX-8bit"
 
@@ -1538,12 +1564,12 @@ def test_auto_never_picks_an_embedding_model():
     "First id containing gemma" chose the embedding model, whose chat completion cannot answer.
     """
     client = _Client(_Response(200, {"choices": [{"message": {"content": "x"}}]}),
-                     models=_Response(200, {"data": [{"id": "box-anon/embeddinggemma-2-bf16"},
-                                                      {"id": "box-anon/embeddinggemma-300m-bf16"},
-                                                      {"id": "box-anon/gemma-4-e4b-qat"}]}))
-    gemma.complete("x", base_url="https://router.example.example", api_key="k", model="auto", context="c",
+                     models=_Response(200, {"data": [{"id": "box-d/embeddinggemma-2-bf16"},
+                                                      {"id": "box-d/embeddinggemma-300m-bf16"},
+                                                      {"id": "box-h/gemma-4-e4b-qat"}]}))
+    gemma.complete("x", base_url="https://router.example", api_key="k", model="auto", context="c",
                    client=client)
-    assert client.request["json"]["model"] == "box-anon/gemma-4-e4b-qat"
+    assert client.request["json"]["model"] == "box-h/gemma-4-e4b-qat"
 
 
 def test_auto_says_what_the_endpoint_does_serve_when_it_has_no_gemma():
@@ -1623,7 +1649,7 @@ def test_a_transport_failure_is_a_model_failure_not_a_traceback():
         client = _FailingClient(error)
         with pytest.raises(gemma.RewriteError) as raised:
             gemma.complete("x", base_url="https://router.example", api_key="k",
-                           model="box-anon/gemma-4-26B-A4B-it-MLX-8bit", context="c",
+                           model="box-d/gemma-4-26B-A4B-it-MLX-8bit", context="c",
                            timeout=180.0, client=client)
         message = str(raised.value)
         assert "could not get a completion" in message

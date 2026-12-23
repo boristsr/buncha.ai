@@ -376,7 +376,7 @@ LMS_CATCH_ALL = '{{"error":"Unexpected endpoint or method. (POST {path})"}}'
 
 
 def _lm_studio_origin(captured: list | None = None) -> FastAPI:
-    """#310's measured shapes from `box-anon`, quoted as the engine actually answers.
+    """#310's measured shapes from `box-d-lms`, quoted as the engine actually answers.
 
     The three chat-adjacent surfaces answer the probe with their own schema error once a model is
     named; every surface it does not mount answers 200 with a sentence quoting the requested path
@@ -436,7 +436,7 @@ def test_a_battery_with_nothing_to_name_keeps_the_empty_body():
 
 
 def test_naming_the_model_makes_lms_routes_readable_and_its_absent_paths_refused():
-    """The card this fixes: eleven grey badges on `box-anon` become three claims and eight refusals,
+    """The card this fixes: eleven grey badges on `box-d-lms` become three claims and eight refusals,
     #913's two doors among them — LM Studio quotes the path it refused on those exactly as on `images`."""
     async def _run():
         verdicts, signals = await _battery(_lm_studio_origin(), probe_model=PROBE_MODEL)
@@ -541,7 +541,7 @@ def _cold_origin(captured: list[tuple[str, dict]] | None = None) -> FastAPI:
 def test_discovery_names_a_loaded_model_and_never_a_cold_one():
     """Nothing is resident, so every probe body stays empty — measured, not assumed (#310).
 
-    On `box-anon` the first advertised id went `not loaded` → `loaded` while the battery ran: LM
+    On `box-d-lms` the first advertised id went `not loaded` → `loaded` while the battery ran: LM
     Studio loads whatever a request names. The body therefore carries an id only when the engine's
     own load-state read reports it loaded, and #197's empty body otherwise.
     """
@@ -1857,24 +1857,24 @@ def test_a_verdict_recorded_without_the_engine_key_still_stops_a_dispatch_paying
 def test_the_refusal_names_the_servers_the_probe_ruled_out_and_the_refresh_that_fixes_it():
     """A machine that stops taking a route with no explanation reads as a bug, so the message carries the
     verdict's source and the operator's fix (#311)."""
-    message = absent_route_refusal("/v1/embeddings for model 'apoc/bge'", ["box-anon"])
+    message = absent_route_refusal("/v1/embeddings for model 'apoc/bge'", ["box-d-omlx"])
     assert message.startswith("No authorized server implements /v1/embeddings for model 'apoc/bge'.")
-    assert "box-anon" in message, "the operator has to know which server went quiet"
+    assert "box-d-omlx" in message, "the operator has to know which server went quiet"
     assert "Refresh models" in message, "a stale verdict needs the action, not just the fact"
     # Names collapse and sort, so the same server twice reads as one, and the order is stable for a test
     # or a client config that compares messages.
-    assert "box-anon, strata" in absent_route_refusal("/v1/x", ["strata", "box-anon", "strata"])
+    assert "box-d-omlx, strata" in absent_route_refusal("/v1/x", ["strata", "box-d-omlx", "strata"])
     # #330's second kind of exclusion says who ruled the host out, because a caller told the same sentence
     # as an engine's own refusal would go looking for an engine bug that was never asked about.
-    shipped = absent_route_refusal("/v1/x", [], ["box-anon"])
+    shipped = absent_route_refusal("/v1/x", [], ["box-b"])
     assert "route probe found no such route" not in shipped
-    assert "shipped support matrix" in shipped and "box-anon" in shipped
+    assert "shipped support matrix" in shipped and "box-b" in shipped
     assert "rather than an answer from them" in shipped and "Refresh models" in shipped
     # A fleet with both kinds names both, in the two clauses, and still ends on the one action that fixes
     # either (#330's scope 7).
-    both = absent_route_refusal("/v1/x", ["box-anon"], ["box-anon"])
-    assert "The route probe found no such route on box-anon" in both
-    assert "shipped support matrix (#329) says no such route for box-anon" in both
+    both = absent_route_refusal("/v1/x", ["box-d-omlx"], ["box-b"])
+    assert "The route probe found no such route on box-d-omlx" in both
+    assert "shipped support matrix (#329) says no such route for box-b" in both
     assert both.count("Refresh models") == 1
 
 

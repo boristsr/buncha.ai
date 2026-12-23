@@ -9,7 +9,7 @@ computed while the owner is generating has to be able to end the instant the own
 
 That design is correct and this file does not touch it. What it costs is that the same answer, with a
 smaller `wait_ms` on each line, is written four times a second for as long as the floor holds, and on
-the live fleet the log paid for it. Reading the `box-anon` container's log on 2026-12-09 (build
+the live fleet the log paid for it. Reading the `router` container's log on 2026-12-09 (build
 `dev-ecfef24`), over the 500 lines the log API will return — 5½ minutes of a quiet panel:
 
 | lines | message |

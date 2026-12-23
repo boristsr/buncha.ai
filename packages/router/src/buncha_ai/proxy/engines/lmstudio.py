@@ -4,8 +4,8 @@ the per-model ``state`` field its OpenAI ``/v1/models`` list omits).
 
 LM Studio states a route-knowledge position of *nothing shipped* (#329), and the reason is a finding
 rather than an omission: it publishes no version on any HTTP surface, so a band has nothing to be
-scoped to. Measured on 2026-11-05 against `box-anon` and re-measured on 2026-11-07 against both
-LM Studio machines still in the fleet (`7600` on box-anon, `box-anon` on box-anon) —
+scoped to. Measured on 2026-11-05 against `box-d-lms` and re-measured on 2026-11-07 against both
+LM Studio machines still in the fleet (`box-e` on box-e-streamer, `box-d-lms` on box-d-2023) —
 ``/api/v0/models`` answers ``{data, object}`` with no ``version`` key and its model objects carry
 ``arch / compatibility_type / id / max_context_length / object / publisher / quantization / state /
 type`` and nothing version-shaped; ``/v1/models`` answers the OpenAI shape with

@@ -12,7 +12,7 @@ from ...models import EngineType
 from .base import EngineAdapter, KnownBand, Match, ProbeCache, RouteClaim, RouteKnowledge, openapi_version, register
 
 # --------------------------------------------------------------------------- shipped bands (#329)
-# Measured on `box-anon` on 2026-11-03, keyed: oMLX 0.7.2 rejects the probe with its own validation
+# Measured on `box-d-omlx` on 2026-11-03, keyed: oMLX 0.7.2 rejects the probe with its own validation
 # sentence on four OpenAI-door routes and on `/v1/messages/count_tokens` — each naming the field that
 # route's schema demands, which is #197's conclusive claim — and 404s three surfaces with the control path
 # agreeing. Every proof below is a signal that battery recorded, and the whole answer is one band because
@@ -20,7 +20,7 @@ from .base import EngineAdapter, KnownBand, Match, ProbeCache, RouteClaim, Route
 OMLX_0_7_2 = KnownBand(
     since="0.7.2",
     until="0.7.2",
-    evidence=("battery on box-anon, oMLX 0.7.2, keyed, 2026-11-03",),
+    evidence=("battery on box-d-omlx, oMLX 0.7.2, keyed, 2026-11-03",),
     routes={
         "completions": RouteClaim(True, "options 405, post 422 naming prompt"),
         "responses": RouteClaim(True, "options 405, post 422 naming input"),
@@ -52,7 +52,7 @@ class OmlxAdapter(EngineAdapter):
     # deliberately absent above, which is what keeps it out of `state_engines()`), so its residency is
     # unknowable by asking. The maintainer ruled the router's own serving record is a fact there:
     # "the last model this machine answered with is resident until evidence says otherwise". oMLX is
-    # also the family the live fleet actually has on a single-model box — `box-anon` (server 11) —
+    # also the family the live fleet actually has on a single-model box — `box-d-omlx` (server 11) —
     # which is why this inference is the half that closes #366's measured case for the whole class.
     infers_residency = True
 
