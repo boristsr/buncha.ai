@@ -70,6 +70,7 @@ from ..models import (
     QUEUE_FULL_CLASS,
     ROUTER_ESTIMATE,
     UPSTREAM_TIMEOUT,
+    EngineType,
     KeyPriority,
     ModelStatus,
     ResponseState,
@@ -1005,6 +1006,16 @@ def _logged_request_priority(
     the row that no client asked for and no key carried — the same mistake #66 refuses for tokens.
     """
     return None if principal.is_anonymous else request_priority
+
+
+def _router_gate_instrument_applies(server: Server) -> bool:
+    """#1102: the derived load instrument runs only on gate-less, non-relay machines.
+
+    A nested-router server (`engine_type == llm_router`, allowed by #139) forwards to another
+    router; it loads no weights, so its model changes are not swaps and it must leave both
+    columns NULL (#66). The warm-gated case is owned by `warm_gate_ms` (#211).
+    """
+    return not server.single_model_mode and server.engine_type != EngineType.llm_router.value
 
 
 def _log_row(ctx: _Ctx, ch: Choice, resolved: str | None, *, status: int, error_class: str | None,
@@ -5122,7 +5133,7 @@ async def _handle(request: Request, principal: KeyPrincipal, db: AsyncSession, p
         # #1102: capture the flip predicate at dispatch, before any completion can move the server's
         # last used model. Gate-less machines only: with the warm gate on, `warm_gate_ms` is the load
         # window and these columns stay NULL so the two provenances never mix (#211, #66).
-        if not ch.server.single_model_mode and resolved is not None:
+        if _router_gate_instrument_applies(ch.server) and resolved is not None:
             prior = last_used_registry.peek(ch.server.id)
             ctx.router_flip = prior is not None and prior != resolved
 

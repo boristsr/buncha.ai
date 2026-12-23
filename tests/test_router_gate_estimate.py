@@ -11,6 +11,7 @@ import asyncio
 import importlib.util
 import os
 import statistics
+import uuid
 
 import pytest
 import sqlalchemy as sa
@@ -28,6 +29,7 @@ from buncha_ai.db import get_engine, get_session_factory
 from buncha_ai.main import app
 from buncha_ai.models import ClientKey, RequestLog, User, utcnow
 from buncha_ai.routing.last_used import LastUsedRegistry, last_used_registry
+from buncha_ai.routing.log_writer import flush_logs
 from buncha_ai.security import hash_password
 from sim_fleet import EngineSpec, KeySpec, ServerSpec, sim_fleet
 
@@ -266,3 +268,92 @@ def test_the_analytics_listing_carries_the_router_estimate_fields():
     assert by_model[model]["router_flip"] is True
     assert by_model[model]["router_gate_estimate_ms"] == 220
     assert by_model[model]["warm_gate_ms"] is None
+
+
+@pytest.mark.slow
+async def test_a_nested_router_relay_box_is_excluded_from_the_load_instrument():
+    """A nested-router server forwards to another router and loads no weights (#139, #1102).
+
+    Its model changes are not swaps, so even with several models it must leave both router-derived
+    columns NULL rather than stamping a flip and a fabricated load estimate.
+    """
+    last_used_registry.clear()
+    try:
+        async with sim_fleet(
+            engines=[EngineSpec(
+                name="box", models=("m1", "m2"), turn_ms=40, swap_ms=220, loaded="m1"
+            )],
+            servers=[ServerSpec(
+                name="box", engine="box", single_model_mode=False, engine_type="llm_router"
+            )],
+            keys=[KeySpec(label="caller")],
+        ) as fleet:
+            sid = fleet.server_ids["box"]
+            async with get_session_factory()() as s:
+                row = await s.get(models.Server, sid)
+                assert row is not None
+                row.allow_nested_router = True
+                s.add(row)
+                await s.commit()
+            for chain, model in (("relay-1", "m1"), ("relay-2", "m2")):
+                r = await fleet.chat("caller", model, chain=chain, turn=1)
+                assert r.status_code == 200, r.text
+            rows = await fleet.rows(models=["m1", "m2"])
+            assert len(rows) == 2
+            assert all(row.router_flip is None for row in rows)
+            assert all(row.router_gate_estimate_ms is None for row in rows)
+    finally:
+        last_used_registry.clear()
+
+
+@pytest.mark.slow
+async def test_a_responses_state_relay_row_leaves_router_flip_null():
+    """The Responses-API relay routes are not dispatch attempts, so the question was never asked.
+
+    `GET/DELETE /v1/responses/{id}` and `POST …/cancel` forward to one known server without a
+    candidate walk or a slot; their rows carry no `router_flip` and no estimate (NULL, not false).
+    """
+    from test_api_surface import (
+        _admin_id,
+        _client,
+        _create_direct_server,
+        _create_key,
+        _shutdown,
+        _start,
+    )
+    from test_api_surface import (
+        engine_app as surface_engine,
+    )
+
+    last_used_registry.clear()
+    engine = await _start(surface_engine)
+    router = await _start(app)
+    try:
+        admin_id = await _admin_id()
+        key, _ = await _create_key(admin_id)
+        server_name = f"relay-gate-{uuid.uuid4().hex[:8]}"
+        sid = await _create_direct_server(admin_id, engine.port, name=server_name)
+        async with _client(router.port, key) as client:
+            created = await client.post(
+                "/v1/responses",
+                json={"model": f"{server_name}/chat-{engine.port}", "input": "hi"},
+            )
+            assert created.status_code == 200, created.text
+            rid = created.json()["id"]
+            got = await client.get(f"/v1/responses/{rid}")
+            assert got.status_code == 200, got.text
+
+        await flush_logs()
+        async with get_session_factory()() as session:
+            rows = list((await session.exec(
+                select(RequestLog).where(
+                    RequestLog.model_requested == "/v1/responses/{response_id}",
+                    RequestLog.server_id == sid,
+                )
+            )).all())
+        assert rows, "the relay route wrote no row"
+        assert all(row.router_flip is None for row in rows)
+        assert all(row.router_gate_estimate_ms is None for row in rows)
+    finally:
+        last_used_registry.clear()
+        await _shutdown(engine, router)
