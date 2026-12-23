@@ -1095,6 +1095,47 @@ process-local as well and bounded instead: client-key lookup at ≤60 s, which `
 key-cache window states, and the parked-owner gate at the same TTL. `tests/test_docs_currency.py` fails
 when a `*_per_min` setting is added and this paragraph does not name it.
 
+### Multi-worker deployments are refused at startup (#985)
+
+The router is **one worker process per database**. Starting a second process against the same
+SQLite file — `uvicorn --workers N`, a gunicorn pre-fork setup, or a second replica pointed at the
+same volume — fails at startup with a `worker_lease_refused` error naming the holder's pid, host,
+worker id and last heartbeat, and the process exits before `/readyz` becomes ready or any background
+loop starts. The guard is a singleton `workerlease` row (official migration
+`d9b3e7a1c5f2_worker_lease`): the active worker claims it atomically, refreshes a heartbeat every 2 s,
+and deletes it on a clean shutdown so the next start needs no wait. A crashed worker's heartbeat goes
+stale after 30 s and the next start may take the lease over. There is no override — scaling safely
+needs the shared state listed below, which is post-release work.
+
+What breaks under N workers, in operator words:
+
+* **Settings and cached clients are per process.** A saved setting or engine credential takes
+  effect in the one worker that handled the write; the other workers keep their old cached value
+  and cached upstream clients until they restart.
+* **Background work runs N times.** Each worker runs its own health checks, metrics snapshots,
+  request-log writer, retention, notification bus and pre-warm loop, so alerts are delivered N
+  times, engines are probed N times per interval, pre-warm work is chosen N times, and the
+  snapshot table gets whichever writer finishes last. Retention's `VACUUM`/checkpoint contends with
+  the other workers' open writes and can report `database is locked`, so the database file stops
+  shrinking. Boot one-shots (bootstrap admin, config seed, schema check) repeat too.
+* **Rate and security budgets multiply by N.** Failed sign-in, `/v1` rate limits, sign-up budgets,
+  key-identify, password re-verification, notification storm limits, realtime socket caps and the
+  Argon2 semaphore are all per-process counters, so an attacker gets N times the attempts and N
+  times the concurrent hashing. Key-cache and parked-owner staleness windows are per worker as well.
+* **Admission and routing state cannot cross a process.** The fleet-wide queue's waiters are
+  in-process futures, so a slot freed in one worker cannot wake a caller parked in another; slot
+  counters admit up to N × `max_concurrent` on one engine; the single-model gate is per worker so two
+  workers can start different models on one llama.cpp host; warmth, residency, conversation
+  identity, last-used and route-gap memory are per-process; connection pins are durable but
+  buffered per process; scores are read from the database only at boot; and a tunnel agent's
+  WebSocket lives in one worker, so another worker cannot route to that server.
+* **SQLite has one writer and N × 40 connections.** Every worker opens its own pool, so the pool
+  ceiling multiplies while the writer slot stays one; an in-memory `:memory:` database is a
+  different empty database in each process.
+
+Keep one replica, and use a front proxy or a single process for throughput; Path B (making one
+process faster) and Path C (proper multi-worker with shared state) are parked in #985.
+
 **Admission's read-set is the one cache that no longer depends on that shape (#839).** #630's cached
 fleet, grants, opt-outs and model rows are still per process, but until #839 a second worker kept answering
 from its own copy with no bound at all: a machine disabled, shared away, blocked or tombstoned in one

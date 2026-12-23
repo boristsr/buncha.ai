@@ -6,7 +6,7 @@ rebind into the private/loopback/metadata tiers is refused before the dial. Priv
 False, preserving #289's rule that the dispatch path pays no lookup for them.
 
 Revision ID: f1c8d4a7b2e6
-Revises: c4f2a8b6d1e3
+Revises: d9b3e7a1c5f2
 Create Date: 2026-12-23 13:00:00.000000
 
 """
@@ -20,7 +20,7 @@ from buncha_ai.schema_migrations import (
 )
 
 revision = 'f1c8d4a7b2e6'
-down_revision = 'c4f2a8b6d1e3'
+down_revision = 'd9b3e7a1c5f2'
 branch_labels = None
 depends_on = None
 
