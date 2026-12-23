@@ -1322,7 +1322,10 @@ such engines could spend the whole budget before a working one was reached. Mark
 end. The memory reads back per server at `GET /admin/api/v1/servers/{id}/route-gaps` (#924). All three
 exist because the *skip* is silent by design — no row, no queue time, no line — so without the mark this
 memory is invisible exactly when an operator needs it: a healthy machine that receives nothing looks like
-an idle one. What ends a gap is an answer that is not a gap: a served `2xx` (including the moment its
+an idle one. **A 404-shaped `unsupported_endpoint` gap is permanent** (#233), while **a 200+error
+`unsupported_error_body` gap expires after 15 minutes** (#925): the mid-swap lie #340 remembers must not
+blackhole a healthy host forever, so the expired pair is re-probed and its attempt row reads
+`gap_reason: expired`. A served `2xx` still clears either kind for good. What ends a gap is an answer that is not a gap: a served `2xx` (including the moment its
 headers arrive), an upstream `4xx` rejection, or a cold-model `503` — and on both doors, the HTTP walk and
 the realtime turn, since both send the same chat route (#163). The realtime door clears served and rejected by
 sharing the HTTP door's helpers, which is exactly why the rule was invisible there: its cold `503` returns

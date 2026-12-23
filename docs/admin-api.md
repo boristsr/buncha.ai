@@ -3041,9 +3041,10 @@ All under `/admin/api/v1/analytics/`; the paths are spelled out below because th
   A route-gap row in `requests` also carries `gap_reason` (#234) — `never_tried`, `route_answered`
   (its last answer on that path was not a gap, so the route came and went), `forgotten_version` (a
   re-derived engine verdict reported a different engine family or version), `forgotten_refresh` (a forced
-  re-probe found the same engine — *Refresh models*, or a tunnel agent reconnecting), `forgotten_reset`
-  or `known` — which says why the router asked that server for a
-  route it does not mount. It is a fact about the router's choice on the viewer's own server, not an
+  re-probe found the same engine — *Refresh models*, or a tunnel agent reconnecting), `forgotten_reset`,
+  `expired` (#925: a `unsupported_error_body` lie's 15-minute memory ran out, while a 404-shaped
+  `unsupported_endpoint` gap stays permanent) or `known` — which says why the router asked that server
+  for a route it does not mount. It is a fact about the router's choice on the viewer's own server, not an
   identity, so it stays visible on a masked row. Null means the attempt is not a route gap, or the row
   predates #234. A candidate whose gap was already remembered is skipped before dispatch and logs no
   row at all (#233).
