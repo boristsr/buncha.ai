@@ -102,6 +102,10 @@ lands on a machine that must load or swap. A caller already holding a place is n
   `test_a_machine_that_filled_after_the_order_was_built_is_stepped_past`.
 - Witnesses: `tests/test_start_now_admission.py::test_startable_candidates_go_first_and_each_group_keeps_its_order`
   and `tests/test_shared_backlog_shadow.py::test_a_busy_engines_batch_order_is_counted_apart_from_its_gate`.
+- Related evidence: `tests/test_queue_full_hop.py`, `tests/test_warm_wait_shadow.py`,
+  `tests/test_queue_guard_hops.py`,
+  `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`,
+  and `tests/test_start_now_admission.py::test_every_full_candidate_answers_queue_full_after_the_fleet_was_tried`.
 - Live: `scripts/queue_guard.py` SPEC-Q2 (`check_start_or_wait` and `check_queue_full_hops`).
 
 ## SPEC-Q3 — a queue timeout is terminal
@@ -132,7 +136,7 @@ defending a conversation without interrupting the running turn. `routing/residen
 **Proves it.**
 - Design: `tests/test_design_inflight.py::test_a_turn_longer_than_the_residency_window_runs_out_and_the_machine_yields_after_it`.
 - Witnesses: `tests/test_residency_enforcement.py::test_an_owner_past_its_window_is_not_defended_while_it_generates`
-  and `test_the_hold_cap_is_the_starvation_floor`.
+  and `tests/test_residency_enforcement.py::test_the_hold_cap_is_the_starvation_floor`.
 
 **Why it matters:** every slice rule in `SPEC-F` depends on this one; a wall-clock slice shorter than a
 turn is not a slice.
@@ -210,14 +214,14 @@ removes its connection pins and conversation identity (#208) in `routing/priorit
 - Design: `tests/test_design_priority.py::test_a_keyless_caller_waits_behind_every_rung_the_ladder_has`
   and `test_a_fleet_award_does_not_lift_a_keyless_caller_past_a_credentialed_one`.
 - Witnesses: `tests/test_anonymous_access.py::test_the_door_gives_a_keyless_request_no_priority_of_its_own`,
-  `test_no_key_can_be_minted_with_the_keyless_tier`, and `test_a_keyless_waiter_never_takes_the_owner_rung`.
+  `tests/test_anonymous_access.py::test_no_key_can_be_minted_with_the_keyless_tier`, and
+  `tests/test_anonymous_access.py::test_a_keyless_waiter_never_takes_the_owner_rung`.
 
 ## SPEC-M1 — model time-slices: run a model long enough for its load to pay
 
 **Rule.** [SPEC-M1](routing-principles.md)
 
-**Status:** implemented on the ruled machine shape, with both corpus proofs green; the live fleet is
-still `nodata` (#470).
+**Status:** implemented on the machine the ruling is about — the lease bounds the hold, the claim is now **written** for the waiters it protects, and both corpus proofs are green; the live-fleet half is still `nodata` (#470), and the fleet is not yet running a build with this in it.
 
 **Today.** `routing/warmth.py` keeps a lease per `(machine, model)`: `model_lease_s` (**180**) starts
 when a machine takes the model into its slot, and claims end at
@@ -258,13 +262,13 @@ machines per pass.
   `test_a_model_somebody_is_waiting_for_is_not_warmed_on_an_idle_machine`, and
   `test_a_pair_the_router_has_never_loaded_is_not_a_warm_target`.
 - Witnesses: `tests/test_prewarm.py::test_the_switch_is_off_in_the_shipped_default` and
-  `test_a_machine_with_a_request_in_flight_is_not_idle`.
+  `tests/test_prewarm.py::test_a_machine_with_a_request_in_flight_is_not_idle`.
 
 ## SPEC-M3 — an unworthy swap is declined before the slot, and never starves a waiter
 
 **Rule.** [SPEC-M3](routing-principles.md)
 
-**Status:** implemented — binds at both the walk and the award; the rate cap remains a walk-only rule.
+**Status:** implemented — the rule binds at both doors; one axis of it reaches the walk only, named below.
 
 **Today.** `routing/warmth.py` declines swaps in the candidate walk: the ping-pong hold releases to a
 waiter after its wait, the rate cap releases when the machine served nothing for a window, and
@@ -287,8 +291,7 @@ the award; the rate cap has no per-pair claim.
 
 **Rule.** [SPEC-M4](routing-principles.md)
 
-**Status:** implemented — the record is built and the lease prevents reloads inside its window on the
-corpus rig; live is `nodata` (#470).
+**Status:** implemented — the record is built, and the lease now **prevents** the rotation it was written to record: on the corpus rig a model is never re-loaded inside its own lease. The live half is `nodata` (#470).
 
 **Today.** `routing/lease.py` records a machine asked straight back to what its last swap dropped as
 `rotation`, with `shadow_lease_age_ms`; `lease_verdict` reads the same lease clock as
@@ -298,7 +301,7 @@ rather than waiting for #413's benchmark (#414 asks whether a measured price may
 
 **Proves it.**
 - Witnesses: `tests/test_lease_shadow.py::test_being_asked_back_to_what_the_last_swap_dropped_is_rotation`
-  and `test_rotation_outranks_the_guards_own_reason`.
+  and `tests/test_lease_shadow.py::test_rotation_outranks_the_guards_own_reason`.
 - Design: `tests/test_design_thrash.py::test_a_model_is_not_dropped_and_brought_back_inside_its_lease`
   (20 `m1` then 20 `m2` turns, one load each, no cycle; before #478: 38 cycles).
 - Live: `scripts/queue_guard.py` SPEC-M1 also counts `reloads_inside_lease` and `fastest_cycle_s`.
@@ -309,8 +312,7 @@ rather than waiting for #413's benchmark (#414 asks whether a measured price may
 
 **Rule.** [SPEC-C1](routing-principles.md)
 
-**Status:** partial — the reading half and the **forced** re-home are built; the **priced** move off a
-busy holder is not, pending #414.
+**Status:** partial — the reading half #355's ruling asks for is built and records nothing but a shape (2026-11-27), as is #476's identity half (#514, 2026-11-29), and the **forced** half of the move is now built (2026-11-29, maintainer-approved on #355); the priced half — moving a chain off a holder that is up but busy — is not, and stays gated on #414's measured hand-over price. The reading half's **trigger** was widened on 2026-12-13 (#633, option A) to cover conversations the router identifies from the request body's own prefix hash, because armed on a declared parent alone it recorded nothing on this deployment; the ruling also rules these shadows **temporary** — each one earns its place by producing the measurement that retires it.
 
 **Today.** `previous_response_id` routes to the server that produced the response and is a hard route
 while that server can serve the turn. When `chain_rehome_enabled` is on and the request carries its own
@@ -334,8 +336,16 @@ proof.
 - Design: `tests/test_design_thrash.py::test_a_chain_returns_to_the_machine_that_holds_its_prefix`,
   `test_a_chain_that_carries_its_history_moves_when_its_prefix_holder_is_gone`, and
   `test_a_chain_that_carries_only_its_new_turn_waits_for_the_machine_that_holds_it`.
-- Reading/identity: `tests/test_chain_shadow.py`, `tests/test_design_parent_evidence.py::test_a_turn_carrying_only_its_new_turn_is_resolved_by_its_parent`,
-  and `tests/test_routing_claims.py`.
+- Reading/identity: `tests/test_design_parent_evidence.py::test_a_turn_carrying_only_its_new_turn_is_resolved_by_its_parent`,
+  `tests/test_chain_shadow.py::test_a_chat_history_is_replayable_and_priced_on_canonical_bytes`,
+  `test_a_tool_thread_in_the_history_is_the_replay_that_keeps_its_trace`,
+  `test_a_messages_body_never_points_at_state_the_router_cannot_see`,
+  `test_the_shadow_reads_the_field_the_identity_was_computed_from`,
+  `test_a_prefix_hash_conversation_is_read_by_the_shadow_too`,
+  `test_the_widened_trigger_asks_the_alternate_question_when_its_holder_cannot_start`,
+  `test_a_firm_inference_is_not_outvoted_by_a_named_parent`,
+  `test_a_resolved_identity_is_never_what_the_residency_machinery_holds`,
+  `tests/test_routing_claims.py`, and `tests/test_queue_guard_pin_flip.py`.
 - Live: `scripts/queue_guard.py` SPEC-C1 (holds vs saved, chains re-homed, chain refusals, pin-flip
   census #673).
 
@@ -357,7 +367,7 @@ which order the bounds are fixed.
 
 **Rule.** [SPEC-H1](routing-principles.md)
 
-**Status:** implemented, read live; #664 reversed the contention half.
+**Status:** implemented, and read live — `router.example`'s deployed build (`dev-4c04327`, since 2026-12-09) carries #446's version of it. **#664 (2026-12-11) reverses the contention half**: *"no, regardless of waiters, a residency should end when 60 seconds AND 3 replies have been met, or if grace period for follow up messages has been exceeded."*
 
 **Today.** A claim ends when `conv_residency_window_s` **and** `conv_residency_min_replies` are both
 spent, or when `conv_residency_grace_s` closes — the same whether or not others are parked (#664). The
@@ -371,7 +381,7 @@ keeps the old behaviour while multi-slot boxes serve another conversation per sl
 
 **Proves it.**
 - Live: `scripts/queue_guard.py` SPEC-H1 (hold distribution, endings, #624's three expiry figures).
-- Design: `tests/test_design_claim_expiry.py::test_a_finished_run_gives_the_machine_to_the_conversation_standing_for_it`,
+- Design: `tests/test_design_claim_expiry.py`,
   `tests/test_design_residency_slots.py::test_the_spare_slots_of_a_box_are_used_while_a_pair_is_defended`,
   and `tests/test_design_thrash_interleaving.py::test_four_mixed_agents_re_prefill_once_a_period`.
 - Witnesses: `tests/test_residency_enforcement.py::test_a_finished_run_does_not_re_take_a_pair_somebody_is_waiting_for`,
@@ -380,6 +390,28 @@ keeps the old behaviour while multi-slot boxes serve another conversation per sl
   `test_a_claim_expires_only_when_somebody_is_actually_waiting`,
   `test_the_box_owner_behind_a_borrower_is_bounded_by_the_ruled_total`, and
   `test_the_machines_owner_keeps_a_finished_claim_past_the_guest_grace`.
+- Further witnesses: `tests/test_residency_enforcement.py::test_a_claim_expires_only_when_the_run_is_over`,
+  `tests/test_residency_enforcement.py::test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling`,
+  `tests/test_residency_enforcement.py::test_a_hold_cut_by_the_borrower_deadline_says_so`,
+  `tests/test_residency_enforcement.py::test_contention_does_not_shorten_a_run_the_floor_says_keeps_the_pair`,
+  `tests/test_residency_enforcement.py::test_the_caller_relation_survives_an_unattributable_holder`,
+  `tests/test_residency_enforcement.py::test_the_count_on_an_answer_is_the_count_it_was_given_and_nothing_before_it`,
+  `test_every_other_pair_of_accounts_keeps_today_s_bounds`,
+  `test_the_borrower_cap_switched_off_restores_every_answer`,
+  `test_the_borrower_cap_reaches_the_window_bound_of_an_uncontested_run`,
+  `test_the_owner_s_grace_does_not_reach_the_owner_s_own_other_conversation`,
+  `test_a_guest_s_finished_claim_is_not_lengthened_for_its_machines_owner`,
+  `test_a_claim_the_router_cannot_attribute_keeps_the_guest_grace`,
+  `test_the_owner_s_gap_still_pays_at_the_hold_cap`,
+  `test_an_owner_gap_of_zero_or_less_leaves_one_gap_for_everybody`,
+  `tests/test_residency_owner_blind.py::test_the_ruled_cap_ends_the_owner_s_wait_and_the_row_names_it`,
+  `tests/test_residency_window_not_the_queue_row.py`, and
+  `tests/test_warm_gate_ledger.py::test_the_requests_listing_keeps_which_bound_ran_apart_from_who_was_waiting`.
+- Slot witnesses: `test_a_one_slot_box_still_defends_the_pair_against_a_stranger`,
+  `test_a_second_pair_waits_for_the_pair_although_a_slot_is_spare`,
+  `test_a_residents_own_next_turn_takes_the_second_slot`, and
+  `test_waiters_held_for_a_pair_are_taken_by_both_slots_when_it_releases`;
+  `tests/test_design_thrash_interleaving.py::test_residency_rations_delays_a_box_without_it_would_pay`.
 
 **Measured.** 5 h on `dev-cf06e32` (2026-12-11): **info** — 604 holds, median 59.8 s, 0 at the 300 s
 cap; endings grace 9 / window 28 / award-elsewhere 327; longest 284.7 s. Earlier 24 h to 2026-12-09:
@@ -389,7 +421,7 @@ cap; endings grace 9 / window 28 / award-elsewhere 327; longest 284.7 s. Earlier
 
 **Rule.** [SPEC-H2](routing-principles.md)
 
-**Status:** implemented for the record (#465); what the floor applies to is still open.
+**Status:** implemented for the record (#465, 2026-11-27); what the floor is *applied to* is still open.
 
 **Today.** `residency_declined_by` names the rule that refused the hold and whose conversation it
 measured. The floor compares `conv_residency_floor_chars` with the **holder's** chain, spelled
@@ -425,7 +457,7 @@ declines, ratio 0.0. Engine-work read on `box-a`: residency on 102 turns / 2,531
 
 **Rule.** [SPEC-H4](routing-principles.md)
 
-**Status:** implemented (#531 record #532 acting residual #572).
+**Status:** implemented (#531, 2026-12-01; its record half built by #532 the same day; the acting residual — the moved caller finishing the hold of the box it left — closed by #572 on 2026-12-05). Was contradicted by #497's fleet award: the acting gate was asked of the candidate the walk stepped up to, and a slot granted by another machine never re-asked it.
 
 **Today.** `_residency_hold_for(asked, …)` takes the machine as an argument; the acting path asks the
 parking candidate and, after a fleet-award re-home, the granting machine. If the granting machine owes a
@@ -440,7 +472,8 @@ slot (`award-elsewhere`).
   plus `test_a_hold_paid_at_the_parking_box_is_recorded_against_that_box` and
   `tests/test_residency_asked_census.py`.
 - Live: `scripts/queue_guard.py` SPEC-H4 (never-asked rows; `never_asked` is the only gap bucket).
-- Witnesses for the residual: `tests/test_residency_award_then_lost.py::test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_asked_it`.
+- Witnesses for the residual: `tests/test_residency_award_then_lost.py::test_a_hold_won_at_the_residency_box_and_then_lost_names_the_box_that_asked_it`
+  and `test_the_second_hop_with_no_reask_left_serves_the_residency_box_unasked_and_says_so`.
 
 **Measured.** 24 h to 2026-12-05: 1,992 residency-machine rows, 1 genuine never-asked breach; 63 of 136
 holds were on a machine that did not serve (49 % of hold time). On 5 h to 2026-12-11: 1,918 rows, 604
@@ -450,7 +483,7 @@ paid a hold, 1,314 owed nothing, 507 carried the second ask.
 
 **Rule.** [SPEC-H5](routing-principles.md)
 
-**Status:** implemented, witness-guarded (#535; queue-only range #922).
+**Status:** implemented, witness-guarded (#535, ruled 2026-12-20, comment 27380, which also characterised it: *"it's not a sign of priority, nor is it a sign that it can't go anywhere else, it's just one steering signal"*; the queue-only range is #922, ruled option B 2026-12-23, comment 29350).
 
 **Today.** `proxy/router.py::_aim_resident_claim` runs on the order built by SPEC-Q2. It finds the first
 startable candidate whose `(machine, model)` pair this conversation holds and moves it to the front (or
@@ -461,7 +494,12 @@ candidate can start, #922 ranks the home machine first in the queue-only group. 
 **Proves it.** Witness: `tests/test_claim_aim.py::test_a_live_claim_moves_its_machine_to_the_front_of_the_candidates_that_can_start`,
 `test_a_machine_that_cannot_begin_this_request_is_never_aimed_at`,
 `test_the_pin_keeps_first_and_the_claim_ranks_beside_it`, and
-`test_when_nothing_can_begin_the_wait_is_ranked_at_home`.
+`test_when_nothing_can_begin_the_wait_is_ranked_at_home`;
+`test_a_conversation_is_aimed_at_the_machine_holding_its_prefix`,
+`test_a_claim_does_not_wait_for_a_busy_warm_machine`,
+`test_a_live_pin_outranks_a_claim_on_another_machine`,
+`test_a_queue_only_home_that_cannot_answer_this_route_is_not_ranked_first`, and
+`test_a_pinned_machine_standing_at_the_front_is_not_jumped_in_a_queued_fleet`.
 
 ## Fairness over one warm machine
 
@@ -472,7 +510,7 @@ is the residency hold.
 
 **Rule.** [SPEC-F1](routing-principles.md)
 
-**Status:** partial — the bound is built (#480); the measured fleet had it only on two machines.
+**Status:** partial — the bound is built (#480) on the enforcement path only; the fleet that was measured had nothing bounding it. **#664 (2026-12-11) ruled what the bound is**, retiring #480's reply cap and rewriting "whichever comes first" as an AND.
 
 **Today.** A run ends when `conv_residency_window_s` (60) **and** `conv_residency_min_replies` (3) are
 both spent (#664 retired the reply cap and made it an AND). Past the clock the pair stops being defended
@@ -484,7 +522,11 @@ rotation. Both `conv_residency_enabled` and the server's `residency_enabled` mus
   and `test_conversations_with_equal_demand_are_served_one_at_a_time`.
 - Witnesses: `tests/test_residency_enforcement.py::test_a_fast_run_keeps_its_window_and_no_turn_count_cuts_it_short`,
   `test_the_maintainer_s_example_holds_a_run_its_clock_ran_out_on_until_it_has_its_turns`, and
-  `test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_grace`.
+  `test_the_reply_floor_keeps_a_short_run_open_and_bounds_the_waiter_by_the_grace`;
+  `test_a_floor_held_run_bounds_its_waiter_by_a_measured_turn_or_names_its_ceiling`,
+  `test_a_new_owner_starts_its_own_slice_rather_than_inheriting_the_last_one_s`,
+  `test_floor_zero_leaves_the_clock_alone_to_end_a_run`, and
+  `test_the_slice_counts_turns_that_reached_the_engine_not_only_answers`.
 - Live: `scripts/queue_guard.py` SPEC-F1 (run-length histogram and monopoly read #473/#749).
 
 **Measured.** 5 h to 2026-12-11: **info** — 18 pairs with 2+ conversations, 0 runs past boundary while
@@ -495,7 +537,7 @@ pairs a contended overrun (`box-b`), with `residency_off_machines_in_window` nam
 
 **Rule.** [SPEC-F2](routing-principles.md)
 
-**Status:** implemented (#473 item 1); was contradicted by the residency path.
+**Status:** implemented (#473 item 1, 2026-11-27). Was contradicted by the residency path.
 
 **Today.** A caller owing a residency hold parks in the fleet's queue first at its own arrival time and
 pays while standing (`ResidencyStand`). `ServerScheduler._stand_head` keeps the next slot from
@@ -520,7 +562,7 @@ owner Medium outranks stranger High (#386).
 
 **Rule.** [SPEC-F3](routing-principles.md)
 
-**Status:** partial — boundary built (#480); cost not priced.
+**Status:** partial — the boundary is built (#480), and what it costs is still not priced, so it can be shipped and not tuned.
 
 **Today.** A slice ends when `conv_residency_window_s` **and** `conv_residency_min_replies` are spent
 (#664); it consults no pin table, so a pinned client cannot extend another conversation's run. What
@@ -539,7 +581,7 @@ exceeded 60 s alone; router credited 2,607,191 ms of prefix value across 36 rows
 
 **Rule.** [SPEC-F4](routing-principles.md)
 
-**Status:** partial — displacement direction built (#513); admission-cap half deferred.
+**Status:** partial — the direction is built (#513); the cap half stays a later decision.
 
 **Today.** At `queue_global_depth`, an arrival with a strictly better ladder key displaces the
 lowest-ranked waiter in its line, returning that waiter to the tail unchanged except `enqueue_time`
@@ -550,9 +592,9 @@ refusals at `queue_wait_ms = 0` come from #342's per-key bound, not patience evi
 
 **Proves it.**
 - Design: `tests/test_design_displacement.py::test_an_arrival_that_outranks_the_weakest_waiter_is_admitted_and_the_weakest_keeps_waiting`,
-  `test_a_rank_number_alone_never_buys_a_place`,
-  `test_a_waiter_paying_a_hold_on_this_machine_is_not_a_victim`, and
-  `test_a_waiter_pushed_repeatedly_ends_in_a_visible_timeout_carrying_its_counts`.
+  `tests/test_design_displacement.py::test_a_rank_number_alone_never_buys_a_place`,
+  `tests/test_design_displacement.py::test_a_waiter_paying_a_hold_on_this_machine_is_not_a_victim`, and
+  `tests/test_design_displacement.py::test_a_waiter_pushed_repeatedly_ends_in_a_visible_timeout_carrying_its_counts`.
 - Open cap test: `tests/test_design_fairness.py::test_a_newcomer_is_not_admitted_while_the_contenders_that_asked_first_are_refused`
   (xfail, SPEC-F4).
 - Live: `scripts/queue_guard.py` SPEC-F4.
@@ -578,7 +620,8 @@ and narrowed to measured candidates on all-candidates refusals (#548).
 - Design: `tests/test_design_queue_shape.py::test_a_caller_is_turned_away_only_when_the_fleet_bound_is_reached`
   and `tests/test_design_residency_award_release.py::test_a_residency_reentry_is_still_an_admission_and_the_depth_bound_answers_it`.
 - Unit: `tests/test_routing_units.py::test_the_retired_per_machine_waiting_cap_is_gone`.
-- Live: `scripts/queue_guard.py` SPEC-R1 (refusals by `error_class`, `admission_note`).
+- Live: `scripts/queue_guard.py` SPEC-R1 (refusals by `error_class`, `admission_note`), with the
+  per-model monitoring read pinned by `tests/test_queue_guard_model_exposure.py`.
 
 **Measured.** Per-model bound considered and declined (#648 option A): 30 d / 348,928 rows had 25 depth
 refusals (0 at fleet bound, 22 at one key's share, 3 unrecorded); no new bound. #548's mixed-fleet test:
@@ -617,7 +660,7 @@ no failover and no health penalty. The engine's own work after release is the en
   `test_a_flaky_caller_cannot_damage_the_standing_a_machine_earned`, and
   `test_the_slot_a_vanished_turn_held_is_the_next_callers`.
 - Witnesses: `tests/test_client_cancel.py::test_client_socket_close_cancels_queued_waiter` and
-  `test_abandoned_dispatch_returns_its_slot_and_names_the_caller`.
+  `tests/test_client_cancel.py::test_abandoned_dispatch_returns_its_slot_and_names_the_caller`.
 
 ## SPEC-R4 — a refusal never exposes another tenant's machine
 
@@ -633,8 +676,8 @@ on (#341). The last rung's transport failures keep `host:port` private (#289).
 - Design: `tests/test_design_refusal_opacity.py` — six two-tenant proofs comparing caller body and
   ledger row across shared, private, and parked boxes.
 - Witnesses: `tests/test_admission_note.py::test_a_queue_full_refusal_blames_no_server_and_carries_no_prompt`,
-  `test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_told_about`, and
-  `test_a_switched_off_machine_names_the_switch_in_the_note`.
+  `tests/test_admission_note.py::test_a_capacity_refusal_names_the_offline_machine_the_caller_is_not_told_about`, and
+  `tests/test_admission_note.py::test_a_switched_off_machine_names_the_switch_in_the_note`.
 
 ## SPEC-S1 — what a machine is good at should survive a restart
 
@@ -676,7 +719,7 @@ and a proven-absent route outranks both (`SPEC-E3`).
 
 **Proves it.**
 - Design: `tests/test_design_warmth.py::test_a_warm_box_keeps_the_traffic_when_the_cold_box_is_measured_faster`
-  and `test_the_warm_preference_ends_when_the_model_is_no_longer_resident`.
+  and `tests/test_design_warmth.py::test_the_warm_preference_ends_when_the_model_is_no_longer_resident`.
 - Witnesses: `tests/test_routing_units.py::test_scoring_warm_beats_cold_even_if_cold_is_faster` and
   `tests/test_capability_routing.py::test_the_capability_tier_outranks_the_warm_preference`.
 
@@ -726,8 +769,8 @@ the engine's native publish (Tier 1) and falls back to a 1-token probe (Tier 2).
 **Proves it.**
 - Design: `tests/test_design_residency_facts.py::test_an_engines_own_loaded_answer_admits_while_silence_has_to_be_proven_again`.
 - Witnesses: `tests/test_startability.py::test_no_fact_is_unknown_and_never_loadable`,
-  `test_the_projection_expires_when_the_warm_proof_does`, and
-  `test_a_model_in_flight_here_is_resident_whatever_the_mirror_says`.
+  `tests/test_startability.py::test_the_projection_expires_when_the_warm_proof_does`, and
+  `tests/test_startability.py::test_a_model_in_flight_here_is_resident_whatever_the_mirror_says`.
 
 ### SPEC-E5 — inference about a one-model machine only ever turns the flag on
 
@@ -739,11 +782,9 @@ the engine's native publish (Tier 1) and falls back to a 1-token probe (Tier 2).
 where a human names the value stamps `single_model_human_set_at`, after which inference refuses to run.
 
 **Proves it.**
-- Design: `tests/test_design_one_model_inference.py::test_the_flag_the_engine_published_serialises_the_fleet`,
-  `test_an_ordinary_health_cycle_leaves_the_fleet_a_refresh_closes`, and
-  `test_a_box_that_stops_saying_what_it_holds_is_still_one_model_at_a_time`.
+- Design: `tests/test_design_one_model_inference.py` — five proofs on a booted one-box fleet.
 - Witness: `tests/test_single_model_inference.py::test_a_human_stamped_flag_is_never_touched_by_the_first_fingerprint`
-  and `test_lmstudio_that_cannot_answer_is_a_stated_absence`.
+  and `tests/test_single_model_inference.py::test_lmstudio_that_cannot_answer_is_a_stated_absence`.
 
 ---
 
