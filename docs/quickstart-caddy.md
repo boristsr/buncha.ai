@@ -9,7 +9,8 @@ router bound to `127.0.0.1:8000` — reachable only through Caddy. No certbot, n
 files to manage, no renewal cron.
 
 **Use this guide when** the router needs to face the internet under its own name. For a
-LAN-only box with no TLS, use [`quickstart-http.md`](quickstart-http.md). The full reasoning
+LAN-only box with no TLS, use [`quickstart-http.md`](quickstart-http.md); a LAN-only box that
+wants TLS anyway has a variant at the end of this guide. The full reasoning
 behind every front-proxy decision is [`deployment.md`](deployment.md).
 
 **You need:**
@@ -160,6 +161,28 @@ where they get to choose those addresses. The full rule — and how to check it 
 requests — is [`deployment.md` § The client address your front proxy hides](deployment.md).
 
 ---
+
+## Variant: a LAN box with TLS, no public DNS
+
+Steps 1–8 work on a private box with two swaps. Caddy's internal CA signs whatever name you
+give it, so there is no A record and no Let's Encrypt — `router.lan` below is a placeholder:
+resolve it in DNS or `/etc/hosts`, and expect a browser warning until you install Caddy's root
+certificate (inside the `caddy_data` volume, at
+`/data/caddy/pki/authorities/local/root.crt`).
+
+1. In step 1's env file, point `BUNCHA_AI_PUBLIC_URL` at the name clients will use:
+   `https://router.lan`.
+2. Replace step 3's Caddyfile with:
+
+```caddy
+router.lan {
+    tls internal
+    reverse_proxy 127.0.0.1:8000
+}
+```
+
+Everything from step 5 onward is identical, §8 included: Caddy still arrives at the router the
+same way, so the trusted-proxy entry is still the bridge gateway, not loopback.
 
 ## What next
 

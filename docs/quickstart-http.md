@@ -123,5 +123,6 @@ migrations at startup. For a production box, pin a version tag instead of `lates
 Plain HTTP carries admin tokens, client keys and session cookies **in the clear**, and the
 session cookie is not marked `Secure` (correctly so for this deployment — a browser refuses a
 `Secure` cookie over HTTP). That is fine on a network you trust. To face the internet, put TLS
-in front: [`quickstart-caddy.md`](quickstart-caddy.md) is the shortest path, and
+in front: [`quickstart-caddy.md`](quickstart-caddy.md) is the shortest path — a LAN-only box
+that wants TLS anyway has a variant there (Caddy's internal CA, no public name) — and
 [`self-host-http.md`](self-host-http.md) §6 lists exactly what changes when a proxy appears.
