@@ -1,77 +1,59 @@
 # TLS on the same box: run Caddy beside the router
 
-This project does not issue or renew certificates (#807, maintainer: *"the project is complex enough
-without having to handle every which way people want to handle certs"*). The router serves plain HTTP on
-`:8000` and expects something in front of it to hold the certificate — Coolify's Traefik, your own
-nginx, or the Caddy this page puts beside it on the same box. Use this page for a VPS with no managed
-proxy in front of it. If something else already does TLS, deploy the plain router
-([`self-host-http.md`](self-host-http.md)) and point that at it; the managed case is
+This project does not issue or renew certificates. The router serves plain HTTP on `:8000` and
+expects a front end to hold the certificate — Coolify's Traefik, your own nginx, or the Caddy this
+page adds beside the router. If something else already terminates TLS, use
+[`self-host-http.md`](self-host-http.md) and point that proxy at the router; the managed case is
 [`deploy-coolify.md`](deploy-coolify.md).
 
-**You end up with:** `https://router.example.com` on 443, 80 redirecting to it, the router still on
-`:8000` inside the Docker network and not published to the host, and Caddy's certificate state in a
-volume of its own.
+**Result:** `https://router.example.com` on 443, port 80 redirecting to it, the router unexposed on
+`:8000` inside the Docker network, and Caddy's certificate state in its own volumes.
 
-**Everything Caddy-specific here is quoted from Caddy's own documentation, not measured by this repo.**
-The commands in §4 are how you measure yours; the router-side facts (the body bound, the cookie flag,
-the proxy list) are this project's and are stated as measured.
+The Caddy behaviour quoted here comes from Caddy's documentation. The router-side facts (body
+limit, cookie flag, trusted proxy list) are this project's own.
 
 ## If you upgraded from the `tls` profile
 
-Earlier releases shipped a `tls` compose profile — nginx plus two certbot services — and a template at
-`deploy/nginx/templates/buncha-ai.conf.template`. Both are gone, and an operator who deployed with
-`docker compose --profile tls up -d` loses their front end on the upgrade: the profile has no services
-any more, so 80 and 443 simply stop being served while the router itself keeps answering on `:8000`,
-which is what makes the failure easy to mistake for the router's.
+Earlier releases shipped a `tls` compose profile (nginx plus two certbot services) and a template
+under `deploy/nginx/`. Both are removed. An operator who deployed with
+`docker compose --profile tls up -d` loses the front end on upgrade — ports 80 and 443 stop being
+served while the router keeps answering on `:8000`.
 
-Moving off it:
+To move off it:
 
-1. **Caddy holds the certificate from then on.** Put the two files below (`docker-compose.yml`'s
-   `caddy` service and `Caddyfile`) in place and start both. Caddy asks Let's Encrypt for its own
-   certificate on first start, so there is nothing to issue by hand and no ordering trap — the trap the
-   old profile needed a whole section to work around was nginx reading `ssl_certificate` at parse time
-   and exiting when the file was missing.
-2. **`./certs` and `./certs-webroot` become your business.** Nothing in this project reads them again.
-   Archive or delete them once Caddy answers, and note that deleting them revokes nothing: if you want
-   the old key out of circulation, revoke it at Let's Encrypt.
-3. **`BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` are no longer read by anything** — they were inputs
-   to the nginx and certbot templates, never `Settings` fields. Take them out of `.env`. That also ends
-   #426: the `error while interpolating services.nginx.environment.BUNCHA_AI_DOMAIN` that stopped a
-   *no-TLS* deploy was compose interpolating a disabled profile's required variables, and the disabled
-   profile was the thing being removed.
-4. **Nothing router-side changes.** `BUNCHA_AI_PUBLIC_URL`, `BUNCHA_AI_COOKIE_SECURE` and
-   `trusted_proxy_cidrs` mean the same thing as before, with Caddy's address where nginx's used to be.
+1. **Let Caddy hold the certificate.** Add the Caddy service and Caddyfile below and start both.
+   Caddy obtains and renews its certificate automatically, with no manual issuance or ordering step.
+2. **`./certs` and `./certs-webroot` are unused by this project.** Archive or delete them once
+   Caddy works. Deleting them does not revoke a certificate; revoke old keys at Let's Encrypt.
+3. **Remove `BUNCHA_AI_DOMAIN` and `BUNCHA_AI_CERT_EMAIL` from `.env`.** Nothing reads them now;
+   they were inputs to the removed templates. This also removes the old `#426` error
+   `services.nginx.environment.BUNCHA_AI_DOMAIN` that broke no-TLS deploys.
+4. **Router settings are unchanged.** `BUNCHA_AI_PUBLIC_URL`, `BUNCHA_AI_COOKIE_SECURE`, and
+   `trusted_proxy_cidrs` mean the same thing, with Caddy's address instead of nginx's.
 
----
-
-## 1. Before anything else
+## 1. Prerequisites
 
 | Requirement | Why |
 | --- | --- |
-| DNS: an A (and AAAA if you use it) record for `router.example.com` pointing at this host | Let's Encrypt reaches *that name*. A wrong or unpropagated record fails issuance, not the deploy |
-| Ports **80** and **443** reachable from outside | 80 answers the HTTP-01 challenge, 443 is the service |
-| Nothing already bound to 80/443 | Caddy fails to bind, which looks like a broken deploy while the router stays healthy |
+| A (and AAAA if used) DNS record for `router.example.com` pointing here | Let's Encrypt must reach that name; a wrong record fails issuance |
+| Ports **80** and **443** reachable from outside | 80 answers the HTTP-01 challenge; 443 serves traffic |
+| Nothing already bound to 80/443 | Caddy fails to bind while the router still looks healthy |
 
-Get `.env` as described in [`self-host-http.md`](self-host-http.md) §1 — the two secrets. Then set the
-two that matter behind TLS:
+Get `.env` as described in [`self-host-http.md`](self-host-http.md) §1, then set:
 
 ```dotenv
 BUNCHA_AI_PUBLIC_URL=https://router.example.com
 BUNCHA_AI_COOKIE_SECURE=true
 ```
 
-Neither is optional. `COOKIE_SECURE=true` is what makes the session cookie `Secure` — a browser will not
-send it otherwise, and you get a panel that signs you in and immediately forgets you. `PUBLIC_URL` is
-where the router gets the address it advertises, which is what makes generated agent commands say
-`wss://…/tunnel` rather than `ws://…/tunnel`; unset, the router guesses from the connection it sees, and
-behind its own TLS proxy it sees plain HTTP.
+Both are required. Without `COOKIE_SECURE=true`, the panel signs you in and immediately forgets you.
+Without `PUBLIC_URL`, generated agent commands advertise `ws://` behind the TLS proxy instead of
+`wss://`.
 
-## 2. One compose file, two services
+## 2. Compose file with two services
 
-The `buncha` service is the one in this repo's `docker-compose.yml` with one deliberate difference: **no
-`ports:`**. Publishing `:8000` beside a TLS front end leaves a second, unauthenticated-by-TLS path to the
-same app, and `deployment.md` § *The client address your front proxy hides* explains why that path also
-changes what the router believes about the caller's address. Keeping it unpublished is the cleaner shape.
+Keep the router unpublished: adding a `ports:` mapping beside TLS exposes a second plain-HTTP path
+to the same app and changes the address the router sees.
 
 ```yaml
 services:
@@ -122,174 +104,122 @@ volumes:
   caddy-config:
 ```
 
-Pin the image the way the rest of this repo's files do — `caddy:2-alpine` floats to the latest 2.x, and
-pinning the patch you actually deploy is what keeps a surprise out of a front end you do not re-test
-every week. `depends_on: service_healthy` means a first run shows `caddy` as `Starting` for a while;
-that is the router's health check, not a hang.
+Pin the Caddy image to the patch version you deploy. `depends_on: service_healthy` means a first run
+shows Caddy as `Starting` while it waits for the router.
 
-## 3. The Caddyfile
+## 3. Caddyfile
 
-`./Caddyfile`, next to the compose file:
+Create `./Caddyfile` next to the compose file:
 
 ```caddyfile
 router.example.com {
-	# #444 — HSTS belongs to the front proxy, and Caddy sends none of its own.
-	# See §7 for the three cautions before you widen this value.
+	# HSTS belongs to the front proxy; see §7 for its cautions.
 	header Strict-Transport-Security "max-age=31536000"
 
 	reverse_proxy buncha:8000
 }
 ```
 
-That is the whole front end. What it gets you, in Caddy's documented behaviour:
+Caddy provides:
 
-* **Certificates, issued and renewed.** With a hostname in the site address and 80 reachable, Caddy
-  obtains a Let's Encrypt certificate itself, redirects HTTP to HTTPS, and keeps that certificate
-  renewed. State lives in the `caddy-data` volume (§6).
-* **SSE streams without a buffering line.** Caddy's proxy ignores its own `flush_interval` and flushes
-  immediately when the upstream response's `Content-Type` is `text/event-stream` — nothing to
-  configure. This is the difference that made the old profile carry `proxy_buffering off` and
-  `proxy_read_timeout 3600s` for `/v1/chat/completions` streams: nginx buffers and times out unless
-  told, Caddy recognises the stream.
-* **WebSockets on every route.** `reverse_proxy` performs the HTTP upgrade and then tunnels
-  transparently, so `/tunnel` (the inference-server agent) and `/v1/realtime` (the client socket)
-  need no extra lines. The old profile needed a `map` block and `Upgrade`/`Connection` headers
-  because nginx does not tunnel by itself. One caveat, and §6 explains what it costs: a **config
-  reload** forcibly closes open streams.
-* **No upstream timeout of its own.** The proxy transport's `response_header_timeout`,
-  `read_timeout` and `write_timeout` all default to *no timeout*, so the ceiling a queued caller really
-  waits on is the router's `queue_wait_timeout_s`, not the front end's. The old profile had to raise
-  `proxy_read_timeout` from nginx's 60 s to outlive a deep queue; Caddy needs nothing.
-* **`Host`, `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`** are set or passed through by
-  default, which is what makes §4's request-log check work.
+- **Automatic certificates:** obtains, deploys, and renews Let's Encrypt certificates, and redirects
+  HTTP to HTTPS. State lives in `caddy-data`.
+- **Unbuffered SSE streams:** flushes immediately when the upstream response is
+  `text/event-stream`, so streaming needs no configuration.
+- **WebSockets on every route:** `reverse_proxy` upgrades and tunnels `/tunnel` and `/v1/realtime`.
+- **No upstream timeout by default:** the caller waits on the router's `queue_wait_timeout_s`, not a
+  proxy read timeout.
+- **Forwarded headers:** sets or passes `Host`, `X-Forwarded-For`, `X-Forwarded-Proto`, and
+  `X-Forwarded-Host`.
 
-## 4. Start it, and check it from outside
+## 4. Start and verify
 
 ```bash
 docker compose up -d
 docker compose ps                       # buncha healthy, caddy running
-curl -s -o /dev/null -w "%{http_code}\n" http://router.example.com/                        # 301
-curl -s -o /dev/null -w "%{http_code}\n" https://router.example.com/healthz                 # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://router.example.com/        # 301
+curl -s -o /dev/null -w "%{http_code}\n" https://router.example.com/healthz  # 200
 curl -s https://router.example.com/openapi.json | python3 -c "import json,sys; print(json.load(sys.stdin)['info']['version'])"
 ```
 
-Then sign in at `https://router.example.com/` — and note whether you stay signed in. If the panel asks
-you to log in again after one page load, `BUNCHA_AI_COOKIE_SECURE` is not what §1 says it is.
-
-Caddy's own view of the certificate is worth one command rather than a guess:
+Sign in at `https://router.example.com/` and confirm you stay signed in; if not, check
+`BUNCHA_AI_COOKIE_SECURE`. To check Caddy itself:
 
 ```bash
-docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile   # parses before you trust it
-docker compose logs caddy | tail -20                                     # "obtaining certificate" → "certificate obtained"
+docker compose exec caddy caddy validate --config /etc/caddy/Caddyfile
+docker compose logs caddy | tail -20
 ```
 
-The real test of the proxy path is not a `curl`. Register a server ([`tunnel-agent.md`](tunnel-agent.md))
-and connect one agent from another machine: a tunnel agent dials `wss://router.example.com/tunnel`, so
-its `welcome` line is proof that TLS, the WebSocket upgrade and the long-lived connection all survive
-Caddy.
+For the full proxy path, connect a tunnel agent from another machine
+([`tunnel-agent.md`](tunnel-agent.md)): its `welcome` line proves TLS, WebSocket upgrade, and the
+long-lived connection all work.
 
-### Who the request log says called (#680)
+### Caller addresses in the request log
 
-Caddy writes `X-Forwarded-For`, but the router reads that header only from a peer it has been told to
-trust, so out of the box every row names Caddy's address. Fill Caddy's address into
-`trusted_proxy_cidrs` (Settings → Security posture, **"Trusted proxies"**) and the rows name your
-callers. Two ways to make that address stable enough to list:
+Caddy sends `X-Forwarded-For`, but the router trusts it only from peers in `trusted_proxy_cidrs`
+(Settings → Security posture → **Trusted proxies**). By default every row names Caddy's address. To
+name callers, give Caddy a stable address and list it, for example:
 
-* give the network a subnet you chose and Caddy a fixed address on it, then list that address:
+```yaml
+networks:
+  front:
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+```
 
-  ```yaml
-  networks:
-    front:
-      ipam:
-        config:
-          - subnet: 172.20.0.0/24
-  ```
+and on the Caddy service:
 
-  and on the Caddy service:
+```yaml
+    networks:
+      front:
+        ipv4_address: 172.20.0.11
+```
 
-  ```yaml
-      networks:
-        front:
-          ipv4_address: 172.20.0.11
-  ```
-
-* or list the whole subnet, which is wider than it needs to be — anything on that network can then write
-  the header the sign-in caps and the client IP allow list key on.
-
-Naming a peer is the **loosening** direction, which is why the list starts empty and why a config
-document that adds an entry needs an acknowledgement (#279, #443). What a forwarded chain is worth once
-a proxy is listed, and the two-request check that proves the entry is believed, are in
+Listing the whole subnet also works but trusts everything on that network. Adding a trusted proxy is
+a **loosening** change and requires acknowledgement in config import (#279, #443). See
 [`deployment.md` § The client address your front proxy hides](deployment.md).
 
-## 5. Sizes worth knowing about
+## 5. Size limits
 
-Caddy enforces no request-body ceiling of its own unless you add one, so a large upload runs into the
-**router's** figure and the refusal is the router's own error envelope: `BUNCHA_AI_MAX_REQUEST_BODY_BYTES`,
-default **64 MiB**. If you do set a proxy ceiling — Caddy's `request_body` directive has `max_size`,
-which answers `413` before any handler runs (Caddy 2.10+, marked experimental upstream) — set it **at or
-above** the router's, and know which component refused you, because a `413` from Caddy does not carry the
-router's envelope.
+Caddy imposes no request-body ceiling by default, so large uploads hit the router's
+`BUNCHA_AI_MAX_REQUEST_BODY_BYTES` (default **64 MiB**) and receive the router's error envelope. If
+you add a Caddy `request_body` `max_size`, keep it at or above the router's value and note that a
+`413` from Caddy does not carry the router's envelope.
 
-The third size is not a setting: the public sign-in and sign-up forms are bounded by the product at
-**512 KB per submission** (`admin/body_guard.py`, #448), with no file part and at most 8 fields. Those two
-routes are the only pages an anonymous visitor may POST to, and the bound is what stops a body from being
-buffered before the CSRF check and the per-address sign-in cap are consulted. It is measured while the body
-is read rather than read off `Content-Length` (#953), so a submission that announces no length is still
-caught at 512 KB. It sits far below both figures above, so a proxy ceiling never has to cover it, and a
-`413` from the router on `/login` is this limit, not the proxy's.
+The public sign-in and sign-up forms have a separate product cap of **512 KB per submission**
+(`admin/body_guard.py`) with no file part and at most 8 fields. The limit is enforced while reading
+the body, not from `Content-Length`, and a `413` from the router on `/login` is this cap, not the
+proxy's.
 
-## 6. Renewals, and what to watch
+## 6. Renewals and monitoring
 
-* Caddy keeps the certificate renewed by itself; there is no sidecar to run and no `nginx -s reload`
-  equivalent to remember. The state is the `caddy-data` volume (plus `caddy-config`): back both up
-  alongside `./data`, because losing `caddy-data` costs one issuance and Let's Encrypt's rate limits
-  are the price of doing it often.
-* A renewal failure is loud in `docker compose logs caddy` rather than silent — look for ACME errors
-  naming the domain, which is almost always DNS having moved, 80 being filtered, or rate limits from
-  earlier failed attempts against the same name.
-* **Two knobs cut long-lived connections, and neither is on by default.** `reverse_proxy` closes open
-  streams when its config is unloaded — that is a config reload (`caddy reload`, or recreating the
-  container after editing the Caddyfile), and `stream_close_delay` is the option that exists to soften
-  it; separately, `stream_timeout` forcibly closes streaming requests older than the value, and
-  defaults to *no timeout*. Leave `stream_timeout` alone for a router front end: a tunnel agent holds
-  one WebSocket open indefinitely by design. A reload does cost every connected agent a reconnect —
-  the agent reconnects forever with capped exponential backoff (`packages/tunnel/.../client.py`), so a
-  disconnected server flips to `offline` in the panel and comes back within the backoff window rather
-  than needing a hand.
-* The front-end failure modes worth recognising are Caddy's, not the router's: a name in the Caddyfile
-  that does not match DNS, 80/443 already bound, and a `bind` directive narrowed to one address family.
-  Docker publishes a mapped port on both families (measured for Docker 29 in `deployment.md` §2), so the
-  last one only bites if you narrowed it on purpose.
+- **Certificates renew automatically.** Back up `caddy-data` and `caddy-config` with `./data`;
+  losing `caddy-data` costs one issuance and Let's Encrypt rate limits punish repeated losses.
+- **Renewal failures are loud** in `docker compose logs caddy` (ACME errors naming the domain).
+  Common causes: DNS moved, port 80 filtered, or rate limits from earlier failed attempts.
+- **Two knobs close long-lived connections.** A config reload (`caddy reload` or recreating the
+  container) closes open streams, and `stream_timeout` defaults to no timeout — leave it alone for
+  a tunnel agent holding a WebSocket. A reload causes agents to reconnect with capped backoff.
+- **Common front-end failures** are Caddy's: wrong DNS, 80/443 already bound, or a `bind` narrowed
+  to one address family.
 
-## 7. Strict-Transport-Security: the header Caddy does **not** send (#444)
+## 7. Strict-Transport-Security (#444)
 
-Caddy redirects HTTP to HTTPS but sends no `Strict-Transport-Security` of its own, and the router never
-sends it either — it is the front proxy's control, and this router is often deployed on plain HTTP, where
-a browser ignores the header. That is why §3's Caddyfile carries the line rather than commenting it out.
-Without it, a deployment with perfectly good TLS still lets a visitor arrive over HTTP: a typed `http://`,
-a stale bookmark, a first visit, or a stripped `Upgrade-Insecure-Requests` gets plain HTTP and stays
-there. `BUNCHA_AI_COOKIE_SECURE=true` protects the cookie on HTTPS requests; it cannot stop the first
-request from happening in the clear.
+Caddy redirects HTTP to HTTPS but sends no `Strict-Transport-Security` by default, and the router
+never sends it — it belongs to the front proxy. Without it, a typed `http://`, stale bookmark, or
+plain first request stays on HTTP. `BUNCHA_AI_COOKIE_SECURE=true` protects the cookie on HTTPS
+requests but cannot stop a plain-HTTP first request.
 
-The one line that closes it is in §3. The three cautions that decide its value:
+The Caddyfile above adds `max-age=31536000`. Three cautions:
 
-* `includeSubDomains` commits **every subdomain of that host** to HTTPS for the whole `max-age`. If
-  `router.example.com` has a sibling you reach over plain HTTP on a LAN, that visit breaks for everyone
-  who has visited the router since the header was set. Add it only when you mean the whole domain.
-* `preload` is a different promise: it asks to be listed in the browser preload lists, which needs a long
-  `max-age` (18 weeks), `includeSubDomains` and HTTP→HTTPS redirects on every subdomain, and it is hard
-  to undo — a host is removed from the list on a schedule, not on your next deploy. Do not add it casually
-  to a host you might later want on plain HTTP internally.
-* `max-age=0` is not a weak setting, it is the opt-out: it tells browsers to drop any pin they already
-  recorded for this host. That is the correct value while testing, and the reason to know it exists.
+- `includeSubDomains` commits every subdomain to HTTPS for the whole `max-age`. Add it only if you
+  control the whole domain and want no sibling on plain HTTP.
+- `preload` asks for browser preload-list inclusion; it needs a long `max-age`, `includeSubDomains`,
+  and HTTPS redirects everywhere, and removal is slow. Do not add it casually.
+- `max-age=0` is the opt-out that clears an existing pin; use it while testing.
 
-`max-age=31536000` with no `includeSubDomains` and no `preload` is the shape this guide carries for that
-reason: one year on one host is the part with no hidden cost, and `includeSubDomains` is your call, not a
-default this repo makes for you.
-
-Then check it with the tool you already run against a live instance. `secprobe` reports this header as its
-own verdict line — `present`, `absent`, `cleared` (`max-age=0`), `inert` (seen over plain HTTP, where
-browsers ignore it) or `not-applicable` (a plain-HTTP run):
+Check the header with `secprobe`:
 
 ```bash
 uv run python -m scripts.loadtest secprobe --base-url https://router.example.com
@@ -297,24 +227,15 @@ uv run python -m scripts.loadtest secprobe --base-url https://router.example.com
 #     present     118 of 118 responses carried the header   scheme: https
 ```
 
-It is advisory: it does not change the exit code, because a deployment with no TLS has nothing to send it
-over and the PASS line means "no path served a config file". Before #444 the battery checked the headers the
-router owns and said nothing about this one, which is how a live deployment went months without it.
+The verdict is advisory and does not change the exit code.
 
-## 8. What you still do not have
+## 8. What you do not get
 
-* No certificate authority of your own that anything trusts — this is Let's Encrypt or nothing. Caddy can
-  issue from its own CA (`tls internal`), which is the honest answer for a LAN with no public name to point
-  at; every client then has to import Caddy's root certificate before it trusts the panel, and a fresh
-  browser that has not shows a security error.
-* An unadvertised `Server` header. The router stops uvicorn's banner (`server_header=False`); Caddy answers
-  with `Server: Caddy`, and taking that out is Caddy's own configuration question, not one this repo has an
-  answer for — as `deployment.md` §3 puts it, a front end advertises itself unless you tell it not to.
-* Any certificate plumbing in this repository at all, which is the point of #807. The front end, its key,
-  and its renewal are yours, and the only thing this project ships is the guide you just read.
+- No certificate authority of your own that clients already trust. For a LAN-only deployment, Caddy's
+  `tls internal` works, but every client must import Caddy's root certificate.
+- No hidden `Server` header: Caddy answers `Server: Caddy`.
+- No certificate plumbing in this repository; the front end and its renewal are yours.
 
----
-
-**Next:** [`self-host-http.md`](self-host-http.md) is the no-TLS path, [`deployment.md`](deployment.md) §3 the
-reference for both, and [`tunnel-agent.md`](tunnel-agent.md) for inference servers that reach this router out
-through the proxy rather than being published beside it.
+**Next:** [`self-host-http.md`](self-host-http.md) for the plain-HTTP path,
+[`deployment.md`](deployment.md) §3 for the reference, and [`tunnel-agent.md`](tunnel-agent.md) for
+inference servers on other machines.
