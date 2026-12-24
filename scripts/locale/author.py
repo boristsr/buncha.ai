@@ -1958,7 +1958,7 @@ def units_to_author(
       flags the stale ones; the text stays theirs to fix.
 
     ``reauthor`` is the flavour pass (#388), and it re-authors the marked entries and only those: a
-    person's entry — the landing page's hero sentence among them — survives the pass untouched and
+    person's entry — the hand-written landing page copy among them — survives the pass untouched and
     unmarked, because overwriting it would stamp the tool's marker on a sentence a person wrote and
     mis-record provenance in the one file that carries it.
 

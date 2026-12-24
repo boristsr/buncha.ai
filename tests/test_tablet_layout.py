@@ -59,7 +59,7 @@ WIDE_PAGES = {
 NARROW_PAGES = {"/settings": "Settings", "/users": "Users", "/profile": "Profile"}
 # Signed-out pages, checked with a separate client: `/login` redirects to the dashboard once the
 # session is authenticated, so it cannot be fetched from the logged-in client.
-ANONYMOUS_PAGES = {"/login": "Sign in", "/": "One endpoint, two doors"}
+ANONYMOUS_PAGES = {"/login": "Sign in", "/": "Share your AI."}
 
 
 def _login(client: TestClient) -> None:

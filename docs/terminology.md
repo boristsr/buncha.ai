@@ -236,6 +236,28 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `Responses` | the API shape's own name (`/v1/responses`): the reader meets it in a path, an SDK and a request log, so a translated label would not match what they search for |
 | `Messages` | the Anthropic API's own name (`/v1/messages`): same reason as `Responses` — a path, an SDK and a request log all carry it in Latin |
 | `Mtok` | the per-million-token unit on a compact price header (`Cost cached in ($/Mtok)`); the same reason this table keeps `Tok/s` |
+| `AI` | the project website's shorthand for artificial intelligence; the landing page uses it throughout |
+| `SDK` | the client library a developer installs to call the router; a product-category name, not prose |
+| `GPU` | the graphics processor in the landing page's hardware and team stories |
+| `KV` | the key-value cache a resident conversation is pinned to (`KV 缓存`) |
+| `VPS` | a directly reachable virtual private server on the landing page |
+| `VPN` | the network a private server can sit behind instead of the tunnel agent |
+| `SSL` | the TLS layer the default deployment terminates in front of the router |
+| `MCP` | the Model Context Protocol server surface the landing page advertises |
+| `Python` | the language the router is written in |
+| `FastAPI` | the web framework the router runs on |
+| `SQLite` | the single database file the router uses |
+| `Kubernetes` | the orchestration layer the landing page says the router does not need |
+| `Docker Compose` | the recommended way to run the router on the landing page |
+| `Caddy` | the web server the default public deployment puts in front |
+| `nginx` | a reverse proxy the landing page lists as a front end |
+| `Coolify` | the deployment platform the landing page names |
+| `Traefik` | Coolify's reverse proxy named on the landing page |
+| `Let's Encrypt` | the certificate authority the landing page names |
+| `Tailscale` | the VPN product the landing page names |
+| `DeepSeek` | an upstream cloud provider tested with the router |
+| `GitHub` | where the project source, docs, and issues live |
+| `Allo` | the typeface the UI and the project website use |
 
 ### Kept shapes
 

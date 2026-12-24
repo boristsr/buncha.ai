@@ -2083,6 +2083,7 @@ msgid "Costs"
 msgstr "费用"
 
 #: packages/router/src/buncha_ai/templates/base.html
+#: packages/router/src/buncha_ai/templates/landing.html
 #: packages/router/src/buncha_ai/templates/models.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Virtual models"
@@ -2844,30 +2845,29 @@ msgstr ""
 "params\">参数</a>页面上的每个模型的默认值；注入这些参数会向代码片段写入路由器无论如何都会填充的内容，以便客户端可以在本地进行更改。该功能默认关闭，且没有固定参数的模型无论如何都会生成相同的代码片段"
 " —— 因为路由器在请求时始终应用其默认值。"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in "
-"front of all your inference engines."
-msgstr "在你所有的推理引擎之前，提供一个接入点，两个入口 —— OpenAI 兼容接口与 Anthropic Messages 接口。"
+msgid "self-hosted · no message contents logged · no telemetry"
+msgstr "自托管 · 不记录消息内容 · 无遥测"
 
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Share your AI."
+msgstr "分享你的 AI。"
+
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"buncha.ai is a fast, self-hosted reverse proxy that sits in front of every "
-"OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, "
-"Strata, and anything else — and exposes two client doors on one address: "
-"the OpenAI-compatible /v1 API and the Anthropic Messages API. It is not an "
-"inference engine or a cluster: it is the smart layer between your apps and "
-"your hardware, handling routing, priorities, load balancing, private "
-"connectivity, monitoring, and administration. It is built for the messy "
-"reality of self-hosted inference: your PCs shut down, engines unload models"
-" when idle, one box is fast but small and another is slow but huge. The "
-"router prefers warm models, fails over before the first byte, and never "
-"assumes a static datacenter behind it."
+"buncha.ai is a self-hosted reverse proxy and router that sits in front of "
+"every inference server you and your group own and points your apps at one "
+"OpenAI-compatible endpoint. Pool the garage server, the cloud GPU, and the "
+"gaming rig with colleagues, friends, and family, and everyone gets extra "
+"capacity for their bursts. Your hardware stays yours: your requests get "
+"priority on your own machines, and you only donate idle capacity."
 msgstr ""
-"buncha.ai 是一个快速的自托管反向代理，位于你运行的所有 OpenAI 兼容引擎（包括 LM "
-"Studio、oMLX、vLLM、llama.cpp、Strata 等）之前，并在单个地址上暴露两个客户端入口：OpenAI 兼容的 /v1 API "
-"和 Anthropic Messages "
-"API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器很快但容量小，有的机器很慢但容量大。路由器优先选择预热模型，在首个字节传输前完成故障切换，并且永远不会假设其背后有一个静态的数据中心。"
+"buncha.ai 是一个自托管反向代理和路由器，位于你和你的团队拥有的每台推理服务器之前，把你的应用指向一个 OpenAI "
+"兼容接入点。把车库里的服务器、云端 GPU "
+"和游戏机与同事、朋友和家人汇聚在一起，每个人都能在突发时获得额外容量。你的硬件始终属于你：在你的机器上，你的请求优先，你只捐出空闲容量。"
 
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid "Log in"
@@ -2877,111 +2877,379 @@ msgstr "登录"
 msgid "Create an account"
 msgstr "注册账号"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "View the project repository"
-msgstr "查看项目仓库"
+msgid "Read the code"
+msgstr "阅读代码"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "What it does"
-msgstr "功能简介"
+msgid "Terminal example: pointing an OpenAI client at a buncha.ai instance"
+msgstr "终端示例：将 OpenAI 客户端指向一个 buncha.ai 实例"
 
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "You already own the hardware"
+msgstr "你已经拥有硬件"
+
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>One address, many engines.</strong> Chat completions, the stateful "
-"Responses API, legacy text completions, embeddings, images, audio, "
-"moderations, and a model catalog on the OpenAI-compatible door — and the "
-"Anthropic Messages API alongside it, each request routed to whichever "
-"engine answers it."
+"llama.cpp, Strata, vLLM, LM Studio, oMLX: these engines run genuinely good "
+"models on machines people already have. What they don't do is work "
+"together. Every engine is its own endpoint, models come and go as boxes "
+"reboot, and a single-slot server falls apart the moment more than one agent"
+" wants it."
 msgstr ""
-"<strong>一个地址，多个引擎。</strong> 在 OpenAI 兼容入口上提供聊天输出、有状态的 Responses "
-"API、传统文本输出、嵌入、图片、音频、内容审核以及模型列表 —— 旁边还有 Anthropic Messages "
-"API，每个请求都会被路由到响应它的引擎。"
+"llama.cpp、Strata、vLLM、LM "
+"Studio、oMLX：这些引擎在人们已经拥有的机器上运行着真正优秀的模型。它们缺少的是协同工作。每个引擎都是独立的接入点，机器一重启模型就会来去不定，而只有单个空闲并发位的服务器，在不止一个代理需要它时就会崩溃。"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>Smart routing.</strong> A priority queue, load balancing, warm-"
-"model preference, and failover before the first byte, so a cold or "
-"overloaded engine never stalls your request."
+"buncha.ai is the missing layer that makes your engines work together. It's "
+"a router, not an inference engine: it runs no models, it only routes "
+"requests to the engines you already have. Just one async Python process and"
+" a SQLite file. No cluster, no Kubernetes, no GPU scheduling service. It "
+"runs anywhere you'd run a lightweight Docker container, and your engines "
+"stay exactly where they are."
 msgstr ""
-"<strong>智能路由。</strong> "
-"优先级队列、负载均衡、预热模型偏好以及在首字节传输前进行故障切换，确保冷启动或过载的引擎不会导致你的请求停滞。"
+"buncha.ai 是让你的引擎协同工作所缺少的那一层。它是路由器，不是推理引擎：它不运行任何模型，只把请求路由到你已有的引擎。只有一个异步 "
+"Python 进程和一个 SQLite 文件。不需要集群，不需要 Kubernetes，也不需要 GPU 调度服务。任何能运行轻量 Docker "
+"容器的环境都能运行它，而你的引擎保持原处不动。"
 
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Agents don't mix well with one-slot servers"
+msgstr "代理与单空闲并发位服务器很难共处"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+#, python-format
+msgid ""
+"Here's the problem every self-hoster hits. Two agents share one server. "
+"Each turn, the server re-prefills the whole conversation and often re-loads"
+" the model: 30 seconds of setup for 2 seconds of answer. Interleave them "
+"and the server is 100%% busy doing setup."
+msgstr ""
+"这是每个自托管者都会遇到的问题。两个代理共用一个服务器。每轮对话中，服务器都会重新预填充整个会话，而且常常重新加载模型：30 秒的准备只换来 2 "
+"秒的回答。把它们的请求交错发送，服务器就有 100%% 的时间都花在准备上。"
+
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>Private by default.</strong> A reverse tunnel lets an inference "
-"host connect without exposing any public port — ideal for a home or LAN box"
-" behind NAT."
-msgstr "<strong>默认私有。</strong> 反向隧道允许推理宿主在不暴露任何公开端口的情况下进行连接 —— 非常适合 NAT 后面的家庭或局域网机器。"
+"buncha.ai holds each conversation on the machine that already has it warm, "
+"batches requests for the same model, and pins follow-ups to the server "
+"holding their KV cache. Same hardware, same window, several times the "
+"responses."
+msgstr ""
+"buncha.ai 把每个会话保持在已经预热它的机器上，批处理同一模型的请求，并把后续请求固定到持有 KV "
+"缓存的服务器。同样的硬件、同样的窗口，响应数量却多出数倍。"
 
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Routing that knows your fleet"
+msgstr "了解你的集群的路由"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Goes where the model already is"
+msgstr "去模型已经所在的地方"
+
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>Share and pool.</strong> Virtual models combine engines across "
-"machines into one requestable id, with per-model add, remove, and reorder "
-"control."
-msgstr "<strong>共享与资源池化。</strong> 虚拟模型将跨机器的引擎组合成一个可请求的标识符，并提供针对每个模型的添加、移除和重排控制。"
+"Reloading a big model can take over a minute. The router knows which models"
+" are actually loaded and sends your request to a machine that already has "
+"it. If no available machine has it loaded, it tells your app to wait a "
+"moment instead of letting it hang or time out."
+msgstr "重新加载一个大模型可能要花一分钟以上。路由器知道哪些模型实际已加载，并把你的请求发送到已经加载该模型的机器。如果没有可用机器加载了它，路由器会让你的应用稍等片刻，而不是让请求挂起或超时。"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>Ownership and privacy.</strong> Per-server and per-model share "
-"scopes, a privacy mode that hides your activity from admins, and analytics "
-"scoped to what each user owns."
-msgstr "<strong>所有权与隐私。</strong> 提供按服务器和按模型的共享范围、一种向管理员隐藏你活动的隐私模式，以及针对每个用户所拥有内容的统计。"
+"Pool several machines under one name, prefixed with the owner's username, "
+"so <code>user1/qwen4</code> might be three boxes from three people, or a "
+"group profile like <code>team/fast</code>. Each request goes to whichever "
+"member of the pool can serve it. Swap hardware or models without touching a"
+" single client config."
+msgstr ""
+"把多台机器汇集到一个名称下，并在前面加上所有者的用户名，因此 <code>user1/qwen4</code> 可能是三个人的三台机器，或是一个类似 "
+"<code>team/fast</code> 的群组档案。每个请求都会发往资源池中能为它服务的成员。更换硬件或模型时无需改动任何客户端配置。"
 
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Priorities that mean something"
+msgstr "有分量的优先级"
+
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"<strong>Monitoring and analytics.</strong> Live server status, model "
-"discovery, and usage broken down by user, key, server, and model."
-msgstr "<strong>监控与统计.</strong> 实时服务器状态、模型发现，以及按用户、密钥、服务器和模型拆分的用量。"
+"Background jobs and bulk agents get low-priority keys; your chat sessions "
+"get high. Under load, your requests go first, and on your own hardware, "
+"yours always win. Work already in progress is never killed to make room for"
+" something newer."
+msgstr "后台任务和批量代理获得低优先级密钥；你的聊天会话获得高优先级。负载高时，你的请求优先；在你自己的硬件上，你的请求永远优先。已经进行中的工作绝不会为了给更新的工作腾出空间而被终止。"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Inside the router"
-msgstr "在路由器内部"
+msgid "high"
+msgstr "高"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Screenshots coming soon — the boxes below describe what each image will "
-"show."
-msgstr "截图即将推出 —— 下方的方框描述了每张图片将显示的内容。"
+msgid "chat sessions"
+msgstr "聊天会话"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Dashboard: live server status, request volume over the last 24 hours, and "
-"recent activity"
-msgstr "概览：服务器实时状态、最近 24 小时请求量以及近期活动"
+msgid "medium"
+msgstr "中"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Dashboard — live server status, request volume, and recent activity"
-msgstr "概览 —— 服务器实时状态、请求量及近期活动"
+msgid "agents"
+msgstr "代理"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Virtual models: an ordered model pool with per-model remove, drag-to-"
-"reorder, and offline highlighting"
-msgstr "虚拟模型：一个有序的模型资源池，支持单个模型移除、拖拽排序及离线状态高亮"
+msgid "low"
+msgstr "低"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Virtual models — an ordered pool with per-model control"
-msgstr "虚拟模型 —— 一个支持单个模型控制的有序资源池"
+msgid "background tasks &amp; bulk jobs"
+msgstr "后台任务 &amp; 批量作业"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Servers: register a tunnel server and copy the one-line docker command that"
-" connects it"
-msgstr "服务器：注册隧道服务器并复制其连接用的单行 docker 命令"
+msgid "Fails over quietly"
+msgstr "静默故障切换"
 
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Servers — register a tunnel host and copy its connect command"
-msgstr "服务器 —— 注册隧道主机并复制其连接命令"
-
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"Analytics: request usage broken down by user, key, server, and model over "
-"time"
-msgstr "统计：按用户、密钥、服务器和模型拆分的随时间变化的请求用量"
+"If a server dies before it answers, the request quietly retries on the next"
+" machine with the same model, and no error reaches your app. And long "
+"generations stay connected, so a ten-minute reasoning turn doesn't get cut "
+"off by a proxy's idle timeout."
+msgstr "如果服务器在回答前宕机，请求会在下一台拥有同一模型的机器上静默重试，你的应用不会收到错误。长生成也能保持连接，因此十分钟的推理过程不会被反向代理的空闲超时切断。"
 
+# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Analytics — usage by user, key, server, and model"
-msgstr "统计 —— 按用户、密钥、服务器和模型拆分的用量"
+msgid "Remembers what served you"
+msgstr "记得为你服务过的机器"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Follow-up requests go back to the machine that already has your "
+"conversation loaded, so multi-turn work stays fast. For apps that keep "
+"state on the server, the router routes follow-ups to exactly the right "
+"machine, or says so honestly instead of losing your conversation."
+msgstr "后续请求会回到已经加载你的会话的机器，因此多轮工作能保持快速。对于在服务器上保存状态的应用，路由器会把后续请求路由到完全正确的机器，或者如实告知，而不是丢失你的会话。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Routes by real performance"
+msgstr "按真实性能路由"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Every server is scored on what it has actually done: how fast it generates,"
+" how quickly it starts answering, how much headroom it has. A machine that "
+"handles a burst well earns more traffic."
+msgstr "每台服务器都会根据实际表现评分：生成有多快、开始回答有多快、还有多少余量。能从容处理突发的机器会获得更多流量。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "A shared pool, with priority on your own hardware"
+msgstr "共享资源池，自己的硬件优先"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"When you or your friends join an instance and share your servers, their "
+"idle rigs absorb your bursts of requests, and your machine returns the "
+"favour when yours is idle. The rules are simple:"
+msgstr "当你或你的朋友加入一个实例并共享你的服务器时，他们空闲的机器会吸收你的突发请求，而你的机器在空闲时也会反过来帮助别人。规则很简单："
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Your requests get priority on your own hardware, always."
+msgstr "在你的硬件上，你的请求永远优先。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "You donate idle capacity. When you need your machine back, it's back."
+msgstr "你只捐出空闲容量。当你需要收回机器时，它立刻归还。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Sharing is per-server: everyone, specific people, or just you."
+msgstr "共享按服务器设置：所有人、特定的人，或只有你自己。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"For sensitive work, generate a privacy-mode key that never leaves your own "
+"servers."
+msgstr "处理敏感工作时，生成隐私模式密钥，让请求永不离开你自己的服务器。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Opt-in leaderboards show who's contributing, if your instance wants that."
+msgstr "选择性开启的排行榜会显示谁在贡献，前提是你的实例需要它。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Separate accounts keep keys, servers, and analytics apart. Signups are "
+"invite-gated: an instance is a private club, not an open relay."
+msgstr "独立的账号把密钥、服务器和统计分开。注册受邀请码限制：实例是私有圈子，不是开放中继。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Bigger pools than your friend group"
+msgstr "比朋友圈更大的资源池"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"The same idea scales up. A studio with a rack of GPUs, a lab with "
+"departmental servers, a company whose teams each bought their own hardware:"
+" buncha.ai turns that sprawl into one endpoint with sane accounting. Whose "
+"machine served which request, what it cost, who gets priority when the "
+"queue fills: all visible, all configurable per user and per key."
+msgstr ""
+"同样的思路可以扩展。拥有成架 GPU 的工作室、拥有部门服务器的实验室、各团队自行采购硬件的公司：buncha.ai "
+"把这种分散整合成一个接入点，并提供清晰的用量核算。哪台机器服务了哪个请求、费用是多少、队列满时谁有优先级：全都可见，并且可以按用户和密钥配置。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"And it runs entirely inside your network if you'd rather it never touch the"
+" internet. A LAN-only instance is a supported deployment; nothing requires "
+"a public address. Going public is also supported and enables the sharing "
+"features: friends and colleagues connecting their rigs from anywhere, "
+"tunnel agents dialing home, and leaderboards if your group wants them."
+msgstr "如果你希望它永远不接触互联网，它也可以完全在你的网络内部运行。仅限局域网的实例是受支持的部署方式；没有任何地方要求公网地址。公开部署同样受支持，并启用共享功能：朋友和同事可以从任何地方连接他们的机器、隧道代理回连，以及群组需要的排行榜。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Gaming rigs behind NAT join in seconds"
+msgstr "NAT 后的游戏主机几秒即可加入"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Most self-hosted boxes live behind a home firewall, and the usual answers "
+"(port forwarding, VPNs, tunnel services) are all annoying or insecure. "
+"buncha.ai ships a tiny tunnel agent:"
+msgstr "大多数自托管机器都在家庭防火墙后面，而常见做法（端口转发、VPN、隧道服务）不是麻烦就是不安全。buncha.ai 提供一个轻量隧道代理："
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "One Docker command, generated by the admin panel, copy-pasted on the server."
+msgstr "管理面板生成一条 Docker 命令，复制到服务器上即可。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"The tunnel agent dials <em>out</em> over TLS. No open ports, no public IP, "
+"no VPN."
+msgstr "隧道代理通过 TLS <em>向外</em>拨号。无需开放端口，无需公网 IP，无需 VPN。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "The engine is never publicly reachable; traffic only flows down the tunnel."
+msgstr "引擎永远不会公开可达；流量只沿隧道向下流动。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Per-server tokens, revocable instantly. Server reboots are just reconnects."
+msgstr "每台服务器一个令牌，可立即撤销。服务器重启只是重新连接。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Directly reachable servers skip the tunnel agent entirely: a VPS, or a "
+"machine on the same LAN as the router. The router dials those directly. You"
+" can use a VPN such as Tailscale instead if preferred."
+msgstr "可直接访问的服务器完全跳过隧道代理：VPS，或与路由器在同一局域网的机器。路由器会直接拨号连接它们。你也可以改用 VPN，例如 Tailscale。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Easy to operate, ready for agents"
+msgstr "易于运维，随时应对代理"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Python, FastAPI, SQLite. One process, one database file."
+msgstr "Python、FastAPI、SQLite。一个进程，一个数据库文件。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Docker Compose, or run it directly with <code>uv</code>."
+msgstr "Docker Compose，或直接用 <code>uv</code> 运行。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Caddy, nginx, or Coolify's Traefik in front for TLS, or let it provision "
+"Let's Encrypt itself."
+msgstr "前端可以用 Caddy、nginx 或 Coolify 的 Traefik 处理 TLS，也可以让它自行申请 Let's Encrypt 证书。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Admin panel for keys, servers, and analytics; a REST API and MCP server so "
+"an AI agent can configure the whole thing for you."
+msgstr "管理面板用于管理密钥、服务器和统计；还提供 REST API 和 MCP 服务器，让 AI 代理为你配置整个系统。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"No message contents are ever logged: not prompts, not responses. No "
+"telemetry, ever. Usage analytics (request counts, tokens, timings) are kept"
+" so the instance owner can see what the pool is doing."
+msgstr "永远不记录消息内容：不记录提示词，也不记录回答。永远不发送遥测。系统会保留用量统计（请求数、令牌数、耗时），让实例所有者了解资源池的运行情况。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Works with anything OpenAI-compatible; tested against DeepSeek as an "
+"upstream provider."
+msgstr "适用于任何 OpenAI 兼容服务；已实测将 DeepSeek 作为上游提供商。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Experimental Anthropic-compatible API (not thoroughly tested yet)."
+msgstr "实验性的 Anthropic 兼容 API（尚未经过充分测试）。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+#, python-format
+msgid "Developed in Australia %(flag)s in public, on GitHub."
+msgstr "在澳大利亚公开开发 %(flag)s，开源在 GitHub 上。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Self-hosted inference is good enough now. The only thing missing was a way "
+"to use it all together."
+msgstr "自托管推理现在已经足够好了。唯一缺少的，是把这一切一起用起来的方式。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+#, python-format
+msgid ""
+"buncha.ai, developed in Australia %(flag)s. <a href=\"%(repo)s\">Source on "
+"GitHub</a>. Type: <a href=\"https://allo.joshpuckett.me/\">Allo</a>."
+msgstr ""
+"buncha.ai，在澳大利亚开发 %(flag)s。<a href=\"%(repo)s\">源代码在 GitHub 上</a>。字体：<a "
+"href=\"https://allo.joshpuckett.me/\">Allo</a>。"
 
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Leaderboard of ranked accounts"
@@ -9178,4 +9446,431 @@ msgstr "· 所有者已删除的用户"
 #~ msgstr ""
 #~ "使用研究后的默认值进行调优 —— "
 #~ "这些旋钮用于解决已测量的特定问题，而非用于优化整个路由器。这里没有内容被关闭或仅限环境变量：每个控制项都会立即编辑并生效，与上方的卡片完全一致。"
+
+#~ msgid ""
+#~ "One endpoint, two doors — OpenAI-"
+#~ "compatible and Anthropic Messages — in "
+#~ "front of all your inference engines."
+#~ msgstr "在你所有的推理引擎之前，提供一个接入点，两个入口 —— OpenAI 兼容接口与 Anthropic Messages 接口。"
+
+#~ msgid ""
+#~ "buncha.ai is a fast, self-hosted "
+#~ "reverse proxy that sits in front of"
+#~ " every OpenAI-compatible engine you run"
+#~ " — LM Studio, oMLX, vLLM, llama.cpp,"
+#~ " Strata, and anything else — and "
+#~ "exposes two client doors on one "
+#~ "address: the OpenAI-compatible /v1 API "
+#~ "and the Anthropic Messages API. It "
+#~ "is not an inference engine or a "
+#~ "cluster: it is the smart layer "
+#~ "between your apps and your hardware, "
+#~ "handling routing, priorities, load balancing,"
+#~ " private connectivity, monitoring, and "
+#~ "administration. It is built for the "
+#~ "messy reality of self-hosted inference:"
+#~ " your PCs shut down, engines unload "
+#~ "models when idle, one box is fast"
+#~ " but small and another is slow "
+#~ "but huge. The router prefers warm "
+#~ "models, fails over before the first "
+#~ "byte, and never assumes a static "
+#~ "datacenter behind it."
+#~ msgstr ""
+#~ "buncha.ai 是一个快速的自托管反向代理，位于你运行的所有 OpenAI 兼容引擎（包括 "
+#~ "LM Studio、oMLX、vLLM、llama.cpp、Strata "
+#~ "等）之前，并在单个地址上暴露两个客户端入口：OpenAI 兼容的 /v1 API 和 "
+#~ "Anthropic Messages "
+#~ "API。它不是推理引擎或集群：它是你的应用与硬件之间的智能层，负责处理路由、优先级、负载均衡、私有连接、监控和管理。它是为自托管推理的复杂现实而构建的：你的个人电脑会关机，引擎在空闲时会卸载模型，有的机器很快但容量小，有的机器很慢但容量大。路由器优先选择预热模型，在首个字节传输前完成故障切换，并且永远不会假设其背后有一个静态的数据中心。"
+
+#~ msgid "View the project repository"
+#~ msgstr "查看项目仓库"
+
+#~ msgid "What it does"
+#~ msgstr "功能简介"
+
+#~ msgid ""
+#~ "<strong>One address, many engines.</strong> Chat"
+#~ " completions, the stateful Responses API, "
+#~ "legacy text completions, embeddings, images, "
+#~ "audio, moderations, and a model catalog"
+#~ " on the OpenAI-compatible door — "
+#~ "and the Anthropic Messages API alongside"
+#~ " it, each request routed to whichever"
+#~ " engine answers it."
+#~ msgstr ""
+#~ "<strong>一个地址，多个引擎。</strong> 在 OpenAI 兼容入口上提供聊天输出、有状态的"
+#~ " Responses API、传统文本输出、嵌入、图片、音频、内容审核以及模型列表 —— 旁边还有"
+#~ " Anthropic Messages API，每个请求都会被路由到响应它的引擎。"
+
+#~ msgid ""
+#~ "<strong>Smart routing.</strong> A priority "
+#~ "queue, load balancing, warm-model "
+#~ "preference, and failover before the first"
+#~ " byte, so a cold or overloaded "
+#~ "engine never stalls your request."
+#~ msgstr ""
+#~ "<strong>智能路由。</strong> "
+#~ "优先级队列、负载均衡、预热模型偏好以及在首字节传输前进行故障切换，确保冷启动或过载的引擎不会导致你的请求停滞。"
+
+#~ msgid ""
+#~ "<strong>Private by default.</strong> A reverse"
+#~ " tunnel lets an inference host connect"
+#~ " without exposing any public port — "
+#~ "ideal for a home or LAN box "
+#~ "behind NAT."
+#~ msgstr ""
+#~ "<strong>默认私有。</strong> 反向隧道允许推理宿主在不暴露任何公开端口的情况下进行连接 —— "
+#~ "非常适合 NAT 后面的家庭或局域网机器。"
+
+#~ msgid ""
+#~ "<strong>Share and pool.</strong> Virtual models"
+#~ " combine engines across machines into "
+#~ "one requestable id, with per-model "
+#~ "add, remove, and reorder control."
+#~ msgstr "<strong>共享与资源池化。</strong> 虚拟模型将跨机器的引擎组合成一个可请求的标识符，并提供针对每个模型的添加、移除和重排控制。"
+
+#~ msgid ""
+#~ "<strong>Ownership and privacy.</strong> Per-"
+#~ "server and per-model share scopes, a"
+#~ " privacy mode that hides your activity"
+#~ " from admins, and analytics scoped to"
+#~ " what each user owns."
+#~ msgstr ""
+#~ "<strong>所有权与隐私。</strong> "
+#~ "提供按服务器和按模型的共享范围、一种向管理员隐藏你活动的隐私模式，以及针对每个用户所拥有内容的统计。"
+
+#~ msgid ""
+#~ "<strong>Monitoring and analytics.</strong> Live "
+#~ "server status, model discovery, and usage"
+#~ " broken down by user, key, server, "
+#~ "and model."
+#~ msgstr "<strong>监控与统计.</strong> 实时服务器状态、模型发现，以及按用户、密钥、服务器和模型拆分的用量。"
+
+#~ msgid ""
+#~ "Screenshots coming soon — the boxes "
+#~ "below describe what each image will "
+#~ "show."
+#~ msgstr "截图即将推出 —— 下方的方框描述了每张图片将显示的内容。"
+
+#~ msgid ""
+#~ "Dashboard: live server status, request "
+#~ "volume over the last 24 hours, and"
+#~ " recent activity"
+#~ msgstr "概览：服务器实时状态、最近 24 小时请求量以及近期活动"
+
+#~ msgid "Dashboard — live server status, request volume, and recent activity"
+#~ msgstr "概览 —— 服务器实时状态、请求量及近期活动"
+
+#~ msgid ""
+#~ "Virtual models: an ordered model pool "
+#~ "with per-model remove, drag-to-"
+#~ "reorder, and offline highlighting"
+#~ msgstr "虚拟模型：一个有序的模型资源池，支持单个模型移除、拖拽排序及离线状态高亮"
+
+#~ msgid "Virtual models — an ordered pool with per-model control"
+#~ msgstr "虚拟模型 —— 一个支持单个模型控制的有序资源池"
+
+#~ msgid ""
+#~ "Servers: register a tunnel server and "
+#~ "copy the one-line docker command "
+#~ "that connects it"
+#~ msgstr "服务器：注册隧道服务器并复制其连接用的单行 docker 命令"
+
+#~ msgid "Servers — register a tunnel host and copy its connect command"
+#~ msgstr "服务器 —— 注册隧道主机并复制其连接命令"
+
+#~ msgid ""
+#~ "Analytics: request usage broken down by"
+#~ " user, key, server, and model over "
+#~ "time"
+#~ msgstr "统计：按用户、密钥、服务器和模型拆分的随时间变化的请求用量"
+
+#~ msgid "Analytics — usage by user, key, server, and model"
+#~ msgstr "统计 —— 按用户、密钥、服务器和模型拆分的用量"
+
+#~ msgid ""
+#~ "buncha.ai is a self-hosted router "
+#~ "that sits in front of every "
+#~ "inference server you and your group "
+#~ "own and points your apps at one "
+#~ "OpenAI-compatible endpoint. Pool the "
+#~ "garage server, the cloud GPU, and "
+#~ "the gaming rig with colleagues, friends,"
+#~ " and family, and everyone gets extra"
+#~ " capacity for their bursts. Your "
+#~ "hardware stays yours: your requests get"
+#~ " priority on your own machines, and "
+#~ "you only donate idle capacity."
+#~ msgstr ""
+
+# by hand — landing page refresh
+#~ msgid "Quickstart"
+#~ msgstr "快速开始"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Four steps to a running router. The"
+#~ " full guide lives in the <a "
+#~ "href=\"%(repo)s/tree/main/docs\">docs on GitHub</a>."
+#~ msgstr "运行路由器的四个步骤。完整指南见 <a href=\"%(repo)s/tree/main/docs\">GitHub 上的文档</a>。"
+
+# by hand — landing page refresh
+#~ msgid "Run the router"
+#~ msgstr "运行路由器"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Docker Compose is the recommended path;"
+#~ " the main deployment runs under "
+#~ "Coolify. Standalone TLS with Let's Encrypt"
+#~ " is a compose profile away."
+#~ msgstr ""
+#~ "推荐使用 Docker Compose；主要部署运行在 Coolify "
+#~ "上。只需一个配置档即可启用由 Let's Encrypt 提供的独立 TLS。"
+
+# by hand — landing page refresh
+#~ msgid "Terminal: clone and start with docker compose"
+#~ msgstr "终端：克隆仓库并启动"
+
+# by hand — landing page refresh
+#~ msgid "Add your inference servers"
+#~ msgstr "添加推理服务器"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Directly reachable servers (a VPS, or "
+#~ "a machine on the router's LAN): just"
+#~ " register their URL. Servers behind NAT"
+#~ " or a firewall: the admin panel "
+#~ "generates a single Docker command for "
+#~ "the tunnel agent, with a per-server"
+#~ " revocable token baked in."
+#~ msgstr ""
+#~ "可直接访问的服务器（VPS，或与路由器同一局域网的机器）：注册其 URL 即可。NAT "
+#~ "或防火墙后的服务器：管理面板会生成一条用于隧道代理的 Docker 命令，里面已包含每个服务器可撤销的令牌。"
+
+# by hand — landing page refresh
+#~ msgid "Create a key, define a virtual model"
+#~ msgstr "创建密钥，定义虚拟模型"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Issue an API key, then pool machines"
+#~ " under a name like <code>user1/qwen4</code>."
+#~ " Requests go to whichever member of "
+#~ "the pool can serve them."
+#~ msgstr "签发 API 密钥，然后把机器汇集到类似 <code>user1/qwen4</code> 的名称下。请求会发往资源池中能为它服务的成员。"
+
+# by hand — landing page refresh
+#~ msgid "Point your apps at it"
+#~ msgstr "将你的应用指向它"
+
+# by hand — landing page refresh
+#~ msgid "Any OpenAI SDK works. One <code>base_url</code>, done."
+#~ msgstr "任何 OpenAI SDK 都可用。设置一个 <code>base_url</code> 即可。"
+
+# by hand — landing page refresh
+#~ msgid "Terminal: OpenAI client pointed at a buncha.ai instance"
+#~ msgstr "终端：指向 buncha.ai 实例的 OpenAI 客户端"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "<strong>Let your agent do the "
+#~ "configuring.</strong> Everything the admin panel"
+#~ " does is available over a REST "
+#~ "API, and an MCP server is exposed"
+#~ " so coding agents and assistants can"
+#~ " register servers, mint keys, and wire"
+#~ " up virtual models for you."
+#~ msgstr ""
+#~ "<strong>让你的代理来完成配置。</strong> 管理面板能做的事情都可以通过 REST API"
+#~ " 完成，同时还提供 MCP 服务器，让编程代理和助手为你注册服务器、签发密钥并接好虚拟模型。"
+
+# by hand — landing page refresh
+#~ msgid "FAQ"
+#~ msgstr "常见问题"
+
+# by hand — landing page refresh
+#~ msgid "Is this secure?"
+#~ msgstr "这安全吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. No message contents are logged "
+#~ "(not prompts, not responses), and no "
+#~ "telemetry is sent. The instance keeps "
+#~ "usage analytics (counts, tokens, timings) "
+#~ "so the owner can see what the "
+#~ "pool is doing. It's entirely self-"
+#~ "hosted, and the default public deployment"
+#~ " puts Caddy in front for SSL, "
+#~ "with tunnel agents connecting out over "
+#~ "the same TLS, so private servers "
+#~ "don't need open firewall ports or a"
+#~ " VPN."
+#~ msgstr ""
+#~ "安全。不记录消息内容（不记录提示词，也不记录回答），也不发送遥测。实例会保留用量统计（计数、令牌数、耗时），让所有者了解资源池的运行情况。它完全自托管，默认公开部署由"
+#~ " Caddy 在前方处理 SSL，隧道代理通过同样的 TLS "
+#~ "向外连接，因此私有服务器无需开放防火墙端口，也无需 VPN。"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "One honest caveat: a shared pool is"
+#~ " only as secure as the people you"
+#~ " share it with. A server owner "
+#~ "could in principle see requests routed "
+#~ "to their own engine. That's why "
+#~ "sharing is always opt-in and scoped,"
+#~ " and why you're never forced to "
+#~ "share: you can keep your requests on"
+#~ " hardware you own, so sensitive work"
+#~ " stays on machines you control."
+#~ msgstr "一句诚实的提醒：共享资源池的安全性取决于你与谁共享。服务器所有者原则上可以看到路由到自己引擎的请求。正因如此，共享始终是选择性开启且有范围的，你也永远不会被迫共享：你可以把请求留在自己拥有的硬件上，让敏感工作留在由你控制的机器上。"
+
+# by hand — landing page refresh
+#~ msgid "Do I need a VPN?"
+#~ msgstr "我需要 VPN 吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "No. The tunnel agent connects servers "
+#~ "without opening a firewall port for "
+#~ "each one, which makes it easy for"
+#~ " friends to share an instance. That "
+#~ "said, it's still better to run any"
+#~ " service behind a VPN than expose "
+#~ "it to the whole internet, VPN or "
+#~ "not."
+#~ msgstr ""
+#~ "不需要。隧道代理连接服务器时无需为每台服务器开放防火墙端口，这让朋友之间共享实例变得很容易。话虽如此，无论有没有 VPN，把服务放在"
+#~ " VPN 后面总比直接暴露在公网上更好。"
+
+# by hand — landing page refresh
+#~ msgid "Can I use Tailscale instead of the tunnel agent?"
+#~ msgstr "我可以用 Tailscale 代替隧道代理吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. If you already run a VPN "
+#~ "such as Tailscale, you can skip the"
+#~ " tunnel agent entirely. Put the router"
+#~ " and your inference servers on the "
+#~ "same Tailscale network, register each "
+#~ "server by its Tailscale address, and "
+#~ "the router will dial it directly, "
+#~ "just like a machine on your LAN. "
+#~ "The engine is still never publicly "
+#~ "reachable, and nothing opens a port "
+#~ "on your firewall."
+#~ msgstr ""
+#~ "可以。如果你已经在使用 Tailscale 之类的 "
+#~ "VPN，完全可以跳过隧道代理。把路由器和推理服务器放在同一个 Tailscale 网络中，按每台服务器的 "
+#~ "Tailscale 地址注册，路由器就会像访问局域网机器一样直接连接它们。引擎仍然永远不会公开可达，防火墙也不会开放任何端口。"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "The tunnel agent stays the default "
+#~ "because it needs nothing but the one"
+#~ " Docker command, and it's the easiest"
+#~ " way for friends to join a pool"
+#~ " without touching their network. If you"
+#~ " already run Tailscale, though, use it."
+#~ " Both get you the same thing: a"
+#~ " private server that never touches the"
+#~ " public internet."
+#~ msgstr ""
+#~ "隧道代理仍是默认选择，因为它只需要那一条 Docker "
+#~ "命令，也是朋友在不改动自己网络的情况下加入资源池的最简单方式。不过如果你已经在运行 "
+#~ "Tailscale，就用它吧。两者得到的结果相同：一台从不接触公网的私有服务器。"
+
+# by hand — landing page refresh
+#~ msgid "Can I connect cloud providers?"
+#~ msgstr "我可以连接云服务提供商吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "You can. It's tested connecting to "
+#~ "DeepSeek as a provider, and it "
+#~ "should work with any OpenAI- or "
+#~ "Anthropic-compatible provider. A cloud "
+#~ "endpoint is just another server in "
+#~ "the pool, though do check the "
+#~ "pricing before letting friends burst onto"
+#~ " it."
+#~ msgstr ""
+#~ "可以。已测试将 DeepSeek 作为提供商连接，它也应适用于任何 OpenAI 或 "
+#~ "Anthropic 兼容的提供商。云端接入点只是资源池中的另一台服务器，不过在让朋友把突发请求发过去之前，请先确认单价。"
+
+# by hand — landing page refresh
+#~ msgid "Does it translate OpenAI to Anthropic, or vice versa?"
+#~ msgstr "它会把 OpenAI 翻译成 Anthropic，或者反过来吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Not yet. A request in one API "
+#~ "standard can only go to engines that"
+#~ " speak that standard. The upstream "
+#~ "layer is abstracted, so translation "
+#~ "adapters are possible later."
+#~ msgstr "目前还不会。一种 API 标准的请求只能发往支持该标准的引擎。上游层已经抽象化，因此以后可以加入翻译适配器。"
+
+# by hand — landing page refresh
+#~ msgid "What if my friends and I want to run our own instances?"
+#~ msgstr "如果我和朋友想运行自己的实例怎么办？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Peering is being looked at: instances "
+#~ "connect to each other, each stays "
+#~ "administered by its owner, but you "
+#~ "get the sharing benefits of a single"
+#~ " pool."
+#~ msgstr "正在研究对等互联：实例之间可以互相连接，各自仍由所有者管理，但你能获得单个资源池的共享好处。"
+
+# by hand — landing page refresh
+#~ msgid "My app isn't working with it"
+#~ msgstr "我的应用和它配合不起来"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Search the <a href=\"%(repo)s/issues\">GitHub "
+#~ "issues</a> for similar problems. If you"
+#~ " can't find anything, open an issue."
+#~ " The router speaks the OpenAI error "
+#~ "format, so the error your app shows"
+#~ " is usually the real story."
+#~ msgstr ""
+#~ "在 <a href=\"%(repo)s/issues\">GitHub 议题</a> "
+#~ "中搜索类似问题。如果找不到，请新建一个议题。路由器使用 OpenAI "
+#~ "错误格式，因此你的应用显示的错误通常就是真正的原因。"
+
+# by hand — landing page refresh
+#~ msgid "How can I contribute?"
+#~ msgstr "我该如何贡献？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Spread the word! Share your AI! "
+#~ "Let's make self-hosted AI an obvious"
+#~ " choice! To financially contribute, GitHub"
+#~ " sponsors or similar are being looked"
+#~ " at. Hardware contributions and cloud "
+#~ "credits are welcome too."
+#~ msgstr ""
+#~ "帮忙宣传！分享你的 AI！让自托管 AI 成为显而易见的选择！至于资金方面的贡献，正在研究 "
+#~ "GitHub 的赞助计划或类似方式。也欢迎捐赠硬件和云额度。"
+
+#~ msgid "Your browser can't play this video."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Two agents, one server slot. Top: "
+#~ "switching every turn, where every answer"
+#~ " pays a 30 s prefill. Bottom: "
+#~ "cache the conversation, batch the "
+#~ "requests. 100 s instead of 320 s,"
+#~ " six times the responses in the "
+#~ "same window."
+#~ msgstr ""
 

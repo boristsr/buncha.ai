@@ -1151,138 +1151,164 @@ main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
 .btn:active { transform: translateY(0); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn-primary:hover { filter: brightness(1.08); color: #fff; }
-.landing-hero { max-width: 760px; margin-bottom: 2rem; }
-.landing-title { font-size: 2rem; margin: 0 0 0.25rem; }
-.landing-tagline { color: var(--accent); font-weight: 600; margin: 0 0 1rem; }
-.landing-lede { color: var(--fg); line-height: 1.6; }
-.landing-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; margin-top: 1.25rem; }
+/* Public landing page: the project website's layout and warm amber accent, scoped to
+   main.landing-page so the shared top bar, drawer and admin pages keep their own theme (#45).
+   The page is the signed-out pitch: hero, story sections, feature cards, quickstart, FAQ and a
+   call to action, with the login and signup buttons kept in the hero. */
+.landing-page { max-width: 880px; }
+.landing-page .landing {
+  --lp-accent: #f0883e;
+  --lp-accent-hot: #ffb86c;
+  --lp-green: #3fb950;
+  --lp-yellow: #d29922;
+  --lp-red: #f97583;
+  --lp-deep: #090c10;
+  --lp-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding-bottom: 1rem;
+}
+.landing-page .landing-hero { position: relative; isolation: isolate; padding: 3rem 0 2.5rem; }
+.landing-page .landing-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 60% 45% at 70% 0%, rgba(240, 136, 62, 0.13), transparent 70%),
+    radial-gradient(ellipse 40% 35% at 15% 25%, rgba(126, 232, 250, 0.05), transparent 70%);
+}
+.landing-instance {
+  margin: 0 0 0.4rem; color: var(--fg); font-weight: 700; font-size: 0.95rem;
+  letter-spacing: -0.01em;
+}
+.landing-kicker {
+  font-family: var(--lp-mono); font-size: 0.8rem; color: var(--lp-green); margin: 0 0 1.1rem;
+}
+.landing-title {
+  font-size: clamp(2rem, 5.2vw, 3rem); font-weight: 750; line-height: 1.1;
+  letter-spacing: -0.02em; margin: 0 0 1rem; text-wrap: balance;
+}
+.landing-lede {
+  font-size: 1.125rem; color: var(--muted); max-width: 640px; margin: 0 0 1.75rem; line-height: 1.65;
+}
+.landing-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 2.5rem; }
+.landing-page .btn {
+  font-size: 0.9rem; font-weight: 600; padding: 0.65rem 1.25rem; border-radius: 8px;
+  color: var(--fg); background: var(--card); border: 1px solid var(--border);
+}
+.landing-page .btn:hover {
+  border-color: var(--lp-accent); color: var(--fg);
+  transform: translateY(-1px); box-shadow: 0 4px 18px var(--sh-lift);
+}
+.landing-page .btn-primary {
+  background: linear-gradient(120deg, var(--lp-accent), #e0713a);
+  border-color: transparent; color: #14100c;
+  box-shadow: 0 2px 14px rgba(240, 136, 62, 0.25);
+}
+.landing-page .btn-primary:hover {
+  background: linear-gradient(120deg, var(--lp-accent-hot), var(--lp-accent));
+  box-shadow: 0 4px 22px rgba(240, 136, 62, 0.4); color: #14100c;
+}
 .landing-repo { color: var(--muted); }
-.landing-repo:hover { color: var(--accent); }
-.landing-features { max-width: 760px; margin-bottom: 2rem; }
-.feature-grid { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.75rem; }
-@media (min-width: 640px) { .feature-grid { grid-template-columns: 1fr 1fr; } }
-.feature-grid li {
-  padding: 0.75rem 1rem; background: var(--card); border: 1px solid var(--border); border-radius: 10px;
-  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+.landing-page .landing-term {
+  background: var(--lp-deep); border: 1px solid #30363d; border-radius: 10px;
+  overflow: hidden; max-width: 640px;
+  box-shadow: 0 8px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(240, 136, 62, 0.06);
 }
-.feature-grid li:hover {
-  transform: translateY(-2px); border-color: var(--accent); box-shadow: 0 6px 18px var(--sh-card);
+.landing-term-bar {
+  display: flex; gap: 6px; padding: 0.7rem 0.9rem; border-bottom: 1px solid #21262d;
 }
-.landing-shot-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; }
-.img-placeholder {
-  margin: 0; min-height: 150px; display: flex; align-items: center; justify-content: center;
-  padding: 1rem; text-align: center; border: 1px dashed var(--border); border-radius: 10px;
-  background: rgba(var(--overlay-rgb), 0.03); color: var(--muted);
-  transition: transform 0.15s ease, border-color 0.15s ease;
+.landing-term-bar span { width: 11px; height: 11px; border-radius: 50%; }
+.landing-term-bar span:nth-child(1) { background: var(--lp-red); }
+.landing-term-bar span:nth-child(2) { background: var(--lp-yellow); }
+.landing-term-bar span:nth-child(3) { background: var(--lp-green); }
+.landing-term pre {
+  margin: 0; padding: 1.1rem 1.25rem; overflow-x: auto;
+  font-family: var(--lp-mono); font-size: 0.82rem; line-height: 1.6; color: #e6edf3;
 }
-.img-placeholder:hover { transform: translateY(-2px); border-color: var(--accent); }
-.img-placeholder figcaption { font-size: 0.85rem; }
-
-/* Landing entrance animation (#69): fade/slide the sections in, staggered. Gated behind
-   prefers-reduced-motion so users who opt out see the page fully rendered immediately. */
-@keyframes landing-fade-up {
-  from { opacity: 0; transform: translateY(14px); }
-  to { opacity: 1; transform: translateY(0); }
+.landing-term code { background: none; border: 0; padding: 0; font-size: inherit; }
+.landing-term .c { color: #6e7681; }
+.landing-term .s { color: #7ee8fa; }
+.landing-page .landing-section { padding: 2.75rem 0; border-top: 1px solid var(--border); }
+.landing-page .landing-section h2 {
+  font-size: clamp(1.55rem, 3.6vw, 2rem); font-weight: 700; letter-spacing: -0.015em;
+  line-height: 1.2; margin: 0 0 1rem; text-wrap: balance;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .landing-hero, .landing-features, .landing-shots { animation: landing-fade-up 0.5s ease both; }
-  .landing-features { animation-delay: 0.12s; }
-  .landing-shots { animation-delay: 0.24s; }
-  .feature-grid li { animation: landing-fade-up 0.45s ease both; }
-  .feature-grid li:nth-child(2) { animation-delay: 0.06s; }
-  .feature-grid li:nth-child(3) { animation-delay: 0.12s; }
-  .feature-grid li:nth-child(4) { animation-delay: 0.18s; }
-  .feature-grid li:nth-child(5) { animation-delay: 0.24s; }
-  .feature-grid li:nth-child(6) { animation-delay: 0.30s; }
+.landing-section-lede { font-size: 1.05rem; color: var(--muted); margin-bottom: 1rem; max-width: 680px; }
+.landing-page .landing-section p { max-width: 680px; margin: 0 0 0.9rem; }
+.landing-page .landing-section p:last-child { margin-bottom: 0; }
+.landing-features {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin-top: 1.75rem;
 }
-
-/* Landing animated background (#77): a landing-only, behind-content layer with a dense node-link
-   network motif (on-theme for a router), drifting filled geometric shapes, soft radial-gradient
-   glows, and data-flow orbs (a bright head dot) tracing along a subset of the wires. It reuses the
-   app's blue accent (--accent) rather than a separate theme. For performance the glows and node
-   halos use radial-gradient fills instead of blur filters (blur re-rasterises every frame and was
-   the main cost). Motion is GPU transform/opacity/dash only, kept low-opacity, and every animation
-   is gated behind prefers-reduced-motion so the shapes stay put (and the flow orbs disappear) for
-   users who opt out. The layer is aria-hidden and pointer-events:none, and the content sections are
-   raised above it so text contrast is preserved. */
-.landing-bg {
-  position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+.landing-feature {
+  background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+  padding: 1.25rem 1.35rem; transition: border-color 0.2s, transform 0.2s;
 }
-.landing-glow {
-  position: absolute; width: 52vmax; height: 52vmax; border-radius: 50%; opacity: 0.22;
+.landing-feature:hover { border-color: rgba(240, 136, 62, 0.35); transform: translateY(-2px); }
+.landing-feature h3 { font-size: 1.03rem; font-weight: 650; margin: 0 0 0.5rem; }
+.landing-feature h3::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+  background: var(--lp-accent); margin-right: 9px; vertical-align: 1px;
 }
-.landing-glow-a { top: -16vmax; left: -14vmax;
-  background: radial-gradient(circle at center, rgba(var(--accent-rgb), 0.20), transparent 72%); }
-.landing-glow-b { bottom: -18vmax; right: -16vmax;
-  background: radial-gradient(circle at center, rgba(126,86,255,0.15), transparent 72%); }
-.landing-geo { position: absolute; inset: 0; width: 100%; height: 100%; }
-.landing-geo .geo-edges line { stroke: var(--accent); stroke-width: 1; opacity: 0.1; }
-/* Filled geometric shapes (triangles + hexagon), not wireframe boxes. */
-.landing-geo .geo polygon { fill: var(--accent); opacity: 0.08; stroke: none; }
-/* Nodes: a solid, slightly blurred core (which hides the wires behind it) ringed by a larger soft
-   halo that carries the pulse. Cores vary in size — hubs to minor nodes. */
-.landing-geo .node-cores circle { fill: var(--accent); opacity: 0.72; filter: blur(1.2px); }
-/* The halo is a radial-gradient disc (#haloGrad) rather than a blurred circle: the same soft glow,
-   but no per-frame filter re-rasterisation, so the pulse animation is cheap. */
-.landing-geo .node-halos circle { fill: url(#haloGrad); opacity: 0.4; }
-#haloGrad stop { stop-color: var(--accent); }
-#haloGrad .halo-core { stop-opacity: 0.55; }
-#haloGrad .halo-mid { stop-opacity: 0.25; }
-#haloGrad .halo-edge { stop-opacity: 0; }
-/* Data-flow orbs: a bright round head dot tracing along each wire. Hidden until animated (so
-   reduced-motion users see only the faint wires). pathLength=100 on each line normalises the dash
-   so one orb crosses per cycle. */
-.landing-geo .geo-flow line {
-  fill: none; stroke: var(--accent); stroke-width: 4; stroke-linecap: round; opacity: 0;
+.landing-page .landing-feature p { font-size: 0.9rem; color: var(--muted); margin: 0; }
+.landing-mini-list {
+  list-style: none; margin: 0.75rem 0 0; padding: 0;
+  font-family: var(--lp-mono); font-size: 0.78rem; color: var(--muted);
 }
-.landing-geo .geo { transform-box: fill-box; transform-origin: center; }
-/* Content sits above the animated layer so text stays readable. */
-.landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }
-
-@keyframes landing-glow-drift {
-  0% { transform: translate(0, 0) scale(1); }
-  50% { transform: translate(40px, -28px) scale(1.12); }
-  100% { transform: translate(0, 0) scale(1); }
+.landing-mini-list li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.landing-pri {
+  display: inline-block; min-width: 58px; text-align: center; font-size: 0.68rem;
+  font-weight: 500; letter-spacing: 0.02em; border-radius: 4px; padding: 1px 6px;
 }
-@keyframes landing-geo-drift {
-  0% { transform: translate(0, 0) rotate(0deg); }
-  50% { transform: translate(16px, -12px) rotate(2deg); }
-  100% { transform: translate(0, 0) rotate(0deg); }
+.landing-pri-high {
+  background: rgba(63, 185, 80, 0.15); color: var(--lp-green);
+  border: 1px solid rgba(63, 185, 80, 0.4);
 }
-@keyframes landing-geo-drift-alt {
-  0% { transform: translate(0, 0) rotate(0deg); }
-  50% { transform: translate(-20px, 14px) rotate(-3deg); }
-  100% { transform: translate(0, 0) rotate(0deg); }
+.landing-pri-med {
+  background: rgba(240, 136, 62, 0.15); color: var(--lp-accent);
+  border: 1px solid rgba(240, 136, 62, 0.4);
 }
-@keyframes landing-node-pulse {
-  0%, 100% { opacity: 0.25; }
-  50% { opacity: 0.55; }
+.landing-pri-low {
+  background: rgba(139, 148, 158, 0.12); color: var(--muted);
+  border: 1px solid rgba(139, 148, 158, 0.3);
 }
-@keyframes landing-flow {
-  from { stroke-dashoffset: 100; }
-  to { stroke-dashoffset: 0; }
+.landing-plain-list { list-style: none; margin: 0.5rem 0 1.25rem; padding: 0; max-width: 680px; }
+.landing-plain-list li { padding: 0.45rem 0 0.45rem 1.5rem; position: relative; color: var(--muted); }
+.landing-plain-list li::before {
+  content: "\2013"; position: absolute; left: 0; color: var(--lp-accent); font-weight: 700;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .landing-glow-a { animation: landing-glow-drift 24s ease-in-out infinite; }
-  .landing-glow-b { animation: landing-glow-drift 30s ease-in-out infinite reverse; }
-  .geo-net { animation: landing-geo-drift 26s ease-in-out infinite; }
-  .geo-tri { animation: landing-geo-drift-alt 22s ease-in-out infinite; }
-  .geo-hex { animation: landing-geo-drift 30s ease-in-out infinite reverse; }
-  .geo-tri-b { animation: landing-geo-drift 18s ease-in-out infinite; }
-  .geo-tri-c { animation: landing-geo-drift-alt 24s ease-in-out infinite reverse; }
-  .node-halos circle { animation: landing-node-pulse 6s ease-in-out infinite; }
-  .node-halos circle:nth-of-type(2n) { animation-delay: 1.2s; }
-  .node-halos circle:nth-of-type(3n) { animation-delay: 2.4s; }
-  .node-halos circle:nth-of-type(5n) { animation-delay: 3.6s; }
-  /* Data-flow orbs: a bright round head dot per wire. Four synchronized waves, offset from each
-     other, so the traffic reads as coordinated pulses rather than random static. */
-  .landing-geo .geo-flow line {
-    opacity: 0.75; stroke-dasharray: 3 97; animation: landing-flow 3.4s linear infinite;
-  }
-  .landing-geo .geo-flow line:nth-of-type(4n+1) { animation-delay: 0s; }
-  .landing-geo .geo-flow line:nth-of-type(4n+2) { animation-delay: 0.85s; }
-  .landing-geo .geo-flow line:nth-of-type(4n+3) { animation-delay: 1.7s; }
-  .landing-geo .geo-flow line:nth-of-type(4n+4) { animation-delay: 2.55s; }
+.landing-plain-list li strong { color: var(--fg); font-weight: 600; }
+.landing-two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 2rem; margin-top: 1.25rem; }
+.landing-two-col .landing-plain-list { margin-top: 0; }
+.landing-page .landing-section a { color: #7ee8fa; text-decoration: none; }
+.landing-page .landing-section a:hover { text-decoration: underline; }
+.landing-page .landing-section a.btn { color: var(--fg); }
+.landing-page .landing-section a.btn-primary { color: #14100c; }
+.landing-section code {
+  font-family: var(--lp-mono); font-size: 0.875em; background: var(--card);
+  border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px;
+}
+.landing-page .landing-cta {
+  text-align: center; padding: 4rem 0; position: relative; overflow: hidden;
+}
+.landing-cta::before {
+  content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(ellipse 55% 60% at 50% 100%, rgba(240, 136, 62, 0.09), transparent 70%);
+}
+.landing-cta > * { position: relative; }
+.landing-page .landing-cta p { margin: 0 auto 1.5rem; color: var(--muted); max-width: 520px; }
+.landing-footer {
+  border-top: 1px solid var(--border); padding: 1.75rem 0 2.5rem;
+  font-size: 0.875rem; color: var(--muted);
+}
+.landing-footer a { color: #7ee8fa; text-decoration: none; }
+.landing-footer a:hover { text-decoration: underline; }
+.landing-footer .locale-flag { display: inline-block; width: 1.35em; height: auto; vertical-align: -0.18em; border-radius: 2px; }
+@media (max-width: 720px) {
+  .landing-page .landing-hero { padding-top: 2rem; }
+  .landing-features { grid-template-columns: 1fr; }
+  .landing-two-col { grid-template-columns: 1fr; }
+  .landing-page .landing-title { font-size: 1.9rem; }
 }
 
 /* Live dashboard graph (#120): server-rendered SVG, redrawn by dashboard.js from
@@ -1334,7 +1360,6 @@ main.wide .graph svg { max-height: 300px; }
   .settings-section { padding: 0.85rem 0.9rem; }
   table.data { font-size: 0.82rem; }
   table.data th, table.data td { padding: 0.4rem 0.5rem; }
-  .landing-title { font-size: 1.6rem; }
   /* #917: phone stays two-up, as a grid override (#68's 45% min-width assumed a flex row). */
   .stats { grid-template-columns: repeat(2, 1fr); }
 }

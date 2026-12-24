@@ -1478,14 +1478,13 @@ def test_every_authored_catalog_says_who_authored_it():
 def test_the_one_line_a_person_wrote_says_so_beside_itself():
     """The header's "do not hand-edit" is only fair while every entry really came from the author.
 
-    The landing page's hero sentence is the exception: nine asks returned it as the English with `arrr`
-    on it or as the English with the `<strong>` markers dropped, so it was written by hand once and kept
+    The landing page copy was written by hand in a copy refresh because the author's earlier passes kept
+    returning it as English with `arrr` bolted on or dropping the markup, so it carries a "by hand" note
     — which the catalog's own rule (#353) honours. The note beside the entry is what makes that visible
     to a reader, and this test is what stops a silent hand-edit from borrowing the cover. #565 gave the
     tool's own entries the same treatment from the other side: an entry it wrote carries
-    `author.AUTHOR_MARKER` instead of a "by hand" note, and the entry the tool could not translate
-    carries its own refusal note — every commented entry has to say one of those, so the comment can
-    never become decoration.
+    `author.AUTHOR_MARKER` instead of a "by hand" note — every commented entry has to say one of those,
+    so the comment can never become decoration.
     """
     with i18n.catalog_path(i18n.PSEUDO_LOCALE).open("rb") as handle:
         catalog = read_po(handle, locale=i18n.PSEUDO_LOCALE)
@@ -1495,8 +1494,8 @@ def test_the_one_line_a_person_wrote_says_so_beside_itself():
     unexplained = [one for one in commented
                    if "by hand" not in one[1] and author.AUTHOR_MARKER not in one[1]]
     assert unexplained == [], f"entries carry comments that do not say who wrote them: {unexplained[:3]}"
-    assert any("author refused" in one[1] for one in commented), (
-        "the line the author could not translate is not marked as its own case: "
+    assert any("by hand" in one[1] for one in commented), (
+        "the hand-written copy is not marked as its own case: "
         f"{[one[0][:60] for one in commented]}"
     )
 
