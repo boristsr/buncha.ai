@@ -516,10 +516,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     # Raised to 226 KB, the nearest ceiling above what was measured, which is the convention every raise
     # above follows. It leaves 625 bytes of headroom, so the next control on this page moves it again —
     # as it should.
-    "/tokens": 12 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
+    "/tokens": 13 * KB,  # #347: a new page. Two tables and one mint card, and most of its weight is
     # the six column explanations #219 requires plus the shown-once advice — the budget is here to catch
     # tooltips growing, not rows: three tokens cost 9.1 KB on the fixture fleet, and a row adds about
     # 1 KB while a tooltip does not.
+    #
+    # Raised to 13 KB for #1145: the three favicon links in `base.html`'s head are chrome on every page, and
+    # this is the smallest page, so it is the one a fixed 231 bytes of head markup pushes past a ceiling
+    # chosen in whole kilobytes. Measured 12,419 bytes with them; the three lines are 231 of those, so
+    # 12,188 without. Nothing was cut to fit.
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

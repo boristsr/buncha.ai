@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Buncha.ai logo: a bunch of flowers growing out of a graphics card">
+  <!-- Second-logo blooms + thick stems. Stems first: blooms hide their tops, the card hides their bases. -->
+
+  <!-- Stems: roots spread across the card's top edge -->
+  <g fill="none" stroke="#3A9D6D" stroke-width="15" stroke-linecap="round">
+    <path d="M256 150 C256 230 256 292 256 352"/>
+    <path d="M170 228 C180 292 184 324 192 352"/>
+    <path d="M342 228 C332 292 328 324 320 352"/>
+  </g>
+
+  <!-- PCIe edge connector: gold strip protruding below the card's bottom edge.
+       Drawn before the housing so the housing caps its top; only the protruding fingers show. -->
+  <rect x="192" y="444" width="140" height="24" rx="3" fill="#E0A82E"/>
+  <g fill="#1E293B">
+    <rect x="204" y="451" width="4" height="17"/>
+    <rect x="218" y="451" width="4" height="17"/>
+    <rect x="232" y="451" width="4" height="17"/>
+    <rect x="246" y="451" width="4" height="17"/>
+    <rect x="260" y="451" width="4" height="17"/>
+    <rect x="274" y="451" width="4" height="17"/>
+    <rect x="288" y="451" width="4" height="17"/>
+    <rect x="302" y="451" width="4" height="17"/>
+    <rect x="316" y="451" width="4" height="17"/>
+  </g>
+
+  <!-- Mounting bracket (left) with two port cutouts -->
+  <rect x="103" y="328" width="22" height="134" rx="10" fill="#AEBBC6"/>
+  <rect x="107" y="344" width="14" height="16" rx="2" fill="#FFD166"/>
+  <rect x="107" y="426" width="14" height="16" rx="2" fill="#FFD166"/>
+
+  <!-- Card housing -->
+  <rect x="125" y="340" width="275" height="110" rx="14" fill="#334155"/>
+
+  <!-- Fan 1 (left): inlined explicitly, no IDs, so this SVG is safe to inline many times -->
+  <g transform="translate(218 390)">
+    <circle r="33" fill="#1E293B"/>
+    <g fill="#2EC4B6">
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(45)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(90)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(135)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(180)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(225)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(270)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(315)"/>
+    </g>
+    <circle r="8" fill="#0F172A"/>
+  </g>
+
+  <!-- Fan 2 (right) -->
+  <g transform="translate(307 390)">
+    <circle r="33" fill="#1E293B"/>
+    <g fill="#2EC4B6">
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(45)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(90)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(135)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(180)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(225)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(270)"/>
+      <path d="M0 -8 Q12 -12 14 -26 Q16 -29 12 -29 Q5 -22 0 -8 Z" transform="rotate(315)"/>
+    </g>
+    <circle r="8" fill="#0F172A"/>
+  </g>
+
+  <!-- Left flower (violet) -->
+  <g transform="translate(170 228)" fill="#9B7EDE">
+    <ellipse cy="-36" rx="19" ry="33"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(72)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(144)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(216)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(288)"/>
+    <circle r="20" fill="#FFD166"/>
+  </g>
+
+  <!-- Right flower (amber) -->
+  <g transform="translate(342 228)" fill="#FFB020">
+    <ellipse cy="-36" rx="19" ry="33"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(72)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(144)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(216)"/>
+    <ellipse cy="-36" rx="19" ry="33" transform="rotate(288)"/>
+    <circle r="20" fill="#FF6F61"/>
+  </g>
+
+  <!-- Center flower (coral daisy) -->
+  <g transform="translate(256 150)" fill="#FF6F61">
+    <ellipse cy="-48" rx="24" ry="42"/>
+    <ellipse cy="-48" rx="24" ry="42" transform="rotate(60)"/>
+    <ellipse cy="-48" rx="24" ry="42" transform="rotate(120)"/>
+    <ellipse cy="-48" rx="24" ry="42" transform="rotate(180)"/>
+    <ellipse cy="-48" rx="24" ry="42" transform="rotate(240)"/>
+    <ellipse cy="-48" rx="24" ry="42" transform="rotate(300)"/>
+    <circle r="30" fill="#FFD166"/>
+  </g>
+</svg>

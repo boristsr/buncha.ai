@@ -17,6 +17,14 @@
      `data-theme` on the document before the CSS applies. #}
   <script src="/static/theme.js"></script>
   <link rel="stylesheet" href="/static/style.css">
+  {# #1145: the brand mark, vendored from github.com/boristsr/buncha.ai-website's `assets/` — the same
+     source the top-bar wordmark was copied from (#936) — so a panel tab and the marketing site show one
+     mark instead of two drawings that drift. SVG first: a browser that can draw an SVG favicon picks it and
+     stays sharp at any tab size. Safari cannot, so it skips that link and takes the PNG below it;
+     `apple-touch-icon` is the link an iOS home-screen bookmark reads, and it wants a raster, not a vector. #}
+  <link rel="icon" href="/static/buncha-logo-gpu.svg" type="image/svg+xml">
+  <link rel="icon" href="/static/buncha-logo-gpu.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/static/buncha-logo-gpu.png">
 </head>
 <body>
   {# A hidden checkbox drives the drawer so the menu works without JavaScript. #}
