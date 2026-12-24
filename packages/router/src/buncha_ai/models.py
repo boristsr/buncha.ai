@@ -138,14 +138,9 @@ class VirtualStrategy(str, enum.Enum):
     preferred_order = "preferred_order"
     fastest = "fastest"
     custom = "custom"
-
-    @classmethod
-    def _missing_(cls, value: object) -> VirtualStrategy | None:
-        # Temporary write-path compatibility (#988): stored config documents and older clients may
-        # still send `best` until the follow-up removal after the first deployment migrates.
-        if isinstance(value, str) and value.strip().lower() == "best":
-            return cls.preferred_order
-        return None
+    # #1033: the temporary `best` write alias #988 added for the migration window is gone. The one
+    # live deployment migrated its profiles to `preferred_order` (its config export reads five of
+    # them, zero `best`), so accepting the old spelling would only hide a client that never updated.
 
 
 # --------------------------------------------------------------------------- tables
