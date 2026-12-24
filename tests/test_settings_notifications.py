@@ -4,8 +4,9 @@ The notify_* knobs leave the routing/system run-on and get their own card: plain
 checkboxes (the bus's own on/off plus one per event type) for the basics, and the two provider
 fields — who is turned off by name, and which servers receive server-scoped events — on the card
 itself. #251 moved the tuning knobs (cadence, storm guard, spike thresholds) out of a nested
-collapse inside this card and into the page-level Advanced card, so the notification group follows
-the same rule as every other group: switches stay, constants go. The toggles post through the
+collapse inside this card and into the page-level Advanced card; #1124 reshaped the tier per card and
+gave the numbers back a collapse of their own on this card, so the notification group follows
+the same rule as every other group: switches stay, constants go into the card's own Advanced. The toggles post through the
 *unchanged* settings_update loop via sentinel+checkbox pairs: a hidden "false" precedes the box and
 starlette's form[key] yields the later value, so a full-page Save stores an unchecked box as false,
 while partial SSR posts (as other feature tests make) keep touching only the keys they name.
@@ -44,8 +45,9 @@ ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 TOGGLES = ("notify_enabled", "notify_status_enabled", "notify_spike_enabled", "notify_signup_enabled")
-# #251 split the card's old nested collapse in two: the tuning numbers joined the page-level Advanced
-# card, and the two provider fields stayed on the card itself.
+# #251 split the card's old nested collapse in two and #1124 gave the tuning numbers back a collapse
+# of their own on the card: the numbers sit in `settings-advanced-notifications`, the two provider
+# fields stay in the card's own table above it.
 TUNING = (
     "notify_check_interval_s", "notify_rate_limit_per_min", "notify_spike_window_s",
     "notify_spike_factor", "notify_spike_min_rpm", "notify_spike_cooldown_s",
@@ -126,21 +128,21 @@ def test_notifications_section_is_a_dedicated_card():
         assert html.count(f'name="{key}" value="false"') == 1
         assert html.count(f'name="{key}" value="true"') == 1
     # The notify_* rows moved out of the routing/system run-on entirely (#205 split that run-on
-    # into named group cards): no notify_* knob appears inside a routing card. #251 then moved the
-    # tuning numbers into the page-level Advanced card, which sits after every routing card, so the
-    # region to measure is the cards themselves and not the tail of the page.
+    # into named group cards): no notify_* knob appears inside a routing card. #251 moved the
+    # tuning numbers off the card into a page-level tier; #1124 gave them back to the card's own
+    # collapse, still above every routing card, so the region to measure is the cards themselves.
     cards_start, cards_end = _routing_cards(html)
     assert "notify_" not in html[cards_start:cards_end]
 
 
 def test_tuning_numbers_are_collapsed_and_remembered_and_the_fields_stay_on_the_card():
     """#144 put these nine keys in a collapsed block inside the card; #251 moved the seven numbers
-    into the page-level Advanced card, which is collapsed by default and remembers its state per
-    browser on the same localStorage contract the server-card subsections use.
+    into a page-level Advanced card; #1124 gave them back to a collapsed block inside this card
+    (`settings-advanced-notifications`), collapsed by default and remembering its state per browser
+    on the same localStorage contract the server-card subsections use.
 
-    What the card keeps is the two provider fields, rendered on the card itself rather than behind a
-    nested collapse: with the numbers gone there is nothing left in that block to collapse, and
-    "who gets told" is setup an operator reads while they are on this card (#251's answer).
+    What the card keeps above the collapse is the two provider fields: "who gets told" is setup an
+    operator reads while they are on this card (#251's answer), and the numbers are tuning below it.
     """
     _ensure_admin()
     with TestClient(app) as c:
@@ -149,20 +151,24 @@ def test_tuning_numbers_are_collapsed_and_remembered_and_the_fields_stay_on_the_
         # #219: this page used to carry its own copy of the remember-state script. The contract now
         # arrives with the shared ui.js, which binds every `details[data-section]` on the page.
         script = c.get("/static/ui.js").text
-    assert 'data-section="notifications-advanced"' not in html, "the card no longer nests its own collapse"
     assert 'src="/static/ui.js"' in html
     assert "lr-section:" in script
 
-    advanced_at = html.find("<h2>Advanced</h2>")
-    assert advanced_at != -1
-    # The two fields an operator reads beside the switches, above every routing card.
+    notify_at = html.find("<h2>Notifications</h2>")
+    assert notify_at != -1
+    # The two fields an operator reads beside the switches, in the card's own table.
+    collapsed_at = html.find('data-section="settings-advanced-notifications"')
+    assert collapsed_at != -1 and notify_at < collapsed_at, \
+        "the card's collapse is missing or misplaced"
     for key in SETUP:
-        assert html.find(f'name="{key}"') < advanced_at
-    # The numbers, inside the collapsed tier that remembers its state.
-    collapsed_at = html.find('data-section="settings-advanced"')
-    assert advanced_at < collapsed_at, "the tier is not a collapsed details block"
+        pos = html.find(f'name="{key}"')
+        assert notify_at < pos < collapsed_at, key
+    # The numbers, inside the collapsed block that remembers its state.
+    end = html.find("</details>", collapsed_at)
+    assert end != -1
     for key in TUNING:
-        assert html.find(f'name="{key}"') > collapsed_at
+        pos = html.find(f'name="{key}"')
+        assert collapsed_at < pos < end, key
 
 
 # --------------------------------------------------------------------------- post semantics

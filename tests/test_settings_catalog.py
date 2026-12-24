@@ -164,10 +164,10 @@ def test_the_reference_names_the_cards_the_page_renders():
     for name, title in settings_catalog.CARD_TITLES.items():
         assert f"<h2>{_escaped(title)}</h2>" in page, f"card {name}: no such heading on the page"
     for _name, title, _blurb, _keys in settings_catalog.ROUTING_GROUPS:
-        # #251: a group whose every key is demoted renders as an `<h3>` inside the Advanced card.
+        # #1124: every group keeps an `<h2>` card of its own, demoted wholesale or not.
         assert _escaped(title) in page, f"group {title}: not on the page"
     assert settings_catalog.card_of("ip_allowlist") == "Client IP allow list"
-    assert settings_catalog.card_of("conv_shadow_enabled") == "Conversation residency"
+    assert settings_catalog.card_of("conv_shadow_enabled") == "Prefill Thrash Prevention"
 
 
 def test_no_boot_only_field_renders_as_a_control():
@@ -185,8 +185,8 @@ def test_no_boot_only_field_renders_as_a_control():
 def test_the_page_renders_the_catalogues_words_verbatim():
     """The extraction is a move, not a rewrite: each key's label and meaning appear as written.
 
-    Every runtime key is checked, including the 36 demoted ones — the Advanced card renders the same
-    `?` badge, so a demoted key loses nothing by moving. The comparison uses Jinja's own escaping:
+    Every runtime key is checked, including the demoted ones — each card's own Advanced section
+    renders the same `?` badge, so a demoted key loses nothing by moving. The comparison uses Jinja's own escaping:
     the meanings contain apostrophes and quotes, and an escaped mismatch is exactly the kind of
     silent change this ticket could otherwise ship.
     """

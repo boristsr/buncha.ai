@@ -697,7 +697,7 @@
                               data-tip="{% trans trimmed %}Let a long conversation keep this machine's model pair while its reply is in flight, for a short grace while it thinks between calls, and up to the residency window in one unbroken run. A request from another conversation waits for that before it may take a slot — never while holding one, and never past the residency hold cap. Applies only while Residency enforcement is on in Settings, so this box alone changes nothing. Worth having on an engine that keeps a warm prefix and loses it under contention; on one that retains no prefix it only adds waiting.{% endtrans %}"
                               title="{% trans trimmed %}A long conversation keeps this machine's model pair while it is answering and briefly after; other conversations wait for that, up to a ceiling. Needs Residency enforcement on in Settings too.{% endtrans %}">?</button>
                     </div>
-                    <p class="hint">{% trans %}Also needs <strong>Settings → Conversation residency → Residency enforcement</strong> on; this box alone holds nothing.{% endtrans %}</p>
+                    <p class="hint">{% trans %}Also needs <strong>Settings → Prefill Thrash Prevention → Residency enforcement</strong> on; this box alone holds nothing.{% endtrans %}</p>
                   {% else %}
                      {# #671: same shape as the single-model box above — the setting reads on a
                         foreign card, greyed, and the prose under it says it is the owner's. #141:

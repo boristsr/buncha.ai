@@ -195,7 +195,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 298 * KB,  # #1039 raised this 296 → 298 KB on top of #1023 and #1034. Measured
+    "/settings": 302 * KB,  # #1124 raised this 298 → 302 KB: the Advanced tier moved from one
+    # page-level card to a collapsed section inside every card that holds a tuning constant — ten
+    # routing groups plus the Notifications card, so the page now carries eleven `<details>` blocks
+    # with their summaries and count labels instead of one — measured 308,825
+    # bytes on this fixture against 305,152 before it (+3,673), the markup of the section
+    # wrappers. The residency card's three controls also moved from inside the tier to the top of
+    # their card, which is the same bytes in a different place. Nothing was shortened to fit; 302 KB
+    # = 309,248 leaves ~420 bytes.
+    #
+    # #1039 raised this 296 → 298 KB on top of #1023 and #1034. Measured
     # 304,300 bytes on this fixture against 302,080 for #1023/#1034 (+2,220): two new runtime fields on
     # the tunnel card, `tunnel_memory_limit` and `tunnel_cpus`, each with its label, control and help
     # string (rendered twice, #543). Nothing was shortened to fit; 298 KB = 305,152 leaves ~850 bytes.

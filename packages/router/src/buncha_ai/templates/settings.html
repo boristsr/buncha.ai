@@ -511,7 +511,7 @@
         events you hear about, and the fields underneath say who gets told: providers turned off by
         name, the servers that receive server-scoped events, and where Gotify is dialled. How often
         the bus runs, the storm guard and the spike thresholds are tuning constants and sit under
-        <em>Advanced</em> at the bottom of this page.
+        <strong>Advanced</strong> on this card.
       {% endtrans %}</p>
       <div class="settings-group">
         {% for f in notify_toggles %}
@@ -532,10 +532,9 @@
         {% endfor %}
       </div>
 
-      {# #251: these two stayed on the card when its tuning numbers moved into the page-level
-         Advanced card — they answer "who gets told", which is setup rather than tuning. With the
-         numbers gone the card no longer needs its own nested collapse (#144), so they render here
-         in the card's own table. #}
+      {# #251: these two answer "who gets told", which is setup rather than tuning, so they stayed
+         on the card when the tuning numbers left. #1124 brings the numbers back as this card's
+         own collapse below the test button; the setup fields stay in the card's own table. #}
       {{ settings_table(notify_setup) }}
 
       {# #390: the affordance whose absence is why this card was a channel nobody could check.
@@ -568,15 +567,42 @@
         check the per-event switches, only that the channel itself carries traffic. Press it after
         every change to the URL or the token.
       {% endtrans %}</p>
+
+      {# #1124: the card's own Advanced — #251's tuning constants moved into the page-level card,
+         and #1124 gave them back a collapse on the card they belong to. Same #144 contract
+         `ui.js` remembers per `data-section`: a closed <details> still submits its inputs. #}
+      <details class="settings-subsection" data-section="settings-advanced-notifications">
+        <summary>{% trans %}Show advanced settings{% endtrans %}
+          <span class="muted substate">({{ notify_advanced.fields | length }} {% trans %}tuning constants{% endtrans %})</span>
+        </summary>
+        <div class="settings-advanced-body">
+          <p class="muted">{{ notify_advanced.blurb }}</p>
+          {{ settings_table(notify_advanced.fields) }}
+        </div>
+      </details>
     </section>
 
     {# #205: the routing/system knobs are grouped by what they govern. The old single
-       "Routing &amp; system" table held all 45 of them under one heading. #}
+       "Routing &amp; system" table held all 45 of them under one heading. #1124: each card carries
+       its own collapsed Advanced section for the tuning constants (#251's tier), so the page has
+       no bottom Advanced card to hunt through — every constant sits under the heading that owns it. #}
     {% for g in groups %}
       <section class="settings-section">
         <h2>{{ g.title }}</h2>
         <p class="muted">{{ g.blurb }}</p>
-        {{ settings_table(g.fields) }}
+        {% if g.fields %}
+          {{ settings_table(g.fields) }}
+        {% endif %}
+        {% if g.advanced %}
+          <details class="settings-subsection" data-section="settings-advanced-{{ g.name }}">
+            <summary>{% trans %}Show advanced settings{% endtrans %}
+              <span class="muted substate">({{ g.advanced | length }} {% trans %}tuning constants{% endtrans %})</span>
+            </summary>
+            <div class="settings-advanced-body">
+              {{ settings_table(g.advanced) }}
+            </div>
+          </details>
+        {% endif %}
       </section>
     {% endfor %}
 
@@ -584,9 +610,10 @@
        Branding. It is a set-and-forget field — you fill it once and only come back to retire the
        contact — so #251's rule for the bottom of the page is the one that fits it: the rarely-touched
        thing goes below the things an operator actually tunes. It sits after the last routing group
-       card (Data retention, Sign-in & sign-up guards) and immediately above the Advanced tier, so
-       everything above it is operational. Its prose is unchanged, and `tests/test_settings_page_labels.py`
-       now pins this position so a later refactor cannot creep it back up. #}
+       card (Data retention, Sign-in & sign-up guards); #1124 removed the page-level Advanced card
+       it used to sit above, so the card run now ends here. Its prose is unchanged, and
+       `tests/test_settings_page_labels.py` pins this position so a later refactor cannot creep it
+       back up. #}
     <section class="settings-section">
       <h2>{% trans %}Vulnerability disclosure{% endtrans %}</h2>
       <p class="muted">{% trans trimmed %}
@@ -629,33 +656,11 @@
       </div>
     </section>
 
-    {# #251: the advanced tier. Tuning constants with researched defaults, collapsed behind one
-       control so the default page holds what an operator actually tunes. Presentation only — the
-       fields still live in the same form and post exactly like the cards above, and a closed
-       <details> still submits its inputs. State is remembered per browser on the #144 contract. #}
-    {% if advanced %}
-      <section class="settings-section">
-        <h2>{% trans %}Advanced{% endtrans %}</h2>
-        <p class="muted">{% trans trimmed %}
-          Tuning constants with researched defaults — the knobs you change to fix one measured
-          problem, not to improve the router generally. Nothing here is switched off or made
-          env-only: each control edits and takes effect immediately, exactly like the cards above.
-        {% endtrans %}</p>
-        <details class="settings-subsection" data-section="settings-advanced">
-          <summary>{% trans %}Show advanced settings{% endtrans %}
-            <span class="muted substate">({{ advanced_count }} {% trans %}tuning constants{% endtrans %} ·
-              {{ advanced | map(attribute="title") | join(" · ") }})</span>
-          </summary>
-          <div class="settings-advanced-body">
-            {% for g in advanced %}
-              <h3 class="settings-subhead">{{ g.title }}</h3>
-              {% if g.blurb %}<p class="muted">{{ g.blurb }}</p>{% endif %}
-              {{ settings_table(g.fields) }}
-            {% endfor %}
-          </div>
-        </details>
-      </section>
-    {% endif %}
+    {# #251/#1124: the advanced tier no longer lives in a page-level card — each card above carries
+       its own collapsed Advanced section (`data-section="settings-advanced-{group}"`), which is
+       where the tuning constants went when #1124 reshaped the tier. Presentation only — the fields
+       still live in the same form and post exactly like the cards above, and a closed <details>
+       still submits its inputs. State is remembered per browser on the #144 contract. #}
 
     {# Fail-safe: a registry key that no card or group claims still has to be editable. #}
     {% if ungrouped %}

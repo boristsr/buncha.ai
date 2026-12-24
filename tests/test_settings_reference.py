@@ -71,7 +71,8 @@ def test_the_reference_names_every_settings_field_once():
 def test_the_reference_says_which_tier_each_field_is():
     """The tier column is the answer #108 was really asking for: where a key is changed.
 
-    Runtime keys name the card (naming the Advanced card when #251 demoted them), boot-only keys say
+    Runtime keys name the card (naming the card's Advanced section when #251 demoted them and #1124
+    moved the tier into the cards), boot-only keys say
     restart, and the two derived flags say nothing is settable. A row that claims a control for a
     boot-only field, or an env-only row for a runtime key, is the mistake an operator acts on.
     """

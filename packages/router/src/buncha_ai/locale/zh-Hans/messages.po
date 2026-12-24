@@ -556,12 +556,12 @@ msgid ""
 "Model-swap cooldown is active on this machine: %(swaps)s router-caused "
 "model swap(s) inside its cooldown window, %(refused)s candidate(s) passed "
 "over with 503 model_swap_cooldown in the same window, %(held)s model(s) "
-"held out of a reload right now. Both windows and the swap cap are the Warm-"
-"handoff guard card on the Settings page."
+"held out of a reload right now. Both windows and the swap cap are the Model"
+" Thrash Prevention card on the Settings page."
 msgstr ""
 "此机器上的模型交换冷却正在生效：在冷却窗口内发生 %(swaps)s 次由路由器引起的小模型交换，同一窗口内有 %(refused)s 个候选模型因 "
 "503 model_swap_cooldown 被跳过，目前有 %(held)s "
-"个模型被阻止重新加载。窗口范围和交换上限均可在「设置」页面的「热交接防护卡」中查看。"
+"个模型被阻止重新加载。窗口范围和交换上限均可在「设置」页面的「模型抖动防护」卡中查看。"
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -5969,9 +5969,9 @@ msgstr "长会话在回答期间及其后的短暂时间内会保持该机器的
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Also needs <strong>Settings → Conversation residency → Residency "
+"Also needs <strong>Settings → Prefill Thrash Prevention → Residency "
 "enforcement</strong> on; this box alone holds nothing."
-msgstr "还需在 <strong>设置 → 会话保持 → 会话保持强制执行</strong> 中开启；仅勾选此框不会生效。 (, )"
+msgstr "还需在 <strong>设置 → 预填充抖动防护 → 会话保持强制执行</strong> 中开启；仅勾选此框不会生效。 (, )"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Conversation residency: <strong>on</strong> — its owner's setting."
@@ -7212,13 +7212,13 @@ msgid ""
 " say who gets told: providers turned off by name, the servers that receive "
 "server-scoped events, and where Gotify is dialled. How often the bus runs, "
 "the storm guard and the spike thresholds are tuning constants and sit under"
-" <em>Advanced</em> at the bottom of this page."
+" <strong>Advanced</strong> on this card."
 msgstr ""
 "通知总线会将事件发送至任何已配置的提供商：内置的 <code>log</code>，以及在卡片中填写完 URL 和应用令牌后的 Gotify —— "
 "下一个事件将使用你保存的任何内容。该令牌为只写：本页面仅显示已设置，因此输入新值即可替换，保持输入框为空则保留已存储的值，而重置将回退至环境变量的默认值。启用通知是总线本身的开关"
 " —— "
 "关闭意味着无论其他框如何设置，都不会调用任何提供商。其余选项用于选择你会收到哪些事件，下方的字段说明了通知对象：按名称禁用的提供商、接收服务器范围事件的服务器，以及"
-" Gotify 的拨号地址。总线的运行频率、风暴防护和峰值阈值是调节常量，位于本页面底部的 <em>高级</em>设置中。"
+" Gotify 的拨号地址。总线的运行频率、风暴防护和峰值阈值是调节常量，位于本卡片的 <strong>高级</strong>设置中。"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Alerts are not reaching this address."
@@ -7247,6 +7247,14 @@ msgstr ""
 "<em>失败</em>（并返回收到的响应）。它直接发送至提供商而非通过总线，因此队列已满或风暴防护不会吞掉响应 —— "
 "这也意味着它不是真实警报的演习：它不会等待事件，也不会检查针对每个事件的开关，仅检查通道本身是否可以承载流量。在每次更改 URL "
 "或令牌后请点击此按钮。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Show advanced settings"
+msgstr "显示高级设置"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "tuning constants"
+msgstr "调优常量"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Vulnerability disclosure"
@@ -7286,28 +7294,6 @@ msgid ""
 msgstr ""
 "该文件还带有有效期为一年的 <code>Expires:</code> "
 "标记，并在每次响应时重新计算，因此它不会悄无声息地过期；将其设置为空即可停用该联系人。"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Advanced"
-msgstr "高级"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid ""
-"Tuning constants with researched defaults — the knobs you change to fix one"
-" measured problem, not to improve the router generally. Nothing here is "
-"switched off or made env-only: each control edits and takes effect "
-"immediately, exactly like the cards above."
-msgstr ""
-"使用研究后的默认值进行调优 —— "
-"这些旋钮用于解决已测量的特定问题，而非用于优化整个路由器。这里没有内容被关闭或仅限环境变量：每个控制项都会立即编辑并生效，与上方的卡片完全一致。"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Show advanced settings"
-msgstr "显示高级设置"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "tuning constants"
-msgstr "调优常量"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Other"
@@ -9177,4 +9163,19 @@ msgstr "· 所有者已删除的用户"
 
 #~ msgid "public signup is open with no invite gate"
 #~ msgstr "公开注册已开启且没有邀请码限制"
+
+#~ msgid "Advanced"
+#~ msgstr "高级"
+
+#~ msgid ""
+#~ "Tuning constants with researched defaults "
+#~ "— the knobs you change to fix "
+#~ "one measured problem, not to improve "
+#~ "the router generally. Nothing here is "
+#~ "switched off or made env-only: each"
+#~ " control edits and takes effect "
+#~ "immediately, exactly like the cards above."
+#~ msgstr ""
+#~ "使用研究后的默认值进行调优 —— "
+#~ "这些旋钮用于解决已测量的特定问题，而非用于优化整个路由器。这里没有内容被关闭或仅限环境变量：每个控制项都会立即编辑并生效，与上方的卡片完全一致。"
 
