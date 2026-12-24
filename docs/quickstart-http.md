@@ -61,6 +61,32 @@ Three things worth knowing about that command:
 
 The first run downloads the image (about 400 MB, usually under a minute).
 
+**Prefer Compose?** Same run, declared in a file. Write `compose.yaml` next to `buncha.env`:
+
+```yaml
+services:
+  router:
+    image: ghcr.io/boristsr/buncha-ai:latest
+    container_name: buncha-ai
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - buncha-ai-data:/data
+    env_file: buncha.env
+
+volumes:
+  buncha-ai-data:
+```
+
+```bash
+docker compose up -d
+```
+
+No `docker volume create` step — Compose makes the volume for you, named after the directory
+(`<directory>_buncha-ai-data`). `container_name` pins the name the rest of this guide uses, so
+steps 3–6 are identical either way.
+
 ## 3. Wait for healthy
 
 ```bash
@@ -105,7 +131,8 @@ docker rm -f buncha-ai
 ```
 
 The database lives in the `buncha-ai-data` volume and survives; the entrypoint applies any new
-migrations at startup. For a production box, pin a version tag instead of `latest` —
+migrations at startup. Compose users: `docker compose pull && docker compose up -d` does the
+same three steps. For a production box, pin a version tag instead of `latest` —
 [`deployment.md`](deployment.md) §5 shows how to see which tags the registry actually has.
 
 ## What next

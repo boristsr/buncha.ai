@@ -106,6 +106,56 @@ If issuance fails it is almost always one of three things: the DNS record does n
 this machine yet, port 80 is blocked by a firewall or cloud security group, or 80/443 is
 already taken by another web server (`ss -tlnp | grep -E ':(80|443)\b'` shows who).
 
+## Compose variant: the whole stack in one file
+
+Prefer one file to two `docker run` commands? After steps 1 and 3 — the env file and the
+Caddyfile — this `compose.yaml` replaces steps 2 and 4:
+
+```yaml
+services:
+  router:
+    image: ghcr.io/boristsr/buncha-ai:latest
+    container_name: buncha-ai
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - buncha-ai-data:/data
+    env_file: buncha.env
+
+  caddy:
+    image: caddy:latest
+    container_name: caddy
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  buncha-ai-data:
+  caddy_data:
+  caddy_config:
+```
+
+```bash
+docker compose up -d
+```
+
+The shape matches the two commands above: the router stays on `127.0.0.1:8000`, and Caddy keeps
+`network_mode: host` — it binds 80 and 443 itself and reaches the router on loopback, so step
+8's trusted-proxy answer (the bridge gateway) stays correct. Compose names the volumes after
+the directory (`<directory>_caddy_data` and friends). `container_name` pins both names, so
+steps 5–7 are identical; step 8's recreate becomes
+
+```bash
+docker compose up -d --force-recreate router
+```
+
+after appending the trusted-proxy line to `buncha.env`. The LAN variant further down swaps the
+same Caddyfile under either path.
+
 ## 5. Wait for the router to be healthy
 
 ```bash
@@ -193,8 +243,9 @@ same way, so the trusted-proxy entry is still the bridge gateway, not loopback.
 2. **Mint a client key** (`sk-lr-…`) on the Keys page and point any OpenAI SDK at
    `https://router.example.com/v1`.
 3. **Upgrading later** is `docker pull` + `docker rm -f` + re-run for each container, same as
-   [`quickstart-http.md`](quickstart-http.md) § Upgrading. Pin version tags instead of `latest`
-   on a production box — [`deployment.md`](deployment.md) §5.
+   [`quickstart-http.md`](quickstart-http.md) § Upgrading — Compose users: `docker compose pull`
+   and `docker compose up -d`. Pin version tags instead of `latest` on a production box —
+   [`deployment.md`](deployment.md) §5.
 
 ## Troubleshooting
 

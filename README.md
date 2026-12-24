@@ -119,7 +119,8 @@ docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time ad
 
 Sign in at `http://localhost:8000` — or `http://<machine's-IP>:8000` from another machine — as
 `admin` with that password. Port 8000 taken? Change the *left* side of `-p 8000:8000`.
-Full guide: [`docs/quickstart-http.md`](docs/quickstart-http.md).
+**More detailed quickstart:** [`docs/quickstart-http.md`](docs/quickstart-http.md) — the full
+guide, Compose variant included.
 
 ### 2. Docker (recommended) — public deployment, HTTPS with Caddy
 
@@ -151,9 +152,9 @@ docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time ad
 ```
 
 Caddy asks Let's Encrypt for the certificate on first start — the record must resolve here and
-ports 80/443 must be free. Sign in at `https://router.example.com`. Full guide:
-[`docs/quickstart-caddy.md`](docs/quickstart-caddy.md) — its LAN variant covers a private box
-that wants TLS without a public name.
+ports 80/443 must be free. Sign in at `https://router.example.com`. **More detailed quickstart:**
+[`docs/quickstart-caddy.md`](docs/quickstart-caddy.md) — the full guide, Compose variant
+included; its LAN variant covers a private box that wants TLS without a public name.
 
 ### 3. Directly with UV, without Docker
 
@@ -169,7 +170,8 @@ uv run buncha-ai                                   # http://:8000 — answers IP
 ```
 
 Open `http://localhost:8000` for the admin panel — bootstrap an admin via environment variables
-or `data/config.yaml` on first boot. More: [`docs/development.md`](docs/development.md).
+or `data/config.yaml` on first boot.
+**More detail:** [`docs/development.md`](docs/development.md).
 
 ## How it works
 
