@@ -1,57 +1,55 @@
 # Terminology: English ↔ target language, ruled
 
-Every non-English word this project writes is **ruled once, here**. A glossary scattered through ticket
-comments is a glossary that gets re-invented per batch: the catalog author works 16 lines at a time over
-a corpus of a thousand-odd ids, so an unfixed word becomes three words on one page (the `zh-Hans` pilot wrote 驻留地 — "residency
-*location*" — for an abstract noun), and an agent handed a Chinese bug report renders 会话保持 as "session
-persistence" while the UI, the code and the docs call it a **pin**. Both are the same missing artifact: one
-table, readable in either direction, with the ruling and its evidence attached to every row.
+Every non-English word this project writes is **ruled once, here**. Without one shared table, a batch
+re-invents the vocabulary: the catalog author works 16 lines at a time over a thousand-odd ids, so an
+unfixed word becomes three words on one page (the `zh-Hans` pilot wrote 驻留地 — "residency *location*" —
+for an abstract noun), and an agent handed a Chinese bug report renders 会话保持 as "session persistence"
+while the UI, the code and the docs call it a **pin**. One table, readable in either direction, with the
+ruling and its evidence on every row, prevents both.
 
-This file is **data**, in the shape `docs/routing-spec.md` already is: `scripts/locale/terminology.py`
-parses the tables, and `tests/test_terminology.py` asserts what a reviewer would otherwise have to eyeball.
+This file is **data**, like `docs/routing-spec.md`: `scripts/locale/terminology.py` parses the tables, and
+`tests/test_terminology.py` asserts what a reviewer would otherwise have to eyeball. For a quick dump, run
+`python -m scripts.locale.terminology --print zh-Hans`.
 
 ## Reading this file in either direction
 
-**English → target** — writing a catalog entry, a docs page, a commit message about UI copy, or a translation
-of a screenshot. Use the locale's *Ruled terms* table for a word, *Ruled entries* for a whole message id
-whose answer is not built from the word rules, and *Phrase shapes* for a sentence whose shape the dictionary
-words cannot produce.
+**English → target** — writing a catalog entry, docs, a commit message about UI copy, or a translation of
+a screenshot. Use the locale's *Ruled terms* table for a word, *Ruled entries* for a whole message id
+whose answer is not built from the word rules, and *Phrase shapes* for a sentence the dictionary words
+cannot produce.
 
-**Target → English** — logging an issue, a forum post or a support message written in Chinese. English is the
-project's working language (AGENTS.md), so the agent's job is to produce English project text. Rules:
+**Target → English** — logging an issue, forum post or support message written in Chinese. English is the
+project's working language (AGENTS.md), so the agent's job is to produce English project text:
 
-1. **Quote the reporter verbatim** in the issue body, then give the English rendering beside it. Never
-   silently replace their words: their wording is the evidence, and it is what a later reader compares the
-   fix against.
-2. **Name the thing in the title with the English this codebase uses**, not with a literal back-translation.
-   会话保持命中率 → "pin hit rate", because `pin` is the word in the templates, the admin API and the docs.
-   The *Ruled entries* and *Reading Chinese that is not our wording* tables exist for exactly this step.
-3. **Never translate a protected span** — see *Never translated* below. A Chinese report quoting
-   `503 queue_full` has told you the refusal code; rewriting it as 队列已满 destroys the only machine-readable
-   fact in the report.
-4. **Use the ruled split**, because the English already distinguishes what Chinese cloud docs distinguish:
-   失败 is a failed request and 故障 is an outage; 请求 is a client request, 调用 a model call, 尝试 an
-   upstream attempt. Flattening either pair into one English word loses the distinction the ledger keeps.
-5. **Never invent target-language wording for an English issue.** #353 makes the English the source of truth:
-   a catalog entry is a translation *of* an English message id, and a translated doc is a derivative that
-   must not diverge. If the Chinese word you want is not in this file, add a ruled row (with its evidence)
-   before using it.
+1. **Quote the reporter verbatim**, then give the English rendering beside it. Never silently replace
+   their words: their wording is the evidence a later reader compares the fix against.
+2. **Name the thing in the title with the English this codebase uses**, not a literal back-translation.
+   会话保持命中率 → "pin hit rate", because `pin` is the word in the templates, admin API and docs. The
+   *Ruled entries* and *Reading Chinese that is not our wording* tables exist for this step.
+3. **Never translate a protected span** (see *Never translated*). A report quoting `503 queue_full` has
+   given you the refusal code; rewriting it as 队列已满 destroys the only machine-readable fact in it.
+4. **Use the ruled split**, since English already distinguishes what Chinese cloud docs distinguish:
+   失败 is a failed request and 故障 an outage; 请求 is a client request, 调用 a model call, 尝试 an
+   upstream attempt. Flattening either pair loses a distinction the ledger keeps.
+5. **Never invent target-language wording for an English issue.** #353 makes English the source of truth:
+   a catalog entry translates an English message id, and a translated doc is a derivative that must not
+   diverge. If the Chinese word you want is not here, add a ruled row (with its evidence) before using it.
 
 ## Never translated
 
 Both directions. These are literals the code compares, not prose to render:
 
-* **Backquoted spans inside copy** — the extractor marks them protected and every locale must reproduce
-  them byte for byte. That is why `tests/test_terminology.py` refuses a *Ruled entries* row whose target
-  drops a word the id quotes in backquotes. The live instance of the problem is the Routing column's header
-  tooltip on the Servers page: it says the model is `` `routable` `` or `` `hidden` ``, quoting the very
-  badge words #533 decision 4a ruled as 可路由 and 已隐藏. Translating the badges while that sentence stands
-  would leave the page explaining words it no longer prints, so the **English copy changes first** (#537).
+* **Backquoted spans inside copy** — the extractor marks them protected and every locale reproduces them
+  byte for byte; `tests/test_terminology.py` refuses a *Ruled entries* row whose target drops a word the
+  id quotes in backquotes. The live example is the Servers page's Routing header tooltip, which says the
+  model is `` `routable` `` or `` `hidden` `` — the badge words #533 decision 4a ruled as 可路由 and
+  已隐藏. Translating the badges while that sentence stands would leave the page explaining words it no
+  longer prints, so the **English copy changes first** (#537).
 * **Refusal and reason codes**: `queue_full`, `queue_timeout`, `model_unavailable`, `model_warming`,
-  `owner_disabled`, `never_tried`, `route_answered`, `forgotten_version`. A Chinese page explains them in
-  Chinese prose and keeps the code Latin.
-* **HTTP statuses and status enum values** (`403`, `429`, `503`, `504`) and the stored `ServerStatus` values
-  — display-only labels are translated, stored values never are (the #115 rule).
+  `owner_disabled`, `never_tried`, `route_answered`, `forgotten_version`. Chinese prose explains them;
+  the code stays Latin.
+* **HTTP statuses and status enum values** (`403`, `429`, `503`, `504`) and stored `ServerStatus` values —
+  display-only labels are translated; stored values never are (#115).
 * **Credentials**: `sk-lr-…` key strings, `tunnel_token` values, admin tokens.
 * **Model ids, engine names and config keys**: `qwen3.6-35b-a3b`, `vllmserve`, `--max-num-seqs`, `ui_locale`.
 * **Placeholders and markup**: `%(count)s`, `{{ when }}`, `<strong>`, `<code>`, `{% trans %}` bodies' markup.
