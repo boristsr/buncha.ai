@@ -96,6 +96,11 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 
 ## Quick start
 
+The five-minute versions, tested end to end: **no TLS** —
+[`docs/quickstart-http.md`](docs/quickstart-http.md); **HTTPS behind Caddy** —
+[`docs/quickstart-caddy.md`](docs/quickstart-caddy.md). The rest of this section and the
+deployment docs are the fuller paths.
+
 ### Run from source
 
 Requires [uv](https://docs.astral.sh/uv/) and Python **3.14** (3.15 is held back until `pyyaml`
@@ -204,6 +209,8 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Development guide: [`docs/development.md`](docs/development.md)
 - Deployment runbook: [`docs/deployment.md`](docs/deployment.md)
 - Deploying on Coolify: [`docs/deploy-coolify.md`](docs/deploy-coolify.md)
+- Quick start (no clone, published image), plain HTTP: [`docs/quickstart-http.md`](docs/quickstart-http.md)
+- Quick start (no clone, published image), HTTPS behind Caddy: [`docs/quickstart-caddy.md`](docs/quickstart-caddy.md)
 - Self-hosting with Compose, plain HTTP: [`docs/self-host-http.md`](docs/self-host-http.md)
 - Self-hosting with Compose and Caddy TLS: [`docs/self-host-https.md`](docs/self-host-https.md)
 - Connecting your own inference server: [`docs/tunnel-agent.md`](docs/tunnel-agent.md)

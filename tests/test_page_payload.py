@@ -195,7 +195,16 @@ REVIEW_BUDGETS: dict[str, int] = {
     # 232 KB = 237,568 leaves ~6.4 KB.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 302 * KB,  # #1124 raised this 298 → 302 KB: the Advanced tier moved from one
+    "/settings": 303 * KB,  # #1132 raised this 302 → 303 KB: `trusted_proxy_cidrs`'s help
+    # stopped telling a same-machine Caddy's operator to trust 127.0.0.1/32 — measured
+    # 2026-12-24, a published-port router never sees loopback as the peer, because Docker's
+    # userland proxy rewrites host-local connections to the bridge gateway — and now says the
+    # address to name is where the proxy's connections arrive from, with the discovery command.
+    # Measured 309,565 bytes on this fixture against 309,248 for #1124 (+317), the one help
+    # string rendered twice (#543). Nothing was shortened to fit; 303 KB = 310,272 leaves
+    # ~700 bytes.
+    #
+    # #1124 raised this 298 → 302 KB: the Advanced tier moved from one
     # page-level card to a collapsed section inside every card that holds a tuning constant — ten
     # routing groups plus the Notifications card, so the page now carries eleven `<details>` blocks
     # with their summaries and count labels instead of one — measured 308,825
