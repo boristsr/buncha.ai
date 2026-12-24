@@ -1,130 +1,94 @@
 # Connecting your own inference server
 
-Who this is for: you own a machine with an engine running on it, and you want its models to be
-routable through somebody's buncha.ai — without exposing your machine to the internet and without
-having any access to that router's own configuration.
+This guide is for someone who owns a machine running an inference engine and wants its models routable
+through someone else's buncha.ai — without exposing the machine to the internet or having access to the
+router's configuration. Everything runs on **your** host plus a few clicks in the router's web UI. To
+operate the router itself, see [`deployment.md`](deployment.md).
 
-Everything here runs on **your** host, plus a few clicks on the router's web UI. Nothing needs a shell
-on the router. If you operate the router itself, you want
-[`deployment.md`](deployment.md) instead.
+A **tunnel** server is the shape for a machine behind NAT, a firewall, or otherwise not publicly
+addressable: a small agent container makes one **outbound** WebSocket connection to the router, and
+requests travel down it. No inbound port is opened and the router never dials you. If your engine is
+already publicly reachable, use *direct* mode instead.
 
-A **tunnel** server is the shape used when your machine is behind a firewall, NAT, or simply not
-publicly addressable: a small agent container on your host makes one **outbound** WebSocket
-connection to the router, and every inference request arrives down that connection. No inbound port is
-opened, and the router never dials your machine. If your engine is already publicly reachable, you do
-not need any of this — the router dials it directly; that is *direct* mode.
-
-All names below are placeholders: `router.example.com` is the router, `OWNER` is the GitHub account
-that publishes the images, and `gpu-box` is your server's name.
-
----
+Placeholders: `router.example.com` is the router, `OWNER` is the GitHub account publishing the images,
+and `gpu-box` is your server name.
 
 ## 1. Before you start
 
-Three things have to exist, and none of them is on your machine:
-
-1. **An account on the router.** The router's owner gives you an **invite code** (Users page →
-   *Invite codes* → *Create invite code*); with one, sign-up creates your account immediately. Without
-   one, whether you can sign up at all depends on the router's `allow_public_signup` setting, and a
-   signup so made waits for an admin to approve it. Your account is what owns your server: an owner can
-   enable, rename and re-credential their own server, and nobody else can.
-2. **An engine answering on your host.** Any OpenAI-compatible endpoint works — vLLM, LM Studio,
-   llama.cpp's server, Ollama's `/v1` — and the router fingerprints the family itself, so you do not
-   declare it. Check it answers from the same machine you will run the agent on:
+1. **An account on the router.** Ask the router's owner for an **invite code** (Users → *Invite codes* →
+   *Create invite code*) to create your account immediately. Without one, signup depends on
+   `allow_public_signup` and a new account waits for admin approval. Your account owns your server;
+   only you can enable, rename, or re-credential it.
+2. **An engine answering on your host.** Any OpenAI-compatible endpoint works (vLLM, LM Studio,
+   llama.cpp server, Ollama `/v1`); the router detects the engine family itself. Check it is reachable
+   from the host that will run the agent:
 
    ```bash
    curl -s http://127.0.0.1:8000/v1/models | head
    ```
 
-   That port belongs to your engine and has nothing to do with the router, which also happens to listen
-   on 8000.
-3. **A way to pull the agent image** (§2), plus Docker (or Podman) on the host.
+   That port is your engine's, not the router's.
+3. **Docker (or Podman)** and a way to pull the agent image (§2).
 
----
+## 2. Get the agent image
 
-## 2. Getting the agent image (once per person)
+The generated command pulls the router's `tunnel_image` setting, default
+`ghcr.io/OWNER/buncha-ai-tunnel:latest`. While the project is closed, the package is **private** (#418):
+an anonymous pull answers `unauthorized`.
 
-The command in §4 pulls whatever the router's `tunnel_image` setting holds — the shipped default is
-`ghcr.io/OWNER/buncha-ai-tunnel:latest`. While the project is closed, that
-package is **private** (#418), so an anonymous pull answers `unauthorized` — which looks like a broken
-image rather than what it is: the host has not proven who it is.
+Ask the router's owner to add your GitHub username to the **package**, not the repository: package page →
+**Package settings** → *Manage access* → invite with role **Read**. That role allows pulling the image
+without access to the source. Prefer this over borrowing someone's token — you mint your own and can be
+removed independently.
 
-**Ask the router's owner to add your GitHub username to the *package*, not the repository.** GitHub
-lets a package owned by a personal account be shared person-by-person: package page → **Package
-settings** → *Manage access* → invite, with the role **Read**, which means exactly "can download the
-package". That is all a pull needs, and it does not require access to the repository. Prefer this over
-being handed someone else's token: you mint your own, and removing you removes only you.
+Two things the owner needs to know:
 
-The grant is on **one package**, so an image rename means asking again: this image was
-`buncha-ai-agent` until #941, and a grant made on that package does not open
-`buncha-ai-tunnel`. A pull of a package nobody shared with you answers `unauthorized`, which is the
-same message as a token that cannot authorise a pull — check which package the name is on first.
+- While a package **inherits** permissions from the linked repository, per-person access is unavailable;
+  inheritance must be turned off first.
+- Changing the permission source **overwrites existing permissions**, so it is a one-time decision.
 
-Two things the owner has to know to do this, so say them when you ask:
+This image was `buncha-ai-agent` until #941; a grant on that old package does not open the new one.
 
-* While a package **inherits** its permissions from the linked repository, person-by-person access is
-  not offered — inheritance has to be turned off in that same settings page first.
-* Changing how a package gets its permissions **overwrites the permissions it already had**, so it is a
-  one-shot decision, not a setting to fiddle with.
+Create a **classic** personal access token with only `read:packages` (fine-grained tokens cannot
+authorise a GHCR pull):
 
-Then create your own token and use it:
+```bash
+docker login ghcr.io -u <your-github-username>
+docker pull ghcr.io/OWNER/buncha-ai-tunnel:latest
+```
 
-1. GitHub → Settings → Developer settings → **Personal access tokens → Tokens (classic)** →
-   *Generate new token*, with **only** the `read:packages` scope and an expiry you mean.
-   It must be a **classic** token. A **fine-grained** token cannot authorise a GHCR pull — its
-   permission list has no packages entry that does — which surprises everyone, because fine-grained is
-   the correct answer for almost everything else on GitHub.
-2. Log in. Paste the token at the prompt rather than putting it on the command line, where it lands in
-   your shell history:
-
-   ```bash
-   docker login ghcr.io -u <your-github-username>
-   docker pull ghcr.io/OWNER/buncha-ai-tunnel:latest   # proves the grant works
-   ```
-
-One honest caveat while the repository is private: **package Read is the image, not the source.** You
-can run what you were given, but you cannot read or rebuild it. If you want that, ask the owner for
-Read on the *repository* as well and build from the tag you want:
+Package Read gives you the image, not the source. To build from a tag instead, ask for Read on the
+repository and run:
 
 ```bash
 git clone --depth 1 --branch vX.Y.Z <repository-url> && cd <repository>
 docker build -f Dockerfile.tunnel -t ghcr.io/OWNER/buncha-ai-tunnel:vX.Y.Z .
 ```
 
----
+## 3. Register your server
 
-## 3. Register your server on the router
+In the router's **Servers** page, expand *Register a server*:
 
-Open the router's **Servers** page and expand *Register a server*.
-
-| Field | What to put, and why it matters |
+| Field | Value |
 | --- | --- |
-| **Name** | A slug — `[A-Za-z0-9_.-]` only — unique among live servers and usernames. This is not decoration: clients address your models as **`<name>/<model>`**, so the name is part of whatever you put in a client config. Leave it blank and the router invents one. |
-| **Connection type** | **Tunnel.** |
-| **Engine URL** | The URL the **agent** will dial on *your* machine — usually `http://127.0.0.1:8000`. The router never dials it; it only records it and prints it into the command you are about to run. A loopback URL (`127.0.0.1` / `localhost` / `::1`) is rewritten to `host.docker.internal` in the generated command so the bridge-networked container reaches your host; a same-host engine must therefore listen on a bridge-reachable interface (`0.0.0.0` or the docker0 address), or you opt into `--network host` (§4). |
-| **Max concurrent** | How many requests your engine should be given at once. Start under what it can truly handle; the router admits no more than this and refuses the rest with `503`. **`0` means the router sets no limit at all** (#697) — it admits whatever the engine answers for, so the provider's own ceiling (deepseek's 2500 is the example this rule came from) is left to the provider rather than guessed here. |
-| Sharing | Whether your server is visible to nobody but you, to named people, or to everyone. Narrowing is always allowed; only you can widen it. |
+| **Name** | A slug (`[A-Za-z0-9_.-]`) unique among live servers and usernames. Clients address your models as `<name>/<model>`, so choose a stable name. Blank lets the router generate one. |
+| **Connection type** | **Tunnel** |
+| **Engine URL** | The URL the **agent** dials on your machine, usually `http://127.0.0.1:8000`. The router only records it and puts it in the generated command. A loopback URL is rewritten to `host.docker.internal`; a same-host engine must listen on a bridge-reachable interface (`0.0.0.0` or docker0), or you use `--network host`. |
+| **Max concurrent** | How many requests the engine may receive at once. The router refuses excess with `503`. `0` means no router-side limit (#697). |
+| **Sharing** | Visible to you only, named people, or everyone. Only you can widen sharing. |
 
-After creating, the page shows two things **once**: the `tunnel_token` (`tun-…`) and a complete
-`docker run` command. **Copy them now.**
+After creation the page shows the `tunnel_token` (`tun-…`) and a complete `docker run` command **once**.
+Copy both now.
 
-* The token cannot be read back, ever. The command can be seen again — *connect instructions* returns
-  it with the token replaced by `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` — but the token itself comes only
-  from creation, or from rotating it, and rotating immediately drops the running agent.
-* **Check the image in that command before pasting it anywhere.** The router prints whatever its
-  `tunnel_image` setting holds at the time you ask, and an instance that has not been upgraded since that
-  default changed prints a reference that cannot resolve. It should read
-  `ghcr.io/OWNER/buncha-ai-tunnel:<something you can pull>`. `latest` is the shipped default, and it is a
-  real tag only once a release has published one: a `v*` tag is what publishes `latest`, and the renamed
-  packages started empty because GHCR has no rename (#582, and again for this image under #941), so until
-  the first release under this name
-  they carry `dev` and `dev-<sha>` only, and `latest` answers `manifest unknown` **after** a successful
-  registry login — which reads as a broken image rather than as a tag that was never published (#594).
-  Before that release, use `:dev`. Edit only that string; nothing else in the command changes.
+- The token cannot be read back. *Connect instructions* shows the command with
+  `<PASTE_TUNNEL_TOKEN_FROM_CREATE>`, but the token itself comes only from creation or rotation, and
+  rotation immediately drops the running agent.
+- Check the image reference in the command before running it: it should be
+  `ghcr.io/OWNER/buncha-ai-tunnel:<tag you can pull>`. `latest` is the default but exists only after a
+  `v*` release has published it; before then use `:dev`. A `manifest unknown` error after a successful
+  login means the tag was never published (#594).
 
----
-
-## 4. Run the agent on your inference host
+## 4. Run the agent
 
 ```bash
 # WARNING: TUNNEL_TOKEN is passed on the docker command line: it stays in shell history,
@@ -140,11 +104,9 @@ docker run -d --name buncha-ai-tunnel --restart unless-stopped \
   ghcr.io/OWNER/buncha-ai-tunnel:latest
 ```
 
-* The command runs on Docker's default **bridge** network, not host networking. A loopback `ENGINE_URL`
-  (`127.0.0.1` / `localhost` / `::1`) is rewritten to `host.docker.internal`, and
-  `--add-host=host.docker.internal:host-gateway` makes that name resolve to your host on Linux as well as
-  Docker Desktop. A same-host engine must listen on a bridge-reachable interface (`0.0.0.0` or the docker0
-  address). If your engine only listens on loopback, opt into host networking and keep the hardening flags:
+- The command uses Docker's default **bridge** network. `--add-host=host.docker.internal:host-gateway`
+  makes `host.docker.internal` resolve to your host on Linux as well as Docker Desktop. If your engine
+  listens only on loopback, opt into host networking and keep the hardening flags:
 
   ```bash
   docker run -d --name buncha-ai-tunnel --restart unless-stopped \
@@ -158,169 +120,105 @@ docker run -d --name buncha-ai-tunnel --restart unless-stopped \
     ghcr.io/OWNER/buncha-ai-tunnel:latest
   ```
 
-  The bridge default matters most on macOS and Windows: `--network host` there reaches the Linux VM's
-  loopback, not your machine's, so `127.0.0.1` inside the container fails. Measured on a Mac with Docker
-  Desktop 29.6.1 (linuxkit 6.12.76) against an engine on macOS loopback (#428):
+  On macOS and Windows, `--network host` reaches the Linux VM's loopback, not your machine's; use the
+  bridge command with `host.docker.internal` there. Measured on Docker Desktop 29.6.1 (#428):
+  bridge + `127.0.0.1` fails with `Connection refused`; `--network host` + `127.0.0.1` also fails;
+  bridge + `host.docker.internal` returns `200`.
 
-  | Run | Result |
-  | --- | --- |
-  | bridge network, `http://127.0.0.1:1235/v1/models` | `Connection refused` |
-  | `--network host`, `http://127.0.0.1:1235/v1/models` | `Connection refused` — host networking reaches the **VM's** loopback, not yours |
-  | bridge network, `http://host.docker.internal:1235/v1/models` | `200`, model list returned |
+- Hardening flags and resource caps are stamped into every generated command. The resource defaults
+  come from `tunnel_memory_limit` and `tunnel_cpus` (Settings → *Tunnel command & deployment*).
+- `TUNNEL_TOKEN` is visible to `docker inspect`, process arguments, and possibly
+  `/proc/<pid>/environ`. Treat it as a credential and regenerate it if the host is shared.
+- If the command starts with `ws://`, the router is not behind TLS and traffic is **unencrypted**. Set
+  `public_url` to an `https://` address and serve the router over TLS.
+- Wrong networking shows up on the router side: the agent connects and looks routable, then requests
+  fail on the engine hop (§6).
+- The image supports `linux/amd64` and `linux/arm64`. The container listens on no port.
+- `--restart unless-stopped` keeps it running across reboots; the agent reconnects forever with backoff
+  capped at 60 s. A router restart closes the link with code 1012 ("service restarted"); the agent
+  reconnects and the router does not notify the operator (#703).
 
-* The hardening flags (`--read-only --tmpfs /tmp --cap-drop=ALL --security-opt=no-new-privileges
-  --pids-limit=64`) and resource caps (`-m`, `--cpus`) are stamped into every generated command. The
-  defaults come from the router's `tunnel_memory_limit` and `tunnel_cpus` settings, so an operator can
-  raise them on the Settings page (*Tunnel command & deployment*).
-* `-e TUNNEL_TOKEN` stays on the command line, so the token is visible in shell history, process args,
-  `docker inspect` and `/proc/<pid>/environ` to anyone who can inspect this host. Treat it like a
-  credential: regenerate it from the Servers page if the host is shared, and never commit it.
-* If the generated command starts with `ws://`, the router is not behind TLS: the tunnel token crosses
-  the network unencrypted. Set `public_url` to an `https://` address and serve the router over TLS.
-* The symptom of getting the network wrong is on the router's own side: the agent connects, registers and
-  looks routable, and then every request to it fails on the engine hop (§6), because the failure is one
-  hop *after* the tunnel.
-
-* The image is built for both `linux/amd64` and `linux/arm64`, so an Apple Silicon or ARM box pulls the
-  right one without being told.
-* Nothing listens. The container opens no port and accepts no connections.
-* `--restart unless-stopped` is what makes it survive a reboot; the agent does the rest of the resilience
-  itself, reconnecting forever with backoff capped at 60 s.
-* A router restart looks like a dropped link with close code 1012 ("service restarted"), and the agent
-  simply reconnects. The router records that as its own event and does not notify the operator about it
-  (#703) — restarting the router is not a machine going away, and one message per tunnel server per
-  deploy is not information.
-
-Watch it once, immediately:
+Watch the first start:
 
 ```bash
 docker logs -f buncha-ai-tunnel
 ```
 
-What you want to see, in order: `agent_start`, then `connected`, then `welcome` carrying a
-`server_id`. A `welcome` is the router telling your agent which server row it authenticated to, so it
-also proves the token belongs to the row you meant.
+You should see `agent_start`, then `connected`, then `welcome` with a `server_id` confirming the token
+belongs to the intended row.
 
-**Upgrade guards (#1061).** Every `/tunnel` upgrade is charged to the router's unauthenticated
-per-address rate bucket *before* the token lookup; a tunnel token that resolves refunds that charge,
-so a legitimate reconnecting agent is not throttled for its address while an anonymous flood is. Once
-a token resolves, at most two sockets per server row may be waiting for their `hello` at once (the
-10-second hello window is unchanged); a third is refused with a `1013` close and a retry hint.
+**Upgrade guards (#1061).** Each `/tunnel` upgrade is charged to the router's unauthenticated
+per-address rate bucket before token lookup; a valid token refunds that charge. Once a token resolves,
+at most two sockets per server may wait for their `hello` at once (10-second window); a third gets a
+`1013` close and a retry hint.
 
----
+## 5. Check from the router
 
-## 5. Check it from the router's side
+On the **Servers** page the card should show **online**, a model count above zero, and **routable**. A
+new server may briefly be online with zero models while the health cycle (`health_check_interval_s`,
+default 60 s) runs `GET /v1/models` through the tunnel; under a minute is normal.
 
-On the **Servers** page your card should read **online**, with a model count above zero and
-**routable**. A brand-new server can be online with no models for a moment: the router learns the model
-list on its health cycle (`health_check_interval_s`, 60 s by default) and that probe *is* discovery,
-because the probe is `GET /v1/models` through the tunnel. Under a minute is normal; several minutes is
-not, and §6 is where to look.
+The card also shows an **`agent <build>`** tag (#626) once the tunnel is up. The agent reads the build
+stamp baked into its image and reports it in its connect frame, answering "did this host restart onto
+the new image?". It is **reported, not verified**: the container operator controls the string, routing
+never reads it, and it disappears when the tunnel drops. `agent unknown` means the image has no build
+stamp (as with a plain `docker build -f Dockerfile.tunnel .`); published images always carry one.
 
-Once the tunnel is up the card also carries an **`agent <build>`** tag (#626). That is your container's
-own account of itself: the agent reads the build stamp its image was baked with and puts it in its connect
-frame, so the tag answers "did this host actually restart onto the new image" — the question that has no
-other answer from a machine you have no shell on. Two things about it are worth knowing before you trust
-it. It is **reported, not verified**: whoever runs the container controls that string, so nothing about
-routing reads it, and the tag is there for you to see rather than for the router to act on. And it appears
-only while the tunnel is up: an agent that stopped connecting shows no tag, rather than the build it
-reported last. A tag reading `agent unknown` means the image carries no build stamp, which is what a plain
-`docker build -f Dockerfile.tunnel .` gives you — the published images always carry one (§8).
-
-To use it: mint a client key on the **Keys** page, then list what your key can see —
+Mint a client key on the **Keys** page and test:
 
 ```bash
 curl -s -H "Authorization: Bearer sk-lr-…" https://router.example.com/v1/models
 ```
 
-— and address your machine specifically as `<name>/<model>` when you want to be sure a request lands on
-your hardware rather than on whatever else can serve that model.
+Address your machine explicitly as `<name>/<model>` when a request must land on your hardware.
 
----
+## 6. Troubleshooting
 
-## 6. When it does not come up
-
-| What you see | What it is | What to do |
+| What you see | Likely cause | Fix |
 | --- | --- | --- |
-| `unauthorized` or `denied` while pulling | Not logged in, the token cannot see the package, or the token is fine-grained | `docker login ghcr.io -u <you>` with a **classic** `read:packages` token; have the owner confirm your name is on the package's access list |
-| The agent logs `connected`, then drops, and repeats with a growing `reconnect_in_s` | The token is wrong or has been rotated | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. Note this drops the running agent as its whole point |
-| The agent logs `handshake_refused` with `token_may_need_regenerating: true` and keeps retrying | The router refused the upgrade itself — 401/403/404, which is the token, not the network | Re-create the server, or have the owner rotate the token (`POST /servers/{id}/regenerate-token`, owner-only) and re-run with the new one. The agent backs off instead of exiting, so a container restarted by `--restart unless-stopped` does not hammer a router that will keep refusing it (#960) |
-| `proxy_error` in the agent's log | The agent reached the router but cannot reach your engine | `ENGINE_URL` is the address *the agent dials*. On a bridge network that cannot be `127.0.0.1`; use `host.docker.internal` or opt into `--network host`; see §4 |
-| Online, `model_count: 0`, not routable | Your engine answers nothing at `/v1/models`, or the first probe has not run yet | `curl -s <ENGINE_URL>/v1/models` on the host; then wait one health cycle and reload |
-| The card reads online but carries a second badge — `disabled`, `guard off`, `address off` | Someone switched routing off, or a guard decided | Those are deliberate verdicts, not bugs: ask whoever operates the router. `disabled` in particular is an owner's switch and only your own account can flip it back |
-| Requests to your model answer `503 queue_full`, with a `Retry-After` header | Normal admission control while your engine is full | Honour the header. A loop that ignores it is not load, it is an attack on your own machine, and the router will record every one of those refusals |
+| `unauthorized` or `denied` while pulling | Not logged in, token lacks access, or token is fine-grained | `docker login ghcr.io -u <you>` with a classic `read:packages` token; confirm your name is on the package |
+| `connected`, then drops with growing `reconnect_in_s` | Token wrong or rotated | Recreate the server, or ask the owner to rotate (`POST /servers/{id}/regenerate-token`) and rerun with the new token |
+| `handshake_refused` with `token_may_need_regenerating: true`, retrying | Router refused the upgrade (401/403/404): token, not network | Recreate or rotate the token; the agent backs off rather than exiting (#960) |
+| `proxy_error` in the agent log | Agent reached the router but not your engine | `ENGINE_URL` is what the agent dials; use `host.docker.internal` on bridge networking or `--network host` |
+| Online, `model_count: 0`, not routable | Engine answers nothing at `/v1/models`, or first probe not run yet | `curl -s <ENGINE_URL>/v1/models` on the host, wait one health cycle, reload |
+| Card has a second badge: `disabled`, `guard off`, `address off` | Routing was switched off by the owner or a guard | Ask the router operator; only your account can undo `disabled` |
+| `503 queue_full` with `Retry-After` | Admission control while the engine is full | Honour `Retry-After`; ignoring it floods your own machine and records every refusal |
 
----
+## 7. What the agent can see and do
 
-## 7. What the agent can see
+Read this before pointing a machine at someone else's router.
 
-Worth reading before you point a machine at somebody else's router.
-
-* **It stores no secrets and listens on nothing.** The tunnel token is in the container's environment
-  (and on its command line, so it is visible to `docker inspect`, process args and, on some hosts,
-  `/proc/<pid>/environ`); there is no engine key in the agent at all — if the server row carries an
-  engine key, the router relays it on each request.
-* **It proxies whatever `ENGINE_URL` answers.** That is the job, and it is the whole blast radius:
-  anything reachable from your host at that URL becomes reachable *through your machine* to the router's
-  traffic. Point it at the inference endpoint. If `ENGINE_URL` names an admin console, a model store, or
-  a host with other services on it, those are now in scope for whoever the router serves.
-* **It proxies only a path on your engine, never an address someone names.** A frame that asks for
-  `http://169.254.169.254/latest/meta-data/` — or any absolute URL, an authority, credentials, or a verb
-  outside `GET POST PUT PATCH DELETE HEAD OPTIONS` — is answered with `bad_request_frame` and never dialled
-  (#960). `ENGINE_URL` is the only destination this client will reach: an absolute path would have replaced
-  it, and httpx permits exactly that. The router sends engine paths today, so this is the second gate, not
-  the first — the same reasoning that makes the agent strip cookies (#950). A malformed frame is answered
-  the same way rather than raised: an exception in the receive loop would end the tunnel and fail every
-  other request riding on it. Answer bodies are framed in 4 MiB pieces so an oversized answer cannot push a
-  frame past the size limit the connection is read with and take the whole tunnel down with it.
-* **The destination is fixed at deploy.** The agent reads `ENGINE_URL` once from its runtime
-  environment; the tunnel wire protocol carries no frame that changes a destination, and the
-  `engine_url` the agent reports in its `hello` is never obeyed by the router (it is logged redacted
-  for display only). Changing a server row's `engine_url` on the router therefore cannot retarget a
-  running agent — changing where the agent dials means recreating the container. Any future
-  server-driven retargeting must reopen this ruling (#993).
-* **It holds only so much, and says so.** A request body past **64 MiB** (`TUNNEL_MAX_REQUEST_BODY_BYTES`,
-  if you want a different ceiling) is refused with `body_too_large` and dropped rather than handed to your
-  engine in pieces, and more than **512** open requests at once is refused with `too_many_requests`
-  (#960). Open means held, which includes the requests whose body has already arrived and are waiting on
-  your engine: counting only the ones still accumulating would let a hung engine grow this container with
-  work that had already started. Nothing asked before any of that: the accumulation used to have no
-  ceiling at all, so a peer on the router's side of the wire could grow this container's memory with
-  frames alone. One id is one request: a `req` that reuses an id this connection is still holding — a body
-  on its way, or an answer on its way — is refused with `bad_request_frame` rather than opening a second
-  request wearing the first one's number (#960). A frame that is not JSON, is JSON but not an object, or names a request with something
-  other than an integer — including a `req` or `cancel` whose id is a list, which used to raise — is
-  answered with `bad_frame` or `bad_request_frame`, the same refuse-and-stay-up rule, because a raise here
-  is what took the whole tunnel down.
-* **It tells the router which build it is.** On connect the agent sends the build stamp baked into its
-  image (#626), and the router shows it on the server card. It is your host's own claim, not the router's
-  measurement: nothing about routing or admission reads it, and an agent built outside the publish workflow
-  reports `unknown` rather than guessing. If you would rather that line not be published, build an image
-  that bakes no stamp — the tag disappears, and nothing else about the tunnel changes.
-
----
+- **No secrets stored, no ports opened.** The tunnel token is in the container environment (and on
+  its command line, visible to `docker inspect`, process args, and possibly `/proc/<pid>/environ`).
+  The agent stores no engine key; if the server row has one, the router relays it on each request.
+- **It proxies whatever `ENGINE_URL` answers.** Anything reachable at that URL becomes reachable
+  through your machine to the router's traffic. Point it at the inference endpoint only.
+- **Only a path is dialled, never an address.** A frame carrying an absolute URL, authority,
+  credentials, or a verb outside `GET POST PUT PATCH DELETE HEAD OPTIONS` is answered with
+  `bad_request_frame` and never dialled (#960). `ENGINE_URL` is the only destination; the router sends
+  engine paths, so this is a second gate. Malformed frames get `bad_frame` or `bad_request_frame`
+  without taking down the tunnel. Answer bodies are framed in 4 MiB pieces.
+- **Destination is fixed at deploy.** The agent reads `ENGINE_URL` once; the wire protocol has no frame
+  to change it, and the `engine_url` the agent reports in `hello` is ignored by the router (logged
+  redacted). Changing `engine_url` on the server row does not retarget a running agent — recreate the
+  container instead.
+- **Bounded work (#960).** Request bodies over **64 MiB** (`TUNNEL_MAX_REQUEST_BODY_BYTES`) are refused
+  with `body_too_large`; more than **512** open requests (including those waiting on the engine) are
+  refused with `too_many_requests`; a reused request id is refused with `bad_request_frame`.
+- **It reports its build.** The agent sends the build stamp baked into its image (#626), shown on the
+  server card. It is the host's own claim, not a router measurement, and nothing in routing reads it.
+  An image built outside the publish workflow reports `unknown`. Build without a stamp to omit the tag.
 
 ## 8. Living with it
 
-* **Pin the tag, and check the card.** `latest` makes "which build is this host running" unanswerable
-  from the router's side, and you have no shell on the router to ask. Name a version in the command, then
-  read the **`agent <build>`** tag after the restart (§5). It is the one read that separates a host that
-  restarted onto the new image from one still running the old container — which is the failure an upgrade
-  on a machine you do not administer actually has.
-* **One server row, one machine, one connection.** The token *is* the credential for a row; re-running
-  the same command on a second machine does not add a second server. A server holds **one connection at
-  a time**: when a second tunnel presents the same token, the **newer connection replaces the older
-  one** (#692's ruling) — the replaced connection's in-flight requests fail with *"replaced by a newer
-  connection"* and its socket closes with code 1000. That is what makes a reconnect clean: an agent
-  restarting, or a recreated container taking over, gets the row without waiting for the old connection
-  to time out. The machine stays **online** through the swap: the retired link used to also write its row
-  offline, fail everything parked in that server's queue, drop its conversation pins and close the
-  outbound client the new link was already using, so one agent restarting cost that machine every request
-  in its queue; the handler now checks whether a newer link holds the row before making that call
-  (#960). The failure mode the rule accepts is named: two *different* machines sharing one token is
-  a config error, and the older machine's in-flight work fails as a result — fix it at the source, one
-  token per machine.
-* **Upgrades are your side.** Pull the new tag and recreate the container; there is no state to migrate,
-  because the models, keys and history all live on the router.
-* If your engine loads and unloads models under memory pressure, that is fine and expected — the router
-  re-reads `/v1/models` on its health cycle and stops routing to what has gone.
+- **Pin the tag and check the card.** `latest` makes "which build is this host running" unanswerable
+  from the router side. Pin a version and verify the **`agent <build>`** tag after restart (§5).
+- **One server row, one machine, one connection.** The token is the credential for a row; re-running
+  the same command on a second machine does not create a second server. A second connection with the
+  same token replaces the first (#692): the older connection's in-flight requests fail with *"replaced
+  by a newer connection"* and its socket closes with code 1000. The machine stays online through the
+  swap (#960). Running two different machines on one token is a configuration error.
+- **Upgrades are your side.** Pull the new tag and recreate the container. There is no local state to
+  migrate — models, keys, and history live on the router.
+- If your engine loads and unloads models under memory pressure, the router re-reads `/v1/models` on
+  its health cycle and stops routing to models that disappear.
