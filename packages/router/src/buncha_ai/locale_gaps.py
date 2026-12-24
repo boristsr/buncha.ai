@@ -146,7 +146,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 25_376,
+        Gap("setting help prose", ("button.tip",), 25_464,
             "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -253,7 +253,13 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
               "conversation pins and the residency rule both key on — the sentence it replaces, "
               "\"nothing in routing reads it\", went stale with #868's pins and #439's residency, "
               "and a tooltip that denies a reader's reason to turn the control on is worse than "
-              "none."),
+              "none. Measured 25,464 after #1132: `trusted_proxy_cidrs`'s help now says the "
+              "address to name is where the proxy's connections arrive from — loopback on the "
+              "host network, the Docker bridge gateway through a published port — because the "
+              "127.0.0.1/32 example it carried names an address the published-port shape never "
+              "sees as the peer: Docker's userland proxy rewrites host-local connections to the "
+              "gateway, so that entry trusts nothing and the request log keeps naming one "
+              "address for every caller (measured 2026-12-24)."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",

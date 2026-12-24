@@ -1952,7 +1952,10 @@ network / proxy layer if you need it.
 ```bash
 # Boot-time defaults (JSON lists); or edit them live on the Settings page.
 BUNCHA_AI_IP_ALLOWLIST='["203.0.113.0/24", "198.51.100.7"]'
-BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'   # only when a proxy on this host fronts the router
+# Only when a front proxy fronts the router, and the address is where its connections
+# arrive from: 127.0.0.1/32 on the host network, the Docker bridge gateway through a
+# published port — `docs/deployment.md` § "The client address your front proxy hides"
+# carries both forms.
 ```
 
 ---

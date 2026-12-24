@@ -672,10 +672,18 @@ router.example.com {
 ```
 
 ```bash
-# The router, on the same machine: Caddy is the only peer worth believing.
-# The value is a JSON list, exactly as `BUNCHA_AI_IP_ALLOWLIST` takes one; the Settings page
-# asks for the same entries one per line and stores the same normalized list.
-BUNCHA_AI_TRUSTED_PROXY_CIDRS='["127.0.0.1/32"]'
+# The router, on the same machine: Caddy is the only peer worth believing. The address
+# to name is where Caddy's connections arrive from, and that depends on how the router
+# is published, not on where Caddy runs. The usual shape is a published Docker port
+# (-p 127.0.0.1:8000:8000): Docker's userland proxy rewrites the source of every
+# host-local connection to the bridge gateway, so loopback never appears as the peer
+# and a 127.0.0.1/32 entry trusts nothing (measured 2026-12-24: request-log rows read
+# the gateway address until the entry named it). Ask Docker for the gateway, then list it:
+GW=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+echo "BUNCHA_AI_TRUSTED_PROXY_CIDRS=[\"$GW/32\"]"   # the value is a JSON list, exactly as
+# `BUNCHA_AI_IP_ALLOWLIST` takes one; the Settings page asks for the same entries one per
+# line and stores the same normalized list.
+# A router on the host network instead sees Caddy at loopback, and 127.0.0.1/32 is right.
 ```
 
 Caddy in another container is the same edit with Caddy's own address instead of loopback — inside a
@@ -687,8 +695,9 @@ of a listed CDN yields Caddy's address, not the caller's.
 
 **What listing an entry buys, and what it costs.** Every address-based control now keys on the value
 the header supplied, so a range that strangers sit inside is a range where they can choose the address
-your sign-in cap, allow list and request log use. List the proxy, not the planet: `127.0.0.1/32` or one
-container address, not `0.0.0.0/0`. The list is security posture (#279, #443) for that reason, which is
+your sign-in cap, allow list and request log use. List the proxy's arrival address, not the planet: a
+single `/32` — loopback on the host network, the bridge gateway through a published port, or one
+container address — not `0.0.0.0/0`. The list is security posture (#279, #443) for that reason, which is
 also why a config document that *adds* an entry is refused by `POST /admin/api/v1/config` without an
 acknowledgement, while one that clears it applies.
 
