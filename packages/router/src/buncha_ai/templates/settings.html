@@ -206,7 +206,15 @@
           {% if public_lax.cookie_secure_off %}{% trans %}Secure cookies are off while public_url is https://{% endtrans %}. {% endif %}
           {% if public_lax.engine_secret_unset %}{% trans %}BUNCHA_AI_ENGINE_SECRET is unset{% endtrans %}. {% endif %}
           {% if public_lax.session_secret_unset %}{% trans %}BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart){% endtrans %}. {% endif %}
-          {% if public_lax.public_signup_open %}{% trans %}public signup is open with no invite gate{% endtrans %}.{% endif %}
+          {% if public_lax.signup_ungated %}{% trans %}public signup is open with auto-approve on, so new accounts are created with no approval step{% endtrans %}.{% endif %}
+        </p>
+      {% endif %}
+      {# #1123: a gated signup is not a lax condition — the approval hold on the Users page is the
+         gate. It gets one calm line here rather than a bullet in the banner above, and never the
+         startup WARNING. The wording is the maintainer's. #}
+      {% if public_lax.signup_gated %}
+        <p class="flash flash-info" role="status">
+          {% trans %}Public sign-ups are enabled, but new accounts require approval.{% endtrans %}
         </p>
       {% endif %}
       {# #719: the pointer an operator reads before moving one of these keys. The link's visible text is

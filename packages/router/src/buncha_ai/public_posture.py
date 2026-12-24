@@ -12,7 +12,11 @@ non-private host:
 * `cookie_secure` is off while `public_url` is `https://`;
 * `engine_secret` is unset (upstream keys ride the session secret, and vanish with an ephemeral one);
 * `session_secret` is unset (the router minted an ephemeral one; sessions die on restart);
-* `allow_public_signup` is on, so visitors can submit signup requests without an invite gate.
+* `allow_public_signup` is on **with `signup_auto_approve` on** — new accounts are created with no
+  approval step at all. #1123: a gated signup (auto-approve off, every new account waits for an
+  admin on the Users page) is not lax; it gets a calm informational line on the posture card
+  instead, and never the startup WARNING. The first wording of this check called a gated signup
+  "no invite gate", which was false for every box whose default posture the ruling keeps.
 """
 from __future__ import annotations
 
@@ -66,11 +70,22 @@ class PublicPosture:
     engine_secret_unset: bool = False
     session_secret_unset: bool = False
     public_signup_open: bool = False
+    signup_auto_approve: bool = False
+
+    @property
+    def signup_ungated(self) -> bool:
+        """Signup open **and** auto-approved: a visitor becomes an account with no human step (#1123)."""
+        return self.public_signup_open and self.signup_auto_approve
+
+    @property
+    def signup_gated(self) -> bool:
+        """Signup open but held for admin approval — the gated case is informational, not lax (#1123)."""
+        return self.public_signup_open and not self.signup_auto_approve
 
     @property
     def any(self) -> bool:
         return bool(self.cookie_secure_off or self.engine_secret_unset
-                    or self.session_secret_unset or self.public_signup_open)
+                    or self.session_secret_unset or self.signup_ungated)
 
     def issues(self) -> list[str]:
         out: list[str] = []
@@ -80,8 +95,9 @@ class PublicPosture:
             out.append("engine_secret is unset — set BUNCHA_AI_ENGINE_SECRET so stored upstream keys do not ride the session secret")
         if self.session_secret_unset:
             out.append("session_secret is unset (ephemeral) — set BUNCHA_AI_SESSION_SECRET so sessions survive restarts")
-        if self.public_signup_open:
-            out.append("allow_public_signup is on with no invite gate — turn it off to require invite codes")
+        if self.signup_ungated:
+            out.append("allow_public_signup is on with signup_auto_approve on — new accounts are created with no approval step; "
+                       "turn auto-approve off so each new account waits for an admin on the Users page")
         return out
 
 
@@ -97,6 +113,7 @@ def inspect_public_posture(settings: Settings) -> PublicPosture:
         session_secret_unset=bool(settings.session_secret_is_ephemeral
                                   or not settings.session_secret),
         public_signup_open=bool(settings.allow_public_signup),
+        signup_auto_approve=bool(settings.signup_auto_approve),
     )
 
 
