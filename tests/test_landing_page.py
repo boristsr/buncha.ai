@@ -1,9 +1,11 @@
 """Public landing page + instance branding (#45).
 
-Anonymous visitors to `/` get a sales-pitch landing page (login / sign-up entry points, a repo
-link, and image placeholders) instead of being bounced to the login form. An admin can set a
-`server_name` (shown before the project name in the header and on the landing page) on the
-Settings page. The repository link is a fixed source constant (#73), not an instance setting.
+Anonymous visitors to `/` get a landing page modelled on the project website (buncha.ai): the hero
+with login and sign-up buttons, the hardware and agent stories, the routing features, the shared-pool
+and tunnel sections, quickstart, FAQ and the footer. The public header stays the app's shared top bar,
+and the website's demo video is intentionally not copied yet. An admin can set a `server_name` (shown
+before the project name in the header and on the landing page) on the Settings page. The repository
+link is a fixed source constant (#73), not an instance setting.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 
 # Code defaults (env_file is disabled in conftest). The repo link is a fixed source constant.
 DEFAULT_REPO = REPO_URL
-TAGLINE = "One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in front of all your inference engines."
+HERO = "Share your AI."
 
 
 def _ensure_admin() -> None:
@@ -79,8 +81,11 @@ def test_anonymous_root_renders_landing_page():
     with TestClient(app) as c:
         r = c.get("/")
     assert r.status_code == 200
-    assert TAGLINE in r.text
-    assert "What it does" in r.text
+    assert HERO in r.text
+    assert "You already own the hardware" in r.text
+    assert "Routing that knows your fleet" in r.text
+    assert "Quickstart" in r.text
+    assert "FAQ" in r.text
     # Login / sign-up entry points are present on the page body, not just the side nav.
     assert 'href="/login"' in r.text
     assert 'href="/signup"' in r.text
@@ -92,7 +97,7 @@ def test_landing_page_links_the_project_repo_by_default():
     with TestClient(app) as c:
         r = c.get("/")
     assert DEFAULT_REPO in r.text
-    assert "View the project repository" in r.text
+    assert "Read the code" in r.text
 
 
 def test_landing_repo_link_is_a_button():
@@ -118,90 +123,37 @@ def test_logged_out_side_nav_has_home_link():
     assert 'href="/signup"' in nav
 
 
-def test_landing_page_has_image_placeholders_with_alt_text():
-    """Screenshot boxes carry the alt text describing what each image will show."""
-    with TestClient(app) as c:
-        r = c.get("/")
-    assert "img-placeholder" in r.text
-    for alt in (
-        "Dashboard: live server status",
-        "Virtual models: an ordered model pool",
-        "Servers: register a tunnel server",
-        "Analytics: request usage broken down by user",
-    ):
-        assert alt in r.text
-
-
-def test_landing_page_has_animated_background():
-    """#77: the landing page renders a behind-content animated background — a dense node-link
-    network (varied-size nodes + wires + data-flow orbs on a subset of edges), filled geometric
-    shapes, and soft radial-gradient glows, in the app's blue accent — landing-only, with motion
-    gated behind prefers-reduced-motion."""
+def test_landing_page_follows_the_project_website_sections():
+    """The page carries the project website's story and its section anchors, scoped to the landing."""
     with TestClient(app) as c:
         html = c.get("/").text
-    # The background layer and its geometry are present and hidden from assistive tech.
-    assert 'class="landing-bg"' in html
-    assert 'aria-hidden="true"' in html
-    assert 'class="landing-geo"' in html
-    assert "landing-glow" in html
-    # #813: the shared topbar's locale flag is an inline SVG with `<rect>` and `<circle>` in
-    # `base.html`, so it appears on every page. The geometry rules below are about the landing
-    # background's own artwork (#77), not the chrome around it — reading the whole page would let
-    # the flag trip the no-rect rule and inflate the node counts.
-    bg = html.split('class="landing-bg"', 1)[1].split("</div>", 1)[0]
-    # Dense network: many nodes (cores + halos) and many wires, plus the data-flow orb layer.
-    assert bg.count("<circle") >= 30
-    assert bg.count("<line") >= 50
-    assert 'class="geo-flow"' in bg
-    # Orbs were reduced to a subset of the wires (18 of 36) to cut per-frame paint.
-    assert 12 <= bg.count('pathLength="100"') <= 20
-    assert bg.count('pathLength="100"') < bg.count("<line")
-    # Trails were removed (they looked off and cost extra animated lines).
-    assert 'class="geo-trail"' not in bg
-    # Halos are a gradient def, not a blur filter.
-    assert "<radialGradient" in bg and 'id="haloGrad"' in bg
-    # Nodes have a clear size hierarchy: large hubs and small minor nodes.
-    assert '<circle cx="430" cy="420" r="19"' in bg   # a large hub core
-    assert '<circle cx="300" cy="90" r="5"' in bg     # a tiny minor-node core
-    # Filled shapes (triangles + hexagon); the old wireframe boxes are gone.
-    assert bg.count("<polygon") >= 3
-    assert "<rect" not in bg
-    # Landing-only: the login page has no animated background layer.
+    for section in ("why", "agents", "pool", "share", "teams", "private", "ops", "quickstart", "faq"):
+        assert f'id="{section}"' in html, section
+    assert "landing-features" in html
+    assert html.count('class="landing-feature"') == 6
+    assert "landing-steps" in html
+    assert html.count("<details>") >= 8
+    assert "landing-term" in html
+    # The website's demo video is deliberately not copied yet.
+    assert "<video" not in html
+    assert "llm-switching" not in html and "poster-thrashing" not in html
+    # The old animated background and screenshot placeholders are gone.
+    assert "landing-bg" not in html
+    assert "img-placeholder" not in html
+    # Landing-only: the login page has none of this copy or styling hooks.
     with TestClient(app) as c:
-        assert "landing-bg" not in c.get("/login").text
+        login = c.get("/login").text
+    assert 'class="landing"' not in login
+    assert HERO not in login
 
-    # CSS: static geometry styles are always present, and the motion lives inside a
-    # prefers-reduced-motion: no-preference media query (so opting out keeps shapes visible but
-    # static and hides the flow orbs).
+
+def test_landing_styles_are_scoped_to_the_landing_page():
     css = TestClient(app).get("/static/style.css").text
-    assert ".landing-geo .node-cores circle { fill:" in css
-    assert ".landing-geo .node-halos circle { fill: url(#haloGrad)" in css   # gradient, not blur
-    assert ".landing-geo .geo-flow line {" in css          # orb hidden (opacity 0) by default
-    assert ".landing-hero, .landing-features, .landing-shots { position: relative; z-index: 1; }" in css
-    assert "@keyframes landing-geo-drift" in css
-    assert "@keyframes landing-node-pulse" in css
-    assert "@keyframes landing-flow" in css
-    # Palette: the background reuses the app's blue accent (--accent); no separate green theme.
-    assert "--landing-accent" not in css
-    assert "background: #000" not in css
-    assert ".landing-geo .node-cores circle { fill: var(--accent)" in css
-    assert ".landing-geo .geo-edges line { stroke: var(--accent)" in css
-    # glow-a takes its blue from the theme token (#153); the dark palette defines that token as
-    # the app's blue, so the #77 palette intent (blue accent, no separate green theme) still holds.
-    assert "rgba(var(--accent-rgb), 0.20)" in css          # blue glow-a, themed via --accent-rgb
-    assert "--accent-rgb: 79,140,255" in css               # dark default = the app's blue
-    assert "rgba(126,86,255,0.15)" in css                  # purple glow-b
-    # Perf: the expensive blur filters are gone (gradients replace them).
-    assert "blur(7px)" not in css
-    assert "blur(34px)" not in css
-    gate = css.index("@media (prefers-reduced-motion: no-preference)", css.index("landing-node-pulse"))
-    window = css[gate:gate + 1600]
-    assert ".geo-net { animation: landing-geo-drift" in window
-    assert ".node-halos circle { animation: landing-node-pulse" in window
-    # Orbs: a bright head-dot dash animated as four offset waves.
-    assert ".geo-flow line {" in window and "stroke-dasharray: 3 97" in window
-    assert "animation: landing-flow" in window
-    assert "animation-delay: 0.85s" in window
+    assert ".landing-page { max-width: 880px; }" in css
+    assert ".landing-page .landing-hero" in css
+    assert ".landing-faq details" in css
+    assert "landing-bg" not in css
+    assert "@keyframes landing-" not in css
 
 
 def test_authenticated_root_still_renders_the_dashboard():
@@ -211,7 +163,7 @@ def test_authenticated_root_still_renders_the_dashboard():
         _login(c)
         r = c.get("/")
     assert r.status_code == 200
-    assert TAGLINE not in r.text          # landing-only copy is absent
+    assert HERO not in r.text             # landing-only copy is absent
     assert "Create an account" not in r.text
     assert "Sign out" in r.text           # authenticated nav is present
 
@@ -243,8 +195,8 @@ def test_server_name_shows_before_the_project_name():
         assert "buncha" in brand
         assert brand.index("Acme Inference") < brand.index("buncha")
         assert "brand-sep" in brand
-        # The landing hero uses the instance name as its title.
-        assert "Acme Inference" in r.text
+        # The landing page shows the instance name in its hero.
+        assert 'class="landing-instance">Acme Inference' in r.text
     finally:
         asyncio.run(reset_runtime_settings())
 

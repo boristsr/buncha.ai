@@ -867,8 +867,8 @@ like this:
 `--reauthor` is the switch #388 introduced, narrowed by #565: without it a change of flavour could
 never reach a committed catalog, because every entry is "settled". With it, every entry **this tool
 authored** — carrying `# authored-by:` — is re-authored, and only those. A person's settled entry is
-never overwritten: that rule is #353's, binds for a person-translated locale, and the hero sentence
-below survives `--reauthor` untouched because it carries no marker.
+never overwritten: that rule is #353's, binds for a person-translated locale, and the hand-written
+landing-page copy below survives `--reauthor` untouched because it carries no marker.
 
 **Two permissions a brief declares by id, and only by id.** A flavour locale's cheapest wrong
 answer is the English with a decoration word bolted on (`Error rate, matey`) — it refuses nothing
@@ -916,10 +916,9 @@ all three asks nearly always repeat one failure — the model copies the line, i
 copy, and copies it again — and changing only the feedback usually reproduces the copy; moving the
 sampler is the one other thing the retry carries.
 
-**One entry in the Pirate catalog was not written by the model.** The landing page's hero sentence
-came back as the English with `arrr` or with its `<strong>` markers dropped on nine asks in a row.
-`--reauthor` cannot lose an entry, so it was written by hand once and marked in the file with a
-comment saying so. #565 made that absence load-bearing: the entry carries no `# authored-by:`
+**The landing page copy in the Pirate catalog was written by hand.** The earlier hero sentence came
+back as the English with `arrr` or with its markup dropped on nine asks in a row, so the refreshed
+landing copy was written by hand and each entry is marked in the file with a comment saying so. #565 made that absence load-bearing: the entry carries no `# authored-by:`
 marker, so `--reauthor` reads it as a person's and leaves it alone, and
 `test_the_one_line_a_person_wrote_says_so_beside_itself` keeps the comment in place.
 

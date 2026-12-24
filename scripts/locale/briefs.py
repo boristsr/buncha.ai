@@ -251,8 +251,8 @@ PIRATE = Brief(
         "# Pirate English (pir) — LLM-AUTHORED by scripts/locale/author.py (#498), from the English\n"
         "# corpus, with every answer checked by code before it was written. Do not hand-edit: re-run\n"
         "# the author and review the diff. An entry with a msgstr and no fuzzy flag is kept as it\n"
-        "# stands; anything else is translated again from the message id. The one line a person wrote\n"
-        "# by hand, because the author refused it nine times, carries a comment saying so."
+        "# stands; anything else is translated again from the message id. The landing page copy a\n"
+        "# person wrote by hand carries a comment saying so."
     ),
 )
 

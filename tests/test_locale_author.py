@@ -1417,7 +1417,7 @@ def test_a_fuzzy_entry_nobody_marked_is_left_for_its_person():
 def test_reauthor_re_authors_only_what_the_tool_marked():
     """`--reauthor` is the flavour pass (#388), and it may not touch what a person wrote.
 
-    The landing page's hero sentence is unmarked by hand, so a `--reauthor` run passes over it.
+    The hand-written landing page copy is unmarked by hand, so a `--reauthor` run passes over it.
     Selecting everything — the old reading — would overwrite it and stamp the tool's marker on a
     sentence a person wrote, mis-claiming its provenance in the one file that records it.
     """

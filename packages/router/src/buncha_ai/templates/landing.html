@@ -1,214 +1,350 @@
 {% extends "base.html" %}
+{% from "_icons.html" import flag_au %}
 {% block title %}{% if server_name %}{{ server_name }} — {% endif %}buncha.ai{% endblock %}
+{% block main_class %}landing-page{% endblock %}
 {% block content %}
-  {# #77: landing-only animated background — a dense node-link network motif (on-theme for a
-     router), drifting filled geometric shapes, and blurred accent glows. Nodes are solid, slightly
-     blurred cores of varied sizes (major hubs down to minor nodes) that hide the wires behind them,
-     each ringed by a larger pulsing blurred halo. aria-hidden, pointer-events none, painted behind
-     the content (see .landing-* z-index in style.css). All motion is gated behind prefers-reduced-motion. #}
-  <div class="landing-bg" aria-hidden="true">
-    <span class="landing-glow landing-glow-a"></span>
-    <span class="landing-glow landing-glow-b"></span>
-    <svg class="landing-geo" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" focusable="false">
-      {# #77: halos use a radial-gradient fill instead of a blur filter — visually a soft glow
-         disc, but far cheaper to animate (no per-frame filter re-rasterisation). #}
-      <defs>
-        <radialGradient id="haloGrad">
-          <stop offset="0" class="halo-core"/>
-          <stop offset="55%" class="halo-mid"/>
-          <stop offset="100%" class="halo-edge"/>
-        </radialGradient>
-      </defs>
-      <g class="geo geo-net">
-        <g class="geo-edges">
-          <line x1="120" y1="150" x2="300" y2="90"/>
-          <line x1="120" y1="150" x2="250" y2="300"/>
-          <line x1="300" y1="90" x2="470" y2="200"/>
-          <line x1="300" y1="90" x2="620" y2="120"/>
-          <line x1="250" y1="300" x2="470" y2="200"/>
-          <line x1="250" y1="300" x2="430" y2="420"/>
-          <line x1="250" y1="300" x2="300" y2="560"/>
-          <line x1="470" y1="200" x2="620" y2="120"/>
-          <line x1="470" y1="200" x2="640" y2="340"/>
-          <line x1="620" y1="120" x2="820" y2="220"/>
-          <line x1="430" y1="420" x2="640" y2="340"/>
-          <line x1="430" y1="420" x2="520" y2="600"/>
-          <line x1="430" y1="420" x2="300" y2="560"/>
-          <line x1="640" y1="340" x2="820" y2="220"/>
-          <line x1="640" y1="340" x2="900" y2="420"/>
-          <line x1="640" y1="340" x2="720" y2="520"/>
-          <line x1="820" y1="220" x2="980" y2="140"/>
-          <line x1="820" y1="220" x2="900" y2="420"/>
-          <line x1="980" y1="140" x2="1080" y2="300"/>
-          <line x1="1080" y1="300" x2="900" y2="420"/>
-          <line x1="1080" y1="300" x2="1060" y2="560"/>
-          <line x1="900" y1="420" x2="720" y2="520"/>
-          <line x1="900" y1="420" x2="900" y2="640"/>
-          <line x1="720" y1="520" x2="520" y2="600"/>
-          <line x1="720" y1="520" x2="660" y2="700"/>
-          <line x1="720" y1="520" x2="900" y2="640"/>
-          <line x1="520" y1="600" x2="300" y2="560"/>
-          <line x1="520" y1="600" x2="420" y2="720"/>
-          <line x1="300" y1="560" x2="180" y2="640"/>
-          <line x1="180" y1="640" x2="420" y2="720"/>
-          <line x1="420" y1="720" x2="660" y2="700"/>
-          <line x1="660" y1="700" x2="900" y2="640"/>
-          <line x1="900" y1="640" x2="1060" y2="560"/>
-          <line x1="1060" y1="560" x2="1040" y2="700"/>
-          <line x1="900" y1="640" x2="1040" y2="700"/>
-          <line x1="660" y1="700" x2="520" y2="600"/>
-        </g>
-        {# #77: data-flow orbs — a bright round head dot traces along a representative SUBSET of
-           the wires (18 of 36) via an animated stroke-dash; pathLength=100 normalises every edge so
-           exactly one orb crosses per cycle regardless of real length. Fewer orbs means less
-           per-frame paint, and links that carry no traffic read as a real network. Painted over the
-           wires but under the node cores, so orbs vanish into nodes. Hidden under reduced-motion. #}
-        <g class="geo-flow">
-          <line pathLength="100" x1="120" y1="150" x2="250" y2="300"/>
-          <line pathLength="100" x1="250" y1="300" x2="470" y2="200"/>
-          <line pathLength="100" x1="250" y1="300" x2="430" y2="420"/>
-          <line pathLength="100" x1="470" y1="200" x2="640" y2="340"/>
-          <line pathLength="100" x1="620" y1="120" x2="820" y2="220"/>
-          <line pathLength="100" x1="430" y1="420" x2="640" y2="340"/>
-          <line pathLength="100" x1="430" y1="420" x2="520" y2="600"/>
-          <line pathLength="100" x1="640" y1="340" x2="900" y2="420"/>
-          <line pathLength="100" x1="640" y1="340" x2="720" y2="520"/>
-          <line pathLength="100" x1="820" y1="220" x2="900" y2="420"/>
-          <line pathLength="100" x1="980" y1="140" x2="1080" y2="300"/>
-          <line pathLength="100" x1="1080" y1="300" x2="1060" y2="560"/>
-          <line pathLength="100" x1="900" y1="420" x2="720" y2="520"/>
-          <line pathLength="100" x1="720" y1="520" x2="520" y2="600"/>
-          <line pathLength="100" x1="520" y1="600" x2="420" y2="720"/>
-          <line pathLength="100" x1="300" y1="560" x2="180" y2="640"/>
-          <line pathLength="100" x1="660" y1="700" x2="900" y2="640"/>
-          <line pathLength="100" x1="1060" y1="560" x2="1040" y2="700"/>
-        </g>
-        {# #77: nodes have a clear size hierarchy — a few large hubs, medium nodes, and small/tiny
-           minor nodes — so the mesh reads as a real network rather than uniform dots. Halo = 2x core. #}
-        <g class="node-halos">
-          <circle cx="120" cy="150" r="14"/>
-          <circle cx="300" cy="90" r="10"/>
-          <circle cx="250" cy="300" r="32"/>
-          <circle cx="470" cy="200" r="18"/>
-          <circle cx="620" cy="120" r="12"/>
-          <circle cx="430" cy="420" r="38"/>
-          <circle cx="640" cy="340" r="30"/>
-          <circle cx="820" cy="220" r="16"/>
-          <circle cx="980" cy="140" r="10"/>
-          <circle cx="1080" cy="300" r="26"/>
-          <circle cx="900" cy="420" r="34"/>
-          <circle cx="720" cy="520" r="28"/>
-          <circle cx="520" cy="600" r="20"/>
-          <circle cx="300" cy="560" r="14"/>
-          <circle cx="180" cy="640" r="22"/>
-          <circle cx="420" cy="720" r="10"/>
-          <circle cx="660" cy="700" r="16"/>
-          <circle cx="900" cy="640" r="24"/>
-          <circle cx="1060" cy="560" r="12"/>
-          <circle cx="1040" cy="700" r="18"/>
-        </g>
-        <g class="node-cores">
-          <circle cx="120" cy="150" r="7"/>
-          <circle cx="300" cy="90" r="5"/>
-          <circle cx="250" cy="300" r="16"/>
-          <circle cx="470" cy="200" r="9"/>
-          <circle cx="620" cy="120" r="6"/>
-          <circle cx="430" cy="420" r="19"/>
-          <circle cx="640" cy="340" r="15"/>
-          <circle cx="820" cy="220" r="8"/>
-          <circle cx="980" cy="140" r="5"/>
-          <circle cx="1080" cy="300" r="13"/>
-          <circle cx="900" cy="420" r="17"/>
-          <circle cx="720" cy="520" r="14"/>
-          <circle cx="520" cy="600" r="10"/>
-          <circle cx="300" cy="560" r="7"/>
-          <circle cx="180" cy="640" r="11"/>
-          <circle cx="420" cy="720" r="5"/>
-          <circle cx="660" cy="700" r="8"/>
-          <circle cx="900" cy="640" r="12"/>
-          <circle cx="1060" cy="560" r="6"/>
-          <circle cx="1040" cy="700" r="9"/>
-        </g>
-      </g>
-      <g class="geo geo-tri"><polygon points="90,540 220,540 155,410"/></g>
-      <g class="geo geo-hex"><polygon points="1070,150 1035,210.6 965,210.6 930,150 965,89.4 1035,89.4"/></g>
-      <g class="geo geo-tri-b"><polygon points="700,90 770,200 630,200"/></g>
-      <g class="geo geo-tri-c"><polygon points="470,760 540,650 400,650"/></g>
-    </svg>
+  <div class="landing">
+    <section class="landing-hero">
+      {% if server_name %}<p class="landing-instance">{{ server_name }}</p>{% endif %}
+      <p class="landing-kicker">{% trans %}self-hosted · no message contents logged · no telemetry{% endtrans %}</p>
+      <h1 class="landing-title">{% trans %}Share your AI.{% endtrans %}</h1>
+      <p class="landing-lede">
+        {% trans trimmed %}buncha.ai is a self-hosted reverse proxy and router that sits in front of every inference
+        server you and your group own and points your apps at one OpenAI-compatible endpoint. Pool the
+        garage server, the cloud GPU, and the gaming rig with colleagues, friends, and family, and
+        everyone gets extra capacity for their bursts. Your hardware stays yours: your requests get
+        priority on your own machines, and you only donate idle capacity.{% endtrans %}
+      </p>
+      <div class="landing-actions">
+        <a class="btn btn-primary" href="/login">{% trans %}Log in{% endtrans %}</a>
+        <a class="btn" href="/signup">{% trans %}Create an account{% endtrans %}</a>
+        {% if repo_url %}<a class="btn landing-repo" href="{{ repo_url }}">{% trans %}Read the code{% endtrans %}</a>{% endif %}
+      </div>
+      <div class="landing-term" role="img"
+           aria-label="{{ _('Terminal example: pointing an OpenAI client at a buncha.ai instance') }}">
+        <div class="landing-term-bar"><span></span><span></span><span></span></div>
+        <pre><code><span class="c"># any OpenAI SDK works</span>
+client = OpenAI(base_url=<span class="s">"https://example.buncha.ai/v1"</span>, api_key=<span class="s">"bk_..."</span>)
+
+<span class="c"># virtual models are prefixed with the owner's username</span>
+resp = client.chat.completions.create(
+    model=<span class="s">"user1/qwen4"</span>,
+    messages=[{<span class="s">"role"</span>: <span class="s">"user"</span>, <span class="s">"content"</span>: <span class="s">"hello"</span>}],
+)</code></pre>
+      </div>
+    </section>
+
+    <section class="landing-section" id="why">
+      <h2>{% trans %}You already own the hardware{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans trimmed %}llama.cpp, Strata, vLLM, LM Studio, oMLX: these engines run genuinely good
+        models on machines people already have. What they don't do is work together. Every engine is
+        its own endpoint, models come and go as boxes reboot, and a single-slot server falls apart the
+        moment more than one agent wants it.{% endtrans %}
+      </p>
+      <p>
+        {% trans trimmed %}buncha.ai is the missing layer that makes your engines work together. It's
+        a router, not an inference engine: it runs no models, it only routes requests to the engines
+        you already have. Just one async Python process and a SQLite file. No cluster, no Kubernetes,
+        no GPU scheduling service. It runs anywhere you'd run a lightweight Docker container, and
+        your engines stay exactly where they are.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="agents">
+      <h2>{% trans %}Agents don't mix well with one-slot servers{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans trimmed %}Here's the problem every self-hoster hits. Two agents share one server. Each
+        turn, the server re-prefills the whole conversation and often re-loads the model: 30 seconds
+        of setup for 2 seconds of answer. Interleave them and the server is 100% busy doing
+        setup.{% endtrans %}
+      </p>
+      <p>
+        {% trans trimmed %}buncha.ai holds each conversation on the machine that already has it warm,
+        batches requests for the same model, and pins follow-ups to the server holding their KV cache.
+        Same hardware, same window, several times the responses.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="pool">
+      <h2>{% trans %}Routing that knows your fleet{% endtrans %}</h2>
+      <div class="landing-features">
+        <article class="landing-feature">
+          <h3>{% trans %}Goes where the model already is{% endtrans %}</h3>
+          <p>{% trans trimmed %}Reloading a big model can take over a minute. The router knows which
+            models are actually loaded and sends your request to a machine that already has it. If no
+            available machine has it loaded, it tells your app to wait a moment instead of letting it
+            hang or time out.{% endtrans %}</p>
+        </article>
+        <article class="landing-feature">
+          <h3>{% trans %}Virtual models{% endtrans %}</h3>
+          <p>{% trans trimmed %}Pool several machines under one name, prefixed with the owner's
+            username, so <code>user1/qwen4</code> might be three boxes from three people, or a group
+            profile like <code>team/fast</code>. Each request goes to whichever member of the pool can
+            serve it. Swap hardware or models without touching a single client
+            config.{% endtrans %}</p>
+        </article>
+        <article class="landing-feature">
+          <h3>{% trans %}Priorities that mean something{% endtrans %}</h3>
+          <p>{% trans trimmed %}Background jobs and bulk agents get low-priority keys; your chat
+            sessions get high. Under load, your requests go first, and on your own hardware, yours
+            always win. Work already in progress is never killed to make room for something
+            newer.{% endtrans %}</p>
+          <ul class="landing-mini-list">
+            <li><span class="landing-pri landing-pri-high">{% trans %}high{% endtrans %}</span> {% trans %}chat sessions{% endtrans %}</li>
+            <li><span class="landing-pri landing-pri-med">{% trans %}medium{% endtrans %}</span> {% trans %}agents{% endtrans %}</li>
+            <li><span class="landing-pri landing-pri-low">{% trans %}low{% endtrans %}</span> {% trans %}background tasks &amp; bulk jobs{% endtrans %}</li>
+          </ul>
+        </article>
+        <article class="landing-feature">
+          <h3>{% trans %}Fails over quietly{% endtrans %}</h3>
+          <p>{% trans trimmed %}If a server dies before it answers, the request quietly retries on the
+            next machine with the same model, and no error reaches your app. And long generations stay
+            connected, so a ten-minute reasoning turn doesn't get cut off by a proxy's idle
+            timeout.{% endtrans %}</p>
+        </article>
+        <article class="landing-feature">
+          <h3>{% trans %}Remembers what served you{% endtrans %}</h3>
+          <p>{% trans trimmed %}Follow-up requests go back to the machine that already has your
+            conversation loaded, so multi-turn work stays fast. For apps that keep state on the server,
+            the router routes follow-ups to exactly the right machine, or says so honestly instead of
+            losing your conversation.{% endtrans %}</p>
+        </article>
+        <article class="landing-feature">
+          <h3>{% trans %}Routes by real performance{% endtrans %}</h3>
+          <p>{% trans trimmed %}Every server is scored on what it has actually done: how fast it
+            generates, how quickly it starts answering, how much headroom it has. A machine that
+            handles a burst well earns more traffic.{% endtrans %}</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="landing-section" id="share">
+      <h2>{% trans %}A shared pool, with priority on your own hardware{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans trimmed %}When you or your friends join an instance and share your servers, their
+        idle rigs absorb your bursts of requests, and your machine returns the favour when yours is
+        idle. The rules are simple:{% endtrans %}
+      </p>
+      <ul class="landing-plain-list">
+        <li>{% trans %}Your requests get priority on your own hardware, always.{% endtrans %}</li>
+        <li>{% trans %}You donate idle capacity. When you need your machine back, it's back.{% endtrans %}</li>
+        <li>{% trans %}Sharing is per-server: everyone, specific people, or just you.{% endtrans %}</li>
+        <li>{% trans %}For sensitive work, generate a privacy-mode key that never leaves your own servers.{% endtrans %}</li>
+        <li>{% trans %}Opt-in leaderboards show who's contributing, if your instance wants that.{% endtrans %}</li>
+      </ul>
+      <p>
+        {% trans trimmed %}Separate accounts keep keys, servers, and analytics apart. Signups are
+        invite-gated: an instance is a private club, not an open relay.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="teams">
+      <h2>{% trans %}Bigger pools than your friend group{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans trimmed %}The same idea scales up. A studio with a rack of GPUs, a lab with
+        departmental servers, a company whose teams each bought their own hardware: buncha.ai turns
+        that sprawl into one endpoint with sane accounting. Whose machine served which request, what
+        it cost, who gets priority when the queue fills: all visible, all configurable per user and
+        per key.{% endtrans %}
+      </p>
+      <p>
+        {% trans trimmed %}And it runs entirely inside your network if you'd rather it never touch the
+        internet. A LAN-only instance is a supported deployment; nothing requires a public address.
+        Going public is also supported and enables the sharing features: friends and colleagues
+        connecting their rigs from anywhere, tunnel agents dialing home, and leaderboards if your
+        group wants them.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="private">
+      <h2>{% trans %}Gaming rigs behind NAT join in seconds{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans trimmed %}Most self-hosted boxes live behind a home firewall, and the usual answers
+        (port forwarding, VPNs, tunnel services) are all annoying or insecure. buncha.ai ships a tiny
+        tunnel agent:{% endtrans %}
+      </p>
+      <ul class="landing-plain-list">
+        <li>{% trans %}One Docker command, generated by the admin panel, copy-pasted on the server.{% endtrans %}</li>
+        <li>{% trans %}The tunnel agent dials <em>out</em> over TLS. No open ports, no public IP, no VPN.{% endtrans %}</li>
+        <li>{% trans %}The engine is never publicly reachable; traffic only flows down the tunnel.{% endtrans %}</li>
+        <li>{% trans %}Per-server tokens, revocable instantly. Server reboots are just reconnects.{% endtrans %}</li>
+      </ul>
+      <p>
+        {% trans trimmed %}Directly reachable servers skip the tunnel agent entirely: a VPS, or a
+        machine on the same LAN as the router. The router dials those directly. You can use a VPN such
+        as Tailscale instead if preferred.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="ops">
+      <h2>{% trans %}Easy to operate, ready for agents{% endtrans %}</h2>
+      <div class="landing-two-col">
+        <ul class="landing-plain-list">
+          <li>{% trans %}Python, FastAPI, SQLite. One process, one database file.{% endtrans %}</li>
+          <li>{% trans %}Docker Compose, or run it directly with <code>uv</code>.{% endtrans %}</li>
+          <li>{% trans trimmed %}Caddy, nginx, or Coolify's Traefik in front for TLS, or let it
+            provision Let's Encrypt itself.{% endtrans %}</li>
+          <li>{% trans trimmed %}Admin panel for keys, servers, and analytics; a REST API and MCP
+            server so an AI agent can configure the whole thing for you.{% endtrans %}</li>
+        </ul>
+        <ul class="landing-plain-list">
+          <li>{% trans trimmed %}No message contents are ever logged: not prompts, not responses. No
+            telemetry, ever. Usage analytics (request counts, tokens, timings) are kept so the instance
+            owner can see what the pool is doing.{% endtrans %}</li>
+          <li>{% trans trimmed %}Works with anything OpenAI-compatible; tested against DeepSeek as an
+            upstream provider.{% endtrans %}</li>
+          <li>{% trans %}Experimental Anthropic-compatible API (not thoroughly tested yet).{% endtrans %}</li>
+          <li>{% trans flag=flag_au() %}Developed in Australia {{ flag }} in public, on GitHub.{% endtrans %}</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="landing-section" id="quickstart">
+      <h2>{% trans %}Quickstart{% endtrans %}</h2>
+      <p class="landing-section-lede">
+        {% trans repo=repo_url %}Four steps to a running router. The full guide lives in the <a href="{{ repo }}/tree/main/docs">docs on GitHub</a>.{% endtrans %}
+      </p>
+      <ol class="landing-steps">
+        <li>
+          <h3>{% trans %}Run the router{% endtrans %}</h3>
+          <p>{% trans trimmed %}Docker Compose is the recommended path; the main deployment runs under
+            Coolify. Standalone TLS with Let's Encrypt is a compose profile away.{% endtrans %}</p>
+          <div class="landing-term" role="img"
+               aria-label="{{ _('Terminal: clone and start with docker compose') }}">
+            <div class="landing-term-bar"><span></span><span></span><span></span></div>
+            <pre><code><span class="c"># clone, then</span>
+git clone {{ repo_url }}
+cd buncha.ai
+docker compose up -d</code></pre>
+          </div>
+        </li>
+        <li>
+          <h3>{% trans %}Add your inference servers{% endtrans %}</h3>
+          <p>{% trans trimmed %}Directly reachable servers (a VPS, or a machine on the router's LAN):
+            just register their URL. Servers behind NAT or a firewall: the admin panel generates a
+            single Docker command for the tunnel agent, with a per-server revocable token baked
+            in.{% endtrans %}</p>
+        </li>
+        <li>
+          <h3>{% trans %}Create a key, define a virtual model{% endtrans %}</h3>
+          <p>{% trans trimmed %}Issue an API key, then pool machines under a name like
+            <code>user1/qwen4</code>. Requests go to whichever member of the pool can serve
+            them.{% endtrans %}</p>
+        </li>
+        <li>
+          <h3>{% trans %}Point your apps at it{% endtrans %}</h3>
+          <p>{% trans %}Any OpenAI SDK works. One <code>base_url</code>, done.{% endtrans %}</p>
+          <div class="landing-term" role="img"
+               aria-label="{{ _('Terminal: OpenAI client pointed at a buncha.ai instance') }}">
+            <div class="landing-term-bar"><span></span><span></span><span></span></div>
+            <pre><code>client = OpenAI(base_url=<span class="s">"https://example.buncha.ai/v1"</span>, api_key=<span class="s">"bk_..."</span>)</code></pre>
+          </div>
+        </li>
+      </ol>
+      <p class="landing-quickstart-note">
+        {% trans trimmed %}<strong>Let your agent do the configuring.</strong> Everything the admin
+        panel does is available over a REST API, and an MCP server is exposed so coding agents and
+        assistants can register servers, mint keys, and wire up virtual models for
+        you.{% endtrans %}
+      </p>
+    </section>
+
+    <section class="landing-section" id="faq">
+      <h2>{% trans %}FAQ{% endtrans %}</h2>
+      <div class="landing-faq">
+        <details>
+          <summary>{% trans %}Is this secure?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}Yes. No message contents are logged (not prompts, not responses), and
+            no telemetry is sent. The instance keeps usage analytics (counts, tokens, timings) so the
+            owner can see what the pool is doing. It's entirely self-hosted, and the default public
+            deployment puts Caddy in front for SSL, with tunnel agents connecting out over the same
+            TLS, so private servers don't need open firewall ports or a VPN.{% endtrans %}
+          </p>
+          <p class="landing-trust-note">
+            {% trans trimmed %}One honest caveat: a shared pool is only as secure as the people you
+            share it with. A server owner could in principle see requests routed to their own engine.
+            That's why sharing is always opt-in and scoped, and why you're never forced to share: you
+            can keep your requests on hardware you own, so sensitive work stays on machines you
+            control.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}Do I need a VPN?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}No. The tunnel agent connects servers without opening a firewall port
+            for each one, which makes it easy for friends to share an instance. That said, it's still
+            better to run any service behind a VPN than expose it to the whole internet, VPN or
+            not.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}Can I use Tailscale instead of the tunnel agent?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}Yes. If you already run a VPN such as Tailscale, you can skip the tunnel
+            agent entirely. Put the router and your inference servers on the same Tailscale network,
+            register each server by its Tailscale address, and the router will dial it directly, just
+            like a machine on your LAN. The engine is still never publicly reachable, and nothing
+            opens a port on your firewall.{% endtrans %}
+          </p>
+          <p>
+            {% trans trimmed %}The tunnel agent stays the default because it needs nothing but the one
+            Docker command, and it's the easiest way for friends to join a pool without touching their
+            network. If you already run Tailscale, though, use it. Both get you the same thing: a
+            private server that never touches the public internet.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}Can I connect cloud providers?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}You can. It's tested connecting to DeepSeek as a provider, and it
+            should work with any OpenAI- or Anthropic-compatible provider. A cloud endpoint is just
+            another server in the pool, though do check the pricing before letting friends burst onto
+            it.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}Does it translate OpenAI to Anthropic, or vice versa?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}Not yet. A request in one API standard can only go to engines that
+            speak that standard. The upstream layer is abstracted, so translation adapters are
+            possible later.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}What if my friends and I want to run our own instances?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}Peering is being looked at: instances connect to each other, each stays
+            administered by its owner, but you get the sharing benefits of a single
+            pool.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}My app isn't working with it{% endtrans %}</summary>
+          <p>
+            {% trans repo=repo_url %}Search the <a href="{{ repo }}/issues">GitHub issues</a> for similar problems. If you can't find anything, open an issue. The router speaks the OpenAI error format, so the error your app shows is usually the real story.{% endtrans %}
+          </p>
+        </details>
+        <details>
+          <summary>{% trans %}How can I contribute?{% endtrans %}</summary>
+          <p>
+            {% trans trimmed %}Spread the word! Share your AI! Let's make self-hosted AI an obvious
+            choice! To financially contribute, GitHub sponsors or similar are being looked at.
+            Hardware contributions and cloud credits are welcome too.{% endtrans %}
+          </p>
+        </details>
+      </div>
+    </section>
+
+    <section class="landing-section landing-cta">
+      <h2>{% trans %}Share your AI.{% endtrans %}</h2>
+      <p>{% trans %}Self-hosted inference is good enough now. The only thing missing was a way to use it all together.{% endtrans %}</p>
+      {% if repo_url %}<a class="btn btn-primary" href="{{ repo_url }}">{% trans %}Read the code{% endtrans %}</a>{% endif %}
+    </section>
+
+    <footer class="landing-footer">
+      <p>{% trans flag=flag_au(), repo=repo_url %}buncha.ai, developed in Australia {{ flag }}. <a href="{{ repo }}">Source on GitHub</a>. Type: <a href="https://allo.joshpuckett.me/">Allo</a>.{% endtrans %}</p>
+    </footer>
   </div>
-
-  <section class="landing-hero">
-    <h1 class="landing-title">
-      {% if server_name %}{{ server_name }}{% else %}buncha.ai{% endif %}
-    </h1>
-    <p class="landing-tagline">{% trans %}One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in front of all your inference engines.{% endtrans %}</p>
-    {# #391: the whole lede is one message, not a sequence of sentences. The paragraph argues in order
-       — what it is, what it is not, what it is built for — and splitting it would let a translator
-       reorder pieces that only read correctly in this order. `trimmed` is load-bearing: it joins the
-       source's hard-wrapped lines with single spaces, so the id is one line and the rendered copy is
-       the same sentence it was. #}
-    <p class="landing-lede">
-      {% trans trimmed %}buncha.ai is a fast, self-hosted reverse proxy that sits in front of every
-      OpenAI-compatible engine you run — LM Studio, oMLX, vLLM, llama.cpp, Strata, and anything else —
-      and exposes two client doors on one address: the OpenAI-compatible /v1 API and the Anthropic
-      Messages API. It is not an inference engine or a cluster: it is the
-      smart layer between your apps and your hardware, handling routing, priorities, load balancing,
-      private connectivity, monitoring, and administration. It is built for the messy reality of
-      self-hosted inference: your PCs shut down, engines unload models when idle, one box is fast but
-      small and another is slow but huge. The router prefers warm models, fails over before the first
-      byte, and never assumes a static datacenter behind it.{% endtrans %}
-    </p>
-    <div class="landing-actions">
-      <a class="btn btn-primary" href="/login">{% trans %}Log in{% endtrans %}</a>
-      <a class="btn" href="/signup">{% trans %}Create an account{% endtrans %}</a>
-      {% if repo_url %}<a class="btn landing-repo" href="{{ repo_url }}">{% trans %}View the project repository{% endtrans %}</a>{% endif %}
-    </div>
-  </section>
-
-  <section class="landing-features">
-    <h2>{% trans %}What it does{% endtrans %}</h2>
-    {# #391: each feature keeps its `<strong>` lead-in *inside* the message rather than splitting the
-       bullet into a label and a sentence. Two ids per bullet would let a translator put them in either
-       order, and the emphasis is the first half of the sentence — "One API, many engines." is what the
-       paragraph after it explains. The markup stays the template's; only the words move. #}
-    <ul class="feature-grid">
-      <li>{% trans %}<strong>One address, many engines.</strong> Chat completions, the stateful Responses API, legacy text completions, embeddings, images, audio, moderations, and a model catalog on the OpenAI-compatible door — and the Anthropic Messages API alongside it, each request routed to whichever engine answers it.{% endtrans %}</li>
-      <li>{% trans %}<strong>Smart routing.</strong> A priority queue, load balancing, warm-model preference, and failover before the first byte, so a cold or overloaded engine never stalls your request.{% endtrans %}</li>
-      <li>{% trans %}<strong>Private by default.</strong> A reverse tunnel lets an inference host connect without exposing any public port — ideal for a home or LAN box behind NAT.{% endtrans %}</li>
-      <li>{% trans %}<strong>Share and pool.</strong> Virtual models combine engines across machines into one requestable id, with per-model add, remove, and reorder control.{% endtrans %}</li>
-      <li>{% trans %}<strong>Ownership and privacy.</strong> Per-server and per-model share scopes, a privacy mode that hides your activity from admins, and analytics scoped to what each user owns.{% endtrans %}</li>
-      <li>{% trans %}<strong>Monitoring and analytics.</strong> Live server status, model discovery, and usage broken down by user, key, server, and model.{% endtrans %}</li>
-    </ul>
-  </section>
-
-  <section class="landing-shots">
-    <h2>{% trans %}Inside the router{% endtrans %}</h2>
-    <p class="muted">{% trans %}Screenshots coming soon — the boxes below describe what each image will show.{% endtrans %}</p>
-    <div class="landing-shot-grid">
-      {# #391: the `aria-label` is copy a screen reader reads aloud, so it joins the catalog like any
-         other string. `data-alt` does not: nothing in the router reads it (no CSS or JS consumer in the
-         repo), and #353's rule is that a catalog holds only what a page renders — an id nobody renders
-         would inflate the coverage number with a translation nobody sees. #}
-      <figure class="img-placeholder" role="img"
-              aria-label="{{ _('Dashboard: live server status, request volume over the last 24 hours, and recent activity') }}"
-              data-alt="Dashboard: live server status, request volume over the last 24 hours, and recent activity">
-        <figcaption>{% trans %}Dashboard — live server status, request volume, and recent activity{% endtrans %}</figcaption>
-      </figure>
-      <figure class="img-placeholder" role="img"
-              aria-label="{{ _('Virtual models: an ordered model pool with per-model remove, drag-to-reorder, and offline highlighting') }}"
-              data-alt="Virtual models: an ordered model pool with per-model remove, drag-to-reorder, and offline highlighting">
-        <figcaption>{% trans %}Virtual models — an ordered pool with per-model control{% endtrans %}</figcaption>
-      </figure>
-      <figure class="img-placeholder" role="img"
-              aria-label="{{ _('Servers: register a tunnel server and copy the one-line docker command that connects it') }}"
-              data-alt="Servers: register a tunnel server and copy the one-line docker command that connects it">
-        <figcaption>{% trans %}Servers — register a tunnel host and copy its connect command{% endtrans %}</figcaption>
-      </figure>
-      <figure class="img-placeholder" role="img"
-              aria-label="{{ _('Analytics: request usage broken down by user, key, server, and model over time') }}"
-              data-alt="Analytics: request usage broken down by user, key, server, and model over time">
-        <figcaption>{% trans %}Analytics — usage by user, key, server, and model{% endtrans %}</figcaption>
-      </figure>
-    </div>
-  </section>
 {% endblock %}
