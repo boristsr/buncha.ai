@@ -1288,47 +1288,6 @@ main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
   font-family: var(--lp-mono); font-size: 0.875em; background: var(--card);
   border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px;
 }
-.landing-steps { list-style: none; counter-reset: step; margin: 1.75rem 0 0; padding: 0; display: grid; gap: 1.4rem; }
-.landing-steps > li { counter-increment: step; position: relative; padding-left: 52px; }
-.landing-steps > li::before {
-  content: counter(step); position: absolute; left: 0; top: 2px; width: 32px; height: 32px;
-  border-radius: 8px; background: rgba(240, 136, 62, 0.12);
-  border: 1px solid rgba(240, 136, 62, 0.4); color: var(--lp-accent);
-  font-family: var(--lp-mono); font-size: 0.95rem; font-weight: 500;
-  display: flex; align-items: center; justify-content: center;
-}
-.landing-steps h3 { margin: 0 0 0.35rem; font-size: 1.06rem; }
-.landing-page .landing-steps p { margin: 0 0 0.75rem; font-size: 0.9rem; color: var(--muted); max-width: 640px; }
-.landing-steps .landing-term { margin-bottom: 4px; }
-.landing-page .landing-quickstart-note {
-  margin-top: 1.6rem; padding: 1rem 1.25rem; border: 1px solid var(--border);
-  border-left: 3px solid var(--lp-accent); border-radius: 8px; background: var(--card);
-  font-size: 0.9rem; color: var(--muted); max-width: 720px;
-}
-.landing-quickstart-note strong { color: var(--fg); }
-.landing-faq details {
-  border: 1px solid var(--border); border-radius: 10px; background: var(--card);
-  margin-bottom: 0.65rem; overflow: hidden; transition: border-color 0.2s;
-}
-.landing-faq details:hover { border-color: var(--lp-accent); }
-.landing-faq details[open] { border-color: rgba(240, 136, 62, 0.3); }
-.landing-faq summary {
-  cursor: pointer; padding: 0.9rem 1.15rem; font-weight: 600; font-size: 0.97rem;
-  list-style: none; position: relative; padding-right: 2.5rem;
-}
-.landing-faq summary::-webkit-details-marker { display: none; }
-.landing-faq summary::after {
-  content: "+"; position: absolute; right: 1.15rem; top: 50%; transform: translateY(-50%);
-  font-family: var(--lp-mono); color: var(--lp-accent); font-size: 1.15rem;
-}
-.landing-faq details[open] summary::after { content: "\2013"; }
-.landing-page .landing-faq details p {
-  padding: 0 1.15rem 1rem; margin: 0; font-size: 0.94rem; color: var(--muted);
-}
-.landing-page .landing-faq details .landing-trust-note {
-  margin: 0 1.15rem 1rem; padding: 0.75rem 1rem; border-left: 3px solid rgba(240, 136, 62, 0.5);
-  border-radius: 6px; background: rgba(240, 136, 62, 0.06); font-size: 0.88rem; color: var(--muted);
-}
 .landing-page .landing-cta {
   text-align: center; padding: 4rem 0; position: relative; overflow: hidden;
 }

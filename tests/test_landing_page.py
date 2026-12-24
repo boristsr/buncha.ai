@@ -2,10 +2,10 @@
 
 Anonymous visitors to `/` get a landing page modelled on the project website (buncha.ai): the hero
 with login and sign-up buttons, the hardware and agent stories, the routing features, the shared-pool
-and tunnel sections, quickstart, FAQ and the footer. The public header stays the app's shared top bar,
-and the website's demo video is intentionally not copied yet. An admin can set a `server_name` (shown
-before the project name in the header and on the landing page) on the Settings page. The repository
-link is a fixed source constant (#73), not an instance setting.
+and tunnel sections, operations, call to action and the footer. The public header stays the app's
+shared top bar, and the instance page leaves out the website's video, Quickstart and FAQ sections. An admin can set a `server_name` (shown before the project name in the header and on
+the landing page) on the Settings page. The repository link is a fixed source constant (#73), not an
+instance setting.
 """
 from __future__ import annotations
 
@@ -84,8 +84,9 @@ def test_anonymous_root_renders_landing_page():
     assert HERO in r.text
     assert "You already own the hardware" in r.text
     assert "Routing that knows your fleet" in r.text
-    assert "Quickstart" in r.text
-    assert "FAQ" in r.text
+    assert "<video" not in r.text
+    assert "Quickstart" not in r.text
+    assert ">FAQ<" not in r.text
     # Login / sign-up entry points are present on the page body, not just the side nav.
     assert 'href="/login"' in r.text
     assert 'href="/signup"' in r.text
@@ -127,16 +128,20 @@ def test_landing_page_follows_the_project_website_sections():
     """The page carries the project website's story and its section anchors, scoped to the landing."""
     with TestClient(app) as c:
         html = c.get("/").text
-    for section in ("why", "agents", "pool", "share", "teams", "private", "ops", "quickstart", "faq"):
+    for section in ("why", "agents", "pool", "share", "teams", "private", "ops"):
         assert f'id="{section}"' in html, section
+    # Quickstart and FAQ are website-only sections, not shown on an instance landing page.
+    assert 'id="quickstart"' not in html and 'id="faq"' not in html
+    assert "landing-steps" not in html and "landing-faq" not in html
     assert "landing-features" in html
     assert html.count('class="landing-feature"') == 6
-    assert "landing-steps" in html
-    assert html.count("<details>") >= 8
     assert "landing-term" in html
-    # The website's demo video is deliberately not copied yet.
+    # The website's demo video is not included on an instance landing page.
     assert "<video" not in html
     assert "llm-switching" not in html and "poster-thrashing" not in html
+    for path in ("/static/llm-switching.mp4", "/static/poster-thrashing.png"):
+        with TestClient(app) as c:
+            assert c.get(path).status_code == 404, path
     # The old animated background and screenshot placeholders are gone.
     assert "landing-bg" not in html
     assert "img-placeholder" not in html
@@ -151,7 +156,8 @@ def test_landing_styles_are_scoped_to_the_landing_page():
     css = TestClient(app).get("/static/style.css").text
     assert ".landing-page { max-width: 880px; }" in css
     assert ".landing-page .landing-hero" in css
-    assert ".landing-faq details" in css
+    assert "landing-video" not in css
+    assert "landing-faq" not in css and "landing-steps" not in css
     assert "landing-bg" not in css
     assert "@keyframes landing-" not in css
 

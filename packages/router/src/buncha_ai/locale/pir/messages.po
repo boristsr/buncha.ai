@@ -3763,281 +3763,6 @@ msgstr "Forged in Australia %(flag)s in the open, on GitHub."
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Quickstart"
-msgstr "Cast off sharpish"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-#, python-format
-msgid ""
-"Four steps to a running router. The full guide lives in the <a "
-"href=\"%(repo)s/tree/main/docs\">docs on GitHub</a>."
-msgstr ""
-"Four paces to a sailin' router. The whole chart lives in the <a "
-"href=\"%(repo)s/tree/main/docs\">scrolls on GitHub</a>."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Run the router"
-msgstr "Hoist the router"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Docker Compose is the recommended path; the main deployment runs under "
-"Coolify. Standalone TLS with Let's Encrypt is a compose profile away."
-msgstr ""
-"Docker Compose be the recommended path; the main deployment runs under "
-"Coolify. Standalone TLS wi' Let's Encrypt be a compose profile away."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Terminal: clone and start with docker compose"
-msgstr "Terminal: haul the cargo aboard and start wi' docker compose"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Add your inference servers"
-msgstr "Add yer inference hulls"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Directly reachable servers (a VPS, or a machine on the router's LAN): just "
-"register their URL. Servers behind NAT or a firewall: the admin panel "
-"generates a single Docker command for the tunnel agent, with a per-server "
-"revocable token baked in."
-msgstr ""
-"Directly reachable hulls (a VPS, or a machine on the router's LAN): just "
-"register their URL. Hulls behind NAT or a firewall: the admin panel makes a"
-" single Docker command for the tunnel agent, wi' a per-hull revocable token"
-" baked in."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Create a key, define a virtual model"
-msgstr "Forge a key, name a virtual model"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Issue an API key, then pool machines under a name like "
-"<code>user1/qwen4</code>. Requests go to whichever member of the pool can "
-"serve them."
-msgstr ""
-"Issue an API key, then pool machines under a name like "
-"<code>user1/qwen4</code>. Requests go to whichever member o' the pool can "
-"serve them."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Point your apps at it"
-msgstr "Aim yer apps at it"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Any OpenAI SDK works. One <code>base_url</code>, done."
-msgstr "Any OpenAI SDK works. One <code>base_url</code>, and ye be done."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Terminal: OpenAI client pointed at a buncha.ai instance"
-msgstr "Terminal: OpenAI client aimed at a buncha.ai ship"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"<strong>Let your agent do the configuring.</strong> Everything the admin "
-"panel does is available over a REST API, and an MCP server is exposed so "
-"coding agents and assistants can register servers, mint keys, and wire up "
-"virtual models for you."
-msgstr ""
-"<strong>Let yer agent do the configurin'.</strong> Everything the admin "
-"panel does be available over a REST API, and an MCP server be exposed so "
-"codin' agents and assistants can register hulls, mint keys, and wire up "
-"virtual models for ye."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "FAQ"
-msgstr "Crew's questions"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Is this secure?"
-msgstr "Be this ship safe from scallywags?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Yes. No message contents are logged (not prompts, not responses), and no "
-"telemetry is sent. The instance keeps usage analytics (counts, tokens, "
-"timings) so the owner can see what the pool is doing. It's entirely self-"
-"hosted, and the default public deployment puts Caddy in front for SSL, with"
-" tunnel agents connecting out over the same TLS, so private servers don't "
-"need open firewall ports or a VPN."
-msgstr ""
-"Aye. No message cargo be logged (not prompts, not responses), and no "
-"telemetry be sent. The instance keeps usage analytics (counts, tokens, "
-"timings) so the owner can see what the pool be doin'. It be entirely self-"
-"hosted, and the default public deployment puts Caddy in front for SSL, wi' "
-"tunnel agents connectin' out over the same TLS, so private hulls don't need"
-" open firewall ports or a VPN."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"One honest caveat: a shared pool is only as secure as the people you share "
-"it with. A server owner could in principle see requests routed to their own"
-" engine. That's why sharing is always opt-in and scoped, and why you're "
-"never forced to share: you can keep your requests on hardware you own, so "
-"sensitive work stays on machines you control."
-msgstr ""
-"One honest word o' warnin': a shared pool be only as secure as the folk ye "
-"share it wi'. A hull owner could in principle see requests steered to their"
-" own engine. That's why sharin' be always opt-in and scoped, and why ye're "
-"never forced to share: ye can keep yer requests on iron ye own, so "
-"sensitive work stays on machines ye control."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Do I need a VPN?"
-msgstr "Must I strap on a VPN?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"No. The tunnel agent connects servers without opening a firewall port for "
-"each one, which makes it easy for friends to share an instance. That said, "
-"it's still better to run any service behind a VPN than expose it to the "
-"whole internet, VPN or not."
-msgstr ""
-"Nay. The tunnel agent connects hulls without openin' a firewall port for "
-"each one, which makes it easy for mates to share an instance. That said, "
-"it's still better to run any service behind a VPN than expose it to the "
-"whole internet, VPN or nay."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Can I use Tailscale instead of the tunnel agent?"
-msgstr "May I sail wi' Tailscale instead o' the tunnel agent?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Yes. If you already run a VPN such as Tailscale, you can skip the tunnel "
-"agent entirely. Put the router and your inference servers on the same "
-"Tailscale network, register each server by its Tailscale address, and the "
-"router will dial it directly, just like a machine on your LAN. The engine "
-"is still never publicly reachable, and nothing opens a port on your "
-"firewall."
-msgstr ""
-"Aye. If ye already run a VPN such as Tailscale, ye can skip the tunnel "
-"agent entirely. Put the router and yer inference hulls on the same "
-"Tailscale network, register each hull by its Tailscale address, and the "
-"router will dial it directly, just like a machine on yer LAN. The engine be"
-" still never publicly reachable, and nothin' opens a port on yer firewall."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"The tunnel agent stays the default because it needs nothing but the one "
-"Docker command, and it's the easiest way for friends to join a pool without"
-" touching their network. If you already run Tailscale, though, use it. Both"
-" get you the same thing: a private server that never touches the public "
-"internet."
-msgstr ""
-"The tunnel agent stays the default because it needs nothin' but the one "
-"Docker command, and it's the easiest way for mates to join a pool without "
-"touchin' their network. If ye already run Tailscale, though, use it. Both "
-"get ye the same thing: a private hull that never touches the public "
-"internet."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Can I connect cloud providers?"
-msgstr "May I hook up cloud providers too?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"You can. It's tested connecting to DeepSeek as a provider, and it should "
-"work with any OpenAI- or Anthropic-compatible provider. A cloud endpoint is"
-" just another server in the pool, though do check the pricing before "
-"letting friends burst onto it."
-msgstr ""
-"Ye can. It's tested connectin' to DeepSeek as a provider, and it should "
-"work wi' any OpenAI- or Anthropic-compatible provider. A cloud dock be just"
-" another hull in the pool, though do check the pricing before lettin' mates"
-" burst onto it."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Does it translate OpenAI to Anthropic, or vice versa?"
-msgstr "Will it parley OpenAI to Anthropic, or the other way round?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Not yet. A request in one API standard can only go to engines that speak "
-"that standard. The upstream layer is abstracted, so translation adapters "
-"are possible later."
-msgstr ""
-"Not yet. A request in one API standard can only go to engines that speak "
-"that standard. The upstream layer be abstracted, so translation adapters be"
-" possible later."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "What if my friends and I want to run our own instances?"
-msgstr "What if me mates and I want our own ships?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Peering is being looked at: instances connect to each other, each stays "
-"administered by its owner, but you get the sharing benefits of a single "
-"pool."
-msgstr ""
-"Peering be on the chart table: instances connect to each other, each stays "
-"administered by its owner, but ye get the sharin' benefits of a single "
-"pool."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "My app isn't working with it"
-msgstr "Me app be broken with it"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-#, python-format
-msgid ""
-"Search the <a href=\"%(repo)s/issues\">GitHub issues</a> for similar "
-"problems. If you can't find anything, open an issue. The router speaks the "
-"OpenAI error format, so the error your app shows is usually the real story."
-msgstr ""
-"Search the <a href=\"%(repo)s/issues\">GitHub issues</a> for similar snags."
-" If ye can't find anythin', open an issue. The router speaks the OpenAI "
-"error format, so the error yer app shows be usually the real story."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "How can I contribute?"
-msgstr "How can I lend a hand?"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Spread the word! Share your AI! Let's make self-hosted AI an obvious "
-"choice! To financially contribute, GitHub sponsors or similar are being "
-"looked at. Hardware contributions and cloud credits are welcome too."
-msgstr ""
-"Spread the word! Share yer AI! Let's make self-hosted AI an obvious choice!"
-" To help wi' doubloons, GitHub sponsors or similar be on the chart table. "
-"Hardware contributions and cloud credits be welcome too."
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
 "Self-hosted inference is good enough now. The only thing missing was a way "
 "to use it all together."
@@ -11657,4 +11382,354 @@ msgstr "· the owner be a ghost user"
 
 #~ msgid "Analytics — usage by user, key, server, and model"
 #~ msgstr "Analytics — usage by user, key, hull, and model"
+
+# by hand — landing page refresh
+#~ msgid "Quickstart"
+#~ msgstr "Cast off sharpish"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Four steps to a running router. The"
+#~ " full guide lives in the <a "
+#~ "href=\"%(repo)s/tree/main/docs\">docs on GitHub</a>."
+#~ msgstr ""
+#~ "Four paces to a sailin' router. The"
+#~ " whole chart lives in the <a "
+#~ "href=\"%(repo)s/tree/main/docs\">scrolls on GitHub</a>."
+
+# by hand — landing page refresh
+#~ msgid "Run the router"
+#~ msgstr "Hoist the router"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Docker Compose is the recommended path;"
+#~ " the main deployment runs under "
+#~ "Coolify. Standalone TLS with Let's Encrypt"
+#~ " is a compose profile away."
+#~ msgstr ""
+#~ "Docker Compose be the recommended path;"
+#~ " the main deployment runs under "
+#~ "Coolify. Standalone TLS wi' Let's Encrypt"
+#~ " be a compose profile away."
+
+# by hand — landing page refresh
+#~ msgid "Terminal: clone and start with docker compose"
+#~ msgstr "Terminal: haul the cargo aboard and start wi' docker compose"
+
+# by hand — landing page refresh
+#~ msgid "Add your inference servers"
+#~ msgstr "Add yer inference hulls"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Directly reachable servers (a VPS, or "
+#~ "a machine on the router's LAN): just"
+#~ " register their URL. Servers behind NAT"
+#~ " or a firewall: the admin panel "
+#~ "generates a single Docker command for "
+#~ "the tunnel agent, with a per-server"
+#~ " revocable token baked in."
+#~ msgstr ""
+#~ "Directly reachable hulls (a VPS, or "
+#~ "a machine on the router's LAN): just"
+#~ " register their URL. Hulls behind NAT"
+#~ " or a firewall: the admin panel "
+#~ "makes a single Docker command for "
+#~ "the tunnel agent, wi' a per-hull "
+#~ "revocable token baked in."
+
+# by hand — landing page refresh
+#~ msgid "Create a key, define a virtual model"
+#~ msgstr "Forge a key, name a virtual model"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Issue an API key, then pool machines"
+#~ " under a name like <code>user1/qwen4</code>."
+#~ " Requests go to whichever member of "
+#~ "the pool can serve them."
+#~ msgstr ""
+#~ "Issue an API key, then pool machines"
+#~ " under a name like <code>user1/qwen4</code>."
+#~ " Requests go to whichever member o' "
+#~ "the pool can serve them."
+
+# by hand — landing page refresh
+#~ msgid "Point your apps at it"
+#~ msgstr "Aim yer apps at it"
+
+# by hand — landing page refresh
+#~ msgid "Any OpenAI SDK works. One <code>base_url</code>, done."
+#~ msgstr "Any OpenAI SDK works. One <code>base_url</code>, and ye be done."
+
+# by hand — landing page refresh
+#~ msgid "Terminal: OpenAI client pointed at a buncha.ai instance"
+#~ msgstr "Terminal: OpenAI client aimed at a buncha.ai ship"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "<strong>Let your agent do the "
+#~ "configuring.</strong> Everything the admin panel"
+#~ " does is available over a REST "
+#~ "API, and an MCP server is exposed"
+#~ " so coding agents and assistants can"
+#~ " register servers, mint keys, and wire"
+#~ " up virtual models for you."
+#~ msgstr ""
+#~ "<strong>Let yer agent do the "
+#~ "configurin'.</strong> Everything the admin panel"
+#~ " does be available over a REST "
+#~ "API, and an MCP server be exposed"
+#~ " so codin' agents and assistants can"
+#~ " register hulls, mint keys, and wire"
+#~ " up virtual models for ye."
+
+# by hand — landing page refresh
+#~ msgid "FAQ"
+#~ msgstr "Crew's questions"
+
+# by hand — landing page refresh
+#~ msgid "Is this secure?"
+#~ msgstr "Be this ship safe from scallywags?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. No message contents are logged "
+#~ "(not prompts, not responses), and no "
+#~ "telemetry is sent. The instance keeps "
+#~ "usage analytics (counts, tokens, timings) "
+#~ "so the owner can see what the "
+#~ "pool is doing. It's entirely self-"
+#~ "hosted, and the default public deployment"
+#~ " puts Caddy in front for SSL, "
+#~ "with tunnel agents connecting out over "
+#~ "the same TLS, so private servers "
+#~ "don't need open firewall ports or a"
+#~ " VPN."
+#~ msgstr ""
+#~ "Aye. No message cargo be logged (not"
+#~ " prompts, not responses), and no "
+#~ "telemetry be sent. The instance keeps "
+#~ "usage analytics (counts, tokens, timings) "
+#~ "so the owner can see what the "
+#~ "pool be doin'. It be entirely "
+#~ "self-hosted, and the default public "
+#~ "deployment puts Caddy in front for "
+#~ "SSL, wi' tunnel agents connectin' out "
+#~ "over the same TLS, so private hulls"
+#~ " don't need open firewall ports or "
+#~ "a VPN."
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "One honest caveat: a shared pool is"
+#~ " only as secure as the people you"
+#~ " share it with. A server owner "
+#~ "could in principle see requests routed "
+#~ "to their own engine. That's why "
+#~ "sharing is always opt-in and scoped,"
+#~ " and why you're never forced to "
+#~ "share: you can keep your requests on"
+#~ " hardware you own, so sensitive work"
+#~ " stays on machines you control."
+#~ msgstr ""
+#~ "One honest word o' warnin': a shared"
+#~ " pool be only as secure as the"
+#~ " folk ye share it wi'. A hull "
+#~ "owner could in principle see requests "
+#~ "steered to their own engine. That's "
+#~ "why sharin' be always opt-in and "
+#~ "scoped, and why ye're never forced "
+#~ "to share: ye can keep yer requests"
+#~ " on iron ye own, so sensitive "
+#~ "work stays on machines ye control."
+
+# by hand — landing page refresh
+#~ msgid "Do I need a VPN?"
+#~ msgstr "Must I strap on a VPN?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "No. The tunnel agent connects servers "
+#~ "without opening a firewall port for "
+#~ "each one, which makes it easy for"
+#~ " friends to share an instance. That "
+#~ "said, it's still better to run any"
+#~ " service behind a VPN than expose "
+#~ "it to the whole internet, VPN or "
+#~ "not."
+#~ msgstr ""
+#~ "Nay. The tunnel agent connects hulls "
+#~ "without openin' a firewall port for "
+#~ "each one, which makes it easy for"
+#~ " mates to share an instance. That "
+#~ "said, it's still better to run any"
+#~ " service behind a VPN than expose "
+#~ "it to the whole internet, VPN or "
+#~ "nay."
+
+# by hand — landing page refresh
+#~ msgid "Can I use Tailscale instead of the tunnel agent?"
+#~ msgstr "May I sail wi' Tailscale instead o' the tunnel agent?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. If you already run a VPN "
+#~ "such as Tailscale, you can skip the"
+#~ " tunnel agent entirely. Put the router"
+#~ " and your inference servers on the "
+#~ "same Tailscale network, register each "
+#~ "server by its Tailscale address, and "
+#~ "the router will dial it directly, "
+#~ "just like a machine on your LAN. "
+#~ "The engine is still never publicly "
+#~ "reachable, and nothing opens a port "
+#~ "on your firewall."
+#~ msgstr ""
+#~ "Aye. If ye already run a VPN "
+#~ "such as Tailscale, ye can skip the"
+#~ " tunnel agent entirely. Put the router"
+#~ " and yer inference hulls on the "
+#~ "same Tailscale network, register each hull"
+#~ " by its Tailscale address, and the "
+#~ "router will dial it directly, just "
+#~ "like a machine on yer LAN. The "
+#~ "engine be still never publicly reachable,"
+#~ " and nothin' opens a port on yer"
+#~ " firewall."
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "The tunnel agent stays the default "
+#~ "because it needs nothing but the one"
+#~ " Docker command, and it's the easiest"
+#~ " way for friends to join a pool"
+#~ " without touching their network. If you"
+#~ " already run Tailscale, though, use it."
+#~ " Both get you the same thing: a"
+#~ " private server that never touches the"
+#~ " public internet."
+#~ msgstr ""
+#~ "The tunnel agent stays the default "
+#~ "because it needs nothin' but the one"
+#~ " Docker command, and it's the easiest"
+#~ " way for mates to join a pool "
+#~ "without touchin' their network. If ye "
+#~ "already run Tailscale, though, use it. "
+#~ "Both get ye the same thing: a "
+#~ "private hull that never touches the "
+#~ "public internet."
+
+# by hand — landing page refresh
+#~ msgid "Can I connect cloud providers?"
+#~ msgstr "May I hook up cloud providers too?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "You can. It's tested connecting to "
+#~ "DeepSeek as a provider, and it "
+#~ "should work with any OpenAI- or "
+#~ "Anthropic-compatible provider. A cloud "
+#~ "endpoint is just another server in "
+#~ "the pool, though do check the "
+#~ "pricing before letting friends burst onto"
+#~ " it."
+#~ msgstr ""
+#~ "Ye can. It's tested connectin' to "
+#~ "DeepSeek as a provider, and it "
+#~ "should work wi' any OpenAI- or "
+#~ "Anthropic-compatible provider. A cloud dock"
+#~ " be just another hull in the "
+#~ "pool, though do check the pricing "
+#~ "before lettin' mates burst onto it."
+
+# by hand — landing page refresh
+#~ msgid "Does it translate OpenAI to Anthropic, or vice versa?"
+#~ msgstr "Will it parley OpenAI to Anthropic, or the other way round?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Not yet. A request in one API "
+#~ "standard can only go to engines that"
+#~ " speak that standard. The upstream "
+#~ "layer is abstracted, so translation "
+#~ "adapters are possible later."
+#~ msgstr ""
+#~ "Not yet. A request in one API "
+#~ "standard can only go to engines that"
+#~ " speak that standard. The upstream "
+#~ "layer be abstracted, so translation "
+#~ "adapters be possible later."
+
+# by hand — landing page refresh
+#~ msgid "What if my friends and I want to run our own instances?"
+#~ msgstr "What if me mates and I want our own ships?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Peering is being looked at: instances "
+#~ "connect to each other, each stays "
+#~ "administered by its owner, but you "
+#~ "get the sharing benefits of a single"
+#~ " pool."
+#~ msgstr ""
+#~ "Peering be on the chart table: "
+#~ "instances connect to each other, each "
+#~ "stays administered by its owner, but "
+#~ "ye get the sharin' benefits of a "
+#~ "single pool."
+
+# by hand — landing page refresh
+#~ msgid "My app isn't working with it"
+#~ msgstr "Me app be broken with it"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Search the <a href=\"%(repo)s/issues\">GitHub "
+#~ "issues</a> for similar problems. If you"
+#~ " can't find anything, open an issue."
+#~ " The router speaks the OpenAI error "
+#~ "format, so the error your app shows"
+#~ " is usually the real story."
+#~ msgstr ""
+#~ "Search the <a href=\"%(repo)s/issues\">GitHub "
+#~ "issues</a> for similar snags. If ye "
+#~ "can't find anythin', open an issue. "
+#~ "The router speaks the OpenAI error "
+#~ "format, so the error yer app shows"
+#~ " be usually the real story."
+
+# by hand — landing page refresh
+#~ msgid "How can I contribute?"
+#~ msgstr "How can I lend a hand?"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Spread the word! Share your AI! "
+#~ "Let's make self-hosted AI an obvious"
+#~ " choice! To financially contribute, GitHub"
+#~ " sponsors or similar are being looked"
+#~ " at. Hardware contributions and cloud "
+#~ "credits are welcome too."
+#~ msgstr ""
+#~ "Spread the word! Share yer AI! Let's"
+#~ " make self-hosted AI an obvious "
+#~ "choice! To help wi' doubloons, GitHub "
+#~ "sponsors or similar be on the chart"
+#~ " table. Hardware contributions and cloud "
+#~ "credits be welcome too."
+
+#~ msgid "Your browser can't play this video."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Two agents, one server slot. Top: "
+#~ "switching every turn, where every answer"
+#~ " pays a 30 s prefill. Bottom: "
+#~ "cache the conversation, batch the "
+#~ "requests. 100 s instead of 320 s,"
+#~ " six times the responses in the "
+#~ "same window."
+#~ msgstr ""
 

@@ -3236,241 +3236,6 @@ msgstr "在澳大利亚公开开发 %(flag)s，开源在 GitHub 上。"
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Quickstart"
-msgstr "快速开始"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-#, python-format
-msgid ""
-"Four steps to a running router. The full guide lives in the <a "
-"href=\"%(repo)s/tree/main/docs\">docs on GitHub</a>."
-msgstr "运行路由器的四个步骤。完整指南见 <a href=\"%(repo)s/tree/main/docs\">GitHub 上的文档</a>。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Run the router"
-msgstr "运行路由器"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Docker Compose is the recommended path; the main deployment runs under "
-"Coolify. Standalone TLS with Let's Encrypt is a compose profile away."
-msgstr "推荐使用 Docker Compose；主要部署运行在 Coolify 上。只需一个配置档即可启用由 Let's Encrypt 提供的独立 TLS。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Terminal: clone and start with docker compose"
-msgstr "终端：克隆仓库并启动"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Add your inference servers"
-msgstr "添加推理服务器"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Directly reachable servers (a VPS, or a machine on the router's LAN): just "
-"register their URL. Servers behind NAT or a firewall: the admin panel "
-"generates a single Docker command for the tunnel agent, with a per-server "
-"revocable token baked in."
-msgstr ""
-"可直接访问的服务器（VPS，或与路由器同一局域网的机器）：注册其 URL 即可。NAT 或防火墙后的服务器：管理面板会生成一条用于隧道代理的 "
-"Docker 命令，里面已包含每个服务器可撤销的令牌。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Create a key, define a virtual model"
-msgstr "创建密钥，定义虚拟模型"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Issue an API key, then pool machines under a name like "
-"<code>user1/qwen4</code>. Requests go to whichever member of the pool can "
-"serve them."
-msgstr "签发 API 密钥，然后把机器汇集到类似 <code>user1/qwen4</code> 的名称下。请求会发往资源池中能为它服务的成员。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Point your apps at it"
-msgstr "将你的应用指向它"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Any OpenAI SDK works. One <code>base_url</code>, done."
-msgstr "任何 OpenAI SDK 都可用。设置一个 <code>base_url</code> 即可。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Terminal: OpenAI client pointed at a buncha.ai instance"
-msgstr "终端：指向 buncha.ai 实例的 OpenAI 客户端"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"<strong>Let your agent do the configuring.</strong> Everything the admin "
-"panel does is available over a REST API, and an MCP server is exposed so "
-"coding agents and assistants can register servers, mint keys, and wire up "
-"virtual models for you."
-msgstr ""
-"<strong>让你的代理来完成配置。</strong> 管理面板能做的事情都可以通过 REST API 完成，同时还提供 MCP "
-"服务器，让编程代理和助手为你注册服务器、签发密钥并接好虚拟模型。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "FAQ"
-msgstr "常见问题"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Is this secure?"
-msgstr "这安全吗？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Yes. No message contents are logged (not prompts, not responses), and no "
-"telemetry is sent. The instance keeps usage analytics (counts, tokens, "
-"timings) so the owner can see what the pool is doing. It's entirely self-"
-"hosted, and the default public deployment puts Caddy in front for SSL, with"
-" tunnel agents connecting out over the same TLS, so private servers don't "
-"need open firewall ports or a VPN."
-msgstr ""
-"安全。不记录消息内容（不记录提示词，也不记录回答），也不发送遥测。实例会保留用量统计（计数、令牌数、耗时），让所有者了解资源池的运行情况。它完全自托管，默认公开部署由"
-" Caddy 在前方处理 SSL，隧道代理通过同样的 TLS 向外连接，因此私有服务器无需开放防火墙端口，也无需 VPN。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"One honest caveat: a shared pool is only as secure as the people you share "
-"it with. A server owner could in principle see requests routed to their own"
-" engine. That's why sharing is always opt-in and scoped, and why you're "
-"never forced to share: you can keep your requests on hardware you own, so "
-"sensitive work stays on machines you control."
-msgstr "一句诚实的提醒：共享资源池的安全性取决于你与谁共享。服务器所有者原则上可以看到路由到自己引擎的请求。正因如此，共享始终是选择性开启且有范围的，你也永远不会被迫共享：你可以把请求留在自己拥有的硬件上，让敏感工作留在由你控制的机器上。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Do I need a VPN?"
-msgstr "我需要 VPN 吗？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"No. The tunnel agent connects servers without opening a firewall port for "
-"each one, which makes it easy for friends to share an instance. That said, "
-"it's still better to run any service behind a VPN than expose it to the "
-"whole internet, VPN or not."
-msgstr ""
-"不需要。隧道代理连接服务器时无需为每台服务器开放防火墙端口，这让朋友之间共享实例变得很容易。话虽如此，无论有没有 VPN，把服务放在 VPN "
-"后面总比直接暴露在公网上更好。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Can I use Tailscale instead of the tunnel agent?"
-msgstr "我可以用 Tailscale 代替隧道代理吗？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Yes. If you already run a VPN such as Tailscale, you can skip the tunnel "
-"agent entirely. Put the router and your inference servers on the same "
-"Tailscale network, register each server by its Tailscale address, and the "
-"router will dial it directly, just like a machine on your LAN. The engine "
-"is still never publicly reachable, and nothing opens a port on your "
-"firewall."
-msgstr ""
-"可以。如果你已经在使用 Tailscale 之类的 VPN，完全可以跳过隧道代理。把路由器和推理服务器放在同一个 Tailscale "
-"网络中，按每台服务器的 Tailscale 地址注册，路由器就会像访问局域网机器一样直接连接它们。引擎仍然永远不会公开可达，防火墙也不会开放任何端口。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"The tunnel agent stays the default because it needs nothing but the one "
-"Docker command, and it's the easiest way for friends to join a pool without"
-" touching their network. If you already run Tailscale, though, use it. Both"
-" get you the same thing: a private server that never touches the public "
-"internet."
-msgstr ""
-"隧道代理仍是默认选择，因为它只需要那一条 Docker 命令，也是朋友在不改动自己网络的情况下加入资源池的最简单方式。不过如果你已经在运行 "
-"Tailscale，就用它吧。两者得到的结果相同：一台从不接触公网的私有服务器。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Can I connect cloud providers?"
-msgstr "我可以连接云服务提供商吗？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"You can. It's tested connecting to DeepSeek as a provider, and it should "
-"work with any OpenAI- or Anthropic-compatible provider. A cloud endpoint is"
-" just another server in the pool, though do check the pricing before "
-"letting friends burst onto it."
-msgstr ""
-"可以。已测试将 DeepSeek 作为提供商连接，它也应适用于任何 OpenAI 或 Anthropic "
-"兼容的提供商。云端接入点只是资源池中的另一台服务器，不过在让朋友把突发请求发过去之前，请先确认单价。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "Does it translate OpenAI to Anthropic, or vice versa?"
-msgstr "它会把 OpenAI 翻译成 Anthropic，或者反过来吗？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Not yet. A request in one API standard can only go to engines that speak "
-"that standard. The upstream layer is abstracted, so translation adapters "
-"are possible later."
-msgstr "目前还不会。一种 API 标准的请求只能发往支持该标准的引擎。上游层已经抽象化，因此以后可以加入翻译适配器。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "What if my friends and I want to run our own instances?"
-msgstr "如果我和朋友想运行自己的实例怎么办？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Peering is being looked at: instances connect to each other, each stays "
-"administered by its owner, but you get the sharing benefits of a single "
-"pool."
-msgstr "正在研究对等互联：实例之间可以互相连接，各自仍由所有者管理，但你能获得单个资源池的共享好处。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "My app isn't working with it"
-msgstr "我的应用和它配合不起来"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-#, python-format
-msgid ""
-"Search the <a href=\"%(repo)s/issues\">GitHub issues</a> for similar "
-"problems. If you can't find anything, open an issue. The router speaks the "
-"OpenAI error format, so the error your app shows is usually the real story."
-msgstr ""
-"在 <a href=\"%(repo)s/issues\">GitHub 议题</a> 中搜索类似问题。如果找不到，请新建一个议题。路由器使用 "
-"OpenAI 错误格式，因此你的应用显示的错误通常就是真正的原因。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid "How can I contribute?"
-msgstr "我该如何贡献？"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
-msgid ""
-"Spread the word! Share your AI! Let's make self-hosted AI an obvious "
-"choice! To financially contribute, GitHub sponsors or similar are being "
-"looked at. Hardware contributions and cloud credits are welcome too."
-msgstr "帮忙宣传！分享你的 AI！让自托管 AI 成为显而易见的选择！至于资金方面的贡献，正在研究 GitHub 的赞助计划或类似方式。也欢迎捐赠硬件和云额度。"
-
-# by hand — landing page refresh
-#: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
 "Self-hosted inference is good enough now. The only thing missing was a way "
 "to use it all together."
@@ -9837,5 +9602,275 @@ msgstr "· 所有者已删除的用户"
 #~ "hardware stays yours: your requests get"
 #~ " priority on your own machines, and "
 #~ "you only donate idle capacity."
+#~ msgstr ""
+
+# by hand — landing page refresh
+#~ msgid "Quickstart"
+#~ msgstr "快速开始"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Four steps to a running router. The"
+#~ " full guide lives in the <a "
+#~ "href=\"%(repo)s/tree/main/docs\">docs on GitHub</a>."
+#~ msgstr "运行路由器的四个步骤。完整指南见 <a href=\"%(repo)s/tree/main/docs\">GitHub 上的文档</a>。"
+
+# by hand — landing page refresh
+#~ msgid "Run the router"
+#~ msgstr "运行路由器"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Docker Compose is the recommended path;"
+#~ " the main deployment runs under "
+#~ "Coolify. Standalone TLS with Let's Encrypt"
+#~ " is a compose profile away."
+#~ msgstr ""
+#~ "推荐使用 Docker Compose；主要部署运行在 Coolify "
+#~ "上。只需一个配置档即可启用由 Let's Encrypt 提供的独立 TLS。"
+
+# by hand — landing page refresh
+#~ msgid "Terminal: clone and start with docker compose"
+#~ msgstr "终端：克隆仓库并启动"
+
+# by hand — landing page refresh
+#~ msgid "Add your inference servers"
+#~ msgstr "添加推理服务器"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Directly reachable servers (a VPS, or "
+#~ "a machine on the router's LAN): just"
+#~ " register their URL. Servers behind NAT"
+#~ " or a firewall: the admin panel "
+#~ "generates a single Docker command for "
+#~ "the tunnel agent, with a per-server"
+#~ " revocable token baked in."
+#~ msgstr ""
+#~ "可直接访问的服务器（VPS，或与路由器同一局域网的机器）：注册其 URL 即可。NAT "
+#~ "或防火墙后的服务器：管理面板会生成一条用于隧道代理的 Docker 命令，里面已包含每个服务器可撤销的令牌。"
+
+# by hand — landing page refresh
+#~ msgid "Create a key, define a virtual model"
+#~ msgstr "创建密钥，定义虚拟模型"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Issue an API key, then pool machines"
+#~ " under a name like <code>user1/qwen4</code>."
+#~ " Requests go to whichever member of "
+#~ "the pool can serve them."
+#~ msgstr "签发 API 密钥，然后把机器汇集到类似 <code>user1/qwen4</code> 的名称下。请求会发往资源池中能为它服务的成员。"
+
+# by hand — landing page refresh
+#~ msgid "Point your apps at it"
+#~ msgstr "将你的应用指向它"
+
+# by hand — landing page refresh
+#~ msgid "Any OpenAI SDK works. One <code>base_url</code>, done."
+#~ msgstr "任何 OpenAI SDK 都可用。设置一个 <code>base_url</code> 即可。"
+
+# by hand — landing page refresh
+#~ msgid "Terminal: OpenAI client pointed at a buncha.ai instance"
+#~ msgstr "终端：指向 buncha.ai 实例的 OpenAI 客户端"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "<strong>Let your agent do the "
+#~ "configuring.</strong> Everything the admin panel"
+#~ " does is available over a REST "
+#~ "API, and an MCP server is exposed"
+#~ " so coding agents and assistants can"
+#~ " register servers, mint keys, and wire"
+#~ " up virtual models for you."
+#~ msgstr ""
+#~ "<strong>让你的代理来完成配置。</strong> 管理面板能做的事情都可以通过 REST API"
+#~ " 完成，同时还提供 MCP 服务器，让编程代理和助手为你注册服务器、签发密钥并接好虚拟模型。"
+
+# by hand — landing page refresh
+#~ msgid "FAQ"
+#~ msgstr "常见问题"
+
+# by hand — landing page refresh
+#~ msgid "Is this secure?"
+#~ msgstr "这安全吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. No message contents are logged "
+#~ "(not prompts, not responses), and no "
+#~ "telemetry is sent. The instance keeps "
+#~ "usage analytics (counts, tokens, timings) "
+#~ "so the owner can see what the "
+#~ "pool is doing. It's entirely self-"
+#~ "hosted, and the default public deployment"
+#~ " puts Caddy in front for SSL, "
+#~ "with tunnel agents connecting out over "
+#~ "the same TLS, so private servers "
+#~ "don't need open firewall ports or a"
+#~ " VPN."
+#~ msgstr ""
+#~ "安全。不记录消息内容（不记录提示词，也不记录回答），也不发送遥测。实例会保留用量统计（计数、令牌数、耗时），让所有者了解资源池的运行情况。它完全自托管，默认公开部署由"
+#~ " Caddy 在前方处理 SSL，隧道代理通过同样的 TLS "
+#~ "向外连接，因此私有服务器无需开放防火墙端口，也无需 VPN。"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "One honest caveat: a shared pool is"
+#~ " only as secure as the people you"
+#~ " share it with. A server owner "
+#~ "could in principle see requests routed "
+#~ "to their own engine. That's why "
+#~ "sharing is always opt-in and scoped,"
+#~ " and why you're never forced to "
+#~ "share: you can keep your requests on"
+#~ " hardware you own, so sensitive work"
+#~ " stays on machines you control."
+#~ msgstr "一句诚实的提醒：共享资源池的安全性取决于你与谁共享。服务器所有者原则上可以看到路由到自己引擎的请求。正因如此，共享始终是选择性开启且有范围的，你也永远不会被迫共享：你可以把请求留在自己拥有的硬件上，让敏感工作留在由你控制的机器上。"
+
+# by hand — landing page refresh
+#~ msgid "Do I need a VPN?"
+#~ msgstr "我需要 VPN 吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "No. The tunnel agent connects servers "
+#~ "without opening a firewall port for "
+#~ "each one, which makes it easy for"
+#~ " friends to share an instance. That "
+#~ "said, it's still better to run any"
+#~ " service behind a VPN than expose "
+#~ "it to the whole internet, VPN or "
+#~ "not."
+#~ msgstr ""
+#~ "不需要。隧道代理连接服务器时无需为每台服务器开放防火墙端口，这让朋友之间共享实例变得很容易。话虽如此，无论有没有 VPN，把服务放在"
+#~ " VPN 后面总比直接暴露在公网上更好。"
+
+# by hand — landing page refresh
+#~ msgid "Can I use Tailscale instead of the tunnel agent?"
+#~ msgstr "我可以用 Tailscale 代替隧道代理吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Yes. If you already run a VPN "
+#~ "such as Tailscale, you can skip the"
+#~ " tunnel agent entirely. Put the router"
+#~ " and your inference servers on the "
+#~ "same Tailscale network, register each "
+#~ "server by its Tailscale address, and "
+#~ "the router will dial it directly, "
+#~ "just like a machine on your LAN. "
+#~ "The engine is still never publicly "
+#~ "reachable, and nothing opens a port "
+#~ "on your firewall."
+#~ msgstr ""
+#~ "可以。如果你已经在使用 Tailscale 之类的 "
+#~ "VPN，完全可以跳过隧道代理。把路由器和推理服务器放在同一个 Tailscale 网络中，按每台服务器的 "
+#~ "Tailscale 地址注册，路由器就会像访问局域网机器一样直接连接它们。引擎仍然永远不会公开可达，防火墙也不会开放任何端口。"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "The tunnel agent stays the default "
+#~ "because it needs nothing but the one"
+#~ " Docker command, and it's the easiest"
+#~ " way for friends to join a pool"
+#~ " without touching their network. If you"
+#~ " already run Tailscale, though, use it."
+#~ " Both get you the same thing: a"
+#~ " private server that never touches the"
+#~ " public internet."
+#~ msgstr ""
+#~ "隧道代理仍是默认选择，因为它只需要那一条 Docker "
+#~ "命令，也是朋友在不改动自己网络的情况下加入资源池的最简单方式。不过如果你已经在运行 "
+#~ "Tailscale，就用它吧。两者得到的结果相同：一台从不接触公网的私有服务器。"
+
+# by hand — landing page refresh
+#~ msgid "Can I connect cloud providers?"
+#~ msgstr "我可以连接云服务提供商吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "You can. It's tested connecting to "
+#~ "DeepSeek as a provider, and it "
+#~ "should work with any OpenAI- or "
+#~ "Anthropic-compatible provider. A cloud "
+#~ "endpoint is just another server in "
+#~ "the pool, though do check the "
+#~ "pricing before letting friends burst onto"
+#~ " it."
+#~ msgstr ""
+#~ "可以。已测试将 DeepSeek 作为提供商连接，它也应适用于任何 OpenAI 或 "
+#~ "Anthropic 兼容的提供商。云端接入点只是资源池中的另一台服务器，不过在让朋友把突发请求发过去之前，请先确认单价。"
+
+# by hand — landing page refresh
+#~ msgid "Does it translate OpenAI to Anthropic, or vice versa?"
+#~ msgstr "它会把 OpenAI 翻译成 Anthropic，或者反过来吗？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Not yet. A request in one API "
+#~ "standard can only go to engines that"
+#~ " speak that standard. The upstream "
+#~ "layer is abstracted, so translation "
+#~ "adapters are possible later."
+#~ msgstr "目前还不会。一种 API 标准的请求只能发往支持该标准的引擎。上游层已经抽象化，因此以后可以加入翻译适配器。"
+
+# by hand — landing page refresh
+#~ msgid "What if my friends and I want to run our own instances?"
+#~ msgstr "如果我和朋友想运行自己的实例怎么办？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Peering is being looked at: instances "
+#~ "connect to each other, each stays "
+#~ "administered by its owner, but you "
+#~ "get the sharing benefits of a single"
+#~ " pool."
+#~ msgstr "正在研究对等互联：实例之间可以互相连接，各自仍由所有者管理，但你能获得单个资源池的共享好处。"
+
+# by hand — landing page refresh
+#~ msgid "My app isn't working with it"
+#~ msgstr "我的应用和它配合不起来"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Search the <a href=\"%(repo)s/issues\">GitHub "
+#~ "issues</a> for similar problems. If you"
+#~ " can't find anything, open an issue."
+#~ " The router speaks the OpenAI error "
+#~ "format, so the error your app shows"
+#~ " is usually the real story."
+#~ msgstr ""
+#~ "在 <a href=\"%(repo)s/issues\">GitHub 议题</a> "
+#~ "中搜索类似问题。如果找不到，请新建一个议题。路由器使用 OpenAI "
+#~ "错误格式，因此你的应用显示的错误通常就是真正的原因。"
+
+# by hand — landing page refresh
+#~ msgid "How can I contribute?"
+#~ msgstr "我该如何贡献？"
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "Spread the word! Share your AI! "
+#~ "Let's make self-hosted AI an obvious"
+#~ " choice! To financially contribute, GitHub"
+#~ " sponsors or similar are being looked"
+#~ " at. Hardware contributions and cloud "
+#~ "credits are welcome too."
+#~ msgstr ""
+#~ "帮忙宣传！分享你的 AI！让自托管 AI 成为显而易见的选择！至于资金方面的贡献，正在研究 "
+#~ "GitHub 的赞助计划或类似方式。也欢迎捐赠硬件和云额度。"
+
+#~ msgid "Your browser can't play this video."
+#~ msgstr ""
+
+#~ msgid ""
+#~ "Two agents, one server slot. Top: "
+#~ "switching every turn, where every answer"
+#~ " pays a 30 s prefill. Bottom: "
+#~ "cache the conversation, batch the "
+#~ "requests. 100 s instead of 320 s,"
+#~ " six times the responses in the "
+#~ "same window."
 #~ msgstr ""
 
