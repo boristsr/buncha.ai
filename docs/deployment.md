@@ -277,7 +277,7 @@ Rules for those entries:
   pool. A narrowing (`all` → `specific` → `owner`) applies; a widening is skipped and logged as
   `config_profile_share_skipped` (#141's ladder). `owner` in an entry describes whose pool an export
   captured, not who should own the row.
-- **`strategy` and `entries` apply only when named (#301).** Omitting `entries` leaves the contents
+- **`strategy` and `entries` apply only when the entry names them (#301).** Omitting `entries` leaves the contents
   alone; omitting `strategy` leaves the strategy. `"entries": []` clears the pool. `GET /config`
   always exports both keys, so a replay is a no-op.
 
