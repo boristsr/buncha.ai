@@ -288,7 +288,7 @@
                       markup is unchanged; the numbers are live and in-process, like the two tiles
                       beside them, and the history is the ledger's refusal rows (#133). -#}
                   {% if s.swap_refusals or s.swap_holds %}
-                  <span class="tag" title="{% trans swaps=s.swaps_in_window, refused=s.swap_refusals, held=s.swap_holds %}Model-swap cooldown is active on this machine: {{ swaps }} router-caused model swap(s) inside its cooldown window, {{ refused }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ held }} model(s) held out of a reload right now. Both windows and the swap cap are the Warm-handoff guard card on the Settings page.{% endtrans %}">{% trans swaps=s.swaps_in_window, refused=s.swap_refusals %}swaps {{ swaps }} &#183; refused {{ refused }}{% endtrans %}</span>
+                  <span class="tag" title="{% trans swaps=s.swaps_in_window, refused=s.swap_refusals, held=s.swap_holds %}Model-swap cooldown is active on this machine: {{ swaps }} router-caused model swap(s) inside its cooldown window, {{ refused }} candidate(s) passed over with 503 model_swap_cooldown in the same window, {{ held }} model(s) held out of a reload right now. Both windows and the swap cap are the Model Thrash Prevention card on the Settings page.{% endtrans %}">{% trans swaps=s.swaps_in_window, refused=s.swap_refusals %}swaps {{ swaps }} &#183; refused {{ refused }}{% endtrans %}</span>
                   {% endif %}
                 {% else %}
                   <span class="muted" title="{% trans %}Not shown to you: which model someone else's engine is batching right now, and whether its queue is gated.{% endtrans %}">{% trans %}not shown to you{% endtrans %}</span>

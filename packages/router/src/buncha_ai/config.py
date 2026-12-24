@@ -590,7 +590,7 @@ class Settings(BaseSettings):
     # wait it causes is still bounded by `conv_residency_hold_cap_s`. The owner's gap is the **longer** of
     # this and `conv_residency_grace_s` — #714 rules one direction only — so a value below the guest's
     # grants nothing, and 0 leaves owner and guest on one gap, which is the behaviour before this rule
-    # existed. Set it from the Settings page (Advanced → Conversation residency) or by env.
+    # existed. Set it from the Settings page (Prefill Thrash Prevention -> Advanced) or by env.
     conv_residency_owner_grace_s: int = 30
     conv_prefill_ms_per_kchar: float = 250.0  # prefill cost used to price a lost prefix
     # Conversation residency enforcement (#439 Phase 3): the acting half of the rule above. A hold

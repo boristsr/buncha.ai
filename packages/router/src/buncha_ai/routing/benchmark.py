@@ -266,7 +266,7 @@ async def run_benchmark(db: AsyncSession, server: Server, model: str, *, user_id
         if int(used or 0) >= limit:
             raise BenchmarkRefused(
                 f"{server.name} has already been benchmarked {int(used)} times in the last 24 hours, "
-                f"and the bound is {limit} (Settings → Warm-handoff guard → "
+                f"and the bound is {limit} (Settings → Model Thrash Prevention → "
                 "\"Benchmark runs per machine per day\"; 0 removes the bound). A benchmark is a load.",
                 status_code=429,
             )

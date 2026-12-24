@@ -7020,8 +7020,9 @@ _FLASH_CARRIES_THE_RULE: frozenset[str] = (
 )
 
 # How many keys a save is allowed to name in the flash (#372). Naming them is the point — an operator
-# who edited one field should read that field's name rather than a count — but the Advanced card has
-# dozens of rows and a flash is a sentence, not a changelog. Past this many the rest are counted.
+# who edited one field should read that field's name rather than a count — but the Advanced sections
+# hold dozens of rows between them and a flash is a sentence, not a changelog. Past this many the rest
+# are counted.
 _FLASH_NAMES_KEYS = 4
 
 
@@ -7102,25 +7103,19 @@ async def settings_page(
                 "default_text": _posture_display(defaults_map.get(k)),
                 "hardened_text": _posture_display(POSTURE_SETTINGS[k])}
                for k in settings_catalog.POSTURE_HELP]
-    # #205: one card per routing group. #251 splits each group at its advanced keys: what is left
-    # keeps its card on the default page, and the demoted keys are collected into the Advanced card
-    # in the same group order. A group whose every key is demoted moves wholesale — heading, blurb
-    # and fields — because its blurb is what explains the constants inside it.
+    # #205: one card per routing group. #251 splits each group at its advanced keys; #1124 renders
+    # each split inside the group's own card — the plain keys at the top of the card, the demoted
+    # ones in that card's collapsed Advanced section. A group whose every key is demoted still
+    # renders its heading and blurb, because its blurb is what explains the constants inside it.
     groups: list[dict] = []
-    advanced: list[dict] = []
     for name, title, blurb, keys in settings_catalog.ROUTING_GROUPS:
         plain = [k for k in keys if k not in settings_catalog.ADVANCED_KEYS]
         demoted = [k for k in keys if k in settings_catalog.ADVANCED_KEYS]
-        if plain:
-            groups.append({
-                "name": name, "title": title, "blurb": blurb,
-                "fields": [_field(k) for k in plain],
-            })
-        if demoted:
-            advanced.append({
-                "name": name, "title": title, "blurb": blurb if not plain else None,
-                "fields": [_field(k) for k in demoted],
-            })
+        groups.append({
+            "name": name, "title": title, "blurb": blurb,
+            "fields": [_field(k) for k in plain],
+            "advanced": [_field(k) for k in demoted],
+        })
     # Anything the cards and groups do not claim (a registry key added without a group) still has
     # to be editable, so it lands in a trailing "Other" card instead of vanishing from the page.
     claimed = (
@@ -7152,16 +7147,12 @@ async def settings_page(
     # ticket measured has no stranger in it. Auto-approve decides how much of that control is left, which is
     # why the card's warning says which of the two sentences applies rather than assuming one.
     signup_dials_private_network = bool(settings.allow_public_signup and settings.allow_private_engine_urls)
-    # #251: the notification tuning constants join the same collapsed card, under their own
-    # sub-heading. First in the list, because the Notifications card sits above the routing groups
-    # on the page, so the tier reads in the same top-down order as the default page.
-    notify_name, notify_title, notify_blurb, notify_tuning = (
-        settings_catalog.NOTIFY_ADVANCED_GROUP
-    )
-    advanced.insert(0, {
-        "name": notify_name, "title": notify_title, "blurb": notify_blurb,
-        "fields": [_field(key) for key in notify_tuning],
-    })
+    # #251, reshaped by #1124: the notification tuning constants get their own collapsed Advanced
+    # section on this card, under the group's own explanation, instead of joining a page-level card.
+    notify_advanced = {
+        "blurb": settings_catalog.NOTIFY_ADVANCED_GROUP[2],
+        "fields": [_field(key) for key in settings_catalog.NOTIFY_ADVANCED_GROUP[3]],
+    }
     # #247: the key distribution behind every stored engine credential. Counts only — the secrets
     # themselves are environment-only and are never rendered, echoed or edited here.
     engine_keys = {
@@ -7182,7 +7173,7 @@ async def settings_page(
         posture=posture,
         public_lax=inspect_public_posture(settings),
         groups=groups,
-        advanced=advanced, advanced_count=sum(len(a["fields"]) for a in advanced),
+        notify_advanced=notify_advanced,
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,
         notify_gotify_problems=notify_gotify_problems,
