@@ -96,22 +96,69 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 
 ## Quick start
 
-Three ways to get an instance running, each tested end to end:
+Three ways to get an instance running, each tested end to end. Each method is a minimal
+copy-paste block; the linked guide goes deeper.
 
-1. **Docker (recommended) — internal LAN.** Plain HTTP: the simplest setup — no TLS, no DNS,
-   no clone. `docker run` of the published image:
-   [`docs/quickstart-http.md`](docs/quickstart-http.md).
-2. **Docker (recommended) — public deployment.** The same image behind Caddy, with HTTPS and a
-   real certificate Caddy obtains and renews itself:
-   [`docs/quickstart-caddy.md`](docs/quickstart-caddy.md) — its LAN variant covers a private box
-   that wants TLS without a public name.
-3. **Directly with UV, without Docker.** [Run from source](#run-from-source) below — uv and
-   Python 3.14, nothing containerised.
+### 1. Docker (recommended) — internal LAN
 
-### Run from source
+Plain HTTP on a private box: the simplest setup — no TLS, no DNS, no clone.
+
+```bash
+cat > buncha.env <<EOF                                  # run once — re-running breaks stored keys
+BUNCHA_AI_SESSION_SECRET=$(openssl rand -hex 32)
+BUNCHA_AI_ENGINE_SECRET=$(openssl rand -hex 32)
+EOF
+chmod 600 buncha.env
+docker volume create buncha-ai-data
+docker run -d --name buncha-ai --restart unless-stopped \
+  -p 8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
+  ghcr.io/boristsr/buncha-ai:latest
+timeout 150 bash -c 'until docker inspect -f "{{.State.Health.Status}}" buncha-ai 2>/dev/null | grep -q healthy; do sleep 2; done'
+docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time admin password
+```
+
+Sign in at `http://localhost:8000` — or `http://<machine's-IP>:8000` from another machine — as
+`admin` with that password. Port 8000 taken? Change the *left* side of `-p 8000:8000`.
+Full guide: [`docs/quickstart-http.md`](docs/quickstart-http.md).
+
+### 2. Docker (recommended) — public deployment, HTTPS with Caddy
+
+The same image behind Caddy, with a real certificate it fetches and renews itself. Point a DNS
+A record for `router.example.com` at the machine first, then replace the name everywhere:
+
+```bash
+cat > buncha.env <<EOF                                  # run once — re-running breaks stored keys
+BUNCHA_AI_SESSION_SECRET=$(openssl rand -hex 32)
+BUNCHA_AI_ENGINE_SECRET=$(openssl rand -hex 32)
+BUNCHA_AI_PUBLIC_URL=https://router.example.com
+BUNCHA_AI_COOKIE_SECURE=true
+EOF
+chmod 600 buncha.env
+docker volume create buncha-ai-data
+docker run -d --name buncha-ai --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
+  ghcr.io/boristsr/buncha-ai:latest
+cat > Caddyfile <<EOF
+router.example.com {
+    reverse_proxy 127.0.0.1:8000
+}
+EOF
+docker run -d --name caddy --restart unless-stopped --network host \
+  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v caddy_data:/data -v caddy_config:/config \
+  caddy:latest
+timeout 150 bash -c 'until docker inspect -f "{{.State.Health.Status}}" buncha-ai 2>/dev/null | grep -q healthy; do sleep 2; done'
+docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time admin password
+```
+
+Caddy asks Let's Encrypt for the certificate on first start — the record must resolve here and
+ports 80/443 must be free. Sign in at `https://router.example.com`. Full guide:
+[`docs/quickstart-caddy.md`](docs/quickstart-caddy.md) — its LAN variant covers a private box
+that wants TLS without a public name.
+
+### 3. Directly with UV, without Docker
 
 Requires [uv](https://docs.astral.sh/uv/) and Python **3.14** (3.15 is held back until `pyyaml`
-publishes cp315 wheels).
+publishes cp315 wheels). From a clone of the repo:
 
 ```bash
 uv sync                                             # install the workspace
@@ -119,11 +166,10 @@ cp .env.example .env                                # set BUNCHA_AI_SESSION_SECR
                                                     # BUNCHA_AI_ENGINE_SECRET
 uv run alembic -c packages/router/alembic.ini upgrade head   # create the schema
 uv run buncha-ai                                   # http://:8000 — answers IPv4 and IPv6
-uv run pytest                                       # tests
 ```
 
-Open `http://localhost:8000` for the admin panel (bootstrap an admin via environment variables or
-`data/config.yaml` on first boot), then point any OpenAI SDK at `http://localhost:8000/v1`.
+Open `http://localhost:8000` for the admin panel — bootstrap an admin via environment variables
+or `data/config.yaml` on first boot. More: [`docs/development.md`](docs/development.md).
 
 ## How it works
 
