@@ -1,10 +1,8 @@
 # Settings reference
 
-Every settings field this router reads, in one table. #108 asked which surface documents each
-`Settings` field and the answer is that they divide by job — the page, the environment table, the
-starter file — with the correction that **every settings field has to be documented somewhere**, and
-only operator-facing documentation may leave a hidden one out. That "somewhere" is this file: it is
-the exhaustive record, and the other three surfaces are deliberately partial.
+Every settings field this router reads, in one table. Each surface documents a different part of
+the settings contract, and every field is documented somewhere. This file is the exhaustive record;
+the other surfaces are deliberately partial.
 
 | Surface | What it owns | What it leaves out |
 | --- | --- | --- |
@@ -13,64 +11,46 @@ the exhaustive record, and the other three surfaces are deliberately partial.
 | `.env.example` | A starter file, not an index: the non-secret boot settings worth writing down. | Secrets (`SESSION_SECRET`, `ENGINE_SECRET`, `ENGINE_SECRET_PREVIOUS`, `PII_SECRET` (#293), `SESSION_EPOCH`, the bootstrap pair) stay out on purpose, and runtime keys that are not worth setting by hand. |
 | **This reference** | All 151 fields: name, `BUNCHA_AI_<FIELD>` spelling, default, where you change it, and one line of meaning. | Nothing. That is its whole purpose. |
 
-One subset is collected elsewhere on purpose: the settings whose value changes what the router accepts
-from a client, agrees to dial, records, or reveals are gathered in [`security.md` §14](security.md) with
-the section that carries each rule. This table stays the exhaustive list and does not compete with it.
+Security-relevant settings — those that change what the router accepts from a client, agrees to dial,
+records, or reveals — are collected in [`security.md` §14](security.md), alongside the section that
+carries each rule. This table remains the exhaustive list.
 
-Nothing in this file configures observability. The OpenTelemetry export (#685) has no `Settings` field: it
-is switched on and tuned entirely with the standard `OTEL_*` environment variables, plus one boot-only name
-of this repo's own, `BUNCHA_AI_OTEL_LOG_LEVEL`. [Deployment §10](deployment.md) carries that surface, and
-this reference does not list it — a field with no `Settings` field behind it has no row to be honest about.
+Observability is not configured here. The OpenTelemetry export (#685) has no `Settings` field: it is
+switched on and tuned with the standard `OTEL_*` environment variables plus `BUNCHA_AI_OTEL_LOG_LEVEL`.
+[Deployment §10](deployment.md) covers that surface.
 
-Counts, as a signpost rather than a rule: of the 151 settings fields, **126 are runtime-editable** —
-settable on the Settings page or through `PUT /admin/api/v1/settings` with no restart —
-and **25 are boot-only**, of which two are startup state that nothing configures and one is a
-retired name kept readable so a stored value still folds at boot. The registry and
-`config.Settings` are the truth; these numbers move as fields are added, and
-`tests/test_settings_reference.py` fails if the tables below stop matching either of them.
+Counts are a signpost, not a rule: of the 151 settings fields, **126 are runtime-editable** — settable
+on the Settings page or through `PUT /admin/api/v1/settings` with no restart — and **25 are boot-only**,
+of which two are startup state that nothing configures and one is a retired name kept readable so a
+stored value still folds at boot. The registry and `config.Settings` are the truth;
+`tests/test_settings_reference.py` fails if these tables stop matching either of them.
 
-Two things the tables mark rather than explain at length:
+The tables mark a few things rather than explaining them at length:
 
-* **`deliberate default`** — the tuning constants with researched values: the warm guard's timings,
-  the routing score weights, the conversation-identity internals, the upstream timeouts, the tunnel
-  keepalive and the retention cadence. They are real settings, settable from the environment and
-  editable on the page, and no guide tells you to move them on purpose. Several degrade routing when
-  changed by someone following advice to change them, so the reference names them so they are not
-  invisible and stops there.
+* **`deliberate default`** — tuning constants with researched values (warm-guard timings, score
+  weights, conversation-identity internals, upstream timeouts, tunnel keepalive, retention cadence).
+  They are real settings, settable from the environment and editable on the page. No guide tells you
+  to move them on purpose: several degrade routing when changed on advice.
 * **`startup state`** — two fields that record what happened during startup instead of configuring
-  anything. They are fields, so they appear here; the alternative would be a table that claims to be
-  complete and is not.
-* **a stored credential** — one runtime key, `notify_gotify_token` (#325), holds a secret rather than
-  a preference. It is editable here like any other key, but it is stored encrypted under
-  `ENGINE_SECRET` (#247's envelope), shown on the page only as a marker saying a value is set, never
-  returned by the settings API in any of its three maps, never written into a config export, and
-  decrypted only inside the notification send that posts it. Its row in the table says where it is
-  changed; the meaning line says what the router does with it.
-* **a switch's value** — the boolean fields accept a JSON boolean, or the words
-  `1/true/yes/on/0/false/no/off` in any case, which is what the page's checkboxes post and what a
-  hand-written config document says. Anything else is refused with `Invalid value for <key>` rather
-  than resolved by truthiness (#779): on `cookie_secure`, `allow_private_engine_urls` and the rest
-  the two possible readings are a protection on and a protection off, so a typo must not choose
-  between them.
-* **a level word** — `log_level` accepts Python's five names in any case and stores the upper-case
-  form, and the save moves the running process to it: the root logger and the logger the router's own
-  code writes through are both set, and a stored level is applied at boot as well (#781). Until that
-  ticket the field stored any word and nothing read it — the setting was applied with
-  `logging.basicConfig`, which does nothing once a handler exists, and structlog's own filter was
-  fixed at startup, so `DEBUG` from the page printed no more than `INFO` did.
+  anything.
+* **Stored credential** — `notify_gotify_token` (#325) holds a secret encrypted under `ENGINE_SECRET`
+  (#247). The page shows only a marker that a value is set; the settings API never returns it, config
+  exports omit it, and it is decrypted only inside the notification send that posts it.
+* **Switch values** — boolean fields accept a JSON boolean or `1/true/yes/on/0/false/no/off` in any
+  case. Anything else is refused with `Invalid value for <key>` rather than resolved by truthiness
+  (#779), so a typo cannot silently disable a protection.
+* **Level words** — `log_level` accepts Python's five names in any case and stores the upper-case
+  form. Saving applies it to the running process (root logger and the router's own logger); a stored
+  level is also applied at boot (#781).
 
-The tables are generated, and only the meaning column is prose: the field name, its variable
-spelling, its default and its tier come from `config.Settings` and the runtime registry, so a
-reference cannot mistype a default or invent a key, and completeness is machine-checkable. Every
-meaning line is authored once in `settings_catalog` — the same string a tooltip renders — which is
-what keeps a future translation one added string per key rather than a second copy of each sentence
-to keep in step (#303).
+The tables are generated, and only the meaning column is prose. The field name, variable spelling,
+default and tier come from `config.Settings` and the runtime registry, so a reference cannot mistype a
+default or invent a key. Each meaning line is authored once in `settings_catalog` — the same string a
+tooltip renders — which keeps a future translation to one added string per key (#303).
 
-Names that were settings and no longer are do not appear in these tables, because there is no field
-behind them any more. They are collected under
-[Names that used to be settings](#names-that-used-to-be-settings) at the end of this file, each with
-what answers for it now, so someone looking for a control they remember finds the answer rather than
-an empty search.
+Withdrawn setting names do not appear in these tables because no field stands behind them. They are
+listed under [Names that used to be settings](#names-that-used-to-be-settings) at the end, each with
+what answers for it now.
 
 <!-- generated by settings_catalog.render_reference(): edit the catalogue, not these tables -->
 ## Runtime-editable settings (126)
@@ -241,90 +221,66 @@ Two of these rows are startup state rather than configuration, and say so in the
 
 ## Reading the two tables
 
-`Where you change it` is the column to trust. **Settings page — `<card>`** names the card the control
-sits on; **Settings page — `<card>` › Advanced** means the control is inside that card's own
-collapsed Advanced section (#251 moved the tuning constants off the default page, #1124 put them
-back under the heading that owns them), which is presentation only — the key stays
-runtime-editable, stays listed by `GET /admin/api/v1/settings`, and keeps its tooltip whether or not
-the section is open. **Boot environment only** means restart; **Derived at startup** means there is
-nothing to set.
+`Where you change it` is the column to trust:
 
-Every field reads its variable as `BUNCHA_AI_` plus the field name in upper case, and `.env`
-ignores unknown names, so a misspelled variable boots happily and does nothing — `docs/deployment.md`
-says how to check that a variable landed. For anything you change at runtime,
-`docs/admin-api.md` §10 is the API surface; `docs/security.md` covers the three posture keys
-(`allow_private_engine_urls`, `cookie_secure`, `trusted_proxy_cidrs`) and why a config document cannot
-loosen them without an acknowledgement (#279).
+- **Settings page — `<card>`** names the card holding the control.
+- **Settings page — `<card>` › Advanced** is inside that card's collapsed Advanced section. That is
+  presentation only: the key is still runtime-editable, still listed by `GET /admin/api/v1/settings`,
+  and still has its tooltip.
+- **Boot environment only** means change it in the environment and restart.
+- **Derived at startup — nothing to set** is reported state, not configuration.
 
-One page behaviour worth knowing before you read the flash: a Save writes **only the fields that
-moved** (#372). The cards are one form, so the page used to post all 99 controls whatever you typed,
-and a save aimed at the instance name answered `updated 3 setting(s), reset 96 to env default` while
-re-creating rows for values that had not changed. With JavaScript the page posts the fields you
-actually edited, and its flash names them — `Saved: updated server_name`, or `No changes.` when the
-Save bar fired on a field that was already correct; without JavaScript every field is posted and the
-router still writes only what moved. An override row is therefore only ever present for a value you
-chose, which is what makes the `overridden` tag beside a row mean something. The config importer is the
-one door that does **not** follow this rule: it rewrites a row that already matches, because its
-`settings` figure is the confirmation that every imported row is in force rather than a report of what
-moved (#784).
+Each field reads `BUNCHA_AI_` followed by its field name in upper case. `.env` ignores unknown names,
+so a misspelled variable boots and does nothing — check `GET /admin/api/v1/settings` after setting
+one. Runtime changes use `PUT /admin/api/v1/settings` (`docs/admin-api.md` §10). The three security
+posture keys (`allow_private_engine_urls`, `cookie_secure`, `trusted_proxy_cidrs`) are explained in
+`docs/security.md`, including why a config document cannot loosen them without an acknowledgement
+(#279).
+
+A Save writes **only the fields that moved** (#372). With JavaScript the page posts edited fields and
+its flash names them (`Saved: updated server_name`, or `No changes.`); without JavaScript every field
+is posted but the router still writes only what moved. An override row therefore exists only for a
+value you chose, which is what makes the `overridden` tag meaningful. The config importer is the
+exception: it rewrites a row that already matches, because its `settings` figure confirms every
+imported row is in force rather than reporting what moved (#784).
 
 ## Choosing a cooldown value
 
-Six keys on the routing cards hold something back for a while: the pin-flip window, the model-swap
-ping-pong window and its rate axis, the load-failure window, the mid-swap re-check window, and the
-notification spike window. `GET /admin/api/v1/analytics/cooldowns` reads a period and prints what each
-of them actually did — which machines it kept out, how long a held-back machine took to serve that
-model again, and whether the follow-up after a load-failure refusal came back served or failed
-(#718). `docs/routing.md` §11 says how to read each figure, and `docs/admin-api.md` §10 documents the
-payload. The two whose evidence is not in the ledger — the mid-swap re-check window and the
-notification spike window — are reported from counters in the process that does the holding, with the
-instant counting started and a note that a restart erases them, so a quiet window reads as *not
-measured* and never as *this value is right*.
+Six routing-card keys hold something back for a while: the pin-flip window, the model-swap ping-pong
+window and its rate axis, the load-failure window, the mid-swap re-check window, and the notification
+spike window. `GET /admin/api/v1/analytics/cooldowns` reports what each did over a period — which
+machines it kept out, how long a held-back machine took to serve that model again, and whether a
+follow-up after a load-failure refusal succeeded (#718). `docs/routing.md` §11 says how to read each
+figure and `docs/admin-api.md` §10 documents the payload. The mid-swap re-check and notification spike
+windows are reported from in-process counters with a counting-start timestamp and a note that a
+restart erases them, so a quiet window reads as *not measured*, not as *this value is right*.
 
 ## Names that used to be settings
-Four controls this router once showed on the Settings page have been withdrawn, and each name is
-still read once at startup. That reading is the whole courtesy a deployment gets: a row saved under
-the old name is said out loud in the boot log and then dropped, because an operator who tuned a knob
-has to learn the knob is gone rather than infer it from behaviour that quietly changed. "Dropped"
-means the row is deleted in that same boot — #860 found it did not happen, so the notice repeated on
-every restart while `GET /admin/api/v1/settings` went on listing a key no field holds, a config
-export carried it back out, and the only door that cleared it was Reset-all. The deletion is logged as
-`setting_rows_deleted` naming the keys, and a second boot is silent because there is no row left to
-report. A name here has no field, no control on the page, and no write —
-`PUT /admin/api/v1/settings` answers `422 Unknown setting: <name>` for it exactly as for any key the
-router does not know, and a config document that sends one gets that row skipped with the same reason
-named back (`settings_rows_skipped_reasons`) rather than quietly ignored. The decision
-history for each is in [`routing.md` §13](routing.md); this table is here so a search for the name
-you remember lands on an answer.
+
+Four controls this router once showed on the Settings page have been withdrawn. Each name is still
+read once at startup, announced in the boot log under `setting_retired`, and then its stored row is
+deleted (logged as `setting_rows_deleted`; a second boot is silent). A retired name has no field, no
+page control and no write: `PUT /admin/api/v1/settings` returns `422 Unknown setting: <name>`, and a
+config document naming one gets that row skipped with the reason in `settings_rows_skipped_reasons`.
+Decision history is in [`routing.md` §13](routing.md).
 
 | Retired name | What it used to do | What answers for it now | Boot log |
 | --- | --- | --- | --- |
-| `fleet_wide_queue_enabled` | **Fleet-wide queue order.** A switch between two ways of awarding a freed slot. Off, the owner's waiting requests drained their own machine first whatever their priority, so a low-priority owner outranked a high-priority stranger. On, priority decided first and the owner broke ties only inside an equal priority, so a stranger's rank 2 outranked the owner's rank 5. | Nothing switchable, because both orders were replaced by one that is neither of them: the queue awards every freed slot on the one-rung ladder Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low, so owning a machine lifts a request one rung and no further. The capability gates stay ahead of any order — a machine busy on another model, a model mid-load, a model inside its quiet period admits nothing whatever the ladder says. [`routing.md` §6](routing.md) is the rule; the shared-backlog shadow on the Queueing card is the measurement that weighs it. | `setting_retired` |
-| `queue_per_server_factor` | The per-machine waiting cap: once one server had this multiple of its own slots waiting, a further request aimed at it was refused `503 queue_full`. | Two bounds that count the request instead of the machine it happened to walk up to — `queue_global_depth` for the whole queue, and `queue_per_key_depth` for how much of that shared line one credential may hold. A freed slot can now go to a waiter parked at any machine, so "how deep is this box's line" stopped being a fact about the caller. | `setting_retired` |
-| `conv_residency_slice_replies` | The reply half of a residency run's ceiling: a conversation lost its hold on a machine at this many replies **or** at the end of its window, whichever came first. | A run yields when its window has run out **and** it has been served `conv_residency_min_replies` replies — both, never whichever comes first — so a conversation that gets its replies quickly keeps its whole window and no reply count ends a run early. The remaining reply knob is a minimum the run must be given, not a substitute maximum. | `setting_retired` |
-| `trust_forwarded_for` | **Trust X-Forwarded-For.** One switch deciding where the client address is read from: off, the TCP peer the connection arrived from; on, the **leftmost** entry of the caller's `X-Forwarded-For` header. | `trusted_proxy_cidrs`: a list of the front proxies whose forwarded chain this router believes, empty by default. A switch could name no proxy, and the leftmost entry is precisely the one a caller writes, so believing the header at all was the exposure rather than the fix. Behind a proxy you now list the address its connections arrive from — 127.0.0.1 on the host network, the Docker bridge gateway through a published port — and the chain is read from the right, where the entry a client typed can never be. `docs/deployment.md` carries the worked example. | `setting_retired` |
+| `fleet_wide_queue_enabled` | **Fleet-wide queue order.** A switch between two ways of awarding a freed slot: owner-first regardless of priority (off), or priority first with owner tie-break (on). | Nothing switchable: the queue awards every freed slot on the one-rung ladder Owner High > Owner Medium > Other High > Other Medium > Owner Low > Other Low, so owning a machine lifts a request one rung and no further. Capability gates stay ahead of the order. [`routing.md` §6](routing.md) is the rule; the shared-backlog shadow on the Queueing card measures it. | `setting_retired` |
+| `queue_per_server_factor` | Per-machine waiting cap: once one server had this multiple of its own slots waiting, a further request for it was refused `503 queue_full`. | Two bounds keyed on the request rather than the machine: `queue_global_depth` for the whole queue and `queue_per_key_depth` for what one credential may hold. A freed slot can go to a waiter parked at any machine. | `setting_retired` |
+| `conv_residency_slice_replies` | The reply half of a residency run's ceiling: a conversation lost its hold at this many replies **or** its window's end, whichever came first. | A run yields when its window has run out **and** it has been served `conv_residency_min_replies` replies — both, never whichever comes first. That knob is a minimum, not a ceiling. | `setting_retired` |
+| `trust_forwarded_for` | **Trust X-Forwarded-For.** On read the **leftmost** entry of the caller's `X-Forwarded-For` header; off used the TCP peer. | `trusted_proxy_cidrs`: front proxies whose forwarded chain the router believes, empty by default. List the addresses connections arrive from (127.0.0.1 on the host network, the Docker bridge gateway through a published port); the chain is read from the right. `docs/deployment.md` carries the worked example. | `setting_retired` |
 
-Two retired spellings are **renames** rather than withdrawals, and each has a row in the boot-only
-table above instead of one here: `model_swap_quiet_period_s`, folded into
-`model_lease_idle_release_s` by #478, and `conv_residency_slice_floor_replies`, folded into
-`conv_residency_min_replies` by #668. Their fields still exist, so a variable or a stored row under
-the old name keeps the number an operator chose rather than booting on the default, and the boot line
-is `setting_name_retired` — it reports where the value went, not that a knob stopped working. #668
-went one step further than #478 and moves the row: its data migration renames the stored key on the
-first boot of the new build, and the startup fold is what catches the two cases a migration cannot
-see, a boot variable and a database restored from a backup taken before that revision ran. Carrying
-the value forward is right for a name that stopped describing the rule and wrong for a rule that is
-gone: when the behaviour a number bounded no longer happens, folding it into some surviving field
-would invent a meaning it never had, so the four names above are announced and dropped.
+Two retired spellings are **renames**, not withdrawals, and have rows in the boot-only table above:
+`model_swap_quiet_period_s`, folded into `model_lease_idle_release_s` by #478, and
+`conv_residency_slice_floor_replies`, folded into `conv_residency_min_replies` by #668. A variable
+or stored row under the old name keeps the chosen value; the boot line is `setting_name_retired`.
+#668 also renames the stored row in its data migration on first boot; the startup fold catches a boot
+variable and a database restored from an older backup. A name whose behaviour is gone is announced and
+dropped rather than folded, which would invent a meaning it never had.
 
-A **third** shape exists for two more names, and it has no boot line at all. #941 renamed
-`agent_image` to `tunnel_image` and `agent_container_name` to `tunnel_container_name` — the values
-name the container image now published as `buncha-ai-tunnel`, and the maintainer ruled a hard
-cutover rather than a fold, because the software is not launched and one instance exists to move. So
-those two old names are not in the boot-only table above, and saying they were would be a promise the
-code does not keep: nothing reads them at startup, a row stored under either is skipped by the same
-filter that skips any unknown key, and `BUNCHA_AI_AGENT_IMAGE` in an `.env` configures nothing. The
-field survives, its chosen value does not, and `docs/deployment.md` §2 carries the one line that
-deletes the stale rows. This is the deliberate trade: a fold would keep one deployment's value at the
-price of a name that stays alive in the code forever, and #941 judged the value cheap at this scale.
+Two more names have no boot line at all: #941 renamed `agent_image` to `tunnel_image` and
+`agent_container_name` to `tunnel_container_name` as a hard cutover. Nothing reads them at startup, a
+row stored under either is skipped like any unknown key, and `BUNCHA_AI_AGENT_IMAGE` in `.env`
+configures nothing. `docs/deployment.md` §2 gives the SQL that deletes stale rows.
 
