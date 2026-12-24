@@ -258,6 +258,8 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `DeepSeek` | an upstream cloud provider tested with the router |
 | `GitHub` | where the project source, docs, and issues live |
 | `Allo` | the typeface the UI and the project website use |
+| `AGPL-3.0-only` | the licence identifier the footer notice states (#1148). A licence is named, not described, in every language that names it; the sentence around it is translated, as with `OpenAI` |
+| `Philip Edwards` | the copyright holder the footer notice names (#1148). A person's name is the person, kept as `GitHub` and `Let's Encrypt` are kept, so a later author run cannot invent a target-language name for somebody who has none |
 
 ### Kept shapes
 

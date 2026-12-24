@@ -147,6 +147,16 @@ msgstr[0] "%(count)d 个路由缺失"
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+# by hand — #1148 licence footer
+msgid "Copyright © 2026 Philip Edwards."
+msgstr "版权所有 © 2026 Philip Edwards。"
+
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+# by hand — #1148 licence footer
+msgid "buncha.ai is free software, available under the AGPL-3.0-only license."
+msgstr "buncha.ai 是自由软件，依据 AGPL-3.0-only 许可证提供。"
+
 #: packages/router/src/buncha_ai/templates/_param_fields.html
 #, python-format
 msgid "More about %(key)s"

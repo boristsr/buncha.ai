@@ -154,6 +154,14 @@ msgstr[1] "%(count)d unsupported routes"
 msgid "latency %(ms)s ms"
 msgstr "latency %(ms)s ms"
 
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+msgid "Copyright © 2026 Philip Edwards."
+msgstr "Copyright © 2026 Philip Edwards."
+
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+msgid "buncha.ai is free software, available under the AGPL-3.0-only license."
+msgstr "buncha.ai is free software, available under the AGPL-3.0-only license."
+
 #: packages/router/src/buncha_ai/templates/_param_fields.html
 #, python-format
 msgid "More about %(key)s"

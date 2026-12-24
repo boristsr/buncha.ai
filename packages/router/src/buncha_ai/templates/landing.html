@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import flag_au %}
+{% from "_license_notice.html" import license_notice %}
 {% block title %}{% if server_name %}{{ server_name }} — {% endif %}buncha.ai{% endblock %}
 {% block main_class %}landing-page{% endblock %}
 {% block content %}
@@ -205,9 +206,14 @@ resp = client.chat.completions.create(
       <p>{% trans %}Self-hosted inference is good enough now. The only thing missing was a way to use it all together.{% endtrans %}</p>
       {% if repo_url %}<a class="btn btn-primary" href="{{ repo_url }}">{% trans %}Read the code{% endtrans %}</a>{% endif %}
     </section>
-
-    <footer class="landing-footer">
-      <p>{% trans flag=flag_au(), repo=repo_url %}buncha.ai, developed in Australia {{ flag }}. <a href="{{ repo }}">Source on GitHub</a>. Type: <a href="https://allo.joshpuckett.me/">Allo</a>.{% endtrans %}</p>
-    </footer>
   </div>
+{% endblock %}
+
+{# #1148: this page overrides `base.html`'s footer block instead of adding to it, so the copyright
+   notice lands inside the footer the landing page already has rather than under a second one. #}
+{% block footer %}
+  <footer class="landing-footer">
+    <p>{% trans flag=flag_au(), repo=repo_url %}buncha.ai, developed in Australia {{ flag }}. <a href="{{ repo }}">Source on GitHub</a>. Type: <a href="https://allo.joshpuckett.me/">Allo</a>.{% endtrans %}</p>
+    <p class="landing-license">{{ license_notice() }}</p>
+  </footer>
 {% endblock %}

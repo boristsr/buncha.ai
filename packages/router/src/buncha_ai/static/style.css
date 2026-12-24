@@ -260,6 +260,17 @@ main { max-width: 720px; margin: 1.5rem auto; padding: 0 1.25rem; }
    does not stretch to the new column. Forms, Settings and the landing page stay at 720 px so their
    inputs and paragraphs keep a readable measure. */
 main.wide { max-width: 1100px; }
+
+/* #1148: the copyright notice and the licence, in `base.html`'s footer on every page. A legal notice,
+   not the page's content, so it is small and muted; it is also the only place a signed-out reader is
+   told what they may do with this code, so it stays legible at tablet width — wrapping, not one line. */
+.site-footer {
+  border-top: 1px solid var(--border); margin-top: 2.5rem; padding: 1rem 0 1.25rem;
+  font-size: 0.8rem; color: var(--muted);
+}
+.license-notice { display: flex; flex-wrap: wrap; gap: 0.25rem 0.6rem; }
+.license-notice .license-link { color: #7ee8fa; text-decoration: none; }
+.license-notice .license-link:hover { text-decoration: underline; }
 h1 { font-size: 1.5rem; margin-top: 0; }
 .muted { color: var(--muted); }
 .card {
@@ -1304,6 +1315,7 @@ main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
 .landing-footer a { color: #7ee8fa; text-decoration: none; }
 .landing-footer a:hover { text-decoration: underline; }
 .landing-footer .locale-flag { display: inline-block; width: 1.35em; height: auto; vertical-align: -0.18em; border-radius: 2px; }
+.landing-footer .landing-license { margin: 0.6rem 0 0; }
 @media (max-width: 720px) {
   .landing-page .landing-hero { padding-top: 2rem; }
   .landing-features { grid-template-columns: 1fr; }

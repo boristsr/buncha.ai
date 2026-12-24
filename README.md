@@ -246,6 +246,10 @@ The Affero clause is the difference that matters for a router: if you run a modi
 let people use it over a network, you must offer those users the source of your modification too.
 Sharing unmodified buncha.ai, or running it only for yourself and your group, is unaffected.
 
+Every page states the copyright and the licence in its footer, including the sign-in page a visitor
+reads before they have an account, so these terms are visible in a running router and not only in a
+repository somebody had to think to open.
+
 ## References
 
 - LM Studio API: https://lmstudio.ai/docs/developer

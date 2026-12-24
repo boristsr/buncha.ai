@@ -1,0 +1,20 @@
+{# #1148: the copyright notice and the licence, in the one wording every page takes.
+
+   AGPL §13 obliges whoever offers a modified version of this program over a network to offer those users
+   the source of their modification, and a notice is what tells a reader who to ask. It is chrome rather
+   than page content, so it sits in `base.html`'s footer and in the landing page's own footer (which
+   overrides that block), and neither copy is free to re-word: the two render the same macro.
+
+   The year is 2026 because that is when the first commit landed. It is not a clock: a footer reading the
+   current year claims copyright on years this code was never published in, and it makes every page render
+   differ from the last one for no reason the reader can see.
+
+   `AGPL-3.0-only` and the holder's name stay Latin in every language. That is ruled in
+   `docs/terminology.md`'s *Kept Latin* table rather than assumed here, so the locale author's judge holds
+   them on any later run and cannot invent a Chinese name for a person. #}
+{% macro license_notice() %}
+  <span class="license-notice">
+    <span class="copyright">{% trans %}Copyright © 2026 Philip Edwards.{% endtrans %}</span>
+    <a class="license-link" href="https://www.gnu.org/licenses/agpl-3.0.html">{% trans %}buncha.ai is free software, available under the AGPL-3.0-only license.{% endtrans %}</a>
+  </span>
+{% endmacro %}

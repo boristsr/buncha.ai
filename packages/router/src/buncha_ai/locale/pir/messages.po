@@ -157,6 +157,16 @@ msgstr[1] "%(count)d routes this ship can't sail"
 msgid "latency %(ms)s ms"
 msgstr "waitin' %(ms)s ms for a word back"
 
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+# by hand — #1148 licence footer
+msgid "Copyright © 2026 Philip Edwards."
+msgstr "Cap'n Philip Edwards owns the copyrite, © 2026."
+
+#: packages/router/src/buncha_ai/templates/_license_notice.html
+# by hand — #1148 licence footer
+msgid "buncha.ai is free software, available under the AGPL-3.0-only license."
+msgstr "buncha.ai be free to take an' change, an' it runs under the AGPL-3.0-only license."
+
 #: packages/router/src/buncha_ai/templates/_param_fields.html
 #, python-format
 msgid "More about %(key)s"

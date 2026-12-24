@@ -1,5 +1,6 @@
 <!doctype html>
 {% from "_icons.html" import flag_au, flag_cn %}
+{% from "_license_notice.html" import license_notice %}
 {# #353: the document says which language it speaks. `locale` is what the render seam resolved for this
    request (`admin/web.py:render` → `i18n.resolve_locale`), so `<html lang>` cannot claim English to a
    screen reader or a browser translation service while the page is showing another language. #}
@@ -174,6 +175,13 @@
       <p class="locale-gap-notice" role="note">{{ _('Some of this page is still English: that copy has no translation yet.') }}</p>
     {% endif %}
     {% block content %}{% endblock %}
+    {# #1148: the copyright notice and the licence, under the content column on every page — including
+       `/login`, which is the first page a stranger reaches and the one where "may I read the code?" is
+       still an open question. It is a block rather than fixed markup because the landing page keeps its
+       own footer: that page overrides this one instead of stacking a second notice under it. #}
+    {% block footer %}
+      <footer class="site-footer">{{ license_notice() }}</footer>
+    {% endblock %}
   </main>
 
   {# #219: the shared tooltip element and its wiring are mounted once for the whole admin UI.
