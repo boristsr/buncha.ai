@@ -236,25 +236,6 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Security and hardening: [`docs/security.md`](docs/security.md)
 - Load-testing a live router: [`scripts/loadtest/README.md`](scripts/loadtest/README.md)
 
-## Status
-
-v1 is feature-complete on branch `dev`: scaffold, auth, tunnel, proxy core, streaming, routing,
-monitoring, admin, deployment, hardening, and the extended OpenAI API surface (images / audio /
-moderations, Responses retrieve · cancel · delete · compact, multipart and binary passthrough) are
-implemented under Gitea milestone **v1.0**. Post-v1 enhancements are tracked as open issues.
-
-## Roadmap
-
-Active and planned work, tracked as Gitea issues:
-
-- Model pairing: one logical model split across a fast/small and a slow/large node, routed by prompt
-  context size (#27 — schema and virtual-model plumbing are in place).
-- Metering and billing: token usage metering and paid quotas on top of free routing (#37, future
-  idea).
-- A branded public landing page (#45).
-- Longer-term: complexity-based routing to the smallest model that can handle a request, and the
-  fine-tuning and files control plane (#43).
-
 ## References
 
 - LM Studio API: https://lmstudio.ai/docs/developer
