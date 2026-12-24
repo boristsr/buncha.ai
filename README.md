@@ -236,6 +236,16 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Security and hardening: [`docs/security.md`](docs/security.md)
 - Load-testing a live router: [`scripts/loadtest/README.md`](scripts/loadtest/README.md)
 
+## License
+
+buncha.ai is free software, released under the **GNU Affero General Public License v3.0 only**
+(`AGPL-3.0-only`). Copyright (C) 2026 Philip Edwards. The full text is in
+[`LICENSE`](LICENSE), and each published package carries a copy so the terms travel with the wheel.
+
+The Affero clause is the difference that matters for a router: if you run a modified version and
+let people use it over a network, you must offer those users the source of your modification too.
+Sharing unmodified buncha.ai, or running it only for yourself and your group, is unaffected.
+
 ## References
 
 - LM Studio API: https://lmstudio.ai/docs/developer

@@ -2,6 +2,12 @@
 name = "buncha-ai-tunnel"
 version = "0.2.0"
 description = "Tunnel client for an inference server: outbound WebSocket tunnel + local engine proxy."
+# AGPL-3.0-only (#1148), with a copy of the root `LICENSE` beside it so the text travels in the wheel:
+# conveying object code has to convey the licence with it (§4, §6). A copy, not a symlink — uv refuses
+# an sdist whose licence symlink points outside the package — and `tests/test_license.py` holds the copy
+# byte-identical to the root file.
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.14,<3.15"
 dependencies = [
     "httpx>=0.27",
