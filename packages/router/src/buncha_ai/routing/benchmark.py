@@ -59,6 +59,7 @@ an attempt that failed leaves its columns NULL, not 0 (#66).
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -70,11 +71,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from ..config import get_settings
+from ..db import get_session_factory
+from ..logging_config import get_logger
 from ..models import ModelBenchmark, Server, ServerModel, utcnow
 from ..proxy.body_limit import read_bounded
 from ..proxy.upstream_clients import shared_client
 from .scheduler import scheduler_registry
 from .startability import START_RESIDENT
+
+log = get_logger("benchmark")
 
 # The door a benchmark speaks. Chat completions is the one shape every supported engine answers and the
 # only one that carries both a prompt and a generation, which is what makes one round trip measure two
@@ -189,6 +194,33 @@ async def _ask(client: httpx.AsyncClient, model: str, prompt: str, max_tokens: i
                     completion_tokens=_tokens("completion_tokens"), reached_engine=True)
 
 
+def off_limits_reason(server: Server) -> str | None:
+    """Why a benchmark must not touch this machine, or None if it may (#413).
+
+    The ticket's guardrail says *never against a machine held off-limits*; answered here as the
+    router's own on/off columns: a **disabled** server — hand-disabled, or turned off by the
+    engine-address / private-URL guard, which both write `enabled=False` — and a deleted one. A
+    benchmark is the router dialling an engine on its own initiative, so it asks nothing of a machine
+    the router has already been told not to use. (`enabled=False` under the guard is deliberately
+    indistinguishable here: the guard's own reason is the refusal's sentence.)
+    """
+    if server.deleted_at is not None:
+        return f"{server.name} has been deleted, so it is off-limits and nothing is benchmarked on it."
+    if not server.enabled:
+        if server.disabled_by_guard:
+            return (f"{server.name} was turned off by the router's own address guard, so it is "
+                    "off-limits and nothing is benchmarked on it. Fix the guard's finding and enable "
+                    "the server first.")
+        return (f"{server.name} is disabled, so it is off-limits and nothing is benchmarked on it. "
+                "Enable the server first.")
+    return None
+
+
+# Tasks spawned by `schedule_auto_benchmark`: kept referenced until they finish, because asyncio only
+# holds weak references and a garbage-collected task would abandon a run halfway (#413).
+_auto_tasks: set[asyncio.Task[Any]] = set()
+
+
 async def run_benchmark(db: AsyncSession, server: Server, model: str, *, user_id: int) -> ModelBenchmark:
     """Run one benchmark of one (server, model) pair, and store it as history (#413).
 
@@ -198,6 +230,13 @@ async def run_benchmark(db: AsyncSession, server: Server, model: str, *, user_id
     let a hammering loop exhaust the very budget that is supposed to bound engine minutes.
     """
     settings = get_settings()
+
+    # 0. A machine held off-limits is not asked anything (#413): disabled, guard-stopped or deleted.
+    # Checked before everything else because no measurement on such a machine is a thing the router
+    # should have taken, whoever pressed.
+    reason = off_limits_reason(server)
+    if reason is not None:
+        raise BenchmarkRefused(reason, status_code=409)
 
     # 1. The model has to be one this server advertises. Checked before the busy test so an operator who
     # typed (or scripted) a name this machine does not serve hears that, rather than "busy".
@@ -357,6 +396,67 @@ def _interrupted(sched: Any) -> str | None:
     if sched.queued:
         return f"{sched.queued} queued"
     return None
+
+
+async def auto_benchmark(server_id: int, *, user_id: int) -> ModelBenchmark | None:
+    """One automatic measurement of a server after it was added or its connection changed (#413).
+
+    The maintainer's feedback of 2026-12-11: *"Benchmark servers button and on adding/updating"* — a
+    newly registered server, or one whose connection settings changed, is benchmarked rather than
+    only offerable by a press. One job per save, never a sweep: the first model the router already
+    knows is resident is preferred (it costs no load and evicts nothing), and failing that the first
+    advertised model in id order. The on-demand press's guards all still apply — an off-limits, busy
+    or over-budget machine is refused — and since nobody pressed anything, a refusal here is a quiet
+    `None` rather than an error; the card's existing *Benchmark* button is still the way to ask again.
+    `user_id` is the account whose save triggered the run, recorded as the row's `requested_by`.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        if server is None or off_limits_reason(server) is not None:
+            return None
+        models = list((await session.exec(
+            select(ServerModel.model_id).where(
+                ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None)
+            ).order_by(ServerModel.model_id)
+        )).all())
+        if not models:
+            return None
+        resident = [
+            m for m in models
+            if (fact := scheduler_registry.load_states.claim(server_id, m)) is not None
+            and fact.state == START_RESIDENT
+        ]
+        model = resident[0] if resident else models[0]
+        try:
+            return await run_benchmark(session, server, model, user_id=user_id)
+        except BenchmarkRefused:
+            return None
+
+
+def schedule_auto_benchmark(server_id: int, *, user_id: int) -> None:
+    """Run `auto_benchmark` in the background, without holding the save response open (#413).
+
+    A benchmark is three round trips against a machine that may have to load a model first — seconds
+    to minutes the operator's save must not wait for. The task gets its own session (the request's
+    session is closed when the response goes out); an unexpected fault is logged and swallowed so it
+    can never surface as a failed request after the save itself succeeded.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+
+    async def _run() -> None:
+        try:
+            await auto_benchmark(server_id, user_id=user_id)
+        except Exception as exc:  # a background measurement must never become an unhandled task error
+            log.warning("benchmark_after_change_failed", server_id=server_id,
+                        error=type(exc).__name__)
+
+    task = loop.create_task(_run())
+    _auto_tasks.add(task)
+    task.add_done_callback(_auto_tasks.discard)
 
 
 def derived(row: ModelBenchmark) -> dict[str, Any]:

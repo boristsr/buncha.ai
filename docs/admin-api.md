@@ -1254,10 +1254,22 @@ benchmark is the right reader of it. Refusals answer in HTTP and store nothing a
   `ServerMetrics` snapshot, which is a minute stale by exactly the margin that would displace a caller).
   A press takes a single-slot engine's only slot, and asking for a model that is not resident *is* the
   eviction #344 exists to price.
+- **409** — the machine is **held off-limits**: disabled (by hand, or turned off by the engine-address /
+  private-URL guard) or deleted. A benchmark is the router dialling an engine on its own initiative, so
+  it asks nothing of a machine it has been told not to use.
 - **429** — this machine has taken its bound of presses in the rolling 24 hours
   (`benchmark_max_runs_per_day`, `0` removes it). #338's runaway loop is why the bound exists.
 - **403** — the owner account is deactivated (#292): the router does not dial a suspended account's
   engine, so any figure below would describe a call nobody made.
+
+**On adding or updating a server, one automatic benchmark runs too (#413's 2026-12-11 ask: "Benchmark
+servers button and on adding/updating").** A newly registered server, or one whose connection settings
+changed (a save that re-probes the engine — `engine_url` or `upstream_api_key` moved), is measured once
+in the background: the model the router already knows is resident is preferred (no load, no eviction),
+and failing that the first advertised model in id order. It is one job per save, never a sweep, and
+every refusal above still applies — an off-limits, busy or over-budget machine is a quiet no-op rather
+than an error, and the *Benchmark* button remains the way to ask again. The run is attributed to the
+account whose save triggered it (`requested_by`).
 
 While a run is in progress the pair is held on the **warm gate's own probe lock**, so same-model
 arrivals wait behind the measurement instead of being refused by a machine that looks full — this is the

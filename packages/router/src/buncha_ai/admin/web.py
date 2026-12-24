@@ -3962,6 +3962,10 @@ async def servers_register(
         # renders (#296). Without the refresh the row would still carry the pre-probe fingerprint and
         # the banner below would have nothing to say.
         await db.refresh(server)
+        # #413: a newly registered server is measured as it arrives, in the background (#413's
+        # 2026-12-11 ask: "Benchmark servers button and on adding/updating").
+        if server.enabled:
+            benchmark.schedule_auto_benchmark(server.id, user_id=user.id)
         nested_refused = nested_router_verdict(server) == NESTED_REFUSED
         nested_notice = nested_router_notice(nested_router_verdict(server))
         command = None
@@ -4329,6 +4333,8 @@ async def servers_update(
             # answers: checked routes the detected nesting, unchecked reinstates the refusal.
             await discover_server(server.id, force_reprobe=True)
             await db.refresh(server)  # the verdict this probe just wrote, for the flash below
+            # #413: a save that moved where the engine answers is measured again, in the background.
+            benchmark.schedule_auto_benchmark(server.id, user_id=user.id)
         else:
             reprobe_deferred = True
     # #243 D: an admin's accepted reduction of someone else's server is recorded and announced, with

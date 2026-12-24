@@ -538,6 +538,12 @@ async def create_server(
     if payload.connect_mode == ConnectMode.direct:
         await discover_server(server.id)
         await db.refresh(server)
+        # #413: a newly registered server is measured as it arrives, not only when someone presses
+        # Benchmark (the 2026-12-11 ask: "Benchmark servers button and on adding/updating"). In the
+        # background, because the three round trips may include a model load; a disabled or busy
+        # machine is refused quietly and the card's button stays the way to ask again.
+        if server.enabled:
+            benchmark.schedule_auto_benchmark(server.id, user_id=user.id)
 
     model_count = await _model_count(db, server)
     _, derived = tunnel_ws_url_with_source(settings, request) if command else (False, False)
@@ -1038,6 +1044,9 @@ async def update_server(
         if engine_can_be_asked_now(server):
             await discover_server(server_id, force_reprobe=True)
             await db.refresh(server)
+            # #413: a save that moved where the engine answers is a machine to measure again —
+            # backgrounded, and refused quietly when the machine is busy or its budget is spent.
+            benchmark.schedule_auto_benchmark(server.id, user_id=user.id)
         else:
             log.info("reprobe_deferred_agent_offline", server_id=server_id,
                      server_name=server.name, source="rest-patch")

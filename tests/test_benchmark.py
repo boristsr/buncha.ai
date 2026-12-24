@@ -1099,3 +1099,92 @@ async def test_the_server_card_shows_who_asked_for_the_benchmark():
     cell = cells[(server_id, "bench-model")]
     assert cell["requested_by"] == 702
     assert cell["requested_by_name"] == "bench-admin"
+
+
+# --------------------------------------------------------------------------- #413 follow-ups
+async def test_a_disabled_machine_is_held_off_limits_and_stores_nothing() -> None:
+    """The ticket's guardrail, answered: disabled, guard-stopped or deleted is off-limits.
+
+    The 2026-12-15 review left *never against a machine held off-limits* open. It is the router's own
+    on/off columns: `enabled` false — by hand or by the engine-address guard — and a tombstone. A
+    benchmark is the router dialling an engine on its own initiative, so it asks nothing of a machine
+    it was told not to use, whoever pressed.
+    """
+    await _user(OWNER_ID, "bench-owner")
+    server_id = await _machine(["bench-model"])
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        server.enabled = False
+        session.add(server)
+        await session.commit()
+
+    with pytest.raises(benchmark.BenchmarkRefused) as exc:
+        await _run(server_id, "bench-model")
+    assert exc.value.status_code == 409
+    assert "off-limits" in exc.value.message
+    assert await _rows(server_id) == []
+
+    # Guard-stopped is the same column with the guard's fingerprint set; the refusal names the guard.
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        server.disabled_by_guard = "engine_address"
+        session.add(server)
+        await session.commit()
+    with pytest.raises(benchmark.BenchmarkRefused) as exc:
+        await _run(server_id, "bench-model")
+    assert "address guard" in exc.value.message
+    assert await _rows(server_id) == []
+
+
+async def test_auto_benchmark_measures_one_model_after_a_change() -> None:
+    """On add/update: one background job, the resident model preferred, attributed to the saver."""
+    await _user(OWNER_ID, "bench-owner")
+    server_id = await _machine(["a-model", "b-model"])
+    _resident(server_id, "b-model")
+    async with _engine():
+        row = await benchmark.auto_benchmark(server_id, user_id=OWNER_ID)
+    assert row is not None and row.ok
+    assert row.model_id == "b-model", "the resident model is preferred: no load, no eviction"
+    assert row.requested_by == OWNER_ID
+    rows = await _rows(server_id)
+    assert [r.model_id for r in rows] == ["b-model"], "one job per save, never a sweep"
+
+
+async def test_auto_benchmark_is_a_quiet_no_op_for_an_off_limits_or_busy_machine() -> None:
+    """Nobody pressed anything, so a refusal is a quiet `None` — and stores nothing, like a press."""
+    await _user(OWNER_ID, "bench-owner")
+    server_id = await _machine(["bench-model"])
+    sched = await _scheduler_of(server_id)
+    try:
+        sched.active = 1
+        async with _engine():
+            assert await benchmark.auto_benchmark(server_id, user_id=OWNER_ID) is None
+    finally:
+        scheduler_registry.drop(server_id)
+    assert await _rows(server_id) == []
+
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        server.enabled = False
+        session.add(server)
+        await session.commit()
+    async with _engine():
+        assert await benchmark.auto_benchmark(server_id, user_id=OWNER_ID) is None
+    assert await _rows(server_id) == []
+
+
+async def test_schedule_auto_benchmark_runs_in_the_background_and_stores_a_row() -> None:
+    """The save path does not await the run; the task finishes on its own session and keeps a ref."""
+    await _user(OWNER_ID, "bench-owner")
+    server_id = await _machine(["bench-model"])
+    async with _engine():
+        benchmark.schedule_auto_benchmark(server_id, user_id=OWNER_ID)
+        for _ in range(400):
+            if await _rows(server_id):
+                break
+            await asyncio.sleep(0.01)
+    rows = await _rows(server_id)
+    assert [r.model_id for r in rows] == ["bench-model"]
+    assert rows[0].ok
