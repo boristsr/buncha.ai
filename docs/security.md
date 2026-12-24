@@ -2376,8 +2376,11 @@ page, and #276 shows a stolen `lr_session` already survives a password change.
 so LAN and dev installs do not warn; when `public_url` names a non-private host, one `WARNING`
 (`public_posture_lax`) at startup — and a line on the Settings page's Security posture card — names
 the lax combinations: `cookie_secure` off while `public_url` is `https://`, an unset
-`engine_secret`, an unset/ephemeral `session_secret`, and `allow_public_signup` on with no invite
-gate. The startup line is the primary surface so an agent configuring the instance sees it in logs,
+`engine_secret`, an unset/ephemeral `session_secret`, and `allow_public_signup` on with
+`signup_auto_approve` on (new accounts created with no approval step). A **gated** signup — open,
+but auto-approve off, so every new account waits for an admin on the Users page — is not lax: it
+gets one calm informational line on the posture card and never the WARNING (#1123). The startup
+line is the primary surface so an agent configuring the instance sees it in logs,
 and it is logged **after** the persisted Settings rows are applied: a public address set on the Settings
 page warns at the next start as surely as one set in the environment, rather than starting silent while
 that same card warned (#1034's amendment).
