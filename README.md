@@ -132,6 +132,33 @@ Behind TLS, set `BUNCHA_AI_PUBLIC_URL=https://router.example.com` and
 [`docs/self-host-https.md`](docs/self-host-https.md) runs Caddy beside the router in one compose
 file. Coolify is the primary managed deployment target.
 
+A LAN box with TLS in one block — no clone, no DNS to publish. `router.lan` is a placeholder:
+resolve it in DNS or `/etc/hosts`, and expect a browser warning until you trust Caddy's internal
+root. Full guides: [`docs/quickstart-caddy.md`](docs/quickstart-caddy.md),
+[`docs/quickstart-http.md`](docs/quickstart-http.md).
+
+```bash
+cat > buncha.env <<EOF                                  # run once; re-running breaks stored keys
+BUNCHA_AI_SESSION_SECRET=$(openssl rand -hex 32)
+BUNCHA_AI_ENGINE_SECRET=$(openssl rand -hex 32)
+BUNCHA_AI_PUBLIC_URL=https://router.lan
+BUNCHA_AI_COOKIE_SECURE=true
+EOF
+docker run -d --name buncha-ai --restart unless-stopped \
+  -p 127.0.0.1:8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
+  ghcr.io/boristsr/buncha-ai:latest
+cat > Caddyfile <<EOF
+router.lan {
+    tls internal
+    reverse_proxy 127.0.0.1:8000
+}
+EOF
+docker run -d --name caddy --restart unless-stopped --network host \
+  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" -v caddy_data:/data -v caddy_config:/config \
+  caddy:latest
+docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time admin password
+```
+
 ### Connect a privately hosted engine
 
 Register the server in the admin panel (tunnel mode); the UI prints a copy-paste command:
