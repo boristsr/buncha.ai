@@ -63,13 +63,13 @@ def test_the_shell_declares_an_icon_for_every_page():
 
 def test_every_icon_the_shell_names_is_a_file_and_answers():
     css = BASE_HTML.read_text(encoding="utf-8")
-    for rel, href in _icon_links(css):
+    for _rel, href in _icon_links(css):
         assert href.startswith("/static/"), f"{href} is not a path this app serves"
         on_disk = STATIC_DIR / href.removeprefix("/static/")
         assert on_disk.is_file(), f"{href} is named by base.html and is not in {STATIC_DIR}"
 
     with TestClient(app) as client:
-        for rel, href in _icon_links(css):
+        for _rel, href in _icon_links(css):
             response = client.get(href)
             assert response.status_code == 200, f"{href} does not serve"
             assert response.content, f"{href} serves no bytes"
