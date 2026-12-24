@@ -1,9 +1,7 @@
 # buncha.ai
 
-**One endpoint, two doors — OpenAI-compatible and Anthropic Messages — in front of all your inference engines.**
-
-Formerly **LLM Router**. The product was renamed in December 2026; older commits and issues use
-`LLM Router` and mean this product.
+**A powerful AI router in front of all your inference servers — one API endpoint for every model,
+with priorities and pooling built for friends and groups to share hardware.**
 
 buncha.ai is an async FastAPI reverse proxy in front of your OpenAI-compatible engines — LM Studio,
 oMLX, vLLM, llama.cpp, Strata, and others. It exposes the OpenAI-compatible `/v1` API and the
@@ -25,17 +23,21 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 
 ## What it does for you
 
-- **Reserve your own hardware.** An *owner-only* server serves only you, and your queued requests
-  dispatch ahead of everyone else's. Shared servers give spare capacity to whoever may route to
-  them; owner-only slots stay idle until you share them.
+- **Share your hardware, keep priority access.** A server left unshared serves only you. When
+  shared, it donates only idle capacity to others, while your own queued requests keep priority.
 - **Take a server offline quietly.** Disabling a server stops new requests immediately while
   in-flight streams finish; re-enabling restores it without restarting its agent.
-- **Share safely.** Share scopes (owner-only, named people, or everyone), share windows, per-key
-  priorities, and owner-priority routing let you contribute a GPU without losing control of it.
+- **Control who shares what.** Share scopes (owner-only, named people, or everyone), share windows,
+  and per-key priorities let you contribute a GPU without losing control of it.
 - **Run it for a team.** Give each project or client its own client key with a priority and privacy
   mode, cap each engine's concurrency, and drive everything through the admin REST API or
   config-as-code.
-- **Keep private work private.** A client key with *privacy mode* never routes to shared hardware.
+- **Keep private work private.** A client key with *privacy mode* keeps its requests on your
+  hardware — never on shared servers.
+- **Cut prefill thrash on agentic turns.** Connection pinning and conversation residency keep a long
+  agent chain on the same server and model, single-model batching serves queued turns for the
+  resident model ahead of a swap, and the warm-handoff gate avoids cold or mid-swap engines — so
+  long prompts are re-prefilled far less often.
 - **Reach engines behind NAT.** No port forwarding or third-party tunnels: a small agent container
   opens one outbound WebSocket, and the engine is never exposed publicly.
 - **Use the SDK you already have.** OpenAI SDKs work unchanged: point `base_url` at the router for
@@ -45,21 +47,21 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 ## Key features
 
 **Routing and load balancing**
+- **Virtual models**: `any` (least-loaded), `preferred_order` / `best` (curated ranking), `fastest`
+  (measured throughput), and `custom`, editable in the UI, with optional per-model cost tie-breaking.
 - Priority queues per server: low / medium / high client-key tiers and request priorities,
   dispatched in strict rank order, with an owner-priority pass.
-- Scoring from live EWMA metrics: tokens/sec, total latency, error rate over the last hour, free
-  capacity, and node affinity. Time to first byte is measured and reported but is not a score term.
 - **Connection pinning** for prompt caching: follow-up requests from the same key and model return
   to the same server while the KV cache is hot.
 - **Warm-model preference**: per-model `ready` / `loading` / `unloaded` state is tracked, warm
   models beat cold ones, and cold engines are signalled rather than silently hit.
-- **Virtual models**: `any` (least-loaded), `preferred_order` / `best` (curated ranking), `fastest`
-  (measured throughput), and `custom`, editable in the UI, with optional per-model cost tie-breaking.
 - **Sticky Responses routing**: a `previous_response_id` returns to the engine that produced it.
 - **Enable/disable per server**: an operator switch independent of health probes. A server stopped
   by a guard (`disabled_by_guard`) returns only when its guard clears.
 - Failover before the first byte, capability-gap failover when an engine lacks an advertised
   endpoint, and cancel-on-disconnect for both queued and dispatched requests.
+- Scoring from live EWMA metrics: tokens/sec, total latency, error rate over the last hour, free
+  capacity, and node affinity. Time to first byte is measured and reported but is not a score term.
 
 **Connectivity**
 - **Tunnel mode**: an outbound-only WebSocket agent with heartbeat liveness. Register a home server
@@ -75,10 +77,11 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 - Every user can register servers and client keys and see their own analytics: request volume,
   per-key / per-server / per-model usage, latency and error breakdowns, and cache and warm-model
   effectiveness.
-- Signup is **open by default**: a codeless signup creates a pending request an admin approves
+- Signup is **gated by default**: a codeless signup creates a pending request an admin must approve
   (`allow_public_signup = true`, `signup_auto_approve = false`). Set `signup_auto_approve` to
-  approve immediately, or `allow_public_signup = false` to require an invite code. Invite codes are
-  single-use by default (`max_uses = 1`) and can be created with more uses and a campaign name.
+  create accounts immediately, or `allow_public_signup = false` to require an invite code. Invite
+  codes are single-use by default (`max_uses = 1`) and can be created with more uses and a campaign
+  name.
 - Full REST admin API (`/admin/api/v1`), JSON/YAML config export and import, first-boot seeding from
   `config.yaml`, and a bundled **MCP server** that exposes the admin API as agent tools
   ([`docs/mcp.md`](docs/mcp.md)).
@@ -86,8 +89,8 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 **Security and hygiene**
 - argon2id passwords; client keys, tunnel tokens, and admin API tokens stored only as hashes;
   upstream engine keys encrypted at rest (Fernet).
-- Signed-cookie sessions (`HttpOnly`, `SameSite=Lax`, `Secure` behind TLS) and CSRF protection on
-  forms.
+- Signed-cookie sessions (`HttpOnly`, `Secure` behind TLS), CSRF tokens on forms, and a same-origin
+  check on session-authenticated admin writes.
 - SSRF guard on direct-mode engine URLs, per-key rate caps, request body caps enforced before
   buffering, and log redaction — **no message contents or secrets are ever logged**.
 
@@ -232,3 +235,8 @@ Active and planned work, tracked as Gitea issues:
 - LM Studio API: https://lmstudio.ai/docs/developer
 - oMLX: http://omlx.ai/
 - Strata: https://github.com/Niko1221/Strata
+
+---
+
+*Formerly LLM Router. The product was renamed in December 2026; older commits and issues use
+`LLM Router` and mean this product.*
