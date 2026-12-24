@@ -63,7 +63,9 @@ SETTING_LABELS: dict[str, str] = {
     # way — record what the order gave up, change nothing.
     "warm_wait_shadow_enabled": "Start-vs-wait shadow",
     "pin_ttl_s": "Conversation pin TTL",
-    "conv_telemetry_enabled": "Conversation telemetry",
+    # #1124: renamed from "Conversation telemetry" — what the control does is identify which
+    # conversation a request continues, and the conversation-aware rules key on that identity.
+    "conv_telemetry_enabled": "Conversation Continuation Identification",
     "conv_block_chars": "Fingerprint block size",
     "conv_ttl_s": "Conversation idle window",
     # #355: the chain-reconstructability shadow, named beside the residency shadow above because it
@@ -117,7 +119,9 @@ SETTING_LABELS: dict[str, str] = {
     "health_check_interval_s": "Health check interval",
     "health_failure_threshold": "Health failure threshold",
     "slow_response_log_ms": "Slow response log threshold",
-    "warm_guard_enabled": "Warm-handoff guard",
+    # #1124: renamed from "Warm-handoff guard" — the card's job is keeping the router from making
+    # the engine swap so often that the swap costs more than the work it serves.
+    "warm_guard_enabled": "Model Thrash Prevention",
     "warm_state_cache_s": "Load-state cache age",
     "warm_valid_s": "Warm verdict validity",
     "warm_probe_timeout_s": "Warm-up probe timeout",
@@ -259,7 +263,8 @@ BRANDING_HELP: dict[str, str] = {
 # statement the instance makes in public, and the decision inside it — publish an address, or publish a
 # URL to a form anybody can reach — is not a formatting choice. The card's prose carries that tradeoff
 # once, so the tooltip below carries only what the save itself enforces. Where the card renders is the
-# template's business: #371 moved it below the operational cards, above Advanced.
+# template's business: #371 moved it below the operational cards, and #1124 removed the page-level
+# Advanced card it used to sit above.
 DISCLOSURE_HELP: dict[str, str] = {
     "security_contact": "The contact line `/.well-known/security.txt` publishes, in the form RFC 8252 allows: `mailto:you@example.com`, or an `https://` URL for a disclosure form or page. Anything else is refused when you save it, and blank takes the file down to a 404. Runtime-editable because the person who reads a disclosure mailbox changes more often than the deployment does.",
 }
@@ -295,7 +300,11 @@ ROUTING_HELP: dict[str, str] = {
     # this line is an operator looking at a Settings page, not the person who opened the ticket.
     "warm_wait_shadow_enabled": "Start-vs-wait shadow: on, whenever the router sends a request to a machine that can start it immediately rather than to one that already has the model loaded but is finishing someone else's turn, it records both sides of that choice in the request log — how long the loaded machine was projected to free up, and what rebuilding this client's prompt on the machine actually chosen was expected to cost. The verdict names which side was cheaper, or says that one side could not be priced at all. Nothing is reordered, delayed or dispatched differently either way: the router still prefers the machine that can start now. The question this measures is whether waiting one turn on a machine that already holds your conversation is sometimes cheaper than rebuilding your prompt somewhere else, and it has never been answered, which is why both figures are kept as estimates rather than as a price — the wait projection counts what is queued ahead and not the turn already running, and the rebuild uses one rate for the whole fleet where engines differ. Every recorded wait also says whether anything was measured to produce it or whether it is the one-second floor the router answers with when a machine has nobody queued ahead of it. Off asks nothing and those five request-log columns stay empty, which reads \"not evaluated\" rather than \"the order was right\".",
     "pin_ttl_s": "How long one conversation's requests for one model id keep going back to the server that served them, so that server's cache stays warm. Each request restarts the countdown; a pin survives a restart and is dropped at once if the server goes offline. It is a preference, not a guarantee: a pinned server whose model is no longer ready, that is out of free slots, or that already has others queued, is not jumped ahead of an idle one.",
-    "conv_telemetry_enabled": "Conversation identity telemetry: the router fingerprints each chat request's message chain and records in the request log which conversation it continues, its turn number and its size. This is measurement for conversation-aware scheduling, and nothing in routing reads it. Off means nothing is hashed and those request-log columns stay empty rather than showing a zero.",
+    # #1124: aligned with the renamed control — the old claim that "nothing in routing reads it"
+    # went stale with #868's per-conversation pins and #439's residency, both of which key on this
+    # identification (pins.py's `(conversation_id, model)` table; residency.py's "no conversation
+    # identity: zero work").
+    "conv_telemetry_enabled": "Conversation continuation identification: the router fingerprints each chat request's message chain and records in the request log which conversation it continues, its turn number and its size. This is the identity conversation-aware routing keys on: conversation pins keep a conversation's requests on one server, and the residency rule defends a conversation's cached prefix — both look the conversation up through this fingerprint, and a request it cannot identify is treated as a new conversation with nothing to defend. Off means nothing is hashed, those request-log columns stay empty rather than showing a zero, and the conversation-aware rules have nothing to act on.",
     "conv_block_chars": "Conversation telemetry: roughly how many message characters make one fingerprint block. Blocks are cut at message boundaries and stand in for the cached prefix a later request could reuse, so a smaller value spots shared prefixes more finely and a larger one keeps the recorded tree smaller.",
     "conv_ttl_s": "Conversation telemetry: how long an unseen conversation stays resumable. After this idle window a returning conversation is identified as new — matching physical reality, since its engine cache has almost certainly been evicted by then. One exception: while the router holds a residency claim for a conversation it keeps that identity, because a hold protecting a conversation the router has forgotten protects nothing. That is a stay rather than extra time — the identity ages out on this window as soon as the claim ends.",
     "conv_shadow_enabled": "Residency scheduling shadow mode. On, the router asks at each dispatch whether letting this request take a slot would interrupt a conversation whose cached prefix is expensive to rebuild, and records the answer in the request log: how long a protection window would have held the engine, and how much re-prefilling it would have saved. Nothing is delayed and nothing is reordered — the point is to compare that answer with the queue waits that really happened and decide, server by server, whether enforcement would pay. Off means no residency reasoning happens at all and those request-log columns stay empty.",
@@ -476,10 +485,10 @@ NOTIFY_TOGGLES: dict[str, str] = {
     "notify_server_edit_enabled": "Admin edits of servers you do not own",
 }
 # #251 split this card the way the tier split every other group: the switches stay where the reader
-# is already standing, the tuning constants go into the page-level Advanced card. The two text
-# fields stay on the card because they answer "who gets told", which is setup rather than tuning —
-# and because the numbers' departure empties the card's own nested collapse (#144), so the fields
-# render on the card itself instead.
+# is already standing, the tuning constants go into the Advanced tier. The two text fields stay on
+# the card because they answer "who gets told", which is setup rather than tuning. #1124 gives the
+# tuning numbers back to the card's own collapsed Advanced section (#144's shape), so the card no
+# longer points at a page-level card for them.
 #
 # #325 adds Gotify's two configuration fields to this card, which is where they belong: the URL is a
 # plain text field, and the token is `NOTIFY_SECRET` below — a credential needs its own control, not
@@ -499,14 +508,15 @@ NOTIFY_TUNING: tuple[str, ...] = (
     "notify_gotify_priority",
 )
 # The Notifications card's contribution to the Advanced tier: same shape as a routing group, so the
-# numbers get a sub-heading and an explanation inside that card rather than floating among unrelated
-# constants. Rendered first, because the Notifications card sits above the routing groups on the page.
+# numbers keep their explanation beside them. #1124 renders it inside the Notifications card's own
+# collapsed Advanced section — the blurb below is that section's prose, and the tuple's title no
+# longer doubles as a sub-heading because the card it sits on is already titled Notifications.
 NOTIFY_ADVANCED_GROUP: tuple[str, str, str, tuple[str, ...]] = (
     "notifications",
     "Notifications",
     "How often the notification bus runs, how many events it may send a minute, what the spike "
     "detector calls a spike, and how loud Gotify makes each event. The switches and the provider "
-    "fields stay on the Notifications card — this is the tuning only.",
+    "fields stay on the card itself — this is the tuning only.",
     NOTIFY_TUNING,
 )
 NOTIFY_KEYS = (
@@ -597,9 +607,11 @@ SETTING_MEANINGS: dict[str, str] = {
 # registered setting can never be invisible on the page. It is a fail-safe, not a home: a default
 # instance must leave it empty, so a knob nobody grouped is a gap to close (#236), not a resident.
 #
-# #251 splits each group at `ADVANCED_KEYS` below: the keys left over keep the group's card on the
-# default page, the demoted ones render inside one collapsed "Advanced" card, and a group whose
-# every key is demoted moves there wholesale — heading and blurb included.
+# #251 splits each group at `ADVANCED_KEYS` below: the keys left over render at the top of the
+# group's card, the demoted ones inside that card's own collapsed Advanced section (#1124 — the
+# tier used to be one page-level card at the bottom). A group whose every key is demoted still
+# renders its heading and blurb, with all of its keys inside the collapse — the blurb is what
+# explains the constants.
 ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     (
         "logging", "Logging",
@@ -636,8 +648,28 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
         ("pin_ttl_s", "conv_telemetry_enabled", "conv_block_chars", "conv_ttl_s"),
     ),
     (
-        "residency", "Conversation residency",
-        "What the residency planner would have protected, recorded and never acted on: the hold each request would have caused and what that hold would have saved, delaying nothing. Needs conversation telemetry on. The resident-model eviction shadow sits here too: it prices the same cache from the other end. This card also makes the rule act: the holds below become real only where the global switch here and a server's own Residency checkbox are both on, because measurement showed the economics differ per machine — one box in this fleet retains no prefix at all, so a hold there defends nothing. What a real hold may do is bounded: one conversation owns a machine for the residency window, keeps it across a short grace while it thinks between calls, and yields after that, so a conversation that has gone quiet cannot hold a machine nobody is asking for. That run has a minimum as well as a limit, and both have to be met before it ends: a slice yields at `Residency window` **and** `Residency minimum replies` together, never at whichever comes first, so a fast conversation cannot lose its place after one exchange and a long one cannot be cut off at a turn count before its window is spent. What a hold is *worth* is ruled in the machine's work — output tokens per box-minute, and tokens processed per token produced — with a caller's waiting as the bound on the mechanism and never the denominator; the knobs below whose arithmetic is in milliseconds are patience bounds, and the verdicts on this card are priced in them until that re-pricing lands, so a verdict here says what a caller waited, not whether the hold paid.",
+        "residency", "Prefill Thrash Prevention",
+        # #1124: benefit-led — the card is named for what it prevents (a conversation's cached
+        # prefix rebuilt from scratch on every bounce) with conversation residency as the mechanism,
+        # and the three acting controls sit at the top of the card with the instruments below them.
+        "Prefill thrash prevention: a conversation that keeps returning to the machine already "
+        "holding its cached prefix skips the expensive part of each reply — rebuilding the "
+        "conversation from scratch — instead of bouncing between machines that each pay it. The "
+        "mechanism is conversation residency: one conversation owns a machine for the residency "
+        "window, keeps it across a short grace while it thinks between calls, and yields after "
+        "that, so a conversation that has gone quiet cannot hold a machine nobody is asking for. "
+        "The run has a minimum as well as a limit, and both have to be met before it ends: it "
+        "yields at `Residency window` **and** `Residency minimum replies` together, never at "
+        "whichever comes first, so a fast conversation cannot lose its place after one exchange "
+        "and a long one cannot be cut off before its window is spent. Enforcement needs two "
+        "switches — the global one here and a server's own Residency checkbox — because the "
+        "economics differ per machine: one box in this fleet retains no prefix at all, so a hold "
+        "there defends nothing. It needs conversation telemetry on, since a conversation the "
+        "router cannot identify is one with nothing to defend. What a hold is *worth* is ruled in "
+        "the machine's work — output tokens per box-minute, and tokens processed per token "
+        "produced — with a caller's waiting as the bound on the mechanism and never the "
+        "denominator; the Advanced tier's millisecond knobs are the patience bounds the verdicts "
+        "are priced in, so a verdict says what a caller waited, not whether the hold paid.",
         (
             "conv_shadow_enabled", "conv_residency_enabled", "conv_residency_floor_chars",
             "conv_residency_window_s",
@@ -660,7 +692,7 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
          "chain_rehome_enabled"),
     ),
     (
-        "warm", "Warm-handoff guard",
+        "warm", "Model Thrash Prevention",
         "Single-model engines: keep client traffic out of the model-swap window, "
         "and keep the router from making the engine swap so often that the swap costs more than the "
         "work it serves. The idle-time pre-warm sits here too, because its load is the "
@@ -713,8 +745,14 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
     ),
     (
         "retention", "Data retention",
+        # #1124: the no-contents sentence is the ticket's requirement, and it is a fact the code
+        # keeps true — `RequestLog`'s docstring (models.py) says a row is metadata about a request,
+        # never its text (#704), and `tests/test_no_message_content_logging.py` guards it.
         "How long request rows, metrics, pending signup requests and routing state are kept before "
-        "the retention job prunes them, and how long an erased account's encrypted identity survives it. The vault's "
+        "the retention job prunes them, and how long an erased account's encrypted identity survives it. "
+        "A request row is metadata about a request — when it ran, how long it took, which machine "
+        "answered and what the router decided — never its contents: what a caller sent and what came "
+        "back is stored in no table or log line, so no retention window can expose it. The vault's "
         "window is separate on purpose: traffic history is a debugging choice, and keeping a deleted "
         "account identifiable is a privacy promise with a ceiling.",
         ("request_log_retention_days", "pending_signup_expiry_days",
@@ -738,8 +776,9 @@ ROUTING_GROUPS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
 )
 
 # #251: the advanced tier — tuning constants with researched defaults rather than settings an
-# operator tunes in their first week, several of which silently degrade routing if moved. They
-# leave the *default page* and render inside one collapsed "Advanced" card at the bottom.
+# operator tunes in their first week, several of which silently degrade routing if moved. #1124
+# renders them inside their own group's collapsed Advanced section, under that group's heading and
+# blurb, instead of one page-level card at the bottom.
 #
 # Presentation only: every key below stays in `RUNTIME_SETTINGS`, stays runtime-editable with
 # identical semantics, stays in the settings shape `openapi.json` publishes, and keeps its tooltip
@@ -758,6 +797,12 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "warm_state_cache_s", "warm_valid_s", "warm_probe_timeout_s", "warm_probe_wait_s",
     "warm_wait_timeout_s", "warm_cooldown_s", "warm_busy_cooldown_s", "warm_instant_failure_ms",
     "prewarm_interval_s", "prewarm_window_s", "prewarm_max_warm_ms",
+    # #1124's key-by-key review demotes the model-lease pair and the tunnel keepalive: how long a
+    # loaded model is held, how long an idle hold survives, and how often a tunnel says it is
+    # alive are cadence constants, not knobs an operator reaches for when clients start getting
+    # refused. The lease pair does not join `TUNING_DEFAULTS`: that is #303's census of keys whose
+    # defaults are *researched* constants, a separate claim from where a control renders.
+    "model_lease_s", "model_lease_idle_release_s", "keepalive_interval_s",
     # #413's benchmark job is the same kind of tuning: an operator presses *Benchmark* on a card, and
     # the size of the job it runs and the number of presses a machine may take are not first-week
     # knobs. The button needs no switch here — owner-or-admin and the idle-only rule are its switch.
@@ -768,15 +813,17 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "score_w_tps", "score_w_lat", "score_w_err", "score_w_load", "score_w_node",
     "node_fast_tps_threshold",
     # The residency planner is a shadow (#165 Phase 2b): it records what it would have protected
-    # and never acts, so its pricing constants and its kill switch are internals. Its card moves
-    # wholesale, blurb included, because that blurb is what explains the numbers.
-    "conv_shadow_enabled", "conv_residency_floor_chars", "conv_residency_window_s",
-    # #480's floor belongs with the window it gates: since #664 a run ends at the two together, so the
-    # pair is read together, and neither is a first-week knob.
-    "conv_residency_min_replies",
+    # and never acts, so its pricing constants are internals. #1124 moved the card's three acting
+    # controls — the global switch, the window and the minimum replies — to the top of the card,
+    # because a rule that can make a caller wait is one an operator has to be able to see; what
+    # demotes here is the measurement and the bounds it is priced in.
+    "conv_shadow_enabled", "conv_residency_floor_chars",
+    # #480's floor sets the size at which a hold starts to pay, read beside the window it gates
+    # above; it is a calibration constant (the thrash report's sweep is the measurement that places
+    # it), not a first-week knob.
+    # #714's owner grace is the same kind of number as the grace above it — a tuned think-gap on
+    # one population, not a first-week knob — and it is read beside the guest's, so it moves with it.
     "conv_residency_grace_s",
-    # #714's owner grace is the same kind of number as the grace above — a tuned think-gap on one
-    # population, not a first-week knob — and it is read beside it, so it moves with it.
     "conv_residency_owner_grace_s",
     "conv_residency_deficit_turns", "conv_residency_hold_cap_s", "conv_prefill_ms_per_kchar",
     # #632's borrower cap sits beside the ceiling it lives inside: the two are read together to judge a
@@ -784,10 +831,11 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # is a tuned bound on one population rather than a first-week knob. Leaving it out would also split
     # the residency card, whose blurb is the only thing explaining either number.
     "conv_residency_borrower_cap_s",
-    # #439's acting half sits with the shadow it acts on, for the same reason: the global switch here
-    # does nothing unless a server's own Residency checkbox is on too, so the pair is read together
-    # and the per-server decision lives on the server page, not on this card.
-    "conv_residency_enabled", "conv_residency_enforce_ratio", "conv_residency_credit_turns",
+    # #439's enforcement arithmetic demotes with the rest of the pricing internals: the global
+    # switch, the window and the minimum replies stay visible on the card (#1124), while the ratio
+    # and the credit that shape an active hold's arithmetic sit below — and the per-server decision
+    # lives on the server page, not on this card.
+    "conv_residency_enforce_ratio", "conv_residency_credit_turns",
     # #344's eviction shadow is the same instrument on the same card, so it moves with it: a
     # kill switch for a planner that acts on nothing is not a first-week knob.
     "model_evict_shadow_enabled",
@@ -805,8 +853,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # shows that one control on the page and keeps its three instruments inside Advanced.
     # #315's shared-backlog shadow is the same instrument on the queueing card: it computes what one
     # fleet-wide queue would have dispatched and dispatches nothing, so its kill switch is an internal
-    # for a measurement, not a knob an operator needs in their first week. The card keeps its place on
-    # the default page — unlike the residency and flip cards, only this one key demotes.
+    # for a measurement, not a knob an operator needs in their first week. The queueing card keeps
+    # its place on the default page — what demotes on it are the two measurement shadows below, not
+    # an admission control.
     "backlog_shadow_enabled",
     # #475's start-vs-wait shadow joins it on the same card for the same reason: a kill switch on a
     # measurement is not a first-week knob. It defaults **on** so the count #475 asked for is being
@@ -815,9 +864,10 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     "warm_wait_shadow_enabled",
     # #381's rotation lease is the same instrument, and it is demoted for the same reason — a kill
     # switch on a shadow is not a first-week knob — with the one difference worth saying out loud: it
-    # defaults **on**, where the residency and eviction shadows default off. The card it demotes from is
-    # the warm-handoff one, so the measurement and the quiet period it measures stay on one screen for
-    # anyone who opens advanced settings, and everyone else gets the measurement without being asked.
+    # defaults **on**, where the residency and eviction shadows default off. The card it demotes from
+    # is the Model Thrash Prevention one, so the measurement and the quiet period it measures stay on
+    # one screen for anyone who opens advanced settings, and everyone else gets the measurement
+    # without being asked.
     "lease_shadow_enabled",
     # #381's acting edge is demoted beside them, for the opposite reason from the two shadows above: it
     # ships **off**, so what an operator finds here is a decision rather than a kill switch — one that
@@ -832,8 +882,9 @@ ADVANCED_KEYS: frozenset[str] = frozenset({
     # cancel-on-disconnect switches (#169's queued half, #322's dispatched half) stay on the
     # default page: they are what an operator reaches for when clients start getting refused.
     "family_affinity_max_wait_s", "client_disconnect_poll_s",
-    # Failover's pause. Probe interval, failure threshold and tunnel keepalive stay: those are the
-    # "why is my server marked degraded" knobs.
+    # Failover's pause. Probe interval and failure threshold stay: those are the "why is my server
+    # marked degraded" knobs. The tunnel keepalive demotes with #1124 — a cadence constant rather
+    # than one of those knobs.
     "failover_backoff_s",
     # Engine wait times. Body-size limit and resumable-state TTL stay.
     # #432 adds the third: a non-streaming engine's answer is bounded by this window, so an
@@ -941,15 +992,17 @@ def placement(key: str) -> str:
     """Where a key is actually changed — the answer the reference exists to give.
 
     #251's tier is named inside the cell because a demoted key is still runtime-editable and still
-    env-settable; what it lost is a place on the default page, and a reader looking for a control
-    needs to know to open the Advanced card rather than conclude the key is env-only.
+    env-settable; what it lost is a place at the top of its card. #1124 renders the tier per
+    section — inside the named card's own collapsed Advanced — so the cell names the card and the
+    section within it, and a reader looking for a control needs to know to open that card's
+    Advanced rather than conclude the key is env-only.
     """
     if key in DERIVED_FLAGS:
         return "Derived at startup — nothing to set"
     if key not in RUNTIME_SETTINGS:
         return "Boot environment only"
     card = card_of(key)
-    return (f"Settings page — Advanced ({card})" if key in ADVANCED_KEYS
+    return (f"Settings page — {card} › Advanced" if key in ADVANCED_KEYS
             else f"Settings page — {card}")
 
 

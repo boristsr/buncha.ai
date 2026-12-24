@@ -647,14 +647,14 @@ msgid ""
 "Model-swap cooldown is active on this machine: %(swaps)s router-caused "
 "model swap(s) inside its cooldown window, %(refused)s candidate(s) passed "
 "over with 503 model_swap_cooldown in the same window, %(held)s model(s) "
-"held out of a reload right now. Both windows and the swap cap are the Warm-"
-"handoff guard card on the Settings page."
+"held out of a reload right now. Both windows and the swap cap are the Model"
+" Thrash Prevention card on the Settings page."
 msgstr ""
 "Model-swap cooldown is active on this machine: %(swaps)s router-caused "
 "model swap(s) inside its cooldown window, %(refused)s candidate(s) passed "
 "over with 503 model_swap_cooldown in the same window, %(held)s model(s) "
-"held out of a reload right now. Both windows and the swap cap are the Warm-"
-"handoff guard card on the Settings page."
+"held out of a reload right now. Both windows and the swap cap are the Model"
+" Thrash Prevention card on the Settings page."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -7042,10 +7042,10 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Also needs <strong>Settings → Conversation residency → Residency "
+"Also needs <strong>Settings → Prefill Thrash Prevention → Residency "
 "enforcement</strong> on; this box alone holds nothing."
 msgstr ""
-"Also needs <strong>Settings → Conversation residency → Residency "
+"Also needs <strong>Settings → Prefill Thrash Prevention → Residency "
 "enforcement</strong> on; this box alone holds nothing."
 
 #: packages/router/src/buncha_ai/templates/servers.html
@@ -8467,7 +8467,7 @@ msgid ""
 " say who gets told: providers turned off by name, the servers that receive "
 "server-scoped events, and where Gotify is dialled. How often the bus runs, "
 "the storm guard and the spike thresholds are tuning constants and sit under"
-" <em>Advanced</em> at the bottom of this page."
+" <strong>Advanced</strong> on this card."
 msgstr ""
 "The notification bus delivers events to whichever providers are configured:"
 " the built-in <code>log</code> one, and Gotify once its URL and app token "
@@ -8480,7 +8480,7 @@ msgstr ""
 " say who gets told: providers turned off by name, the servers that receive "
 "server-scoped events, and where Gotify is dialled. How often the bus runs, "
 "the storm guard and the spike thresholds are tuning constants and sit under"
-" <em>Advanced</em> at the bottom of this page."
+" <strong>Advanced</strong> on this card."
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Alerts are not reaching this address."
@@ -8513,6 +8513,14 @@ msgstr ""
 "for an event, and it does not check the per-event switches, only that the "
 "channel itself carries traffic. Press it after every change to the URL or "
 "the token."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Show advanced settings"
+msgstr "Show advanced settings"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "tuning constants"
+msgstr "tuning constants"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Vulnerability disclosure"
@@ -8559,30 +8567,6 @@ msgstr ""
 "The file also carries an <code>Expires:</code> stamp one year out, "
 "recomputed on every response, so it cannot go quietly stale; setting this "
 "back to blank is how you retire a contact."
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Advanced"
-msgstr "Advanced"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid ""
-"Tuning constants with researched defaults — the knobs you change to fix one"
-" measured problem, not to improve the router generally. Nothing here is "
-"switched off or made env-only: each control edits and takes effect "
-"immediately, exactly like the cards above."
-msgstr ""
-"Tuning constants with researched defaults — the knobs you change to fix one"
-" measured problem, not to improve the router generally. Nothing here is "
-"switched off or made env-only: each control edits and takes effect "
-"immediately, exactly like the cards above."
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Show advanced settings"
-msgstr "Show advanced settings"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "tuning constants"
-msgstr "tuning constants"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Other"
@@ -10794,4 +10778,24 @@ msgstr "· owner deleted user"
 
 #~ msgid "public signup is open with no invite gate"
 #~ msgstr "public signup is open with no invite gate"
+
+#~ msgid "Advanced"
+#~ msgstr "Advanced"
+
+#~ msgid ""
+#~ "Tuning constants with researched defaults "
+#~ "— the knobs you change to fix "
+#~ "one measured problem, not to improve "
+#~ "the router generally. Nothing here is "
+#~ "switched off or made env-only: each"
+#~ " control edits and takes effect "
+#~ "immediately, exactly like the cards above."
+#~ msgstr ""
+#~ "Tuning constants with researched defaults "
+#~ "— the knobs you change to fix "
+#~ "one measured problem, not to improve "
+#~ "the router generally. Nothing here is "
+#~ "switched off or made env-only: each"
+#~ " control edits and takes effect "
+#~ "immediately, exactly like the cards above."
 

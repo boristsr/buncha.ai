@@ -650,14 +650,14 @@ msgid ""
 "Model-swap cooldown is active on this machine: %(swaps)s router-caused "
 "model swap(s) inside its cooldown window, %(refused)s candidate(s) passed "
 "over with 503 model_swap_cooldown in the same window, %(held)s model(s) "
-"held out of a reload right now. Both windows and the swap cap are the Warm-"
-"handoff guard card on the Settings page."
+"held out of a reload right now. Both windows and the swap cap are the Model"
+" Thrash Prevention card on the Settings page."
 msgstr ""
 "This vessel be in a model-swap cooldown: %(swaps)s router-caused model "
 "swap(s) be caught in the window, %(refused)s candidate(s) be passed over "
 "with 503 model_swap_cooldown in the same window, %(held)s model(s) be held "
 "from a reload right now. Both windows and the swap cap be found on the "
-"Warm-handoff guard card on the Settings page, arrr."
+"Model Thrash Prevention card on the Settings page, arrr."
 
 #: packages/router/src/buncha_ai/templates/_server_stats.html
 #, python-format
@@ -7056,10 +7056,10 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
-"Also needs <strong>Settings → Conversation residency → Residency "
+"Also needs <strong>Settings → Prefill Thrash Prevention → Residency "
 "enforcement</strong> on; this box alone holds nothing."
 msgstr ""
-"Ye also need <strong>Settings → Conversation residency → Residency "
+"Ye also need <strong>Settings → Prefill Thrash Prevention → Residency "
 "enforcement</strong> hoisted; this box alone holds naught, arrr."
 
 #: packages/router/src/buncha_ai/templates/servers.html
@@ -8217,16 +8217,18 @@ msgstr "BUNCHA_AI_ENGINE_SECRET be unset"
 msgid "BUNCHA_AI_SESSION_SECRET is unset (sessions die on restart)"
 msgstr "BUNCHA_AI_SESSION_SECRET be unset (sessions walk the plank on restart)"
 
-#: packages/router/src/buncha_ai/templates/settings.html
 # Written by hand: scripts/locale/author.py needs a model key this machine does
 # not have (#543's authoring gap), and the suite pins pir at 100 %.
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
 "public signup is open with auto-approve on, so new accounts are created "
 "with no approval step"
-msgstr "public signup be open with auto-approve on, so new accounts be created with no approval step"
+msgstr ""
+"public signup be open with auto-approve on, so new accounts be created with"
+" no approval step"
 
-#: packages/router/src/buncha_ai/templates/settings.html
 # Written by hand: same authoring gap as the entry above.
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Public sign-ups are enabled, but new accounts require approval."
 msgstr "Public sign-ups be enabled, but new accounts require approval."
 
@@ -8521,7 +8523,7 @@ msgid ""
 " say who gets told: providers turned off by name, the servers that receive "
 "server-scoped events, and where Gotify is dialled. How often the bus runs, "
 "the storm guard and the spike thresholds are tuning constants and sit under"
-" <em>Advanced</em> at the bottom of this page."
+" <strong>Advanced</strong> on this card."
 msgstr ""
 "The notification bus delivers events to whichever providers be configured: "
 "the built-in <code>log</code> one, and Gotify once its URL and app token be"
@@ -8534,7 +8536,7 @@ msgstr ""
 "say who gets told: providers turned off by name, the hulls that receive "
 "server-scoped events, and where Gotify be dialled. How often the bus runs, "
 "the storm guard and the spike thresholds be tuning constants and sit under "
-"<em>Advanced</em> at the bottom of this page, yarr."
+"<strong>Advanced</strong> on this card, yarr."
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Alerts are not reaching this address."
@@ -8567,6 +8569,14 @@ msgstr ""
 "an event, and it does not check the per-event switches, only that the "
 "channel itself carries traffic. Press it after every change to the URL or "
 "the token, arrr."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Show advanced settings"
+msgstr "Show deep water settings"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "tuning constants"
+msgstr "adjustin' the knobs"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Vulnerability disclosure"
@@ -8613,30 +8623,6 @@ msgstr ""
 "The scroll also carries an <code>Expires:</code> stamp one year out, "
 "recomputed on every response, so it cannot go stale like old hardtack; set "
 "it back to blank to retire a contact."
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Advanced"
-msgstr "Deep waters"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid ""
-"Tuning constants with researched defaults — the knobs you change to fix one"
-" measured problem, not to improve the router generally. Nothing here is "
-"switched off or made env-only: each control edits and takes effect "
-"immediately, exactly like the cards above."
-msgstr ""
-"Adjustin' the knobs wi' researched defaults — the dials ye turn to fix a "
-"single measured problem, not to improve the router in general. Naught here "
-"be switched off or made env-only: each lever edits and takes effect "
-"immediately, just like the cards above, arrr."
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "Show advanced settings"
-msgstr "Show deep water settings"
-
-#: packages/router/src/buncha_ai/templates/settings.html
-msgid "tuning constants"
-msgstr "adjustin' the knobs"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Other"
@@ -10868,4 +10854,25 @@ msgstr "· the owner be a ghost user"
 
 #~ msgid "public signup is open with no invite gate"
 #~ msgstr "public signup be open with no invite gate"
+
+#~ msgid "Advanced"
+#~ msgstr "Deep waters"
+
+#~ msgid ""
+#~ "Tuning constants with researched defaults "
+#~ "— the knobs you change to fix "
+#~ "one measured problem, not to improve "
+#~ "the router generally. Nothing here is "
+#~ "switched off or made env-only: each"
+#~ " control edits and takes effect "
+#~ "immediately, exactly like the cards above."
+#~ msgstr ""
+#~ "Adjustin' the knobs wi' researched "
+#~ "defaults — the dials ye turn to "
+#~ "fix a single measured problem, not "
+#~ "to improve the router in general. "
+#~ "Naught here be switched off or made"
+#~ " env-only: each lever edits and "
+#~ "takes effect immediately, just like the"
+#~ " cards above, arrr."
 

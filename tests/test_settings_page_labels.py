@@ -4,13 +4,14 @@ Every runtime key gets a display name (`settings_catalog.SETTING_LABELS`), a "?"
 first line is `<key> · BUNCHA_AI_<KEY>`, and a home in a named group instead of one run-on
 "Routing & system" table. These tests pin the registry↔page contract: one badge per registered
 key, each key reachable through exactly one control, the display name where the key used to be,
-and the fail-safe card that keeps an ungrouped key editable. #251 adds the advanced tier: some keys
-move into one collapsed card at the bottom, so a group's heading may be an `<h3>` inside that card,
-which changes where a control is found but never whether it exists. #303 moved the labels and the
+and the fail-safe card that keeps an ungrouped key editable. #251 adds the advanced tier and #1124
+reshapes it per card: demoted keys sit inside their own group's collapsed Advanced section, so a
+group's heading is always the card's `<h2>` and the tier changes where a control is found but never
+whether it exists. #303 moved the labels and the
 grouping dictionaries out of `admin/web.py` into `settings_catalog`, the one catalogue both this
 page and the settings reference read; the assertions below are unchanged apart from where the
 structures now come from. #371 moved the Vulnerability disclosure card to the bottom of the page,
-immediately above the Advanced tier, and one assertion below pins that position so the card cannot
+and one assertion below pins that position so the card cannot
 creep back to the fourth slot #281 gave it.
 """
 from __future__ import annotations
@@ -78,48 +79,38 @@ def _heading(title: str) -> str:
     return f"<h2>{_rendered(title)}</h2>"
 
 
-def _subhead(title: str) -> str:
-    """A group's heading once #251 has moved it inside the Advanced card."""
-    return f'<h3 class="settings-subhead">{_rendered(title)}</h3>'
-
-
 def _group_anchor(html: str, title: str) -> int:
-    """Where a group's title renders.
+    """Where a group's card heading renders.
 
-    #251: a group with any setting left on the default page keeps its `<h2>` card; a group whose
-    every setting is demoted moves wholesale into the Advanced card and renders as an `<h3>` inside
-    it. A group that splits renders both — its card first, its sub-section later — so the card
-    heading is the anchor whenever it exists.
+    #1124: every group keeps an `<h2>` card of its own — a group whose every key is demoted still
+    renders its heading and blurb at the card level, with the keys inside the card's collapsed
+    Advanced section — so the heading is the anchor for every group.
     """
-    card = html.find(_heading(title))
-    return card if card != -1 else html.find(_subhead(title))
+    return html.find(_heading(title))
 
 
-def _advanced_span(html: str) -> tuple[int, int]:
-    """The page-level Advanced card's span, from its `<h2>` to the fail-safe card after it."""
-    start = html.find("<h2>Advanced</h2>")
-    assert start != -1, "the Advanced card is not on the page"
-    tail = html.find("<h2>Other</h2>", start)
-    return start, tail if tail != -1 else len(html)
+def _advanced_span(html: str, group: str) -> tuple[int, int]:
+    """One card's collapsed Advanced section, from its `<details>` open tag to its close."""
+    start = html.find(f'data-section="settings-advanced-{group}"')
+    assert start != -1, f"the {group} card carries no Advanced section"
+    end = html.find("</details>", start)
+    assert end != -1, f"the {group} card's Advanced section is not closed"
+    return start, end
 
 
 def _routing_cards_span(html: str) -> tuple[int, int]:
-    """The routing group cards only: from the first group heading up to the Advanced card.
+    """The routing group cards only: from the first group heading to the disclosure card after them.
 
-    #251 put demoted keys — including the notification tuning numbers — inside that last card, so
-    "no notify knob inside a routing card" is measured against the cards, not the page's tail.
+    #1124 keeps every group's heading on the page, so the span is bounded by headings alone; the
+    notification knobs live above it on the Notifications card, so "no notify knob inside a routing
+    card" is measured against the cards, not the page's tail.
     """
     start = min(
-        pos
+        html.find(f"<h2>{t.replace('&', '&amp;')}</h2>")
         for _n, t, _b, _k in settings_catalog.ROUTING_GROUPS
-        for pos in (
-            html.find(f"<h2>{t.replace('&', '&amp;')}</h2>"),
-            html.find(f'<h3 class="settings-subhead">{t.replace("&", "&amp;")}</h3>'),
-        )
-        if pos != -1
     )
-    advanced = html.find("<h2>Advanced</h2>")
-    return start, advanced if advanced != -1 else len(html)
+    disclosure = html.find("<h2>Vulnerability disclosure</h2>")
+    return start, disclosure if disclosure != -1 else len(html)
 
 
 # --------------------------------------------------------------------------- registry contract
@@ -181,23 +172,22 @@ def test_every_setting_has_a_tooltip_naming_key_and_env():
 
 # --------------------------------------------------------------------------- grouping
 def test_routing_settings_are_grouped_under_named_cards():
-    """#205's card contract, as split by #251: each group has a heading, a blurb, and every one of
-    its keys after that heading — on its own card when any key stays on the default page, or as a
-    sub-section of the Advanced card when the whole group has been demoted."""
+    """#205's card contract, reshaped by #1124: each group has a heading, a blurb, and every one of
+    its keys after that heading — the plain keys in the card's table, the demoted ones in that
+    card's collapsed Advanced section. A group whose every key is demoted (the score weights are
+    the last one left) still renders heading and blurb, with all its keys inside the collapse."""
     html = _page()
     # Each group's blurb and table are bounded by the *next* heading rather than by a byte window
     # measured from this one: a group's prose grows with what the group needs explaining (#439's
     # residency blurb now says which two switches must both be on before any hold acts), and the
     # contract here is that the blurb and the keys belong to this heading, not that they are close
     # to it.
-    headings = ("<h2>", '<h3 class="settings-subhead">')
     for _name, title, blurb, keys in settings_catalog.ROUTING_GROUPS:
         anchor = _group_anchor(html, title)
         assert anchor != -1, title
-        end = min(
-            (i for i in (html.find(tag, anchor + 1) for tag in headings) if i != -1),
-            default=len(html),
-        )
+        end = html.find("<h2>", anchor + 1)
+        if end == -1:
+            end = len(html)
         section = html[anchor:end]
         assert _rendered(blurb) in section, f"{title}: blurb not under its heading"
         # Every key of the group is editable below its heading, in one wrapped table (#68).
@@ -208,10 +198,10 @@ def test_routing_settings_are_grouped_under_named_cards():
 
 
 def test_the_logging_card_describes_both_knobs_and_other_stays_empty():
-    """#236's contract survives #251: `slow_response_log_ms` has prose and a real home, so the
-    catch-all "Other" card has no member and must not render. Where it sits changed — the key is
-    now demoted into the Advanced card (its placement there is `test_settings_advanced_tier.py`) —
-    but "described, not merely present" and "Other is empty" are what #236 actually pinned."""
+    """#236's contract survives #251 and #1124: `slow_response_log_ms` has prose and a real home, so the
+    catch-all "Other" card has no member and must not render. Where it sits changed twice — the key
+    is demoted into the Logging card's own Advanced section (#1124) — but "described, not merely
+    present" and "Other is empty" are what #236 actually pinned."""
     html = _page()
     logging_at = html.find(_heading("Logging"))
     assert logging_at != -1
@@ -253,25 +243,29 @@ def test_every_runtime_key_is_reachable_through_exactly_one_control():
 def test_notification_keys_do_not_leak_into_the_routing_groups():
     """#144 owns the Notifications card; the routing group cards must not duplicate its knobs.
 
-    #251 moved the notification tuning numbers into the page-level Advanced card, which sits after
-    the routing cards, so the contract to hold is that no notify_* control appears *inside a routing
-    card* and that each key renders once — not that the whole page after the first card is clean.
+    #251 moved the notification tuning numbers off the card into a page-level tier; #1124 gave them
+    back to the card's own collapsed Advanced section, which still sits above the routing cards. The
+    contract to hold is that no notify_* control appears *inside a routing card* and that each key
+    renders once.
     """
     html = _page()
     cards_start, cards_end = _routing_cards_span(html)
     assert cards_start != -1
-    advanced_start, _advanced_end = _advanced_span(html)
+    notify_start, notify_end = _advanced_span(html, "notifications")
     toggles = set(settings_catalog.NOTIFY_TOGGLES)
     for key in settings_catalog.NOTIFY_KEYS:
         occurrences = [i for i in range(len(html)) if html.startswith(f'name="{key}"', i)]
         assert len(occurrences) == (2 if key in toggles else 1), key
         assert all(not cards_start <= i < cards_end for i in occurrences), \
             f"{key} appears inside a routing group card"
-    # The two halves of the card's split: setup above every routing card, tuning below it.
+    # The two halves of the card's split: setup in the card's own table, tuning in its collapse —
+    # both above every routing card.
     for key in settings_catalog.NOTIFY_SETUP:
-        assert html.find(f'name="{key}"') < cards_start, key
+        pos = html.find(f'name="{key}"')
+        assert pos < cards_start, key
     for key in settings_catalog.NOTIFY_TUNING:
-        assert html.find(f'name="{key}"') > advanced_start, key
+        pos = html.find(f'name="{key}"')
+        assert notify_start < pos < notify_end < cards_start, key
 
 
 def test_an_unclaimed_key_still_renders_in_other(monkeypatch):
@@ -294,23 +288,20 @@ def test_the_disclosure_card_sits_below_the_cards_an_operator_tunes():
 
     Position is all this pins. The card's prose and its single control are #281's contract
     (`test_security_txt.py`) and #205's registry contract above, both indifferent to where it sits;
-    without this assertion the card can creep back to position 4 in a later refactor.
+    without this assertion the card can creep back to position 4 in a later refactor. #1124 removed
+    the page-level Advanced card the disclosure used to sit above, so the card run now ends at the
+    routing groups.
     """
     html = _page()
     disclosure = html.find(_heading("Vulnerability disclosure"))
     assert disclosure != -1, "the disclosure card is not on the page"
 
-    # Directly above the Advanced tier: nothing else follows it but the fail-safe card.
-    advanced, _end = _advanced_span(html)
-    assert disclosure < advanced, "the disclosure card has moved inside or below the Advanced tier"
-
-    # Above it: every routing group card that still renders on the default page (Data retention,
-    # Sign-in & sign-up guards are the last two), and the dedicated cards an operator tunes. A group
-    # demoted wholesale into the tier has no `<h2>` of its own, so it is skipped rather than asserted.
+    # Above it: every routing group card (#1124 keeps an `<h2>` for each one, demoted wholesale or
+    # not), and the dedicated cards an operator tunes.
     for _n, title, _b, _k in settings_catalog.ROUTING_GROUPS:
         anchor = html.find(_heading(title))
-        if anchor != -1:
-            assert anchor < disclosure, f"{title} now sits below the disclosure card"
+        assert anchor != -1, title
+        assert anchor < disclosure, f"{title} now sits below the disclosure card"
     for title in ("Client IP allow list", "Security posture", "Branding", "Notifications"):
         assert html.find(_heading(title)) < disclosure, title
 

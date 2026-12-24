@@ -146,7 +146,7 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`Open WebUI`); #538 has not ruled whether a vendor name joins *Kept Latin*"),
     ),
     "settings.html": (
-        Gap("setting help prose", ("button.tip",), 25_278,
+        Gap("setting help prose", ("button.tip",), 25_376,
             "the 123 help strings in `settings_catalog.py`; the same text sits in `title` and `data-tip` on "
             "one button, so it counts twice (#543). Measured 20,596 words: #718's cooldown report grew this "
             "region by 253 words of prose in commit 2 (the five strings now say a refusal is attributed from "
@@ -248,7 +248,12 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
               "Claude Code card prints the value as an unquoted argument. Measured 25,169 after "
               "#1023: `pending_signup_expiry_days` adds its help string to the retention card. "
               "Measured 25,278 after #1039: `tunnel_memory_limit` and `tunnel_cpus` add their two "
-              "help strings to the tunnel container card."),
+              "help strings to the tunnel container card. Measured 25,376 after #1124: "
+              "`conv_telemetry_enabled`'s help now says the identification it records is what "
+              "conversation pins and the residency rule both key on — the sentence it replaces, "
+              "\"nothing in routing reads it\", went stale with #868's pins and #439's residency, "
+              "and a tooltip that denies a reader's reason to turn the control on is worse than "
+              "none."),
         Gap("setting labels", ("td", "strong"), 500,
             "`SETTING_LABELS` in `settings_catalog.py`, which `settings.html` prints raw (#543)"),
         Gap("section heads and page prose", ("p.muted", "span.muted", "h2", "h3.settings-subhead",
