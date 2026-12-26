@@ -2390,6 +2390,67 @@ msgstr "否"
 msgid "No requests logged yet."
 msgstr "尚未记录请求。"
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "API endpoints"
+msgstr "API 接入点"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#, python-format
+msgid ""
+"Paste <code class=\"copyable\">%(openai)s</code> into any OpenAI-compatible"
+" client, and <code class=\"copyable\">%(anthropic)s</code> into an "
+"Anthropic one — the Anthropic SDK and Claude Code append "
+"<code>/v1/...</code> to the base themselves."
+msgstr ""
+"将 <code class=\"copyable\">%(openai)s</code> 粘贴到任何 OpenAI 兼容客户端，将 <code "
+"class=\"copyable\">%(anthropic)s</code> 粘贴到 Anthropic 客户端 —— Anthropic SDK "
+"和 Claude Code 会自行在基址后追加 <code>/v1/...</code>。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The HTTP method the route answers, exactly as a client sends it; the one "
+"row marked WebSocket is an upgrade route, not an HTTP method."
+msgstr "该路由响应的 HTTP 方法，与客户端发送的完全一致；标为 WebSocket 的一行是升级路由，不是 HTTP 方法。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Method"
+msgstr "方法"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The path to append to the base URL above, exactly as the router mounts it —"
+" a name in braces is the placeholder a client substitutes."
+msgstr "追加到上方基址 URL 的路径，与路由器挂载的完全一致 —— 花括号中的名称是客户端替换的占位符。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Endpoint"
+msgstr "接入点"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The client-facing API surface the path answers on. A row marked both serves"
+" both shapes from the one path, and the anthropic-version header selects "
+"which at request time."
+msgstr "该路径响应的面向客户端的 API 接口。标为两种门的行从同一路径提供两种形态，由 anthropic-version 请求头在请求时选择。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Door"
+msgstr "门"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Anthropic Messages"
+msgstr "Anthropic Messages"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Both doors"
+msgstr "两种门"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "OpenAI /v1"
+msgstr "OpenAI /v1"
+
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Routing digest"
@@ -3725,14 +3786,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "Door:"
 msgstr "门："
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "OpenAI /v1"
-msgstr "OpenAI /v1"
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "Anthropic Messages"
-msgstr "Anthropic Messages"
 
 #: packages/router/src/buncha_ai/templates/models.html
 #, python-format

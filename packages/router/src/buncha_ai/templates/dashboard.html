@@ -236,6 +236,36 @@
     <p class="muted">{% trans %}No requests logged yet.{% endtrans %}</p>
   {% endif %}
 
+  {# #1150: the client surface on the page the operator lives on — the base URL to paste into
+     another app, and the `/v1` endpoints the router actually serves. The list is derived from the
+     app's own route tree (`admin/endpoints.py`) and the doors read off the same endpoint table the
+     exception handler reads, so this section cannot drift from what the router serves; the base
+     URLs are the snippets page's own derivation, so one address wording serves both surfaces. #}
+  <h2>{% trans %}API endpoints{% endtrans %}</h2>
+  <p class="muted">
+    {% trans openai=openai_base, anthropic=client_base %}Paste <code class="copyable">{{ openai }}</code> into any OpenAI-compatible client, and <code class="copyable">{{ anthropic }}</code> into an Anthropic one — the Anthropic SDK and Claude Code append <code>/v1/...</code> to the base themselves.{% endtrans %}
+  </p>
+  <div class="table-scroll">
+    <table class="data endpoints">
+      <thead>
+        <tr>
+          <th title="{% trans trimmed %}The HTTP method the route answers, exactly as a client sends it; the one row marked WebSocket is an upgrade route, not an HTTP method.{% endtrans %}">{% trans %}Method{% endtrans %}</th>
+          <th title="{% trans trimmed %}The path to append to the base URL above, exactly as the router mounts it — a name in braces is the placeholder a client substitutes.{% endtrans %}">{% trans %}Endpoint{% endtrans %}</th>
+          <th title="{% trans trimmed %}The client-facing API surface the path answers on. A row marked both serves both shapes from the one path, and the anthropic-version header selects which at request time.{% endtrans %}">{% trans %}Door{% endtrans %}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in endpoints %}
+          <tr>
+            <td><code>{{ e.method }}</code></td>
+            <td><code>{{ e.path }}</code></td>
+            <td>{% if e.door == "anthropic" %}{% trans %}Anthropic Messages{% endtrans %}{% elif e.door == "both" %}{% trans %}Both doors{% endtrans %}{% else %}{% trans %}OpenAI /v1{% endtrans %}{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
   {# #120 progressive enhancement: without this script the page is a first-paint snapshot. #}
   <script src="/static/dashboard.js"></script>
 {% endblock %}
