@@ -2799,6 +2799,75 @@ msgstr "no"
 msgid "No requests logged yet."
 msgstr "No requests logged yet."
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "API endpoints"
+msgstr "API endpoints"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#, python-format
+msgid ""
+"Paste <code class=\"copyable\">%(openai)s</code> into any OpenAI-compatible"
+" client, and <code class=\"copyable\">%(anthropic)s</code> into an "
+"Anthropic one — the Anthropic SDK and Claude Code append "
+"<code>/v1/...</code> to the base themselves."
+msgstr ""
+"Paste <code class=\"copyable\">%(openai)s</code> into any OpenAI-compatible"
+" client, and <code class=\"copyable\">%(anthropic)s</code> into an "
+"Anthropic one — the Anthropic SDK and Claude Code append "
+"<code>/v1/...</code> to the base themselves."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The HTTP method the route answers, exactly as a client sends it; the one "
+"row marked WebSocket is an upgrade route, not an HTTP method."
+msgstr ""
+"The HTTP method the route answers, exactly as a client sends it; the one "
+"row marked WebSocket is an upgrade route, not an HTTP method."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Method"
+msgstr "Method"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The path to append to the base URL above, exactly as the router mounts it —"
+" a name in braces is the placeholder a client substitutes."
+msgstr ""
+"The path to append to the base URL above, exactly as the router mounts it —"
+" a name in braces is the placeholder a client substitutes."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Endpoint"
+msgstr "Endpoint"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The client-facing API surface the path answers on. A row marked both serves"
+" both shapes from the one path, and the anthropic-version header selects "
+"which at request time."
+msgstr ""
+"The client-facing API surface the path answers on. A row marked both serves"
+" both shapes from the one path, and the anthropic-version header selects "
+"which at request time."
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Door"
+msgstr "Door"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Anthropic Messages"
+msgstr "Anthropic Messages"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Both doors"
+msgstr "Both doors"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "OpenAI /v1"
+msgstr "OpenAI /v1"
+
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Routing digest"
@@ -4206,14 +4275,6 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "Door:"
 msgstr "Door:"
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "OpenAI /v1"
-msgstr "OpenAI /v1"
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "Anthropic Messages"
-msgstr "Anthropic Messages"
 
 #: packages/router/src/buncha_ai/templates/models.html
 #, python-format

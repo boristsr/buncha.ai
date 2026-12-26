@@ -188,6 +188,7 @@ from .cascade import owner_account_active, tombstone_profile, tombstone_server
 from .credential_revocation import invalidate_credentials, latest_revolutions
 from .digest import digest_text, human_ms
 from .display import status_display, status_note
+from .endpoints import client_endpoint_rows
 from .engine_policy import cleared_on_enable, disable_label, disable_note, enable_refusal
 from .keys import identify_own_key, last_used_by_key, owner_names_by_key
 from .last_admin_guard import has_other_admin, reserve_admin_slot
@@ -1966,10 +1967,19 @@ async def dashboard(
     # #216: per-model averages on the Dashboard itself. Until now the page's only speed table was
     # per-server, so "what is this model doing" meant loading the Models page.
     model_speeds = await _model_speed_rows(db, user)
+    # #1150: the client surface on the page the operator lives on. The endpoint list is derived from
+    # the app's own route tree (`admin/endpoints.py`), so the table cannot drift from the routes the
+    # router serves; the base URLs reuse the one derivation the snippets page prints
+    # (`client_base_url`) — the OpenAI base is `<base>/v1`, and the Anthropic base is the router
+    # root, because the Anthropic SDK and Claude Code append `/v1/...` themselves (docs/anthropic.md
+    # §1). One address wording, two surfaces.
+    base = client_base_url(get_settings(), request)
     return render(
         request, "dashboard.html", user=user,
         servers=servers, recent=recent, stats=stats,
         model_speeds=model_speeds,
+        client_base=base, openai_base=f"{base}/v1",
+        endpoints=client_endpoint_rows(request.app),
         speed_hours=_SPEED_WINDOW_HOURS, speed_min_samples=_SPEED_MIN_SAMPLES,
         speed_min_text_tokens=analytics.SPEED_MIN_TEXT_TOKENS,
         live_active=sum(s["active"] for s in servers if s["active"] is not None),
