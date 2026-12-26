@@ -17,7 +17,6 @@ from typing import Any
 
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from ..proxy.protocols import ANTHROPIC, OPENAI
 from ..proxy.router import protocol_for_path
 
 # The proxy's catch-all door (docs/api.md §1): it answers every unmatched `/v1/...` with the

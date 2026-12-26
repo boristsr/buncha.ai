@@ -210,11 +210,13 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `HTTP` | protocol name |
 | `HTTPS` | protocol name |
 | `TLS` | protocol name |
+| `WebSocket` | protocol name, in the Method tooltip that explains the column whose rows print it (#1151 review) |
 | `JSON` | a format name |
 | `IP` | universal |
 | `Bearer` | a scheme name in `Authorization: Bearer` |
 | `OpenAI` | vendor name; the sentence around it is translated |
 | `Anthropic` | vendor name; the sentence around it is translated |
+| `Claude Code` | Anthropic's CLI product name, in the sentence that says the SDK and Claude Code append `/v1/...` to the base themselves (#1151 review) |
 | `Gotify` | a vendor name |
 | `Discord` | a vendor name, the second notification provider #683 added: it is the word in the option a person picks and in the hint that names it, and Chinese copy writes the service's own name the way it is spelled |
 | `LM Studio` | an engine name |
@@ -229,6 +231,7 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `CIDR` | a notation the operator types back into a box — #550 approved 2026-12-01 |
 | `cookie` | browser state the UI names, and Chinese console copy writes Cookie in Latin — #550 approved 2026-12-01, the row offered for editing and kept |
 | `slug` | the string clients address a server by, which the reader types, not reads — #550 approved 2026-12-01, the row offered for editing and kept |
+| `anthropic-version` | the request header name a client sends to choose the door; the reader types it into code, the same reason as `CIDR` and `slug` (#1151 review) |
 | `NAT` | [aliyun-nat] names its own product NAT 网关 and keeps the abbreviation in the page title; 网络地址转换 is the expansion a textbook writes, not a console |
 | `REST` | [aliyun-rest] writes REST API through its Chinese docs, as its API-gateway pages do throughout; the sentence around it is translated, as with `OpenAI` |
 | `oMLX` | an engine name, kept like `MLX`, `vLLM` and `LM Studio`; the corpus names it beside them |

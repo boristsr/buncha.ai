@@ -76,7 +76,7 @@ def test_the_page_renders_the_derived_rows():
         html = client.get("/").text
     assert "API endpoints" in html, "the section is gone"
     rows = _rows_by_path()
-    for path, methods in rows.items():
+    for _path, methods in rows.items():
         for row in methods:
             assert f"<code>{row.path}</code>" in html, f"{row.path} is served but not listed"
             assert f"<code>{row.method}</code>" in html, f"{row.method} {row.path} lost its method"
@@ -91,7 +91,7 @@ def test_the_page_does_not_invent_rows_the_routes_do_not_have():
         _login(client, ADMIN_USER, ADMIN_PASS)
         html = client.get("/").text
     # One row per derived route: the table holds exactly the paths the helper returns, no more.
-    listed = {path for path in _rows_by_path()}
+    listed = set(_rows_by_path())
     section = html.split("API endpoints", 1)[1]
     for path in listed:
         assert f"<code>{path}</code>" in section

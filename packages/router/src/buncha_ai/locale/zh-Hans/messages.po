@@ -2420,7 +2420,7 @@ msgstr "方法"
 msgid ""
 "The path to append to the base URL above, exactly as the router mounts it —"
 " a name in braces is the placeholder a client substitutes."
-msgstr "追加到上方基址的路径，与路由器挂载的完全一致 —— 花括号中的名称是客户端替换的占位符。"
+msgstr "追加到上方基址 URL 的路径，与路由器挂载的完全一致 —— 花括号中的名称是客户端替换的占位符。"
 
 #: packages/router/src/buncha_ai/templates/dashboard.html
 msgid "Endpoint"
