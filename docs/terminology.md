@@ -152,6 +152,8 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | client / clients | 客户端 | | 89 ids say `client` or `clients`. Added by the first `zh-Hans` author run (#558): the shipped catalog already writes 客户端 51 times, and the *agent* row below bans that word as a rendering of **agent**, so the two cannot coexist without this row |
 | enable / disable | 启用 / 禁用 | | 29 ids say `enable` or `disable`. Added by #558 for the same reason: *Ruled entries* already answers the chip `disabled` as 已禁用, and the *revoke* row's 禁用 ban is a ruling about `revoke`, not about this verb |
 | id / ids | 编号 / 标识符 | | #561's ruling (comment 23256), the `token` shape (#533 decision 3) reached per id: a sentence is not a name, so prose ids say 编号 for a serial number and 标识符 for an identifier; the name-shaped ids — `Model id`, `Profile id`, `Bare model id(s)`, the bare `ID` — keep `ID` the way 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, and each carries a row in *Ruled entries*. One row for both spellings because both take the same verdict — the slash in the target is the ruling's two words for the word, not a positional pair like `window / windowed`. The two-things guard cannot carry this (its key is shorter than its threshold), so `test_every_name_shaped_id_has_its_own_row` pins it |
+| invite code | 邀请码 | | 11 catalog ids ask for one; the shipped zh-Hans writes 邀请码 for all 11, and [aliyun-invite] is the same word Aliyun's enterprise account docs print |
+| admin approval | 管理员审批 | | the signup page's `no admin approval needed` promise, which the catalog already renders 管理员审批; [ms-uac] is Microsoft's zh-Hans copy for the same compound |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -573,3 +575,5 @@ The tag each *Why* column cites. Full research write-up with the terms the corpu
 [nginx-zh]: https://www.bookstack.cn/read/nginx-official-doc/24.md
 [lmcache]: https://jimmysong.io/zh/book/ai-handbook/playbook/sglang-engineering/
 [qwen-prompt]: https://www.promptea.me/zh/guides/qwen-prompt-guide
+[aliyun-invite]: https://help.aliyun.com/zh/account/user-guide/enterprise-invitation-code-1
+[ms-uac]: https://learn.microsoft.com/zh-cn/windows/security/application-security/application-control/user-account-control/settings-and-configuration
