@@ -157,15 +157,17 @@ msgstr[1] "%(count)d routes this ship can't sail"
 msgid "latency %(ms)s ms"
 msgstr "waitin' %(ms)s ms for a word back"
 
-#: packages/router/src/buncha_ai/templates/_license_notice.html
 # by hand — #1148 licence footer
+#: packages/router/src/buncha_ai/templates/_license_notice.html
 msgid "Copyright © 2026 Philip Edwards."
 msgstr "Cap'n Philip Edwards owns the copyrite, © 2026."
 
-#: packages/router/src/buncha_ai/templates/_license_notice.html
 # by hand — #1148 licence footer
+#: packages/router/src/buncha_ai/templates/_license_notice.html
 msgid "buncha.ai is free software, available under the AGPL-3.0-only license."
-msgstr "buncha.ai be free to take an' change, an' it runs under the AGPL-3.0-only license."
+msgstr ""
+"buncha.ai be free to take an' change, an' it runs under the AGPL-3.0-only "
+"license."
 
 #: packages/router/src/buncha_ai/templates/_param_fields.html
 #, python-format
@@ -3317,32 +3319,81 @@ msgstr ""
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "self-hosted · no message contents logged · no telemetry"
+msgid "open source · self-hosted · no message contents logged · no telemetry"
 msgstr ""
-"runs on yer own hull · nary a word o' message cargo logged · not a whisper "
-"o' telemetry"
+"runs open source on yer own hull · nary a word o' message cargo logged · "
+"not a whisper o' telemetry"
 
-# by hand — landing page refresh
+# authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Share your AI."
-msgstr "Share yer AI, matey."
+msgid "Open-source AI router"
+msgstr "An open-source AI navigator"
 
-# by hand — landing page refresh
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Designed for locally hosted AI"
+msgstr "Built for AI kept in yer own hold"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Any inference engine: llama.cpp, oMLX, Strata, Basalt"
+msgstr "Any engine for plunder: llama.cpp, oMLX, Strata, Basalt"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "API compatibility: OpenAI &amp; Anthropic"
+msgstr "Way o' the API: OpenAI &amp; Anthropic"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Supports text, images, audio, decision models"
+msgstr "Handles text, images, audio, and decision models"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Multi-user: pool and share servers and models with friends"
+msgstr "A whole crew: share yer fleet and models with mates"
+
+# authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"buncha.ai is a self-hosted reverse proxy and router that sits in front of "
-"every inference server you and your group own and points your apps at one "
-"OpenAI-compatible endpoint. Pool the garage server, the cloud GPU, and the "
-"gaming rig with colleagues, friends, and family, and everyone gets extra "
-"capacity for their bursts. Your hardware stays yours: your requests get "
-"priority on your own machines, and you only donate idle capacity."
+"Virtual models: pool models and servers under one name so apps go to "
+"whatever is available"
 msgstr ""
-"buncha.ai be a self-hosted reverse proxy and router that stands watch ahead"
-" o' every inference hull ye and yer crew own, pointin' yer apps at one "
-"OpenAI-compatible dock. Pool the garage hull, the cloud GPU, and the gaming"
-" rig wi' shipmates, kin, and crew, and every soul gets spare room for their"
-" bursts. Yer iron stays yer own: yer requests get first pick on yer own "
-"machines, and ye only lend out what be idle."
+"Ghost models: pool models and hulls under one name so apps find whatever be"
+" afloat"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Powerful web UI: configure it all, usage analytics, leaderboards and more"
+msgstr ""
+"A mighty web UI: tweak it all, watch the booty, see the leaderboards and "
+"more"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "User management: signup controls, invite codes, admin approval"
+msgstr "Crew management: joinin' the crew, invite codes, and Captain's approval"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Configure it with agents: a REST API and an MCP server"
+msgstr "Command it wi' agents: a REST API and an MCP server"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Up to 6&times; faster multi-agent workflows on single-concurrency servers"
+msgstr "Up to 6&times; swifter multi-agent raids on single-concurrency hulls"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Owner Priority: your servers serve you first, you only share idle capacity"
+msgstr "Owner's Right: yer own hulls serve ye first, ye only share when they be idle"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Key Priorities: background jobs don't starve your agents or chat bots"
+msgstr "Main Priorities: background jobs won't starve yer agents or chat bots"
 
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid "Log in"
@@ -3356,6 +3407,15 @@ msgstr "Join the crew"
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid "Read the code"
 msgstr "Read the ship's logbook"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Two agents, one server slot: <strong>100 s instead of 320 s</strong>, six "
+"times the responses."
+msgstr ""
+"Two agents, one hull slot: <strong>100 s instead of 320 s</strong>, six "
+"times the plunder."
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
@@ -3770,6 +3830,11 @@ msgstr "Experimental Anthropic-compatible API (not tried thoroughly yet)."
 #, python-format
 msgid "Developed in Australia %(flag)s in public, on GitHub."
 msgstr "Forged in Australia %(flag)s in the open, on GitHub."
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Share your AI."
+msgstr "Share yer AI, matey."
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
@@ -11742,4 +11807,33 @@ msgstr "· the owner be a ghost user"
 #~ " six times the responses in the "
 #~ "same window."
 #~ msgstr ""
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "buncha.ai is a self-hosted reverse "
+#~ "proxy and router that sits in front"
+#~ " of every inference server you and "
+#~ "your group own and points your apps"
+#~ " at one OpenAI-compatible endpoint. "
+#~ "Pool the garage server, the cloud "
+#~ "GPU, and the gaming rig with "
+#~ "colleagues, friends, and family, and "
+#~ "everyone gets extra capacity for their "
+#~ "bursts. Your hardware stays yours: your"
+#~ " requests get priority on your own "
+#~ "machines, and you only donate idle "
+#~ "capacity."
+#~ msgstr ""
+#~ "buncha.ai be a self-hosted reverse "
+#~ "proxy and router that stands watch "
+#~ "ahead o' every inference hull ye and"
+#~ " yer crew own, pointin' yer apps "
+#~ "at one OpenAI-compatible dock. Pool "
+#~ "the garage hull, the cloud GPU, and"
+#~ " the gaming rig wi' shipmates, kin, "
+#~ "and crew, and every soul gets spare"
+#~ " room for their bursts. Yer iron "
+#~ "stays yer own: yer requests get "
+#~ "first pick on yer own machines, and"
+#~ " ye only lend out what be idle."
 

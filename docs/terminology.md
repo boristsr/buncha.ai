@@ -137,7 +137,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | drain | 排空 | 清空 | #533 decision 4b; [k8s-drain] writes 清空 for draining a *node*, another concept |
 | would-flip | 预计翻转 | | #533 decision 4b, one entry |
 | virtual model | 虚拟模型 | 虚拟档案 · 虚拟配置 | #994 ruling 2026-12-23 (English term) and #1006 re-coin (Chinese term): the concept formerly called *virtual profile* is 虚拟模型; `virtual profile` and 虚拟档案 are the rejected spellings, and 配置 collides with 设置 |
-| proxy / reverse proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01 |
+| proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01. The row said `proxy / reverse proxy` until the 2026-12-26 hero sync removed the lede's "reverse proxy and router" sentence, the only corpus line that said it; the README and docs still do, and a UI line that says `reverse proxy` again needs the pair back |
 | agent (the tunnel process) | 代理 | 客户端 | 31 ids say it; the guide already writes it in four ruled credential ids — #550 approved 2026-12-01 |
 | admin / administrator | 管理员 | 超级管理员 | 39 + 19 ids; 超级管理员 names a superuser role this product does not have — #550 approved 2026-12-01 |
 | profile | 档案 | 配置文件 | the account's own Profile page (not the virtual-model concept, which is virtual model → 虚拟模型 after #1006) — #550 approved 2026-12-01 |
@@ -152,6 +152,18 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | client / clients | 客户端 | | 89 ids say `client` or `clients`. Added by the first `zh-Hans` author run (#558): the shipped catalog already writes 客户端 51 times, and the *agent* row below bans that word as a rendering of **agent**, so the two cannot coexist without this row |
 | enable / disable | 启用 / 禁用 | | 29 ids say `enable` or `disable`. Added by #558 for the same reason: *Ruled entries* already answers the chip `disabled` as 已禁用, and the *revoke* row's 禁用 ban is a ruling about `revoke`, not about this verb |
 | id / ids | 编号 / 标识符 | | #561's ruling (comment 23256), the `token` shape (#533 decision 3) reached per id: a sentence is not a name, so prose ids say 编号 for a serial number and 标识符 for an identifier; the name-shaped ids — `Model id`, `Profile id`, `Bare model id(s)`, the bare `ID` — keep `ID` the way 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, and each carries a row in *Ruled entries*. One row for both spellings because both take the same verdict — the slash in the target is the ruling's two words for the word, not a positional pair like `window / windowed`. The two-things guard cannot carry this (its key is shorter than its threshold), so `test_every_name_shaped_id_has_its_own_row` pins it |
+| open source | 开源 | | the kicker and the router bullet; the marketing site's badge names the same thing, ruled 2026-12-26 (buncha.ai-website `I18N.md`) |
+| decision model | 决策模型 | | a model whose output is a decision, not text; the site's hero ruled it 2026-12-26 (`I18N.md`) and the landing bullet now says it in UI copy |
+| web UI | Web 界面 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `Powerful web UI`, and 网页用户界面 is the MT shape the ruling exists to refuse |
+| signup control | 注册控制 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `signup controls` |
+| owner priority | 所有者优先 | | built from the *owner* and *priority* rows; the site ruled the feature name 2026-12-26 (`I18N.md`) and the landing bullet says it |
+| key priorities | 密钥优先级 | | built from the *key* and *priority* rows; the site ruled the feature 2026-12-26 (`I18N.md`) under the singular name, and the only copy that says it is the landing bullet's plural, so the row keys the spelling the corpus says |
+| single-concurrency | 单并发 | | the site ruled `single concurrency` 2026-12-26 (`I18N.md`); the corpus hyphenates the compound modifier, so the row is keyed on the hyphen the copy writes |
+| multi-agent | 多智能体 | | the site ruled it 2026-12-26 (`I18N.md`); the AI-agent sense is 智能体 (see the landing entries in *Ruled entries*), the tunnel-process sense stays 代理 (*agent* row) |
+| chat bot | 聊天机器人 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `chat bots` |
+| locally hosted | 本地托管 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet draws the contrast with cloud-hosted engines |
+| starve / starved | 饿死 | | the site's published hero bullet writes 饿死 (2026-12-26) and the landing keeps that word; the Analytics tooltips already write 饥饿 — the scheduler register the product docs would want — and the site's `I18N.md` leaves the choice open, so the two registers coexist until the maintainer picks one, and neither is banned for the other's lines |
+| capacity | 容量 | 算力 | the shipped catalog answers 空闲容量 for *idle capacity* twice; the site's hero wrote 闲置算力, and the product keeps its own word — the guide is the primary source for both repos |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -233,6 +245,7 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `REST` | [aliyun-rest] writes REST API through its Chinese docs, as its API-gateway pages do throughout; the sentence around it is translated, as with `OpenAI` |
 | `oMLX` | an engine name, kept like `MLX`, `vLLM` and `LM Studio`; the corpus names it beside them |
 | `Strata` | an engine name, in the same list as those four on the landing page and in the code that probes it |
+| `Basalt` | an engine name, in the landing page's engine list beside `llama.cpp`, `oMLX` and `Strata`; a name is kept, not described |
 | `Responses` | the API shape's own name (`/v1/responses`): the reader meets it in a path, an SDK and a request log, so a translated label would not match what they search for |
 | `Messages` | the Anthropic API's own name (`/v1/messages`): same reason as `Responses` — a path, an SDK and a request log all carry it in Latin |
 | `Mtok` | the per-million-token unit on a compact price header (`Cost cached in ($/Mtok)`); the same reason this table keeps `Tok/s` |
@@ -433,6 +446,10 @@ row that shows why a slash there has to mean a slash.
 | `Public-id prefix: clients address %(name)s/&lt;model&gt;` | 公开标识符前缀：客户端通过 %(name)s/&lt;model&gt; 访问 | | a sentence, not a header, so #561's point 4 sends its `id` to the sentence's verdict: the public id is what clients paste, and the catalog says 标识符 for a requestable id; `%(name)s` and the `&lt;model&gt;` span stay byte-identical |
 | `Type a model id to add` | 输入模型标识符以添加 | | prose — the ruling's own example ("A model id you invent") translates the word, and an id the reader types is a 标识符, the catalog's requestable-id word |
 | `or type a model id` | 或输入模型标识符 | | the same sentence's verdict in the add-model input's placeholder |
+| `Configure it with agents: a REST API and an MCP server` | 让智能体来配置：一个 REST API 和 MCP 服务器 | | the AI-agent sense is 智能体, the site's hero wording (2026-12-26, `I18N.md`); the *agent* row's 代理 is the tunnel process, and a word row cannot carry both senses |
+| `Powerful web UI: configure it all, usage analytics, leaderboards and more` | 强大的 Web 界面：配置一切、用量分析、排行榜等 | | the *web UI* row rules Web 界面, and this row is what licenses the Latin `Web` the ruling keeps in the answer |
+| `Key Priorities: background jobs don't starve your agents or chat bots` | 密钥优先级：后台任务不会饿死你的智能体或聊天机器人 | | the site's published bullet, with the *key priorities*, *chat bot* and *starve* rows above and 智能体 for the AI-agent sense |
+| `Two agents, one server slot: <strong>100 s instead of 320 s</strong>, six times the responses.` | 两个智能体，一个空闲并发位：<strong>100 秒代替 320 秒</strong>，六倍的响应。 | | the site's bullet wrote 服务器槽位, but the *slot* row (#533 decision 4b) bans 槽位 in product copy: 空闲并发位, the word the catalog already answers for one-slot servers |
 
 Two obstacles found while writing this table, both settled on #537 so the pass has one answer per id:
 

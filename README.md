@@ -3,6 +3,20 @@
 **A powerful AI router in front of all your inference servers — one API endpoint for every model,
 with priorities and pooling built for friends and groups to share hardware.**
 
+- Open-source AI router
+- Designed for locally hosted AI
+- Any inference engine: llama.cpp, oMLX, Strata, Basalt
+- API compatibility: OpenAI & Anthropic
+- Supports text, images, audio, decision models
+- Multi-user: pool and share servers and models with friends
+- Virtual models: pool models and servers under one name so apps go to whatever is available
+- Powerful web UI: configure it all, usage analytics, leaderboards and more
+- User management: signup controls, invite codes, admin approval
+- Configure it with agents: a REST API and an MCP server
+- Up to 6× faster multi-agent workflows on single-concurrency servers
+- Owner Priority: your servers serve you first, you only share idle capacity
+- Key Priorities: background jobs don't starve your agents or chat bots
+
 buncha.ai is an async FastAPI reverse proxy in front of your OpenAI-compatible engines — LM Studio,
 oMLX, vLLM, llama.cpp, Strata, and others. It exposes the OpenAI-compatible `/v1` API and the
 Anthropic Messages API on one address, and handles routing, priorities, load balancing, private
