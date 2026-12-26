@@ -2127,6 +2127,21 @@ def _is_usage_only_event(part: bytes) -> bool:
     return isinstance(obj, dict) and isinstance(obj.get("usage"), dict) and not obj.get("choices")
 
 
+def _sse_relayed_boundary(chunk: bytes, tail: bytes) -> tuple[bytes, bool]:
+    """Where the relayed stream stands after one chunk: the bytes to remember, and whether a
+    comment is safe to write.
+
+    SSE's event boundary is a blank line, so a frame the relay injects is a frame of its own only
+    when the stream ends at one. ``tail`` carries the last terminator across chunks because the
+    boundary can arrive as a chunk of itself: ``…\\n`` followed by ``\\n`` is a boundary and neither
+    chunk says so alone. CRLF is normalised the way ``proxy.reassemble`` normalises it — llama.cpp
+    and several proxies write it, and reading ``\\r\\n\\r\\n`` as no boundary would mute every
+    keep-alive on those engines.
+    """
+    merged = (tail + chunk).replace(b"\r\n", b"\n")
+    return merged[-2:], merged.endswith(b"\n\n")
+
+
 def _strip_usage_event(chunk: bytes) -> bytes | None:
     """Drop usage-only SSE events from one relayed chunk (#159).
 
@@ -2155,8 +2170,8 @@ async def _sse_stream(resp: httpx.Response, handle: ClientHandle,
                       error_event: Callable[[BaseException], bytes | None] = _sse_error_event,
                       *, server: str | None = None, model: str | None = None,
                       ) -> AsyncIterator[bytes]:
-    """SSE passthrough: inject a keep-alive comment on upstream silence; end mid-stream
-    failure with the wire adapter's terminal frame; release the slot when the stream ends.
+    """SSE passthrough: inject a keep-alive comment at an event boundary on upstream silence; end
+    mid-stream failure with the wire adapter's terminal frame; release the slot when the stream ends.
 
     ``suppress_usage`` (#159): when the router injected ``stream_options.include_usage`` for a
     requester who did not ask for usage, the engine's usage-only events are stripped from the
@@ -2178,11 +2193,18 @@ async def _sse_stream(resp: httpx.Response, handle: ClientHandle,
     it = resp.aiter_bytes()
     read_task = asyncio.ensure_future(it.__anext__())
     ok = True
+    # Nothing relayed yet, so a comment injected now opens an event of its own. #1154: this flag is
+    # the difference between a keep-alive and a corrupt frame — written while a `data:` line is still
+    # arriving, the comment's newline ends that half-written line and its blank line dispatches the
+    # incomplete event, so the client is handed invalid JSON where it expected a chunk. Waiting out
+    # one more interval is the cheaper failure; the client cannot recover from a broken event.
+    relay_tail, at_boundary = b"", True
     try:
         while True:
             done, _ = await asyncio.wait({read_task}, timeout=keepalive)
             if read_task not in done:
-                yield b": keep-alive\n\n"
+                if at_boundary:
+                    yield b": keep-alive\n\n"
                 continue
             try:
                 chunk = read_task.result()
@@ -2216,6 +2238,7 @@ async def _sse_stream(resp: httpx.Response, handle: ClientHandle,
                     read_task = asyncio.ensure_future(it.__anext__())
                     continue
                 chunk = stripped
+            relay_tail, at_boundary = _sse_relayed_boundary(chunk, relay_tail)
             yield chunk
             read_task = asyncio.ensure_future(it.__anext__())
     finally:
