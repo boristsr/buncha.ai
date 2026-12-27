@@ -46,9 +46,10 @@ from buncha_ai.auth.serializers import FLASH_SALT, SESSION_SALT
 from buncha_ai.config import Settings
 from buncha_ai.main import app
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai_cli import cli as buncha_cli
+from buncha_ai_cli import launch as cli_launch
 from buncha_ai_mcp.client import RouterClient
 from buncha_ai_mcp.server import build_server
-from buncha_ai_cli import cli as buncha_cli, launch as cli_launch
 
 REPO = Path(__file__).resolve().parents[1]
 ADMIN_GUIDE = REPO / "docs" / "admin-api.md"
