@@ -3095,7 +3095,12 @@ def _forward_body_for(ch: Choice, resolved: str | None, requested: str | None, r
 
     Raises the same 400 the walk raised for a multipart form whose `model` field cannot be rewritten.
     """
-    rewrite_model = requested is not None and resolved != requested
+    # A rewrite needs an id to write. On the route-only path nothing resolves — the walk sets
+    # `requested = None` there (see the "leave `model` untouched in the body" branch), but #981 keeps
+    # the caller's own spelling in `raw_requested`, which is what reaches this parameter. Writing
+    # `resolved` in that state sends `"model": null` where the caller's name should travel untouched,
+    # which is what #1171 found on `/v1/moderations`.
+    rewrite_model = requested is not None and resolved is not None and resolved != requested
     defaults = stored_params(ch.sm) if endpoint.gen_params and payload is not None else {}
     if endpoint.gen_params and payload is not None and profile is not None:
         # #992: a profile default is a pool-wide override above the answering model row's
