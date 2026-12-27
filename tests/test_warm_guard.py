@@ -1997,16 +1997,28 @@ def test_the_swap_settings_are_runtime_knobs_on_the_warm_card():
     #400's quiet period joins the list. It is not a refusal knob, but it is the knob that decides how
     long a request waits before a machine swaps, so an operator reading the log line
     `model_swap_quiet_queue` has to find it on the same card as the two guards that produced it.
+
+    #1124's key-by-key review moved the release half of the lease into the Advanced tier, ruling it a
+    cadence constant rather than the knob an operator reaches for when clients start getting refused.
+    A demotion is presentation only (#251): the key stays a runtime row, keeps its label and meaning,
+    and stays on this card. So the guard states both halves — the tier changed, the membership did not.
     """
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
                 "model_swap_cooldown_max_swaps", "model_lease_idle_release_s"):
         assert key in RUNTIME_SETTINGS, key
         assert key in settings_catalog.SETTING_LABELS, key
         assert key in settings_catalog.SETTING_MEANINGS, key
-        # Not demoted: a caller asking "why am I getting 503s" has to find these without expanding
-        # a collapsed card, and #251's tier is presentation for knobs nobody needs to see first.
-        assert key not in settings_catalog.ADVANCED_KEYS, key
+        # Neither tier claim is the other: #303's `TUNING_DEFAULTS` marks defaults that were
+        # *researched*, and #1124 kept the lease pair out of it while demoting where it renders.
         assert key not in settings_catalog.TUNING_DEFAULTS, key
+    # The three cooldown knobs stay above the fold: a caller asking "why am I getting 503s" has to
+    # find these without expanding a collapsed card.
+    for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
+                "model_swap_cooldown_max_swaps"):
+        assert key not in settings_catalog.ADVANCED_KEYS, key
+    # The release half is the one #1124 demoted, and it must still be claimed by this card rather
+    # than falling through to the "Other" fail-safe (`tests/test_settings_advanced_tier.py`).
+    assert "model_lease_idle_release_s" in settings_catalog.ADVANCED_KEYS
     warm_keys = {name: keys for name, _title, _blurb, keys in settings_catalog.ROUTING_GROUPS}["warm"]
     for key in ("model_swap_cooldown_s", "model_swap_cooldown_window_s",
                 "model_swap_cooldown_max_swaps", "model_lease_idle_release_s"):
