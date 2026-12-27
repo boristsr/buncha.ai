@@ -401,6 +401,11 @@ starts to feel wrong, re-measure with `uv run pytest -q --durations=0` and re-ta
   never collide. Start those servers with `tests/live_uvicorn.py`:
   `live = await live_uvicorn.start(app)`, connect to `live.port`, then `await live_uvicorn.stop(live)`;
   a test that never reads the number unpacks `server, task, _ = await live_uvicorn.start(app)`.
+  `stop` also takes back the SIGINT/SIGTERM handler uvicorn installed for that server. Left behind, it
+  points at a stopped server whose `should_exit` is `True` — and `sse_starlette` reads exactly that as "the
+  server is shutting down", cancelling every streamed answer that follows into headers with an empty body
+  (#1165). Two overlapping servers leak it without any cancellation: the second captures the first's
+  handler and hands it back when it stops.
   **Do not pick a port yourself**: binding `0`, reading the number, closing the socket and handing
   that number to uvicorn leaves a window another process can take. The failure is not "address in
   use" — uvicorn raises `SystemExit` inside its task, cancelling the loop's other awaits, so the

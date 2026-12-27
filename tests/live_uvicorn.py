@@ -39,14 +39,27 @@ this module lets uvicorn bind and reads the number afterwards.
 still escapes the loop — uvicorn raises it, not this helper, and intercepting it reliably is not possible
 because whether the polling loop or the loop-stopping `SystemExit` wins is a race. A dying app should stop
 the test. The failure being removed here is the machine refusing a port nobody else wanted.
+
+**What this also restores.** uvicorn puts `server.handle_exit` on SIGINT and SIGTERM for the lifetime of a
+server and puts back whatever it captured when it installed (`capture_signals`'s `finally`, `server.py:341`).
+Two live servers overlap often in this suite, so the second captures the first's handler and stopping the
+second hands a handler for a gone server back; and a task that `stop` cancels after its join window can miss
+that `finally` entirely, leaving the stopped server itself as the handler. Either way the process ends up with
+SIGTERM pointing at a server whose `should_exit` is `True`, and `sse_starlette` decides "the server is
+shutting down" partly from `signal.getsignal(SIGTERM).__self__`, so every streamed answer after that is
+cancelled on its first poll: headers, then an empty body (#1165). `_record_signals` and `_release_signals`
+close it here because this helper is where a server's lifetime begins and ends — and several modules hand
+`stop` a `(server, task)` pair rather than the `Live` they were given, so the backup is keyed on the server,
+not carried on the tuple.
 """
 from __future__ import annotations
 
 import asyncio
+import signal
 import socket
 import threading
 import time
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import uvicorn
 from fastapi import FastAPI
@@ -65,6 +78,48 @@ UVICORN_LAUNCH = {"proxy_headers": False}
 #: helper allowed: #932 saw one failure in four full-suite runs on an 8 vCPU box, and a ceiling a saturated
 #: box can reach is not worth keeping whatever else is fixed.
 STARTUP_TIMEOUT_S = 20.0
+
+#: The signals uvicorn takes for the lifetime of a server (`uvicorn/server.py:HANDLED_SIGNALS`).
+HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+
+#: What each signal was before a started server took it, keyed by `id(server)`.
+_signal_backups: dict[int, dict[int, Any]] = {}
+
+
+def _record_signals(server: uvicorn.Server) -> None:
+    """Remember the handlers this server is about to replace. Main thread only, as uvicorn is."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    _signal_backups[id(server)] = {sig: signal.getsignal(sig) for sig in HANDLED_SIGNALS}
+
+
+def _release_signals(server: uvicorn.Server) -> None:
+    """Leave no handler in the process pointing at a server that has been told to exit.
+
+    Two leaks, both measured (#1165). uvicorn restores whatever it captured when it installed
+    (`capture_signals`'s `finally`, `server.py:341`), and two live servers overlap often in this suite: the
+    second captures the first's handler, so stopping the second hands back a handler for a server that has
+    gone. And a task that `stop` cancels after its join window can miss that `finally` entirely, leaving the
+    stopped server itself as the handler. `sse_starlette` reads `signal.getsignal(SIGTERM).__self__` as "the
+    uvicorn server" and cancels every streamed answer once that server says `should_exit`, so a leftover
+    makes later SSE responses headers with an empty body.
+
+    A handler whose owner has not been told to exit is left alone, so this cannot mute a server that is
+    still serving. This helper is where a server's lifetime begins and ends, which is why the bookkeeping is
+    here rather than in each of the 66 modules that start one.
+    """
+    backup = _signal_backups.pop(id(server), None) or {}
+    for sig in HANDLED_SIGNALS:
+        owner = getattr(signal.getsignal(sig), "__self__", None)
+        if owner is None or not getattr(owner, "should_exit", False):
+            continue
+        previous = backup.get(sig)
+        previous_owner = getattr(previous, "__self__", None)
+        if previous_owner is not None and getattr(previous_owner, "should_exit", False):
+            # Handing this back would move the same poison one step earlier: an older server that was
+            # already told to exit. The platform default is the honest answer in that case.
+            previous = signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL
+        signal.signal(sig, previous if previous is not None else signal.SIG_DFL)
 
 
 class Live(NamedTuple):
@@ -105,6 +160,7 @@ async def start(
     config = uvicorn.Config(app, host=host, port=0, log_level=log_level, lifespan=lifespan,
                             **UVICORN_LAUNCH)
     server = uvicorn.Server(config)
+    _record_signals(server)
     task = asyncio.create_task(server.serve())
     loop = asyncio.get_running_loop()
     deadline = loop.time() + STARTUP_TIMEOUT_S
@@ -113,6 +169,7 @@ async def start(
             return Live(server, task, bound_port(server))
         if task.done():
             reason = task.exception() if not task.cancelled() else asyncio.CancelledError()
+            _release_signals(server)
             raise RuntimeError(
                 f"uvicorn finished without starting: {reason!r}. `SystemExit(3)` is uvicorn's "
                 f"STARTUP_FAILURE: it raises that when the listen socket cannot be opened or the app's "
@@ -122,6 +179,7 @@ async def start(
             )
         if loop.time() > deadline:
             server.should_exit = True
+            _release_signals(server)
             raise RuntimeError(
                 f"uvicorn had not started within {STARTUP_TIMEOUT_S:.0f}s while its task is still alive: "
                 f"a box too slow to bring a server up, not a refused bind"
@@ -145,6 +203,7 @@ def start_blocking(app: FastAPI, *, lifespan: str = "on") -> Live:
     config = uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", lifespan=lifespan,
                             **UVICORN_LAUNCH)
     server = uvicorn.Server(config)
+    _record_signals(server)
     thread = threading.Thread(target=server.run, daemon=True, name="live-uvicorn")
     thread.start()
     deadline = time.monotonic() + STARTUP_TIMEOUT_S
@@ -159,6 +218,7 @@ def start_blocking(app: FastAPI, *, lifespan: str = "on") -> Live:
             )
         if time.monotonic() > deadline:
             server.should_exit = True
+            _release_signals(server)
             raise RuntimeError(
                 f"uvicorn had not started within {STARTUP_TIMEOUT_S:.0f}s while its thread is still alive: "
                 f"a box too slow to bring a server up, not a refused bind"
@@ -208,6 +268,7 @@ def stop_blocking(*lives: Live | tuple) -> None:
                 "stop_blocking takes a thread; an `asyncio.Task` belongs to `stop`, which awaits it"
             )
         thread.join(timeout=5)
+        _release_signals(server)
 
 
 async def stop(*lives: Live | tuple) -> None:
@@ -234,6 +295,7 @@ async def stop(*lives: Live | tuple) -> None:
         if server is not None:
             server.should_exit = True
         if task is None:
+            _release_signals(server)
             continue
         if isinstance(task, threading.Thread):
             raise TypeError(
@@ -244,3 +306,7 @@ async def stop(*lives: Live | tuple) -> None:
             await asyncio.wait_for(task, timeout=5)
         except (TimeoutError, asyncio.CancelledError, Exception):
             task.cancel()
+        if server is not None:
+            # After the wait, not before: a server still serving must keep the handler it installed, and
+            # this is the point where one that had to be cancelled could have left it behind (#1165).
+            _release_signals(server)
