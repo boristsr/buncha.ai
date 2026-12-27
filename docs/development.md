@@ -50,10 +50,12 @@ The same commands are wrapped by the root **Makefile** (run from the repo root):
 Bare `make` prints the target list. **`make check` is the gate before committing** — it runs the
 whole suite, not the quick set.
 
-`make mirror` is not part of any gate: it pushes every branch to the GitHub mirror (#418), and never
-pushes tags, because a **release** tag is a deliberate act and stray tags must not reach the mirror
-by accident. The mirror is not only a copy: Gitea runs no Actions runner, so the mirror is the only
-place `images.yml` can run. Since #420 it triggers on a `v*` tag **or** a push to `dev` (or `main`),
+`make mirror` is not part of any gate: it fetches Gitea and pushes only the two shipping branches,
+`main` and `dev`, to the GitHub mirror (#418), never with `--all` or `--prune` so feature branches and
+GitHub-only branches are left alone. It never pushes tags, because a **release** tag is a deliberate act
+and stray tags must not reach the mirror by accident. The mirror is not only a copy: Gitea runs no
+Actions runner, so the mirror is the only place `images.yml` can run. Since #420 it triggers on a `v*`
+tag **or** a push to `dev` (or `main`),
 publishing the `dev` / `latest` image families the deployed router pulls (`docs/deployment.md` §5).
 A mirror left behind therefore means no image exists for current code — #653 measured 28 commits
 and 3 migrations with no build.
