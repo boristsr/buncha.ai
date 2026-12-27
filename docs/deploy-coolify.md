@@ -42,11 +42,11 @@ Paste `deploy/compose.ghcr.yml` and change two lines:
 ```yaml
 services:
   router:
-    image: ghcr.io/OWNER/buncha-ai:v0.2.0
+    image: ghcr.io/OWNER/buncha-ai:v0.2.1
 ```
 
 - `OWNER`: the GitHub account publishing the images.
-- Tag: one that exists in the registry. Releases publish `v0.2.0`, `v0.2`, and `latest`. Check:
+- Tag: one that exists in the registry. Releases publish `v0.2.1`, `v0.2`, and `latest`. Check:
 
   ```bash
   curl -s -H "Authorization: Bearer <classic read:packages token>" \

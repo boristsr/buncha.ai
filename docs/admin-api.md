@@ -1865,7 +1865,7 @@ Both are scoped like server CRUD: an admin sees every server, a normal user only
 
 `GET /admin/api/v1/build` answers the question every other surface leaves open: **which build of this
 router is answering**. It exists because the question used to be unanswerable from outside the host.
-`/openapi.json` reports the product version, which sits at `0.2.0` across pushes because a
+`/openapi.json` reports the product version, which sits at `0.2.1` across pushes because a
 release number is not a revision; `/healthz` answers `{"status":"ok"}`; and the one place the revision
 did live was an OCI label readable by `docker image inspect` — on the host, which a Coolify container
 does not give anyone. Dating a deploy meant reading the request ledger sideways, looking for a field only

@@ -623,7 +623,7 @@ so the router needs no front end of its own — deploy the plain HTTP router and
    becomes the build machine on a host nobody can log into, for an architecture that may not match.
    Add the registry under **Deploy → Private Container Registry**: username = the GitHub account
    owning the package, password = a **classic** personal access token with only `read:packages`. Name
-   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.0`), never `latest`, and confirm §5
+   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.1`), never `latest`, and confirm §5
    that the registry has that tag. A token that cannot see a private package yields `unauthorized`,
    surfacing as a deploy that never starts.
 2. **Domain.** In *Domains*, add `https://router.example.com` and set **Internal port** to `8000`
@@ -1037,7 +1037,7 @@ Three surfaces answer "which build is this", and only one is specific:
 | Surface | What it says | Why |
 |---|---|---|
 | `GET /healthz`, `GET /readyz` | `{"status":"ok"}` / `{"status":"ready"}` — nothing else | an unauthenticated caller learns the router is up, not what is running |
-| `/openapi.json` → `info.version` | the **product** release number (`0.2.0`) | coarse on purpose: a schema version, not a revision |
+| `/openapi.json` → `info.version` | the **product** release number (`0.2.1`) | coarse on purpose: a schema version, not a revision |
 | `GET /admin/api/v1/build` | commit, image tag, Actions run, build time, and database Alembic revision | admin credential required |
 
 The split is deliberate: a public build string names the exact vulnerable build to an attacker before
