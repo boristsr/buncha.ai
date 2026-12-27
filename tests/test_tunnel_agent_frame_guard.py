@@ -258,6 +258,71 @@ def test_the_agent_and_the_router_agree_on_the_chunk_size() -> None:
     assert ROUTER_CHUNK == MAX_BODY_CHUNK_BYTES
 
 
+def _streaming_engine(chunk: bytes, repeats: int, hold_after: float) -> httpx.AsyncClient:
+    """An engine that answers an SSE body piece by piece, then keeps the response open.
+
+    The hold is the point: an answer whose frames only appear after the engine closes cannot be told
+    apart from one that was forwarded live unless the response is still open while they arrive.
+    """
+    async def body():
+        for _ in range(repeats):
+            yield chunk
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(hold_after)
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body(), headers={"content-type": "text/event-stream"})
+
+    return httpx.AsyncClient(base_url="http://engine.test", transport=httpx.MockTransport(handler))
+
+
+def test_a_streamed_answer_is_forwarded_as_the_engine_produces_it() -> None:
+    """The frame ceiling must not become a buffer the answer waits to fill (#1157).
+
+    `aiter_bytes(MAX_BODY_CHUNK_BYTES)` yields when the size fills, so an answer under 4 MiB — every
+    chat completion — left the agent only when the engine closed the response. Measured on Elena: a
+    300-token streamed answer on `inwin-fusion` arrived as five frames inside 10 ms at 7.08 s, and the
+    same probe on a server whose agent was still on the older image arrived as 43 frames spread over
+    11.7 s. The cost is not only latency: the silence past the proxy's 15 s keep-alive interval is what
+    made it write a `: keep-alive`, and the frame boundary left a partial `data:` line for that comment
+    to split (#1154).
+
+    Driven through `_proxy` with the response still open, because the assertion needs the frames to have
+    arrived *before* the engine finishes.
+    """
+    engine = _streaming_engine(b"data: " + b"x" * 40 + b"\n\n", repeats=3, hold_after=5.0)
+    ws = _FakeWS([])
+
+    async def go() -> tuple[int, bool]:
+        task = asyncio.create_task(
+            _proxy(ws, engine, 1, "POST", GOOD_PATH, [], b"", agent.get_logger("test"))
+        )
+        try:
+            deadline = asyncio.get_running_loop().time() + 2.0
+            while asyncio.get_running_loop().time() < deadline:
+                if len([f for f in ws.sent if f["type"] == "res_data" and f["data"]]) >= 3:
+                    break
+                await asyncio.sleep(0.01)
+            forwarded = len([f for f in ws.sent if f["type"] == "res_data" and f["data"]])
+            still_open = not task.done()
+        finally:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        return forwarded, still_open
+
+    forwarded, still_open = asyncio.run(go())
+    assert forwarded >= 3, (
+        f"only {forwarded} frame(s) left the agent while the engine was still answering: the answer "
+        "is being buffered to the frame size instead of capped at it"
+    )
+    assert still_open, "the agent forwarded only when the engine closed the response"
+    body = b"".join(base64.b64decode(f["data"]) for f in ws.sent if f["type"] == "res_data")
+    assert body.count(b"\n\n") >= 3, f"the frames did not carry the SSE events: {body!r}"
+
+
 # ------------------------------------------------------------------ 4: what a refused handshake does
 class _HandshakeResponse:
     """The one attribute websockets reads off a rejected upgrade (`http11.Response.status_code`)."""

@@ -154,13 +154,20 @@ async def _proxy(ws, engine: httpx.AsyncClient, rid: int, method: str, path: str
                 "type": "res", "id": rid, "status": resp.status_code,
                 "headers": [[k, v] for k, v in resp.headers.items()],
             }))
-            # Sized, not whatever the engine yields: a 9 MiB chunk becomes ~12 MiB of base64 inside a
-            # JSON frame, which is over the cap the connection is read with (#960).
-            async for chunk in resp.aiter_bytes(MAX_BODY_CHUNK_BYTES):
-                await ws.send(json.dumps({
-                    "type": "res_data", "id": rid,
-                    "data": base64.b64encode(chunk).decode("ascii"), "fin": False,
-                }))
+            # A ceiling on each frame, not a size to read up to. A 9 MiB chunk becomes ~12 MiB of base64
+            # inside a JSON frame, over the cap the connection is read with (#960) — but passing that
+            # constant to `aiter_bytes` capped nothing and cost streaming: httpx yields when the requested
+            # size *fills*, so every answer under 4 MiB, which is every chat completion, was held until
+            # the engine closed the response and reached the client as one burst at the end of generation
+            # (#1157). Unsized yields one chunk per engine read; slicing that chunk keeps the ceiling and
+            # lets the tokens flow as the engine produces them.
+            async for chunk in resp.aiter_bytes():
+                for i in range(0, len(chunk), MAX_BODY_CHUNK_BYTES):
+                    await ws.send(json.dumps({
+                        "type": "res_data", "id": rid,
+                        "data": base64.b64encode(chunk[i:i + MAX_BODY_CHUNK_BYTES]).decode("ascii"),
+                        "fin": False,
+                    }))
             await ws.send(json.dumps({"type": "res_data", "id": rid, "data": "", "fin": True}))
     except Exception as exc:  # engine unreachable / bad request
         log.warning("proxy_error", id=rid, error=str(exc))
