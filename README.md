@@ -12,7 +12,7 @@ with priorities and pooling built for friends and groups to share hardware.**
 - Virtual models: pool models and servers under one name so apps go to whatever is available
 - Powerful web UI: configure it all, usage analytics, leaderboards and more
 - User management: signup controls, invite codes, admin approval
-- Configure it with agents: a REST API and an MCP server
+- Configure it with agents: a REST API and an MCP server, served on the router itself at `/mcp`
 - Up to 6× faster multi-agent workflows on single-concurrency servers
 - Owner Priority: your servers serve you first, you only share idle capacity
 - Key Priorities: background jobs don't starve your agents or chat bots
@@ -98,7 +98,10 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   name.
 - Full REST admin API (`/admin/api/v1`), JSON/YAML config export and import, first-boot seeding from
   `config.yaml`, and a bundled **MCP server** that exposes the admin API as agent tools
-  ([`docs/mcp.md`](docs/mcp.md)).
+  ([`docs/mcp.md`](docs/mcp.md)). The router serves those tools on its own port at **`/mcp`** (#1160),
+  authenticated with the caller's own admin API token, so a harness points at the instance it already
+  knows; the standalone `buncha-ai-mcp` process stays available when you want a separate MCP port and
+  inbound token (#272).
 
 **Security and hygiene**
 - argon2id passwords; client keys, tunnel tokens, and admin API tokens stored only as hashes;

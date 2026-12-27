@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
+from starlette.routing import Route
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
 from .admin import analytics as admin_analytics
@@ -24,6 +25,7 @@ from .admin import api as admin_api
 from .admin import blacklist as admin_blacklist
 from .admin import channels as admin_channels
 from .admin import keys as admin_keys
+from .admin import mcp_endpoint as admin_mcp
 from .admin import model_capabilities as admin_model_capabilities
 from .admin import model_capacity as admin_model_capacity
 from .admin import model_costs as admin_model_costs
@@ -252,10 +254,16 @@ async def lifespan(app: FastAPI):
     prewarm_task = asyncio.create_task(prewarm_loop())
     worker_lease_task = asyncio.create_task(worker_heartbeat_loop(worker_id))
 
-    _state["ready"] = True
-    log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
-    yield
-    _state["ready"] = False
+    # The MCP session manager is opened here rather than by the endpoint's own app: Starlette does not
+    # run the lifespan of a delegated sub-app, and the SDK refuses every request until `run()` has been
+    # entered (`admin/mcp_endpoint.py` answers 503 until then). Closing it as this block unwinds puts the
+    # cut-off at the start of shutdown, before the drain below, so a harness mid-tool-call loses the call
+    # rather than the log flush.
+    async with app.state.mcp_endpoint.run():
+        _state["ready"] = True
+        log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
+        yield
+        _state["ready"] = False
     # The restart pardon set belongs to a running process (#703): this one is finished, and whatever
     # announced the tunnels dropping is already done — uvicorn closes the WebSocket connections
     # before it sends the lifespan shutdown event. Clearing here means no test, and no process that
@@ -534,6 +542,20 @@ def create_app() -> FastAPI:
         # `AssetFiles` rather than `StaticFiles`, for one header: the vendored font faces get a year, the
         # CSS and JS keep revalidating (#482). `static_assets.py` is why those two are different answers.
         app.mount("/static", AssetFiles(directory=str(STATIC_DIR)), name="static")
+
+    # MCP on the router's own address (#1160): the admin API's 36 agent tools over streamable HTTP at
+    # `/mcp`, so a harness points at the instance it already knows instead of at a second process beside
+    # it, and the caller's credential is the router's own `lr-admin-…` token rather than a secret the MCP
+    # server holds. `methods=["POST"]` is the only verb with something to do here: stateless mode gives a
+    # server-to-client request nowhere to land, so a GET would hold open a stream this router can never
+    # fill (measured: it hangs until the client gives up), and DELETE ends a session id the endpoint does
+    # not issue. A `Route` with an ASGI endpoint rather than a `Mount`: Mount's regex needs a trailing
+    # slash (`/mcp/{path}`), and every MCP client asks for `/mcp` exactly. `include_in_schema=False`
+    # because it is not a REST route — `/openapi.json` documents the surface these tools call, and an
+    # agent that wants the tools reads `docs/mcp.md` or asks the server itself with `tools/list`.
+    app.state.mcp_endpoint = admin_mcp.McpEndpoint(app)
+    app.router.routes.append(Route(admin_mcp.MCP_PATH, endpoint=app.state.mcp_endpoint,
+                                   methods=["POST"], include_in_schema=False))
 
     # OpenTelemetry export (#685, ruled option C 2026-12-20). Installed here rather than in the lifespan
     # for one hard reason: the FastAPI instrumentor resolves the global tracer and meter providers the
