@@ -151,6 +151,21 @@ class RouterClient:
             return resp.text
         return resp.json()
 
+    # ---- who the credential belongs to -------------------------------------------------------
+    async def whoami(self) -> dict[str, Any]:
+        """`GET /admin/api/v1/me` — the account this bearer belongs to, and whether it is an admin.
+
+        The cheapest proof that a credential works, which is why both callers ask it first: the MCP
+        server's first tool call, and `buncha login` before it saves a pasted token (#977). A bad,
+        expired or retired token raises :class:`RouterAPIError` with the router's 401 sentence, so a
+        caller never stores something that will refuse later.
+
+        Side effect worth knowing: calling with a bearer token stamps that token's `last_used_at`,
+        so `buncha status` is not a purely read-only look at the credential.
+        """
+        me: dict[str, Any] = await self._call("GET", ME_PATH)
+        return me
+
     # ---- the caller's role (#336) ----------------------------------------------------------
     async def config_scope(self) -> bool:
         """Whether this credential is an administrator's — which config document it is answered with.
@@ -163,8 +178,7 @@ class RouterClient:
         probing per call would be a request per import.
         """
         if self._is_admin is None:
-            me: dict[str, Any] = await self._call("GET", ME_PATH)
-            self._is_admin = bool(me.get("is_admin"))
+            self._is_admin = bool((await self.whoami()).get("is_admin"))
         return self._is_admin
 
     async def _config_path(self) -> str:

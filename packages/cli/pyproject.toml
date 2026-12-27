@@ -1,0 +1,28 @@
+[project]
+name = "buncha-ai-cli"
+version = "0.2.0"
+description = "buncha CLI — sign in to a buncha.ai router and manage its client keys, API tokens and models from a terminal or an agent harness (#977)."
+# AGPL-3.0-only (#1148), with a copy of the root `LICENSE` beside it so the text travels in the wheel:
+# conveying object code has to convey the licence with it (§4, §6). A copy, not a symlink — uv refuses
+# an sdist whose licence symlink points outside the package — and `tests/test_license.py` holds the copy
+# byte-identical to the root file.
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    # #977's ruling 4: the CLI shares the admin-REST client with the MCP server rather than writing a
+    # second one. `buncha_ai_mcp.client` is the only module this package imports from it — the MCP
+    # server itself, and the `mcp` SDK behind it, are never reached at run time.
+    "buncha-ai-mcp",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+buncha = "buncha_ai_cli.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/buncha_ai_cli"]
