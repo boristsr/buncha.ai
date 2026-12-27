@@ -8,8 +8,11 @@ admin API token**.
 It is a thin client over the [admin REST API](admin-api.md): each tool maps to a documented REST call,
 so ownership, SSRF guards, slug rules, and shown-once secret rules apply unchanged.
 
-Every tool is advertised regardless of the caller's role (#431); a refused call returns the route's
-refusal verbatim. The tools cover servers, models, model prices, generation defaults, client keys,
+Every tool is advertised regardless of the caller's role (#431). A refused call comes back as an error
+result whose text is the route's own sentence, named after the tool (#1163) — the agent reads which
+permission it lacked rather than a bare code — while a genuine crash (a router that cannot be reached)
+stays a generic message with its traceback on the server. The tools cover servers, models, model
+prices, generation defaults, client keys,
 admin API tokens, virtual pools, and the whole-config document — **36 tools**. The client also makes
 one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). Users,
 pending sign-ups, invite codes, analytics, and the engine-key and session-epoch levers have no tool; use

@@ -15,11 +15,14 @@ Typical agent flow to bring a server online:
 from __future__ import annotations
 
 import argparse
+import functools
+from collections.abc import Callable
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
-from .client import RouterClient
+from .client import ModelRowNotFound, RouterAPIError, RouterClient
 from .http_guard import (
     LOOPBACK_HOSTS,
     allowed_hosts_from_env,
@@ -46,8 +49,8 @@ INSTRUCTIONS = (
     "credential's own account — no parameter exists to mint as somebody else — and it must name "
     "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
     "operator rule, and a refusal there mints nothing. Any tool whose rights do not cover the call "
-    "answers with the router's refusal verbatim, rule sentence included, so read the sentence and act on "
-    "it rather than retrying. "
+    "answers an error result carrying the router's refusal, rule sentence included after the tool "
+    "name (#1163), so read the sentence and act on it rather than retrying. "
     "export_config and import_config "
     "round-trip the whole declarative config — settings, servers, profiles, per-server model prices "
     "and capability "
@@ -63,16 +66,56 @@ INSTRUCTIONS = (
 )
 
 
+def _carries_refusal_text(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Make a refusal an *anticipated* tool failure, so its text reaches the caller (#1163).
+
+    The SDK's tool runner takes one of two branches. A `ToolError` is the author's own anticipated
+    failure: the call returns `is_error` with its message for the model to read. Anything else is a
+    crash — the client reads only `Error executing tool <name>` and the exception's own text stays on
+    the server (`mcp/server/mcpserver/tools/base.py`, the `except Exception` branch). `RouterAPIError`
+    is a crash to that runner, so #431's Q2 ruling — *the refusal must arrive verbatim, rule sentence
+    included* — held in process and not over the wire: an agent refused on ownership (#141), the
+    token floor (#822), or the private-engine guard (#277) got a tool name and nothing it could act
+    on. `ModelRowNotFound` is carried for the same reason: it exists to say which list to look in.
+
+    This chooses the branch and decides nothing else. The route still decides the permission, and the
+    client still raises its own types, so a caller using `RouterClient` as a library keeps writing
+    `except RouterAPIError`.
+    """
+
+    @functools.wraps(fn)
+    async def wrapped(**kwargs: Any) -> Any:
+        try:
+            return await fn(**kwargs)
+        except (RouterAPIError, ModelRowNotFound) as exc:
+            raise ToolError(str(exc)) from exc
+
+    return wrapped
+
+
 def build_server(client: RouterClient) -> MCPServer:
     """Create an MCP server whose tools call ``client`` (injectable for tests)."""
     mcp = MCPServer(name="buncha-ai-admin", instructions=INSTRUCTIONS)
 
-    @mcp.tool()
+    def tool() -> Callable[[Callable[..., Any]], Any]:
+        """`mcp.tool()`, with #1163's boundary put around the function before it is registered.
+
+        The signature, the docstring and the name come from the wrapped function through
+        `functools.wraps`, so the published schema and description are unchanged; only failures
+        leaving the body are reframed.
+        """
+
+        def decorator(fn: Callable[..., Any]) -> Any:
+            return mcp.tool()(_carries_refusal_text(fn))
+
+        return decorator
+
+    @tool()
     async def list_servers(deleted: str = "active") -> list[dict[str, Any]]:
         """List inference servers this token can manage. deleted: active | all | deleted."""
         return await client.list_servers(deleted)
 
-    @mcp.tool()
+    @tool()
     async def get_server(server_id: int) -> dict[str, Any]:
         """Fetch one server, including online / model_count / routable status.
 
@@ -99,7 +142,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def create_server(
         name: str | None = None,
         display_name: str | None = None,
@@ -201,7 +244,7 @@ def build_server(client: RouterClient) -> MCPServer:
             fields["share_windows"] = share_windows
         return await client.create_server(**fields)
 
-    @mcp.tool()
+    @tool()
     async def update_server(
         server_id: int,
         name: str | None = None,
@@ -313,7 +356,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_windows=share_windows,
         )
 
-    @mcp.tool()
+    @tool()
     async def enable_server(server_id: int) -> dict[str, Any]:
         """Re-enable a disabled server so it becomes routable again.
 
@@ -328,7 +371,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.enable_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def disable_server(server_id: int) -> dict[str, Any]:
         """Take a server out of rotation without deleting it (queued callers are released).
 
@@ -341,7 +384,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.disable_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def revoke_server(server_id: int) -> dict[str, Any]:
         """Invalidate a tunnel server's current token and drop its agent connection.
 
@@ -353,7 +396,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def regenerate_token(server_id: int) -> dict[str, Any]:
         """Mint a fresh tunnel token + docker_command (shown once); invalidates the old one.
 
@@ -370,7 +413,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.regenerate_token(server_id)
 
-    @mcp.tool()
+    @tool()
     async def delete_server(server_id: int) -> dict[str, Any]:
         """Soft-delete (tombstone) a server; metrics and request attribution are preserved.
 
@@ -384,7 +427,7 @@ def build_server(client: RouterClient) -> MCPServer:
         await client.delete_server(server_id)
         return {"deleted": True, "server_id": server_id}
 
-    @mcp.tool()
+    @tool()
     async def connect_instructions(server_id: int) -> dict[str, Any]:
         """How to connect this server's agent, without rotating its token (non-destructive).
 
@@ -395,7 +438,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.connect_instructions(server_id)
 
-    @mcp.tool()
+    @tool()
     async def list_models(
         capabilities: str | None = None,
         protocol: str | None = None,
@@ -423,7 +466,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_models(capabilities=capabilities, protocol=protocol, window=window)
 
-    @mcp.tool()
+    @tool()
     async def model_capacity(model: str | None = None) -> Any:
         """How much concurrency a model can back: live servers offering it x their max_concurrent.
 
@@ -440,7 +483,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.model_capacity(model)
 
-    @mcp.tool()
+    @tool()
     async def list_model_costs(include_tombstoned: bool = False) -> list[dict[str, Any]]:
         """Every priceable (server, model) row and the price on it, in USD per million tokens.
 
@@ -471,7 +514,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_model_costs(include_tombstoned)
 
-    @mcp.tool()
+    @tool()
     async def set_model_cost(
         server_id: int,
         model: str,
@@ -506,7 +549,7 @@ def build_server(client: RouterClient) -> MCPServer:
             cost_cached_in_per_mtok=cost_cached_in_per_mtok,
         )
 
-    @mcp.tool()
+    @tool()
     async def clear_model_cost(server_id: int, model: str) -> dict[str, Any]:
         """Unprice one (server, model) row: in, cached-in and out all back to null.
 
@@ -520,7 +563,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.clear_model_cost(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def list_param_fields() -> list[dict[str, Any]]:
         """The knobs `set_model_params` may carry, with their kinds and guard ranges (#152).
 
@@ -538,7 +581,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_param_fields()
 
-    @mcp.tool()
+    @tool()
     async def list_model_params() -> list[dict[str, Any]]:
         """Every model row this token may edit, and the generation defaults stored on it (#150).
 
@@ -557,7 +600,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_model_params()
 
-    @mcp.tool()
+    @tool()
     async def get_model_params(server_id: int, model: str) -> dict[str, Any]:
         """One model row's stored generation defaults — read before you write.
 
@@ -571,7 +614,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_model_params(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def set_model_params(server_id: int, model: str, params: dict[str, Any]) -> dict[str, Any]:
         """Set a model's generation defaults — **owner-or-admin** (#150).
 
@@ -610,7 +653,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.set_model_params(server_id, model, params)
 
-    @mcp.tool()
+    @tool()
     async def copy_model_params(server_id: int, model: str,
                                source_server_id: int, source_model: str) -> dict[str, Any]:
         """Copy one model's generation defaults onto another — both rows must be yours to edit (#150).
@@ -628,7 +671,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.copy_model_params(server_id, model, source_server_id, source_model)
 
-    @mcp.tool()
+    @tool()
     async def apply_model_params_to_server(server_id: int, model: str) -> dict[str, Any]:
         """Write one row's defaults into **every other model row on that server** — one call, whole machine.
 
@@ -651,7 +694,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.apply_model_params_to_server(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def list_client_keys(deleted: str = "active") -> list[dict[str, Any]]:
         """The client keys (`sk-lr-…`) this token's account owns — all of them for an admin.
 
@@ -676,7 +719,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_client_keys(deleted)
 
-    @mcp.tool()
+    @tool()
     async def create_client_key(name: str, priority: str = "medium",
                                 privacy_mode: bool = False) -> dict[str, Any]:
         """Mint a client key for the OpenAI-compatible `/v1` proxy — **`key` is shown once, ever**.
@@ -712,7 +755,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.create_client_key(name, priority=priority, privacy_mode=privacy_mode)
 
-    @mcp.tool()
+    @tool()
     async def client_key_snippets(key_id: int, base_url: str | None = None,
                                   model: str | None = None, include_params: bool = False,
                                   include_models: bool = False) -> dict[str, Any]:
@@ -762,7 +805,7 @@ def build_server(client: RouterClient) -> MCPServer:
             include_params=include_params, include_models=include_models,
         )
 
-    @mcp.tool()
+    @tool()
     async def revoke_client_key(key_id: int) -> None:
         """Revoke a client key so it stops authenticating against `/v1` — and mean it in the same turn.
 
@@ -784,7 +827,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_client_key(key_id)
 
-    @mcp.tool()
+    @tool()
     async def list_admin_tokens() -> list[dict[str, Any]]:
         """The admin API tokens (`Authorization: Bearer …`) this credential can see — **metadata, never a secret**.
 
@@ -806,7 +849,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_admin_tokens()
 
-    @mcp.tool()
+    @tool()
     async def create_admin_token(name: str, expires_in_days: int) -> dict[str, Any]:
         """Mint an admin API token for **this credential's own account** — `token` is shown once, ever.
 
@@ -842,7 +885,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.create_admin_token(name, expires_in_days=expires_in_days)
 
-    @mcp.tool()
+    @tool()
     async def revoke_admin_token(token_id: int) -> None:
         """Delete an admin API token so it stops authenticating immediately (204, no body).
 
@@ -860,7 +903,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_admin_token(token_id)
 
-    @mcp.tool()
+    @tool()
     async def list_virtual_profiles() -> list[dict[str, Any]]:
         """The virtual-model pools this token's account may use — its own first, then shared ones.
 
@@ -887,7 +930,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_virtual_profiles()
 
-    @mcp.tool()
+    @tool()
     async def get_virtual_profile(profile_id: int) -> dict[str, Any]:
         """One pool by id, for a caller who may **use** it — owner, named grantee, or anyone when shared.
 
@@ -903,7 +946,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_virtual_profile(profile_id)
 
-    @mcp.tool()
+    @tool()
     async def create_virtual_profile(
         name: str,
         entries: list[str],
@@ -956,7 +999,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_user_ids=share_user_ids, params=params,
         )
 
-    @mcp.tool()
+    @tool()
     async def update_virtual_profile(
         profile_id: int,
         strategy: str | None = None,
@@ -996,7 +1039,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_scope=share_scope, share_user_ids=share_user_ids, params=params,
         )
 
-    @mcp.tool()
+    @tool()
     async def delete_virtual_profile(profile_id: int) -> None:
         """Tombstone a pool: it stops routing at once, and the row, the name and the history survive.
 
@@ -1013,7 +1056,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.delete_virtual_profile(profile_id)
 
-    @mcp.tool()
+    @tool()
     async def export_config(format: str = "json") -> Any:
         """Read the whole declarative config of this router as one document.
 
@@ -1034,7 +1077,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.export_config(format)
 
-    @mcp.tool()
+    @tool()
     async def import_config(document: Any, format: str = "json",
                             acknowledge_posture: bool = False,
                             restore: bool = False) -> dict[str, Any]:
@@ -1096,7 +1139,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
 
-    @mcp.tool()
+    @tool()
     async def get_build() -> dict[str, Any]:
         """Which build of the router is answering — commit, image tag, build time, schema revision (#464).
 
