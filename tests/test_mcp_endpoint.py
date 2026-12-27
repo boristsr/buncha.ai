@@ -14,7 +14,7 @@ Three things are locked, in the order a caller meets them:
    SDK's `run()` is once-per-instance. Two sequential startups answering `/mcp` proves both halves.
 
 Requests are raw JSON-RPC over the SDK's streamable-HTTP transport in stateless mode, which is what an
-MCP client sends: one POST, one answer, no session id to carry between them.
+MCP client sends: one POST, one JSON answer, no session id to carry between them.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 from sqlmodel import select
+from sse_starlette.sse import AppStatus
 
 from buncha_ai.auth.session_epoch import current_epoch
 from buncha_ai.auth.sessions import SESSION_COOKIE, create_session_token
@@ -83,15 +84,23 @@ def _post(method: str, params: dict[str, Any] | None = None, *, token: str | Non
 
 
 def _answer(response: httpx.Response) -> dict[str, Any]:
-    """The JSON-RPC message out of the streamed answer.
+    """The JSON-RPC message out of the answer.
 
-    The endpoint answers in SSE (the transport's default), so the payload is one `data:` line rather
-    than a JSON body; reading it here keeps each test's assertion about the *result*, not about framing.
+    The endpoint answers with one JSON object (`json_response=True`), so there is no framing to read
+    past. A `data:` line is still accepted: the same message arriving streamed is the same result, and
+    a test about *which account answered* should not fail on framing.
     """
-    for line in response.text.splitlines():
+    text = response.text
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    for line in text.splitlines():
         if line.startswith("data:"):
             return json.loads(line[5:].strip())
-    raise AssertionError(f"no data: line in {response.status_code} {response.text[:200]!r}")
+    raise AssertionError(
+        f"no JSON-RPC message in {response.status_code} "
+        f"content-type={response.headers.get('content-type')!r} "
+        f"length={len(text)} body={text[:300]!r}"
+    )
 
 
 def _tool_result(response: httpx.Response) -> tuple[bool, str]:
@@ -176,7 +185,10 @@ async def test_the_endpoint_lists_the_admin_tools_it_is_built_from():
     """Same 36 tools as the stdio and standalone servers, reached over the router's own port."""
     async with started_app() as client:
         _, token = await _mint_token("mcp-list-admin", is_admin=True)
-        listed = _answer(await client.post("/mcp", **_post("tools/list", token=token)))
+        response = await client.post("/mcp", **_post("tools/list", token=token))
+        # One JSON object per POST, so an agent's client parses the answer without an SSE reader.
+        assert response.headers["content-type"].startswith("application/json")
+        listed = _answer(response)
         names = {tool["name"] for tool in listed["result"]["tools"]}
         assert {"create_server", "get_server", "list_models", "create_client_key"} <= names
         assert len(names) >= 30, f"only {len(names)} tools reached the client"
@@ -284,6 +296,26 @@ async def test_a_nested_startup_shares_the_manager_the_outer_one_opened():
             assert "tools" in message["result"], "the nested startup did not answer"
         message = _answer(await client.post("/mcp", **_post("tools/list", token=token)))
         assert "tools" in message["result"], "the inner shutdown closed a manager it did not open"
+
+
+async def test_the_answer_does_not_depend_on_the_process_wide_sse_drain_flag():
+    """A shutdown signal from any other server in this process must not silence `/mcp`.
+
+    `sse_starlette.AppStatus.should_exit` is a process-global, and uvicorn's signal handler sets it.
+    Answered as an SSE stream, `/mcp` then returned `200` with an empty body: the response's exit-signal
+    listener returned immediately and cancelled the task group that writes the stream, so the caller got
+    a status that looks like success and nothing to parse. Measured this way in the full suite, where the
+    modules that start live uvicorn servers run before this one. A JSON answer is written by the route,
+    so the flag has nothing to cancel.
+    """
+    _, token = await _mint_token("mcp-drain-admin", is_admin=True)
+    async with started_app() as client:
+        AppStatus.should_exit = True
+        try:
+            message = _answer(await client.post("/mcp", **_post("tools/list", token=token)))
+            assert "tools" in message["result"], "a process-wide drain flag silenced /mcp"
+        finally:
+            AppStatus.should_exit = False
 
 
 async def test_the_endpoint_answers_post_only():

@@ -30,6 +30,9 @@ not run the lifespan of a delegated sub-app: `streamable_http_app()` needs `run(
 request raises "Task group is not initialized". `run()` is once-per-instance in this SDK, so a fresh
 endpoint is built on each startup — which is also what lets a process restart its own app, as the test
 suite does, without inheriting a closed task group.
+
+A caller gets **one JSON object per POST**, not an SSE stream (`json_response` in `run()`): the reason is
+a process-global in `sse_starlette` that has nothing to do with this endpoint's own state.
 """
 from __future__ import annotations
 
@@ -270,6 +273,17 @@ class McpEndpoint:
         self._target = CallerAuth(server.streamable_http_app(
             streamable_http_path=MCP_PATH,
             stateless_http=True,
+            # One JSON-RPC answer per POST, not an SSE stream. The spec allows either for a response
+            # that is a single message, and every MCP client reads both; the router's tools answer with
+            # one result each, so streaming buys nothing here and costs a dependency on
+            # `sse_starlette.AppStatus.should_exit`, a **process-global** drain flag that uvicorn's own
+            # signal handler sets. Any other server in this process asking to exit (the suite starts
+            # dozens, and a router mounted under another ASGI app has one beside it) made every later
+            # `/mcp` answer headers with an empty body: the response's exit-signal listener returned at
+            # once and cancelled its own task group, so the caller got a 200 with nothing to parse. A
+            # JSON body is written by the route, so a caller now gets the answer or a failed request,
+            # never a silence that looks like success.
+            json_response=True,
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         ))
         try:

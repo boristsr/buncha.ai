@@ -469,6 +469,8 @@ def test_a_replayed_body_does_not_end_with_a_fabricated_disconnect():
     before the caller had gone anywhere, so the first byte of an SSE response was followed by nothing —
     headers and no answer, which is how `/mcp` failed when it was mounted (#1160). The truncated case above
     keeps its disconnect, because there the caller really did go; this one is the caller that stayed.
+    (`/mcp` answers with one JSON object now, so this route is a stand-in for any streaming one rather than
+    the endpoint's own shape.)
     """
     seen: list[tuple] = []
     sent: list[tuple] = []

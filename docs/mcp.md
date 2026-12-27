@@ -50,6 +50,12 @@ What that shape decides:
 * **`POST` is the only verb.** Stateless mode gives a server-to-client request nowhere to land, so a GET
   would hold open a stream this router can never fill, and DELETE ends a session id the endpoint never
   issues; both are refused by the route, before any credential check or task is spent.
+* **One JSON answer per `POST`, not an SSE stream.** The spec allows either for a response that is a
+  single message and clients read both; these tools answer with one result each, so streaming carries
+  nothing. It also keeps `/mcp` off `sse_starlette`'s process-global drain flag, which uvicorn's signal
+  handler sets: answered as a stream, a later POST gave `200` with an empty body whenever another server
+  in the same process had begun to exit, because the response's exit-signal listener cancelled the task
+  group writing it.
 * **The SDK's Host/Origin guard is off.** The bearer is the gate, and the router already owns the
   public-address question (`public_url` #450, the origin floor for cookie writes #964,
   `log_public_posture`). Checking Host against the bind address would break a deployment behind a TLS
@@ -57,7 +63,7 @@ What that shape decides:
   card read back through a tool is composed from that Host, so it still names the address the caller
   would dial.
 * **The admin body floor applies** (#600): a `/mcp` request body is bounded at 2 MB like every other
-  admin surface, and the answer streams as SSE.
+  admin surface.
 
 OpenCode's `mcp` block for a remote server is the whole configuration:
 
