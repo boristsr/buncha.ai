@@ -108,6 +108,17 @@ SWEEP: list[dict] = [
     {"method": "DELETE", "path": "/admin/api/v1/servers/{server_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None,
      "overrides": {"{server_id}": "doomed"}},
+    # #1177 stage 1's peers. An invite belongs to one account, and three of its routes are writes that
+    # decide where this router's traffic and trust go: re-pointing the address, minting a peering code
+    # (#822: no surface mints a credential as another account), and tombstoning the relationship.
+    {"method": "GET", "path": "/admin/api/v1/peers/{peer_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": None},
+    {"method": "PATCH", "path": "/admin/api/v1/peers/{peer_id}", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {"display_name": "STRANGER LABEL"}},
+    {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/rotate-code", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"), "body": {}},
+    {"method": "DELETE", "path": "/admin/api/v1/peers/{peer_id}", "kind": "rest",
+     "owner": 204, "stranger": (404, "not_found"), "body": None},
 
     # --- the server-rendered surface ----------------------------------------------------------
     # Its own rows: the REST block has already deleted the objects it drove.

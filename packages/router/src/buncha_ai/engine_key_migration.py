@@ -23,6 +23,12 @@ otherwise stop alerts with nothing saying so — so `Setting` rows named in
 `settings_runtime.SECRET_RUNTIME_SETTINGS` are read, rewritten and reported here beside the server
 rows, and the live settings field is updated with the new envelope so the provider keeps reading a
 credential this process can decrypt.
+
+A third joins it in #1177 stage 1: this router's own peering identity key, in `instanceidentity`. It
+is one row rather than one per server, and it is the credential a peer's handshake verifies, so the
+same three reads — census, pending count, drain — have to see it. The public half never moves: a peer
+that verified this instance keeps its record of that key across an encryption rotation, and only an
+identity rotation changes what a peer holds.
 """
 from __future__ import annotations
 
@@ -48,7 +54,8 @@ from .engine_keys import (
     stored_key_id,
 )
 from .logging_config import get_logger
-from .models import Server, Setting
+from .models import InstanceIdentity, Server, Setting
+from .peering.identity import IDENTITY_SUBJECT, SINGLETON_ID
 from .settings_runtime import SECRET_RUNTIME_SETTINGS, credential_subject, is_credential
 
 log = get_logger("engine_keys")
@@ -100,6 +107,23 @@ async def _live_credentials() -> list[tuple[str, str, str]]:
     return found
 
 
+async def _live_identity() -> list[tuple[str, str, str]]:
+    """The instance identity key in the same triple shape (#1177 stage 1), or nothing before it is minted.
+
+    This is the third kind of stored credential the router holds — after a server's engine key and a
+    notification token — and it is written with the same envelope under the same key set. Counting it
+    is the whole point again: `key_usage` is the read an operator uses to decide a retired secret is
+    safe to drop, and a peering identity left out of it would keep signing handshakes with the very
+    key the page said nothing was reading.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        row = await session.get(InstanceIdentity, SINGLETON_ID)
+        if row is None or not is_credential(row.private_key_enc):
+            return []
+        return [(IDENTITY_SUBJECT, IDENTITY_SUBJECT, row.private_key_enc)]
+
+
 async def key_usage() -> list[dict[str, Any]]:
     """Every key id with stored credentials on it — engine keys and settings credentials (#325).
 
@@ -118,6 +142,11 @@ async def key_usage() -> list[dict[str, Any]]:
     # belongs in this count. Left out, "no rows left on that id" would be a lie and retiring the
     # secret would stop alerts with nothing saying why.
     for _setting_key, _subject, ciphertext in await _live_credentials():
+        key_id = stored_key_id(ciphertext)
+        counts[key_id] = counts.get(key_id, 0) + 1
+    # #1177: the instance identity key is a stored credential too, so it belongs in this count for the
+    # same reason #325 gave for the Gotify token — retiring a secret the page says nobody is reading.
+    for _name, _subject, ciphertext in await _live_identity():
         key_id = stored_key_id(ciphertext)
         counts[key_id] = counts.get(key_id, 0) + 1
     return [
@@ -147,6 +176,10 @@ async def pending_count() -> int:
         if key_id != active and key_id in accepted:
             count += 1
     for _setting_key, _subject, ciphertext in await _live_credentials():
+        key_id = stored_key_id(ciphertext)
+        if key_id != active and key_id in accepted:
+            count += 1
+    for _name, _subject, ciphertext in await _live_identity():
         key_id = stored_key_id(ciphertext)
         if key_id != active and key_id in accepted:
             count += 1
@@ -203,6 +236,12 @@ async def reencrypt_stored_keys(limit: int = MIGRATION_BATCH) -> dict[str, Any]:
     credential_rewritten, credential_unreadable = await _reencrypt_credentials(unreadable_keys)
     rewritten += credential_rewritten
     unreadable_rows += credential_unreadable
+    # #1177: the instance identity key moves in the same action. It is one row, and a router that keeps
+    # signing peer handshakes with a secret this page just reported as unreadable is #247's incident
+    # wearing a new name.
+    identity_rewritten, identity_unreadable = await _reencrypt_identity(unreadable_keys)
+    rewritten += identity_rewritten
+    unreadable_rows += identity_unreadable
     return {
         "active_key_id": active,
         "rewritten": rewritten,
@@ -241,6 +280,37 @@ async def _reencrypt_credentials(unreadable_keys: set[str]) -> tuple[int, int]:
             row.value_json = json.dumps(envelope)
             session.add(row)
             setattr(get_settings(), key, envelope)
+            rewritten += 1
+        await session.commit()
+    return rewritten, unreadable
+
+
+async def _reencrypt_identity(unreadable_keys: set[str]) -> tuple[int, int]:
+    """Move the instance identity key onto the active key (#1177 stage 1).
+
+    One row, so no batch and no `limit`: the singleton is either on the active key or it is not. The
+    public half is untouched, which matters — a peer that has already verified this instance's key must
+    keep verifying it after a rotation of the *encryption*, and only a rotation of the identity itself
+    changes what a peer holds.
+    """
+    rewritten = 0
+    unreadable = 0
+    factory = get_session_factory()
+    async with factory() as session:
+        for _name, subject, stored in await _live_identity():
+            if not needs_reencrypt(stored):
+                continue
+            try:
+                plaintext = decrypt_credential(stored, subject=subject)
+            except CredentialUnreadable as exc:
+                unreadable += 1
+                unreadable_keys.add(exc.key)
+                continue
+            row = await session.get(InstanceIdentity, SINGLETON_ID)
+            if row is None:  # removed between the census and this write
+                continue
+            row.private_key_enc = encrypt_credential(plaintext)
+            session.add(row)
             rewritten += 1
         await session.commit()
     return rewritten, unreadable

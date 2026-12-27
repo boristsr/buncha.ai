@@ -401,12 +401,13 @@ def test_the_settings_credential_joins_the_rotation_census_and_the_drain():
     with _settings(engine_secret="the-new-engine-secret", engine_secret_previous=[original]):
         usage = asyncio.run(key_usage())
         on_old_key = [u for u in usage if not u["active"] and u["accepted"]]
-        assert on_old_key and on_old_key[0]["rows"] >= 1, \
-            "the retired key must still show the settings row, or 'zero rows' is a lie"
-        assert asyncio.run(pending_count()) == 1
+        assert on_old_key and on_old_key[0]["rows"] == 2, \
+            ("the retired key must still show this settings row and #1177's identity row, or 'zero "
+             "rows' is a lie about a secret that is still signing peer handshakes")
+        assert asyncio.run(pending_count()) == 2
 
         report = asyncio.run(reencrypt_stored_keys())
-        assert report["rewritten"] >= 1 and report["remaining"] == 0
+        assert report["rewritten"] == 2 and report["remaining"] == 0
         assert read_credential(KEY, _stored_row(KEY)) == TOKEN
         assert read_credential(KEY, get_settings().notify_gotify_token) == TOKEN, \
             "the live field moved onto the new key as well"

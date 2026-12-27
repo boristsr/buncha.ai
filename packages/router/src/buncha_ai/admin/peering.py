@@ -1,0 +1,295 @@
+"""Peer administration: the local half of a federation (#1177 stage 1).
+
+A peer is another router, invited by handle, that this one will take models from. Nothing here routes
+anything: stage 1 opens the relationship and mints the peering code the other side dials in with. The
+handshake that verifies who that side really is (#129 §2.1) is this ticket's next commit, and the
+catalog that fills the pseudo-server is the one after it — so every row this module creates is
+``invited``, and an invited peer routes nothing.
+
+Three rules the routes hold:
+
+* **The handle is a claim on the shared prefix namespace.** A federated model id is
+  ``<handle>/<model>``, so the same check a server registration passes decides whether a handle is
+  free — an active server's name or a live account's username both outbid it (#207), because
+  `proxy/eligibility.py` resolves a prefix as a server first and a profile owner second. A peer named
+  ``ed`` would otherwise sit in front of account ``ed``'s profile ids.
+* **HTTPS only.** #1177 is direct peering; NAT traversal is its own ticket (#1178), so a peer must be
+  reachable at a plain address, and the address is judged by the same SSRF guard a direct-mode engine
+  URL is (#284) rather than by a looser rule for a friendlier object.
+* **An owner re-points, an administrator pauses.** Changing a peer's base URL or minting its peering
+  code decides *where this router's traffic and trust go*, so it is the owner's act alone — the
+  #822 rule that no surface mints a credential as another account, applied to a peering code. An
+  administrator may pause and delete, which narrows, and may not resume, which widens (#141).
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+from urllib.parse import urlparse
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import func
+from sqlmodel import select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from ..auth.account_state import admin_authority_holds
+from ..auth.deps import require_active_account, require_user
+from ..auth.tokens import hash_token
+from ..config import get_settings
+from ..db import session_scope
+from ..models import Peer, PeerState, User, utcnow
+from ..names import SLUG_HINT, fold_name, is_slug
+from ..peering.identity import key_fingerprint
+from ..proxy.ssrf import validate_engine_url
+from ..schemas.peering import PeerCreate, PeerCreated, PeerOut, PeerUpdate
+from ..security import new_token
+from .name_checks import server_name_taken
+from .row_id import RowId
+
+router = APIRouter(prefix="/admin/api/v1/peers", tags=["peering"])
+
+# How long an invite stays open. Two operators on two machines are the slow path here — one of them
+# usually pastes the code the day the other sent it — and a code that never expires is a credential
+# sitting in a drawer. Rotating mints a fresh window.
+PEERING_CODE_TTL = timedelta(days=7)
+
+# The handle rules one sentence, so the REST route, its schema and a page cannot state three.
+HANDLE_HINT = f"A peer handle is a namespace prefix, so {SLUG_HINT}"
+HTTPS_HINT = (
+    "A peer's base URL must be https:// — stage 1 peers over direct HTTPS, and NAT traversal is not "
+    "attempted (#1178)"
+)
+# #141's narrowing rule stated for the two writes it forbids on a foreign peer.
+NOT_OWNER_REPOINT = (
+    "Only the owner can re-point a peer or mint its peering code: both decide where this router's "
+    "traffic and trust go"
+)
+STATE_HINT = (
+    "Only 'paused' and 'active' can be set here; 'invited' and 'pending' belong to the handshake"
+)
+
+
+def _new_code() -> str:
+    """A peering code: shown once, stored only as its SHA-256 (#325's precedent for a credential)."""
+    return new_token("peer", nbytes=24)
+
+
+def _handle_error(handle: str) -> str | None:
+    """Why ``handle`` cannot be a namespace prefix, or None when it can."""
+    if not is_slug(handle):
+        return HANDLE_HINT
+    return None
+
+
+async def _address_error(base_url: str) -> str | None:
+    """Why ``base_url`` cannot be a peer's address, in one sentence an operator can act on.
+
+    Two refusals in this order because they are different things to fix: the scheme (#1177 is
+    HTTPS-only, and #1178's NAT traversal is not attempted), then the SSRF guard's verdict on the
+    address itself — the same guard a direct-mode engine URL faces (#284), including #275's rule that
+    a URL carries no stored password.
+    """
+    if urlparse(base_url).scheme != "https":
+        return HTTPS_HINT
+    try:
+        validate_engine_url(base_url, allow_private=get_settings().allow_private_engine_urls)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+def _peer_out(row: Peer) -> PeerOut:
+    return PeerOut(
+        id=row.id,
+        handle=row.handle,
+        display_name=row.display_name,
+        base_url=row.base_url,
+        state=row.state,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        deleted=row.deleted_at is not None,
+        peering_code_present=row.peering_code_hash is not None,
+        peering_code_expires_at=row.peering_code_expires_at,
+        remote_instance_id=row.remote_instance_id,
+        remote_public_key=row.remote_public_key,
+        remote_key_fingerprint=key_fingerprint(row.remote_public_key)
+        if row.remote_public_key else None,
+        verified_at=row.verified_at,
+    )
+
+
+async def _live_peer(db: AsyncSession, peer_id: int, user: User) -> Peer:
+    """The peer this caller may act on.
+
+    A foreign row and a missing row answer the same 404 (#141): an id walk must not learn which peers
+    exist on another account.
+    """
+    row = await db.get(Peer, peer_id)
+    if row is None or row.deleted_at is not None:
+        raise HTTPException(404, "Peer not found")
+    if row.owner_id != user.id and not admin_authority_holds(user):
+        raise HTTPException(404, "Peer not found")
+    return row
+
+
+async def _peer_handle_taken(db: AsyncSession, handle: str) -> bool:
+    """Whether a live peer already holds ``handle``, in any case (#677's fold).
+
+    The folded unique index is the backstop under a concurrent create; this is the answer that reaches
+    the operator as a 409 instead of an `IntegrityError`.
+    """
+    return (
+        await db.exec(
+            select(Peer.id).where(
+                func.lower(Peer.handle) == fold_name(handle), Peer.deleted_at.is_(None)
+            )
+        )
+    ).first() is not None
+
+
+@router.get("", response_model=list[PeerOut])
+async def list_peers(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> list[PeerOut]:
+    """The caller's own peers, oldest first; an administrator sees every account's."""
+    stmt = select(Peer).where(Peer.deleted_at.is_(None))
+    if not admin_authority_holds(user):
+        stmt = stmt.where(Peer.owner_id == user.id)
+    rows = (await db.exec(stmt.order_by(Peer.id))).all()
+    return [_peer_out(row) for row in rows]
+
+
+@router.post("", response_model=PeerCreated, status_code=201)
+async def create_peer(
+    body: PeerCreate,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerCreated:
+    """Invite a peer: reserve its handle and mint the peering code, shown once.
+
+    The handle is checked against both halves of the prefix namespace (#207) and against every live
+    peer, and the base URL against the SSRF guard a direct engine URL faces (#284). The code is not
+    stored in readable form, so this response is the only place it exists.
+    """
+    problem = _handle_error(body.handle)
+    if problem is not None:
+        raise HTTPException(400, problem)
+    # Both halves of the shared prefix namespace (#207): a live server's name and a live account's
+    # username each outbid a handle, because eligibility resolves a prefix as a server first.
+    conflict = await server_name_taken(db, body.handle)
+    if conflict is None and await _peer_handle_taken(db, body.handle):
+        conflict = f"A peer named {body.handle!r} already exists"
+    if conflict is not None:
+        raise HTTPException(409, conflict)
+    problem = await _address_error(body.base_url)
+    if problem is not None:
+        raise HTTPException(400, problem)
+    code = _new_code()
+    row = Peer(
+        owner_id=user.id,
+        handle=body.handle,
+        display_name=body.display_name,
+        base_url=body.base_url.rstrip("/"),
+        state=PeerState.invited,
+        peering_code_hash=hash_token(code),
+        peering_code_expires_at=utcnow() + PEERING_CODE_TTL,
+        created_at=utcnow(),
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return PeerCreated(**_peer_out(row).model_dump(), peering_code=code)
+
+
+@router.get("/{peer_id}", response_model=PeerOut)
+async def get_peer(
+    peer_id: RowId,
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerOut:
+    """One peer, with the identity it has proved so far."""
+    return _peer_out(await _live_peer(db, peer_id, user))
+
+
+@router.patch("/{peer_id}", response_model=PeerOut)
+async def update_peer(
+    peer_id: RowId,
+    body: PeerUpdate,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerOut:
+    """Rename the label, re-point the address, or pause and resume.
+
+    An echoed field is not an edit (#243): ``None`` leaves each one alone. ``state`` accepts only the
+    two states an operator can choose — pausing narrows and may be done by an administrator, resuming
+    widens and is the owner's own act (#141).
+    """
+    row = await _live_peer(db, peer_id, user)
+    mine = row.owner_id == user.id
+    if body.state is not None and body.state != row.state:
+        if body.state is PeerState.paused:
+            pass
+        elif body.state is PeerState.active:
+            if not mine:
+                raise HTTPException(403, NOT_OWNER_REPOINT)
+        else:
+            raise HTTPException(400, STATE_HINT)
+        row.state = body.state
+    if body.base_url is not None and body.base_url != row.base_url:
+        if not mine:
+            raise HTTPException(403, NOT_OWNER_REPOINT)
+        problem = await _address_error(body.base_url)
+        if problem is not None:
+            raise HTTPException(400, problem)
+        row.base_url = body.base_url.rstrip("/")
+    if body.display_name is not None:
+        row.display_name = body.display_name
+    row.updated_at = utcnow()
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _peer_out(row)
+
+
+@router.post("/{peer_id}/rotate-code", response_model=PeerCreated)
+async def rotate_peering_code(
+    peer_id: RowId,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerCreated:
+    """Replace the peering code and re-open its window; the new code is shown once.
+
+    The old code stops working immediately: its hash is overwritten, so a paste of a superseded code
+    cannot complete a handshake later. Owner-only, for #822's reason.
+    """
+    row = await _live_peer(db, peer_id, user)
+    if row.owner_id != user.id:
+        raise HTTPException(403, NOT_OWNER_REPOINT)
+    code = _new_code()
+    row.peering_code_hash = hash_token(code)
+    row.peering_code_expires_at = utcnow() + PEERING_CODE_TTL
+    row.updated_at = utcnow()
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return PeerCreated(**_peer_out(row).model_dump(), peering_code=code)
+
+
+@router.delete("/{peer_id}", status_code=204)
+async def delete_peer(
+    peer_id: RowId,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> None:
+    """Tombstone the peer: the handle becomes reusable and the row stays for attribution (§16.8).
+
+    The peering code is destroyed rather than left hashed, because a tombstoned relationship must not
+    still be dialable. The pseudo-server and tenant account a verified peer owns are torn down by the
+    handshake commit that creates them; nothing verified exists yet in this stage.
+    """
+    row = await _live_peer(db, peer_id, user)
+    row.deleted_at = utcnow()
+    row.peering_code_hash = None
+    row.peering_code_expires_at = None
+    db.add(row)
+    await db.commit()

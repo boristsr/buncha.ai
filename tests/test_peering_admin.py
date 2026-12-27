@@ -1,0 +1,261 @@
+"""#1177 stage 1: inviting a peer on the admin surface — handles, codes, and who may change what.
+
+Three rules the routes hold, each tested against the case it exists for rather than against itself:
+
+* **A handle is a claim on the shared prefix namespace** (#207): a peer named ``ed`` would sit in front
+  of account ``ed``'s profile ids, because eligibility resolves a prefix as a server first, so a live
+  server name, a live username and another live peer each refuse the invite.
+* **HTTPS only** (#1177, with #1178's NAT traversal not attempted), and the address is judged by the
+  same SSRF guard a direct engine URL faces (#284) rather than by a friendlier rule.
+* **An owner re-points, an administrator pauses** (#141, #822): minting a peering code or moving a base
+  URL decides where this router's traffic and trust go.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import timedelta
+
+from fastapi.testclient import TestClient
+from sqlmodel import select
+
+from buncha_ai.auth.tokens import hash_token
+from buncha_ai.db import get_session_factory
+from buncha_ai.main import app
+from buncha_ai.models import ConnectMode, Peer, Server, ServerStatus, User, utcnow
+from buncha_ai.security import hash_password
+
+ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
+ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
+PEER_URL = "https://127.0.0.1:8443"
+OTHER_USER = "peerowner"
+OTHER_PASS = "peerowner-pass-1"
+
+
+def _signed_in(username: str, password: str) -> TestClient:
+    client = TestClient(app)
+    client.get("/login")
+    csrf = client.cookies.get("lr_csrf")
+    response = client.post("/login", data={"username": username, "password": password,
+                                           "csrf_token": csrf}, follow_redirects=False)
+    assert response.status_code == 303, f"{username} could not sign in ({response.status_code})"
+    return client
+
+
+def _admin() -> TestClient:
+    return _signed_in(ADMIN_USER, ADMIN_PASS)
+
+
+def _account(username: str, password: str) -> int:
+    """A second, ordinary account, created directly so the test is about the peer routes."""
+    async def _go() -> int:
+        async with get_session_factory()() as session:
+            existing = (await session.exec(select(User).where(User.username == username))).first()
+            if existing is not None:
+                return existing.id
+            row = User(username=username, password_hash=hash_password(password), is_admin=False)
+            session.add(row)
+            await session.commit()
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _server(name: str, owner_id: int) -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            session.add(Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                               engine_url="http://127.0.0.1:9/v1", status=ServerStatus.online))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _rows() -> list[Peer]:
+    async def _go() -> list[Peer]:
+        async with get_session_factory()() as session:
+            return list((await session.exec(select(Peer))).all())
+
+    return asyncio.run(_go())
+
+
+def _clear() -> None:
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            await session.exec(Peer.__table__.delete())
+            await session.exec(Server.__table__.delete())
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+# --------------------------------------------------------------------------- the invite
+def test_an_invite_reserves_a_handle_and_shows_the_code_once():
+    _clear()
+    with _admin() as client:
+        response = client.post("/admin/api/v1/peers", json={"handle": "Rival-Box", "base_url": PEER_URL})
+        assert response.status_code == 201, response.text
+        created = response.json()
+        assert created["handle"] == "Rival-Box" and created["state"] == "invited"
+        assert created["peering_code"].startswith("peer-")
+        assert created["peering_code_present"] is True
+        assert created["remote_instance_id"] is None, "nothing is verified until the handshake lands"
+
+        listed = client.get("/admin/api/v1/peers").json()
+        assert [row["handle"] for row in listed] == ["Rival-Box"]
+        assert "peering_code" not in listed[0], "the list must not repeat a shown-once credential"
+        single = client.get(f"/admin/api/v1/peers/{created['id']}").json()
+        assert "peering_code" not in single
+
+    rows = _rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.peering_code_hash == hash_token(created["peering_code"])
+    assert created["peering_code"] not in repr(row), "the code is stored only as its hash"
+    assert row.base_url == PEER_URL
+    assert row.peering_code_expires_at > utcnow() + timedelta(days=6)
+
+
+def test_a_trailing_slash_is_not_part_of_the_address():
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "slashed", "base_url": f"{PEER_URL}/"}).json()
+        assert created["base_url"] == PEER_URL
+    _clear()
+
+
+# --------------------------------------------------------------------------- the namespace guard
+def test_a_handle_that_would_shadow_a_server_or_an_account_is_refused():
+    """#207: `<server>/<model>` and `<username>/<profile>` share one prefix, resolved server-first."""
+    _clear()
+    admin_id = _account(ADMIN_USER, ADMIN_PASS)
+    _server("Box-A", admin_id)
+    _account("edwards", "edwards-pass-1")
+    with _admin() as client:
+        shadow_server = client.post("/admin/api/v1/peers",
+                                    json={"handle": "Box-A", "base_url": PEER_URL})
+        assert shadow_server.status_code == 409
+        assert "server" in shadow_server.json()["detail"].lower()
+
+        shadow_account = client.post("/admin/api/v1/peers",
+                                     json={"handle": "Edwards", "base_url": PEER_URL})
+        assert shadow_account.status_code == 409, "the fold is #677's, so a case variant is refused too"
+        assert "username" in shadow_account.json()["detail"].lower()
+
+        duplicate_peer = client.post("/admin/api/v1/peers",
+                                     json={"handle": "Rival", "base_url": PEER_URL})
+        assert duplicate_peer.status_code == 201
+        folded = client.post("/admin/api/v1/peers", json={"handle": "rival", "base_url": PEER_URL})
+        assert folded.status_code == 409, "two live peers cannot hold one namespace root"
+
+
+def test_a_handle_has_to_be_a_slug():
+    _clear()
+    with _admin() as client:
+        response = client.post("/admin/api/v1/peers",
+                               json={"handle": "bad/handle", "base_url": PEER_URL})
+        assert response.status_code == 400
+        assert "namespace prefix" in response.json()["detail"]
+
+
+# --------------------------------------------------------------------------- the address guard
+def test_a_peer_address_has_to_be_https_and_pass_the_engine_guard():
+    """HTTPS because #1177 peers directly; the guard because a peer URL is an outbound address (#284)."""
+    _clear()
+    with _admin() as client:
+        plain = client.post("/admin/api/v1/peers",
+                            json={"handle": "plain", "base_url": "http://127.0.0.1:8443"})
+        assert plain.status_code == 400
+        assert "https://" in plain.json()["detail"]
+
+        metadata = client.post("/admin/api/v1/peers",
+                               json={"handle": "meta", "base_url": "https://169.254.169.254"})
+        assert metadata.status_code == 400, "the always-blocked tier is blocked for a peer too"
+
+        credentials = client.post("/admin/api/v1/peers",
+                                  json={"handle": "creds", "base_url": "https://u:p@127.0.0.1:8443"})
+        assert credentials.status_code == 400, "#275: a URL does not carry a stored password"
+    assert _rows() == []
+
+
+# --------------------------------------------------------------------------- the code's lifetime
+def test_rotating_the_code_invalidates_the_one_it_replaces():
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "rotate", "base_url": PEER_URL}).json()
+        old_code = created["peering_code"]
+        rotated = client.post(f"/admin/api/v1/peers/{created['id']}/rotate-code", json={})
+        assert rotated.status_code == 200
+        new_code = rotated.json()["peering_code"]
+        assert new_code != old_code
+    row = _rows()[0]
+    assert row.peering_code_hash == hash_token(new_code), "the superseded code cannot complete anything"
+
+
+# --------------------------------------------------------------------------- who may change what
+def test_pausing_is_narrowing_and_resuming_is_the_owner_s_alone():
+    _clear()
+    _account(OTHER_USER, OTHER_PASS)
+    with _signed_in(OTHER_USER, OTHER_PASS) as owner:
+        created = owner.post("/admin/api/v1/peers",
+                             json={"handle": "mine", "base_url": PEER_URL}).json()
+        assert created["state"] == "invited"
+
+        paused = owner.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "paused"})
+        assert paused.status_code == 200 and paused.json()["state"] == "paused"
+
+    with _admin() as admin_client:
+        # An administrator can see it and pause it (#141's narrowing), but cannot widen it back.
+        assert admin_client.get(f"/admin/api/v1/peers/{created['id']}").status_code == 200
+        repaused = admin_client.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "paused"})
+        assert repaused.status_code == 200
+        resumed = admin_client.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "active"})
+        assert resumed.status_code == 403, "resuming someone else's federation widens it"
+        repointed = admin_client.patch(f"/admin/api/v1/peers/{created['id']}",
+                                       json={"base_url": "https://127.0.0.1:9443"})
+        assert repointed.status_code == 403, "re-pointing decides where someone's traffic goes"
+
+    with _signed_in(OTHER_USER, OTHER_PASS) as owner:
+        assert owner.patch(f"/admin/api/v1/peers/{created['id']}",
+                           json={"state": "invited"}).status_code == 400, (
+            "the handshake owns those states, not an edit")
+        back = owner.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "active"})
+        assert back.status_code == 200 and back.json()["state"] == "active"
+
+
+def test_an_echoed_field_is_not_an_edit():
+    """#243: a PATCH that carries the unchanged value leaves the row alone and says nothing."""
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "echo", "base_url": PEER_URL,
+                                    "display_name": "Their Box"}).json()
+        same = client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"display_name": "Their Box", "base_url": PEER_URL,
+                                  "state": "invited"}).json()
+        assert same["display_name"] == "Their Box" and same["state"] == "invited"
+
+
+# --------------------------------------------------------------------------- the tombstone
+def test_deleting_releases_the_handle_and_destroys_the_code():
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "gone", "base_url": PEER_URL}).json()
+        assert client.delete(f"/admin/api/v1/peers/{created['id']}").status_code == 204
+        assert client.get(f"/admin/api/v1/peers/{created['id']}").status_code == 404
+        again = client.post("/admin/api/v1/peers", json={"handle": "gone", "base_url": PEER_URL})
+        assert again.status_code == 201, "a tombstoned handle is reusable, as a deleted server's is"
+
+    rows = _rows()
+    tombstoned = next(row for row in rows if row.id == created["id"])
+    assert tombstoned.deleted_at is not None
+    assert tombstoned.peering_code_hash is None, "a dead relationship must not still be dialable"
+
+
+def test_an_anonymous_caller_gets_no_peer_list():
+    _clear()
+    with TestClient(app) as client:
+        assert client.get("/admin/api/v1/peers").status_code == 401

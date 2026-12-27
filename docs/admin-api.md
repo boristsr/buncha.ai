@@ -1288,6 +1288,13 @@ account may use: `GET /admin/api/v1/config/account`,
 
 **Which workers are serving** (admin only, #1176) — `GET /admin/api/v1/workers`.
 
+**Peers** (#1177 stage 1) — `GET /admin/api/v1/peers`, `POST /admin/api/v1/peers` (the peering code is
+shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{peer_id}`,
+`POST /admin/api/v1/peers/{peer_id}/rotate-code` (shown once; supersedes the old code),
+`DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
+code). Owner-or-admin, with the narrowing rule applied: an administrator may pause and delete but may
+not resume, re-point the address, or mint a code (#141, #822). See [`docs/peering.md`](peering.md).
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope: the key resolves **every**
@@ -1385,6 +1392,46 @@ Everything else — `traffic_spike`, signup and login storms, `user_registration
 
 Delivery uses one provider on the bus (`notify/channels.py::AccountChannelsProvider`); each channel's
 failure is caught separately. Page equivalent: the **Notification channels** card on Profile.
+
+### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
+
+A peer is a **relationship with another router**, not a server. Stage 1 opens it and mints the code the
+other side dials in with; nothing here routes a request yet. [`docs/peering.md`](peering.md) is the
+document for the whole model — identity, the handshake, and what stage 2 adds (#1179) — and #1178's NAT
+traversal is separate, which is why every peer must be reachable at a plain HTTPS address today.
+
+- `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
+- `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
+  `peering_code` **once**. The row is `state: invited`, and an invited peer routes nothing.
+  `handle` must be a slug and must not shadow a live server name, a live username (folded, #677), or
+  another live peer — `<handle>/<model>` shares the prefix namespace that eligibility resolves
+  server-first (#207), so a conflict answers `409`. `base_url` must be `https` and must pass the same
+  SSRF guard a direct-mode engine URL faces (#284, #275); a trailing `/` is stripped.
+- `GET /peers/{peer_id}` — one peer. `PeerOut` answers what this side asked for (handle, address,
+  state) and what the other side has proven (`remote_instance_id`, `remote_public_key`,
+  `remote_key_fingerprint`, `verified_at`). A peer with nothing proven is an invite waiting, not an
+  error, so both halves are always present and the second is simply empty. The peering code is **not**
+  in this response — only `peering_code_present` and when it stops being valid.
+- `PATCH /peers/{peer_id}` `{display_name?, base_url?, state?}` — an absent field changes nothing
+  (#243). `state` accepts only `paused` and `active`; `invited` and `pending` belong to the handshake
+  (`400` for any other).
+- `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
+  working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
+  handshake.
+- `DELETE /peers/{peer_id}` (`204`) — tombstones. The handle becomes reusable, as a deleted server's
+  name is, and the peering code is destroyed rather than left hashed: a dead relationship must not still
+  be dialable.
+
+**Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
+The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
+and so does re-pointing `base_url` or minting a peering code — those three are the owner's alone, for
+#822's reason that no surface mints a credential as another account. A stranger's refused write leaves
+the row standing, which `test_cross_account_refusal.py` now checks for these four routes.
+
+**This router's own identity** is minted at boot into `instanceidentity` — an instance UUID and the
+ed25519 key that proves it (#129 §2.1: a UUID alone is a claim). Its private half rides #247's envelope,
+so it appears in the key-rotation census and the drain on `/engine-keys` beside a server's engine key and
+a notification token (#325's rule that the census must be true of every secret this router holds).
 
 ### Virtual models (`/virtual`)
 - `POST /virtual` `{name, strategy(any|preferred_order|fastest|custom), entries:[model ids], params?, share_scope, share_user_ids}`.
