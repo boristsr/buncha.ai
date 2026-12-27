@@ -106,6 +106,14 @@ PUBLIC_ROUTES: dict[str, str] = {
     "/readyz": "the readiness probe, public on purpose (#105); it reports draining, not data",
     "/.well-known/security.txt": "the contact file RFC 9116 asks for",
     "/static/{asset}": "CSS, JS and fonts — no user data in them, and no page renders without them",
+    # #1177 stage 1's peering door, machine-to-machine. The credential is the peering code in the body,
+    # not a bearer token, and the door is deliberately **not** under `/admin/api/v1`: an admin token must
+    # not be able to complete a handshake as whoever holds it (#822's objection in another form). Neither
+    # route reads anything beyond the one peer row its code belongs to, and neither routes inference.
+    "/peering/v1/challenge": "a peer's router asks for a nonce; answering needs the peering code this "
+                             "router minted and showed once (#1177 stage 1)",
+    "/peering/v1/handshake": "a peer's router answers that nonce; the same code gates it, and the row "
+                             "moves to `active` only when the signature verifies (#129 §2.1)",
 }
 
 # No FastAPI dependency, because the credential is a header the handler reads itself.

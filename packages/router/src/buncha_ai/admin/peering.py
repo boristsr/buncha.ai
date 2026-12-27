@@ -38,9 +38,16 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import Peer, PeerState, User, utcnow
 from ..names import SLUG_HINT, fold_name, is_slug
-from ..peering.identity import key_fingerprint
+from ..peering.handshake import HandshakeRefusal, dial_peer, store_remote_code
+from ..peering.identity import key_fingerprint, load_identity
 from ..proxy.ssrf import validate_engine_url
-from ..schemas.peering import PeerCreate, PeerCreated, PeerOut, PeerUpdate
+from ..schemas.peering import (
+    PeerCreate,
+    PeerCreated,
+    PeerOut,
+    PeerRemoteCodeIn,
+    PeerUpdate,
+)
 from ..security import new_token
 from .name_checks import server_name_taken
 from .row_id import RowId
@@ -65,6 +72,13 @@ NOT_OWNER_REPOINT = (
 )
 STATE_HINT = (
     "Only 'paused' and 'active' can be set here; 'invited' and 'pending' belong to the handshake"
+)
+# The two handshake writes, both owner-only for #141's widening rule and #822's: storing the other
+# router's code and dialing it out with this router's identity decide *who this router trusts*, so an
+# administrator's authority over the row does not reach them.
+NOT_OWNER_HANDSHAKE = (
+    "Only the owner can store a peer's peering code or start a handshake: both decide who this router "
+    "trusts and what identity it shows them"
 )
 
 
@@ -109,11 +123,14 @@ def _peer_out(row: Peer) -> PeerOut:
         deleted=row.deleted_at is not None,
         peering_code_present=row.peering_code_hash is not None,
         peering_code_expires_at=row.peering_code_expires_at,
+        remote_code_present=row.remote_code_enc is not None,
         remote_instance_id=row.remote_instance_id,
         remote_public_key=row.remote_public_key,
         remote_key_fingerprint=key_fingerprint(row.remote_public_key)
         if row.remote_public_key else None,
         verified_at=row.verified_at,
+        challenge_pending=row.challenge_nonce is not None,
+        last_error=row.last_error,
     )
 
 
@@ -283,13 +300,75 @@ async def delete_peer(
 ) -> None:
     """Tombstone the peer: the handle becomes reusable and the row stays for attribution (§16.8).
 
-    The peering code is destroyed rather than left hashed, because a tombstoned relationship must not
-    still be dialable. The pseudo-server and tenant account a verified peer owns are torn down by the
-    handshake commit that creates them; nothing verified exists yet in this stage.
+    Both peering codes are destroyed rather than left stored, because a tombstoned relationship must not
+    still be dialable in either direction: ours must not answer a stranger's challenge, and theirs must
+    not be carried out to an address we no longer federate with. The outstanding nonce goes too — an
+    answer waiting on a dead row is a half-handshake nobody intends to finish. The pseudo-server and
+    tenant account a verified peer owns are torn down by the catalog commit that creates them; nothing
+    verified routes yet in this stage.
     """
     row = await _live_peer(db, peer_id, user)
     row.deleted_at = utcnow()
     row.peering_code_hash = None
     row.peering_code_expires_at = None
+    row.remote_code_enc = None
+    row.challenge_nonce = None
+    row.challenge_issued_at = None
     db.add(row)
     await db.commit()
+
+
+@router.post("/{peer_id}/remote-code", response_model=PeerOut)
+async def store_remote_peering_code(
+    peer_id: RowId,
+    body: PeerRemoteCodeIn,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerOut:
+    """Paste the peering code *their* router minted for us, so our own dial has something to carry.
+
+    Stored in #247's envelope rather than hashed: unlike our own code, which is only ever compared, this
+    one has to be put on the wire, which is the same reason a server's engine key is encrypted. The value
+    is not echoed back — the response says only that one is present (`remote_code_present`).
+    """
+    row = await _live_peer(db, peer_id, user)
+    if row.owner_id != user.id:
+        raise HTTPException(403, NOT_OWNER_HANDSHAKE)
+    row.remote_code_enc = store_remote_code(body.code.strip())
+    row.last_error = None
+    row.updated_at = utcnow()
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _peer_out(row)
+
+
+@router.post("/{peer_id}/handshake", response_model=PeerOut)
+async def start_handshake(
+    peer_id: RowId,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> PeerOut:
+    """Dial the peer's router, prove this instance, and record what it proved back.
+
+    One call does both directions: the peer's answer is verified before anything is written, and our own
+    proof for the same nonce travels in the same round trip. A refusal leaves the row in the state it was
+    in with `last_error` holding the sentence the peer's router used, because the operator reading this
+    page cannot see the other machine.
+    """
+    row = await _live_peer(db, peer_id, user)
+    if row.owner_id != user.id:
+        raise HTTPException(403, NOT_OWNER_HANDSHAKE)
+    if row.state is PeerState.paused:
+        raise HTTPException(409, "This peer is paused. Resume it to handshake.")
+    identity = await load_identity(db)
+    if identity is None:
+        raise HTTPException(503, "This router has not minted its peering identity yet.")
+    try:
+        row = await dial_peer(db, row, identity)
+    except HandshakeRefusal as exc:
+        raise HTTPException(exc.status, exc.message) from exc
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _peer_out(row)

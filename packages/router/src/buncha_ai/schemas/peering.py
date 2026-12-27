@@ -46,11 +46,18 @@ class PeerOut(BaseModel):
     # an operator needs to decide whether to rotate it.
     peering_code_present: bool = False
     peering_code_expires_at: datetime | None = None
+    # The same answer about the code *their* router minted for us: present or not, never the value.
+    remote_code_present: bool = False
     remote_instance_id: str | None = None
     remote_public_key: str | None = None
     # Short public label for that key, derived rather than stored so it cannot drift from it.
     remote_key_fingerprint: str | None = None
     verified_at: datetime | None = None
+    # Whether a challenge is outstanding, so "did their router call me back?" is answerable without
+    # reading a log.
+    challenge_pending: bool = False
+    # Why the last handshake stopped. Absent until one has failed.
+    last_error: str | None = None
 
 
 class PeerCreated(PeerOut):
@@ -62,3 +69,54 @@ class PeerCreated(PeerOut):
     """
 
     peering_code: str
+
+
+class PeerRemoteCodeIn(BaseModel):
+    """The peering code their router minted for us, pasted once.
+
+    Bounded well above any real code so an oversized paste is a `422` naming the field rather than a
+    value stored and never usable.
+    """
+
+    code: str = Field(min_length=8, max_length=128)
+
+
+class ChallengeIn(BaseModel):
+    """A peer's request for a nonce. The code is the only credential this door accepts."""
+
+    code: str = Field(min_length=8, max_length=128)
+
+
+class ChallengeOut(BaseModel):
+    """What the challenger needs to answer: the nonce, and who it is answering to.
+
+    The instance id and key are here because the challenger has no other way to learn them on first
+    contact — trust is on first use, and the fingerprint is the value two operators read aloud to each
+    other to confirm they are looking at the same router.
+    """
+
+    nonce: str
+    instance_id: str
+    public_key: str
+    fingerprint: str
+    expires_at: datetime
+
+
+class HandshakeIn(BaseModel):
+    """A peer's answer. Every field is checked before anything is written; see `accept_handshake`."""
+
+    code: str = Field(min_length=8, max_length=128)
+    instance_id: str = Field(min_length=8, max_length=64)
+    public_key: str = Field(min_length=16, max_length=128)
+    nonce: str = Field(min_length=8, max_length=128)
+    signature: str = Field(min_length=16, max_length=128)
+
+
+class HandshakeReply(BaseModel):
+    """Our proof for the same nonce, so they verify us in the round trip that we verify them."""
+
+    instance_id: str
+    public_key: str
+    fingerprint: str
+    signature: str
+    verified: bool = True

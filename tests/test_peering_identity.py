@@ -118,10 +118,11 @@ def test_the_identity_key_joins_the_rotation_census_and_the_drain():
     """
     asyncio.run(ensure_instance_identity())
     original = get_settings().engine_secret
+    moved = "the-new-engine-secret"
     before = _row()
     assert before is not None
 
-    with _settings(engine_secret="the-new-engine-secret", engine_secret_previous=[original]):
+    with _settings(engine_secret=moved, engine_secret_previous=[original]):
         usage = asyncio.run(key_usage())
         on_retired = [row for row in usage if not row["active"] and row["accepted"]]
         assert on_retired and on_retired[0]["rows"] == 1, (
@@ -139,3 +140,10 @@ def test_the_identity_key_joins_the_rotation_census_and_the_drain():
         assert after.public_key == before.public_key
         message = challenge_message(after.instance_id, "nonce-c")
         verify_challenge(before.public_key, message, sign_challenge(after, message))
+
+    # Put every row back on the key the session keeps accepting. The test database outlives the module,
+    # so a credential left on a key nobody restores is #247's "unreadable" sentence to whichever module
+    # next signs with it — and the dial path is the first reader of the identity outside its own file.
+    with _settings(engine_secret=original, engine_secret_previous=[moved]):
+        asyncio.run(reencrypt_stored_keys())
+

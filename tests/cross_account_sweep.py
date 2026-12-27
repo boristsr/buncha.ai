@@ -117,6 +117,16 @@ SWEEP: list[dict] = [
      "owner": 200, "stranger": (404, "not_found"), "body": {"display_name": "STRANGER LABEL"}},
     {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/rotate-code", "kind": "rest",
      "owner": 200, "stranger": (404, "not_found"), "body": {}},
+    # Part 2's two handshake writes. Both decide *who this router trusts and what identity it shows
+    # them*, so neither is an administrator's to make on somebody else's row (#141, #822). The handshake
+    # row is driven **before** the code row on purpose: the fixture's peer has no code from the other
+    # router, so the owner's dial is refused by the route before a socket is opened (`400`), rather than
+    # reaching for a port no test is listening on.
+    {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/handshake", "kind": "rest",
+     "owner": 400, "stranger": (404, "not_found"), "body": None},
+    {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/remote-code", "kind": "rest",
+     "owner": 200, "stranger": (404, "not_found"),
+     "body": {"code": "peer-code-from-their-router"}},
     {"method": "DELETE", "path": "/admin/api/v1/peers/{peer_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
 

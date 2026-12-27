@@ -90,9 +90,10 @@ development guide: [`docs/development.md`](docs/development.md).
 14. **Peering with another router:** [`docs/peering.md`](docs/peering.md) — what stage 1 (#1177) builds
    and what it deliberately does not: identity is an ed25519 key rather than a claimed instance UUID
    (#129 §2.1), a peer is a relationship and not a server, the handle is a claim on the shared prefix
-   namespace (#207), and every peer must answer at a plain HTTPS URL because NAT traversal is #1178's
-   and scheduling honesty for a remote queue is #1179's. Read it before changing `peering/` or
-   `admin/peering.py`.
+   namespace (#207), the door a peer's router dials is `/peering/v1` and carries the peering code rather
+   than any bearer credential (#1177 §8), and every peer must answer at a plain HTTPS URL because NAT
+   traversal is #1178's and scheduling honesty for a remote queue is #1179's. Read it before changing
+   `peering/` or `admin/peering.py`.
 
 ## Intent, and where it lives
 

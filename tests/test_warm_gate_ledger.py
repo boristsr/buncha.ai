@@ -360,6 +360,11 @@ WORKER_COORDINATION_REVISION_FILE = "c8e3a5f1d7b2_worker_registry_and_leader_lea
 # and a peer row is meaningless without the identity that proves the other side.
 PEERING_REVISION = "e4b7d2f9a1c6"
 PEERING_REVISION_FILE = "e4b7d2f9a1c6_peering_identity_and_peers.py"
+# #1177 stage 1, part 2: the four columns a handshake needs on `peer` — the code the other router minted
+# for us, the nonce we issued them and when, and the last failure's reason. One revision because they
+# belong to the same exchange, and none of them is meaningful on a row that has no relationship yet.
+HANDSHAKE_COLUMNS_REVISION = "b6d8e2f4a9c3"
+HANDSHAKE_COLUMNS_REVISION_FILE = "b6d8e2f4a9c3_peer_handshake_columns.py"
 # #1015's folded account name: an expression unique index on `lower(user.username)`, partial on
 # `deleted_at IS NULL`, so two live case variants cannot both commit and a tombstoned name stays
 # reusable. It adds no column, so the revision carries index DDL through `schema_migrations` rather than an ALTER.
@@ -373,7 +378,7 @@ FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = PEERING_REVISION
+HEAD_REVISION = HANDSHAKE_COLUMNS_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
@@ -588,6 +593,8 @@ def test_the_migration_is_the_single_head_of_the_chain():
         "#1176's worker registry did not extend #1102's gate-estimate columns"
     assert revisions[PEERING_REVISION] == WORKER_COORDINATION_REVISION, \
         "#1177's instance identity did not extend #1176's worker registry"
+    assert revisions[HANDSHAKE_COLUMNS_REVISION] == PEERING_REVISION, \
+        "#1177 part 2's handshake columns did not extend #1177's peer registry"
 
 
 def test_a_database_written_before_the_column_upgrades_to_rows_that_read_null(tmp_path):

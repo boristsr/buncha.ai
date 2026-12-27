@@ -52,6 +52,7 @@ from buncha_ai.models import (
     utcnow,
 )
 from buncha_ai.names import suggested_server_name
+from buncha_ai.peering.identity import ensure_instance_identity
 from buncha_ai.security import hash_password
 from cross_account_sweep import SWEEP
 
@@ -108,6 +109,11 @@ def _fixture() -> dict[str, object]:
     instructions print the tunnel token), so it is the row worth proving a stranger cannot read.
     """
     owner_id, stranger_id = _ensure_accounts()
+    # A booted router has an instance identity (#1177 stage 1), so the sweep drives that fact too:
+    # without it the owner's handshake row answers 503 "not minted yet", which is a statement about our
+    # boot state rather than about who may dial. Minting it here keeps that row's answer the one the
+    # route gives a real invite — "paste the code their router minted first".
+    asyncio.run(ensure_instance_identity())
     tag = uuid.uuid4().hex[:8]
 
     async def _go() -> dict[str, object]:

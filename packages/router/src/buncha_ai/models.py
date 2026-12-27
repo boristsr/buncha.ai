@@ -520,6 +520,11 @@ class Peer(SQLModel, table=True):
     # credential that is hashed cannot leak through a page or an export). Rotating replaces the hash.
     peering_code_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
     peering_code_expires_at: datetime | None = None
+    # The code *their* router minted for us, in #247's envelope rather than hashed. Hashing is right for
+    # a credential this router only checks — ours — and wrong for one it has to put on the wire, which is
+    # the same reason a server's engine key is encrypted and not digested. It joins the rotation census
+    # beside the identity key for that reason (#325's rule that the census covers every secret held).
+    remote_code_enc: str | None = Field(default=None, repr=False)
     # The three columns the handshake fills. Empty means "not verified": no catalog, no pseudo-server,
     # and no traffic, so a half-finished peering cannot route.
     remote_instance_id: str | None = None
@@ -527,6 +532,15 @@ class Peer(SQLModel, table=True):
     # an operator which key their signature verified against must not need a decryption.
     remote_public_key: str | None = None
     verified_at: datetime | None = None
+    # The freshness anchor this router issued to that peer, and when (#1177 stage 1, part 2). Stored
+    # rather than kept in process memory because a peer's answer may reach any worker (#1176): a nonce
+    # held in one worker's dict is a refusal for a peer whose router was answered by another. Cleared
+    # when the answer verifies, so a nonce is spent and a re-handshake needs a fresh challenge.
+    challenge_nonce: str | None = Field(default=None, repr=False)
+    challenge_issued_at: datetime | None = None
+    # Why the last handshake failed, in the words the refusal used. An operator staring at a peer that
+    # has stayed `invited` needs the reason, and their router will not say it on our screen.
+    last_error: str | None = None
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime | None = None
     # Tombstone (§16.8's rule): the row stays so a request log can still attribute federated traffic to

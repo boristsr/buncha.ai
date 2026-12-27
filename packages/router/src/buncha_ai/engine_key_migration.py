@@ -54,7 +54,7 @@ from .engine_keys import (
     stored_key_id,
 )
 from .logging_config import get_logger
-from .models import InstanceIdentity, Server, Setting
+from .models import InstanceIdentity, Peer, Server, Setting
 from .peering.identity import IDENTITY_SUBJECT, SINGLETON_ID
 from .settings_runtime import SECRET_RUNTIME_SETTINGS, credential_subject, is_credential
 
@@ -149,6 +149,11 @@ async def key_usage() -> list[dict[str, Any]]:
     for _name, _subject, ciphertext in await _live_identity():
         key_id = stored_key_id(ciphertext)
         counts[key_id] = counts.get(key_id, 0) + 1
+    # #1177 part 2: a peer's code is stored under the same envelope and is used outbound, so it belongs
+    # in the census for the same reason the Gotify token and the identity key do.
+    for _handle, _subject, ciphertext in await _live_peer_codes():
+        key_id = stored_key_id(ciphertext)
+        counts[key_id] = counts.get(key_id, 0) + 1
     return [
         {
             "key_id": key,
@@ -180,6 +185,10 @@ async def pending_count() -> int:
         if key_id != active and key_id in accepted:
             count += 1
     for _name, _subject, ciphertext in await _live_identity():
+        key_id = stored_key_id(ciphertext)
+        if key_id != active and key_id in accepted:
+            count += 1
+    for _handle, _subject, ciphertext in await _live_peer_codes():
         key_id = stored_key_id(ciphertext)
         if key_id != active and key_id in accepted:
             count += 1
@@ -242,6 +251,9 @@ async def reencrypt_stored_keys(limit: int = MIGRATION_BATCH) -> dict[str, Any]:
     identity_rewritten, identity_unreadable = await _reencrypt_identity(unreadable_keys)
     rewritten += identity_rewritten
     unreadable_rows += identity_unreadable
+    codes_rewritten, codes_unreadable = await _reencrypt_peer_codes(unreadable_keys)
+    rewritten += codes_rewritten
+    unreadable_rows += codes_unreadable
     return {
         "active_key_id": active,
         "rewritten": rewritten,
@@ -310,6 +322,74 @@ async def _reencrypt_identity(unreadable_keys: set[str]) -> tuple[int, int]:
             if row is None:  # removed between the census and this write
                 continue
             row.private_key_enc = encrypt_credential(plaintext)
+            session.add(row)
+            rewritten += 1
+        await session.commit()
+    return rewritten, unreadable
+
+
+async def _live_peer_codes() -> list[tuple[str, str, str]]:
+    """The peering codes this router dials other routers with (#1177 stage 1, part 2).
+
+    A fourth kind of stored credential after a server's engine key, a notification token and this
+    router's own identity — and the argument for counting it is #325's unchanged: `key_usage` is what an
+    operator reads before dropping a retired secret. A peer's code rides the same envelope, so a census
+    that skipped it would report "nothing left on that id" while a handshake keeps dialling with it.
+
+    Tombstoned peers are skipped: deleting a peer destroys the relationship, and a code belonging to a
+    dead one is not a credential in service.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = (
+            await session.exec(
+                select(Peer).where(Peer.remote_code_enc.is_not(None), Peer.deleted_at.is_(None))
+            )
+        ).all()
+    subject = _peer_code_subject()
+    return [(row.handle, subject, stored)
+            for row in rows
+            if (stored := row.remote_code_enc) is not None and is_credential(stored)]
+
+
+def _peer_code_subject() -> str:
+    """The name the decrypt refusal should use for a peer's code.
+
+    Deferred because the sentence lives in the peering package and `engine_key_migration` is imported
+    earlier than it: importing at module scope would make the census part of the peering import graph to
+    read one string.
+    """
+    from .peering.handshake import REMOTE_CODE_SUBJECT
+
+    return REMOTE_CODE_SUBJECT
+
+
+async def _reencrypt_peer_codes(unreadable_keys: set[str]) -> tuple[int, int]:
+    """Move the stored peer codes onto the active key; returns (rewritten, unreadable).
+
+    Rewriting only the envelope column is enough: a peer's code is used outbound and never published to
+    the other side, so unlike the identity's public half nothing a peer holds depends on it.
+    """
+    rewritten = 0
+    unreadable = 0
+    subject = _peer_code_subject()
+    factory = get_session_factory()
+    async with factory() as session:
+        for handle, _subject, stored in await _live_peer_codes():
+            if not needs_reencrypt(stored):
+                continue
+            try:
+                plaintext = decrypt_credential(stored, subject=subject)
+            except CredentialUnreadable as exc:
+                unreadable += 1
+                unreadable_keys.add(exc.key)
+                continue
+            row = (
+                await session.exec(select(Peer).where(Peer.handle == handle))
+            ).first()
+            if row is None:  # deleted between the census and this write
+                continue
+            row.remote_code_enc = encrypt_credential(plaintext)
             session.add(row)
             rewritten += 1
         await session.commit()

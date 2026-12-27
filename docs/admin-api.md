@@ -1291,9 +1291,13 @@ account may use: `GET /admin/api/v1/config/account`,
 **Peers** (#1177 stage 1) — `GET /admin/api/v1/peers`, `POST /admin/api/v1/peers` (the peering code is
 shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{peer_id}`,
 `POST /admin/api/v1/peers/{peer_id}/rotate-code` (shown once; supersedes the old code),
+`POST /admin/api/v1/peers/{peer_id}/remote-code` (stores the code *their* router minted for us; never
+echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
 `DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
 code). Owner-or-admin, with the narrowing rule applied: an administrator may pause and delete but may
-not resume, re-point the address, or mint a code (#141, #822). See [`docs/peering.md`](peering.md).
+not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
+Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
+credential at all. See [`docs/peering.md`](peering.md).
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
@@ -1410,23 +1414,37 @@ traversal is separate, which is why every peer must be reachable at a plain HTTP
 - `GET /peers/{peer_id}` — one peer. `PeerOut` answers what this side asked for (handle, address,
   state) and what the other side has proven (`remote_instance_id`, `remote_public_key`,
   `remote_key_fingerprint`, `verified_at`). A peer with nothing proven is an invite waiting, not an
-  error, so both halves are always present and the second is simply empty. The peering code is **not**
-  in this response — only `peering_code_present` and when it stops being valid.
+  error, so both halves are always present and the second is simply empty. Neither peering code is **in**
+  this response: `peering_code_present` and `peering_code_expires_at` say whether ours is live,
+  `remote_code_present` says whether theirs has been pasted, and `challenge_pending` says whether a
+  nonce is outstanding — which is how "did their router call me back?" is answered without a log.
+  `last_error` holds the sentence the last handshake failed on.
 - `PATCH /peers/{peer_id}` `{display_name?, base_url?, state?}` — an absent field changes nothing
   (#243). `state` accepts only `paused` and `active`; `invited` and `pending` belong to the handshake
   (`400` for any other).
 - `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
   working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
   handshake.
+- `POST /peers/{peer_id}/remote-code` `{code}` — paste the peering code **their** router minted for us,
+  so our own dial has something to carry. Stored encrypted rather than hashed, because unlike our own
+  code it has to be put on the wire (#247's envelope, the same reason a server's engine key is). The
+  value is not echoed back; the answer is `PeerOut` with `remote_code_present: true`. Owner only.
+- `POST /peers/{peer_id}/handshake` — start the exchange: dial their router, present our identity,
+  verify what they sign back, and record it. Needs `remote-code` pasted first (`400` without it), and
+  re-checks the address at dial time rather than trusting the invite's value (#284). A refusal leaves the
+  state where it was and writes `last_error`: `502` when their router refused or did not answer, `400`
+  when our own address is what was refused. Owner only.
 - `DELETE /peers/{peer_id}` (`204`) — tombstones. The handle becomes reusable, as a deleted server's
-  name is, and the peering code is destroyed rather than left hashed: a dead relationship must not still
-  be dialable.
+  name is, and both peering codes are destroyed rather than left stored: a dead relationship must not
+  still be dialable in either direction. An outstanding nonce goes with them.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
-and so does re-pointing `base_url` or minting a peering code — those three are the owner's alone, for
-#822's reason that no surface mints a credential as another account. A stranger's refused write leaves
-the row standing, which `test_cross_account_refusal.py` now checks for these four routes.
+and so does re-pointing `base_url`, minting a peering code, storing the other router's code, or dialing
+it with this router's identity — those five are the owner's alone, for #822's reason that no surface
+mints a credential as another account, and because who this router trusts is not an administrator's call
+to make for someone else. A stranger's refused write leaves the row standing, which
+`test_cross_account_refusal.py` now checks for these six routes.
 
 **This router's own identity** is minted at boot into `instanceidentity` — an instance UUID and the
 ed25519 key that proves it (#129 §2.1: a UUID alone is a claim). Its private half rides #247's envelope,

@@ -960,6 +960,12 @@ def test_the_http_constructions_that_remain_are_named():
     the host differs per channel, and the address verdict is per target — and a cached client would keep a
     connection to a recipient an account has since deleted.
 
+    #1177 stage 1's peering dial is the third, and it is on that same side for the same three reasons: a
+    peer's router is not a server row this router routes inference to, it carries no engine credential, and
+    the pool is per-peer anyway — the address is another organisation's host, and its verdict is re-run at
+    dial time rather than inherited from the invite (#284). A cached client would also keep an open
+    connection to a peer an operator has since deleted, which is the opposite of what a tombstone means.
+
     This scan is package-scoped, unlike the one above. `scripts/loadtest` and `scripts/queue_guard.py`
     dial engines with their own clients by design — they are inference *clients*, and #529's rule is about
     the router proxying to engines it routes to — and `packages/tunnel/src` is a separate deployed package
@@ -971,7 +977,7 @@ def test_the_http_constructions_that_remain_are_named():
         if any(name == "httpx.AsyncClient" for _, name in _client_constructions(path)):
             http_builders.append(path.relative_to(root).as_posix())
 
-    assert http_builders == ["notify/channels.py", "notify/providers.py"], (
+    assert http_builders == ["notify/channels.py", "notify/providers.py", "peering/handshake.py"], (
         "the list of non-engine-facing `httpx.AsyncClient` constructions moved; decide which side of "
         f"#529's line the new caller is on before updating it: {http_builders}"
     )

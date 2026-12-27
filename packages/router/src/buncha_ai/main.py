@@ -55,6 +55,7 @@ from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
 from .notify.restart import snapshot_fleet_at_start
+from .peering import routes as peering_door
 from .peering.identity import ensure_instance_identity
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
@@ -567,6 +568,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_model_params.router)  # per-model generation defaults (#150)
     app.include_router(admin_model_capabilities.router)  # declared capability tags (#64)
     app.include_router(admin_analytics.router)
+    app.include_router(peering_door.router)  # the door a peer's router dials (#1177 stage 1)
     app.include_router(admin_peering.router)  # peer federation (#1177 stage 1)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
