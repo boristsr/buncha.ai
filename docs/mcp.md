@@ -9,9 +9,10 @@ It is a thin client over the [admin REST API](admin-api.md): each tool maps to a
 so ownership, SSRF guards, slug rules, and shown-once secret rules apply unchanged.
 
 Every tool is advertised regardless of the caller's role (#431). A refused call comes back as an error
-result whose text is the route's own sentence, named after the tool (#1163) — the agent reads which
-permission it lacked rather than a bare code — while a genuine crash (a router that cannot be reached)
-stays a generic message with its traceback on the server. The tools cover servers, models, model
+result whose text is the route's own sentence — or this surface's own, when it refuses an argument
+before calling any route (#1167) — named after the tool (#1163): the agent reads which permission it
+lacked or what to send instead, rather than a bare code, while a genuine crash (a router that cannot be
+reached) stays a generic message with its traceback on the server. The tools cover servers, models, model
 prices, generation defaults, client keys,
 admin API tokens, virtual pools, and the whole-config document — **36 tools**. The client also makes
 one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). Users,

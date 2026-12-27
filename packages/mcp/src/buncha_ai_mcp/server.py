@@ -22,7 +22,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
-from .client import ModelRowNotFound, RouterAPIError, RouterClient
+from .client import LocalRefusal, ModelRowNotFound, RouterAPIError, RouterClient
 from .http_guard import (
     LOOPBACK_HOSTS,
     allowed_hosts_from_env,
@@ -76,7 +76,10 @@ def _carries_refusal_text(fn: Callable[..., Any]) -> Callable[..., Any]:
     is a crash to that runner, so #431's Q2 ruling — *the refusal must arrive verbatim, rule sentence
     included* — held in process and not over the wire: an agent refused on ownership (#141), the
     token floor (#822), or the private-engine guard (#277) got a tool name and nothing it could act
-    on. `ModelRowNotFound` is carried for the same reason: it exists to say which list to look in.
+    on. `ModelRowNotFound` is carried for the same reason: it exists to say which list to look in,
+    and `LocalRefusal` because this surface writes its own refusals before calling a route (#1167) —
+    a mint naming no expiry, a price call naming no price — and their sentences are the whole point
+    of them.
 
     This chooses the branch and decides nothing else. The route still decides the permission, and the
     client still raises its own types, so a caller using `RouterClient` as a library keeps writing
@@ -87,7 +90,7 @@ def _carries_refusal_text(fn: Callable[..., Any]) -> Callable[..., Any]:
     async def wrapped(**kwargs: Any) -> Any:
         try:
             return await fn(**kwargs)
-        except (RouterAPIError, ModelRowNotFound) as exc:
+        except (RouterAPIError, ModelRowNotFound, LocalRefusal) as exc:
             raise ToolError(str(exc)) from exc
 
     return wrapped
