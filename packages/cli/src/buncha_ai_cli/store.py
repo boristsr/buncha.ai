@@ -85,9 +85,10 @@ def read_file() -> Credential | None:
 def write_file(base_url: str, token: str) -> Path:
     """Save the credential and make the file readable only by its owner.
 
-    The directory is created 0700 before the file is written, and the file's mode is set on the
-    open rather than after — a credential briefly world-readable at `write_text` time is the window
-    this whole function exists to close.
+    The directory is created 0700 before the file is written. The mode is asked for at `os.open`
+    so a new file is never world-readable between create and chmod, and it is re-applied with
+    `os.fchmod` because that argument only takes effect on creation: a config that already existed
+    at 0644 is tightened by this write rather than merely reported as 0600.
     """
     path = config_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -97,6 +98,10 @@ def write_file(base_url: str, token: str) -> Path:
     # this function exists to close, and the builtin cannot be asked to avoid it.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        # `os.open`'s mode argument applies only when the file is *created*, so re-writing a config
+        # that already existed at 0644 would leave it world-readable while `login` says 0600. The
+        # fchmod runs on the open descriptor, before the token bytes are written.
+        os.fchmod(fd, 0o600)
         handle.write(payload)
     return path
 

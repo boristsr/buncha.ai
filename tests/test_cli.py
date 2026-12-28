@@ -123,6 +123,25 @@ def test_the_saved_file_is_owner_only(tmp_path: Path, monkeypatch: pytest.Monkey
                                                  token="lr-admin-secret", origin=str(path))
 
 
+def test_re_login_tightens_a_config_someone_left_looser(tmp_path: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file that already exists at 0644 is tightened by the next write, not merely reported.
+
+    `os.open`'s mode argument applies only when the file is created, so without the `fchmod` a
+    manually edited or copied config stayed world-readable while `buncha login` said it was 0600.
+    """
+    path = tmp_path / "buncha" / "config.json"
+    monkeypatch.setenv(store.CONFIG_ENV, str(path))
+    path.parent.mkdir(parents=True)
+    path.write_text('{"base_url": "https://router.example", "token": "lr-admin-old"}',
+                    encoding="utf-8")
+    os.chmod(path, 0o644)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+    store.write_file("https://router.example", "lr-admin-new")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_the_environment_credential_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An exported pair configures the CLI without a file, and outranks one that exists (#977 ruling 4).
 
@@ -393,6 +412,23 @@ def test_an_unsigned_in_command_explains_how_to_sign_in(tmp_path: Path,
     errors = _Out()
     assert cli.dispatch(["key", "list"], out=_Out(), err=errors) == cli.EXIT_USAGE
     assert "buncha login" in errors.text
+
+
+def test_a_router_that_cannot_be_reached_is_a_sentence_not_a_traceback(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`httpx.ConnectError` is an `httpx.HTTPError`, not an `OSError` (#977 review).
+
+    Catching only `OSError` let a refused connection print a traceback, while docs/cli.md promises
+    exit 1 with the address it tried. Port 9 (discard) refuses on this machine without waiting.
+    """
+    monkeypatch.setenv(store.ADMIN_TOKEN_ENV, "lr-admin-any")
+    monkeypatch.setenv(store.BASE_URL_ENV, "http://127.0.0.1:9")
+    monkeypatch.setenv(store.CONFIG_ENV, str(tmp_path / "unused.json"))
+    errors = _Out()
+    assert cli.dispatch(["status"], out=_Out(), err=errors) == cli.EXIT_ROUTER_REFUSED
+    assert errors.text.startswith("buncha: ")
+    assert "127.0.0.1:9" in errors.text
+    assert "Traceback" not in errors.text
 
 
 def test_an_unknown_agent_is_argparse_refused(tmp_path: Path,

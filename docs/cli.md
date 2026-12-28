@@ -28,7 +28,9 @@ are signed in. Minting is shown once and cannot be read back (#431), which is wh
 fresh token instead of offering to reuse one.
 
 Where it is saved: `$XDG_CONFIG_HOME/buncha/config.json`, or `~/.config/buncha/config.json`. The
-file is mode `0600` inside a `0700` directory, and it holds only the URL and the token.
+file is mode `0600` inside a `0700` directory, and it holds only the URL and the token. Every write
+leaves it at `0600`, so signing in again over a file someone left looser tightens it rather than
+just reporting it.
 
 ```bash
 buncha status     # router, account, role, and where the credential came from
@@ -127,7 +129,7 @@ run is revoked — a missing harness costs you nothing.
 | Code | Meaning |
 |---|---|
 | `0` | Done. |
-| `1` | The router refused, or it could not be reached. The message is the router's own sentence. |
+| `1` | The router refused, or it could not be reached. A refusal prints the router's own sentence; an unreachable router prints the address it tried. |
 | `2` | The command cannot be run as typed: not signed in, an unknown agent, a token past the 30-day floor, a harness not installed. |
 | `130` | Interrupted. |
 

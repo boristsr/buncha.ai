@@ -34,6 +34,8 @@ import sys
 from collections.abc import Sequence
 from typing import IO, Any
 
+import httpx
+
 from buncha_ai_mcp.client import RouterAPIError
 
 from . import __version__, launch
@@ -393,10 +395,14 @@ def dispatch(argv: Sequence[str], *, out: IO[str] | None = None,
     except KeyboardInterrupt:  # pragma: no cover - the child's own Ctrl-C is the common case
         errors.write("buncha: interrupted.\n")
         return 130
-    except OSError as problem:
-        # A router that is down, a refused connection, a DNS failure: httpx transport errors arrive
-        # here as OSError subclasses, and the useful answer is the address it tried.
-        errors.write(f"buncha: {problem}\n")
+    except (OSError, httpx.HTTPError) as problem:
+        # A router that is down, a refused connection, a DNS failure. `httpx.ConnectError` descends
+        # from `httpx.HTTPError`, not from `OSError`, so catching only `OSError` let it reach the
+        # terminal as a traceback. The address is taken from the request the error carries, because
+        # httpx's own sentence ("All connection attempts failed") does not name it.
+        request = getattr(problem, "request", None)
+        detail = f"{request.url}: {problem}" if request is not None else str(problem)
+        errors.write(f"buncha: {detail}\n")
         return EXIT_ROUTER_REFUSED
 
 
