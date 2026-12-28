@@ -30,7 +30,10 @@ The admin API answers errors as `{"detail": "..."}`, never the OpenAI envelope.
 
 If you would rather drive the router through **MCP tools** than raw HTTP calls, the router
 also ships an [MCP server](mcp.md) that wraps this exact API as agent tools — see
-[docs/mcp.md](mcp.md).
+[docs/mcp.md](mcp.md). It is served on this same port at **`POST /mcp`** (#1160) with the bearer this
+API takes, so a tool call is answered by the routes below as the caller's own account. `/mcp` is
+deliberately **not** in `/openapi.json`: it is not a REST route, and an agent that wants the tool list
+asks the server itself with `tools/list`.
 
 ---
 
