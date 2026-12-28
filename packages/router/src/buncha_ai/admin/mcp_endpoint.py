@@ -258,11 +258,19 @@ class McpEndpoint:
         if self._target is not None:
             yield
             return
-        client = RouterClient(httpx.AsyncClient(
-            transport=InProcessTransport(self._app),
-            base_url=INTERNAL_BASE,
-            timeout=CALL_TIMEOUT_S,
-        ))
+        client = RouterClient(
+            httpx.AsyncClient(
+                transport=InProcessTransport(self._app),
+                base_url=INTERNAL_BASE,
+                timeout=CALL_TIMEOUT_S,
+            ),
+            # One client for the process, a different bearer per request: `InProcessTransport`
+            # substitutes whatever credential `CURRENT_CALLER` holds. `cache_role=False` (#1218) is what
+            # keeps the config route that choice belongs to the caller rather than to whoever asked
+            # first — a remembered role here answered an admin with one account's rows, and answered an
+            # ordinary account with the admin route's 403.
+            cache_role=False,
+        )
         server = build_server(client)
         # The SDK's Host/Origin guard is off deliberately. It exists to stop a browser being tricked
         # into calling a loopback service it should not reach; here the gate is the router's own admin
