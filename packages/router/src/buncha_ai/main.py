@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import sys
 from contextlib import asynccontextmanager
@@ -39,6 +40,7 @@ from .admin.origin_guard import AdminOriginFloor
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
 from .config import Settings, get_settings
+from .coordination import FLEET_LOOPS, claim_leadership, release_leadership, run_as_leader
 from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
@@ -233,23 +235,44 @@ async def lifespan(app: FastAPI):
         raise
     init_log_queue()
 
+    # #1176 stage 1: claim the fleet-loop leases before yielding, so an operator who reads
+    # `GET /admin/api/v1/workers` the moment `/readyz` is green sees every loop named rather than
+    # whatever the first background claim happened to write by then. A refused claim is not a fault:
+    # another worker owns that loop, and this process's own task stands by and retries on the standby
+    # cadence. With one worker — the only shape #985's guard accepts today — all six are granted.
+    for loop_name in FLEET_LOOPS:
+        if not await claim_leadership(loop_name, worker_id):
+            log.debug("leader_claim_waiting", loop=loop_name, worker_id=worker_id)
+
     # Health checks (§11): probe /v1/models every interval — this also refreshes model
     # discovery (§6.6) and applies the degraded/online rules.
-    health_task = asyncio.create_task(health_check_loop())
-    # Metrics snapshot (§6.3) + RequestLog writer (§9) — both off the hot path.
-    metrics_task = asyncio.create_task(metrics_snapshot_loop(settings.health_check_interval_s))
+    #
+    # #1176 stage 1: the six loops below that act on the *fleet* rather than on this process's own
+    # work run only while this worker holds their named leader lease. With one worker that claim is
+    # always granted, so cadence and the first pass at boot are unchanged; what it buys is that a
+    # second worker cannot probe the same engine twice, deliver the same alert twice, or contend with
+    # itself over `VACUUM` (#985 §2). `log_task` is deliberately not leader-guarded: it drains this
+    # process's own write queue, so parking it behind a lease would strand rows nobody can flush.
+    health_task = asyncio.create_task(run_as_leader("health", worker_id, health_check_loop))
+    # Metrics snapshot (§6.3) — a snapshot from every worker would be last-writer-wins on the
+    # dashboard, which is the arbitrary-number failure #985 measured.
+    metrics_task = asyncio.create_task(
+        run_as_leader("metrics", worker_id,
+                      lambda: metrics_snapshot_loop(settings.health_check_interval_s))
+    )
+    # The request-log writer (§9) is this process's own queue: guarded per worker, not per fleet.
     log_task = asyncio.create_task(log_writer_loop())
     # Retention pruning (§9): bounded RequestLog / ServerMetrics / ResponseState.
-    retention_task = asyncio.create_task(retention_loop())
+    retention_task = asyncio.create_task(run_as_leader("retention", worker_id, retention_loop))
     # Notification bus (#110): delivers queued events to providers and ticks the spike detector.
-    notify_task = asyncio.create_task(notification_loop())
+    notify_task = asyncio.create_task(run_as_leader("notify", worker_id, notification_loop))
     # Upstream-key drain (#247): moves stored engine credentials onto the active engine key, and
     # reports a key id this process cannot read. Its first pass runs at startup, which is what
     # decouples rows written before the split from the session secret.
-    key_task = asyncio.create_task(engine_key_migration_loop())
+    key_task = asyncio.create_task(run_as_leader("engine-keys", worker_id, engine_key_migration_loop))
     # Idle-time pre-warm (#334): warms the fleet's most-used model on a machine that is doing nothing
     # else. Off by default, and a pass asks nothing of an engine until an operator turns it on.
-    prewarm_task = asyncio.create_task(prewarm_loop())
+    prewarm_task = asyncio.create_task(run_as_leader("prewarm", worker_id, prewarm_loop))
     worker_lease_task = asyncio.create_task(worker_heartbeat_loop(worker_id))
 
     _state["ready"] = True
@@ -280,6 +303,14 @@ async def lifespan(app: FastAPI):
             pass
     await flush_logs()
     await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
+    # #1176 stage 1: give the fleet loops back, so the next start claims them immediately instead of
+    # waiting out the lease TTL. Only leases this worker still owns are released — a lease taken over
+    # after a stale heartbeat belongs to whoever took it, and dropping it would hand the same loop to
+    # a third process while that one is running it.
+    for loop_name in FLEET_LOOPS:
+        with contextlib.suppress(Exception):
+            if not await release_leadership(loop_name, worker_id):
+                log.debug("leader_release_skipped", loop=loop_name, worker_id=worker_id)
     # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
     # the interval the next process would otherwise have to re-measure from scratch.
     await snapshot_to_db()
