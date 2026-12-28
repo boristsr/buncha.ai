@@ -1210,12 +1210,20 @@ class CoordinationOut(BaseModel):
     per-worker budget divides by. `leaders` is one row per fleet loop naming the worker allowed to run
     it. `multi_worker_supported` is False while #985's guard refuses a second process: this read shows
     the groundwork, not a promise that a second worker would be accepted today.
+
+    `settings_epoch` is the shared settings stamp and `settings_applied_epoch` is what the worker
+    answering has applied (#1176 stage 2). The two together answer the question a stale worker raises —
+    "has my Save reached this process?" — and `null` for the stamp means the row is missing, so every
+    worker is reloading its settings every tick until it exists again.
     """
 
     workers: list[WorkerNodeOut]
     live_workers: int
     leaders: list[LeaderOut]
     multi_worker_supported: bool
+    settings_epoch: int | None
+    settings_applied_epoch: int | None
+    settings_reload_interval_s: float
 
 
 # --------------------------------------------------------------------------- users (§10.1)

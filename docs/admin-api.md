@@ -2059,7 +2059,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
  "live_workers": 1,
  "leaders": [{"name": "health", "holder": "6f1c…", "pid": 41, "hostname": "router",
    "acquired_at": "2026-12-27T20:11:04Z", "heartbeat_at": "2026-12-27T20:19:44Z", "leading": true}],
- "multi_worker_supported": false}
+ "multi_worker_supported": false,
+ "settings_epoch": 7, "settings_applied_epoch": 7, "settings_reload_interval_s": 2.0}
 ```
 
 - `workers` is the registry: one row per process still heartbeating, aged out after 30 s of silence so a
@@ -2068,17 +2069,31 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
 - `leaders` has one row per fleet loop — `health`, `metrics`, `retention`, `notify`, `engine-keys`,
   `prewarm` — naming the worker currently entitled to run it and whether that worker is still refreshing
   its lease. `leading: false` means the holder's heartbeat has gone stale and the loop is up for grabs.
-  A loop that runs in *every* worker is #985 §2's duplication: N copies of each alert, N probes per
-  machine, and compaction contending with itself.
+  A loop that acts on the *fleet* in every worker is #985 §2's duplication: N copies of each alert, N
+  probes per machine, and compaction contending with itself. Two loops are the ruled exception, in the
+  next bullet and the one after: work on the process itself, which no lease can do on another worker's
+  behalf.
 - The request-log writer is deliberately absent from `leaders`. It drains this process's own queue, so
   parking it behind a lease would strand rows no other worker can flush. The notification queue is
   likewise still per-process, so a worker that is not leading `notify` queues events it cannot deliver
   itself — #1176's later stages share that queue; the lease only stops a delivered event being delivered
   twice.
+- The **settings tick** (#1176 stage 2) is the second exception, for the same reason: applying settings is
+  work on the process that has to obey them, so a worker standing by on a lease would be a worker ignoring
+  the rows it is serving. Every worker reads the stamp below on its own tick and re-reads the settings
+  document when it has moved — including the rows another worker deleted, which restore to their
+  env value there too.
 - `multi_worker_supported` is `false` while the singleton lease refuses a second process against this
   database (`docs/deployment.md` § *Multi-worker deployments are refused at startup*). It is stated rather
   than implied so a caller reading one leader row after a failed `uvicorn --workers 3` is told the second
   worker never started, instead of being shown a coordination state that looks healthy.
+- `settings_epoch` is the shared settings stamp and `settings_applied_epoch` is what **this** worker — the
+  one answering — has applied (#1176 stage 2). Together they answer the question a stale worker raises:
+  *"has my Save reached this process?"* `applied` behind `epoch` means it has not yet, and resolves within
+  `settings_reload_interval_s` (2 s, the cadence the registry heartbeat already keeps). `null` for the
+  stamp means the row is missing, so every worker reloads its settings every tick until
+  `alembic upgrade head` or a restart puts it back: slow, and the safe reading of a stamp that cannot be
+  asked.
 
 ### Analytics (`/analytics`)
 

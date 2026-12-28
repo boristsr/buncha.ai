@@ -75,6 +75,11 @@ from .routing.pins import pin_table
 from .routing.prewarm import prewarm_loop
 from .schema_gate import ensure_schema
 from .security_headers import SecurityHeaders
+from .settings_epoch import (
+    ensure_settings_epoch_row,
+    register_settings_write_hooks,
+    settings_reload_loop,
+)
 from .settings_runtime import load_runtime_settings
 from .static_assets import AssetFiles  # #482: the mount that says how long an asset may be kept
 from .tunnel import endpoint as tunnel_endpoint
@@ -166,6 +171,12 @@ async def lifespan(app: FastAPI):
     # kind of object: process state keyed by server id, watched at the session class so no write path can
     # forget to say so.
     register_upstream_write_hooks()
+    # #1176 stage 2: the same class-level-listener discipline for the settings stamp. A write to a
+    # `Setting` row bumps `settingsepoch` inside its own transaction, which is how a second worker
+    # learns that a timeout, a credential or a log level moved in a process it shares no memory with
+    # (#985 §1). On before the first session of this process can write, for #630's reason: a write in
+    # the window before startup finished would otherwise be published with no stamp to announce it.
+    register_settings_write_hooks()
     # Schema lifecycle (#257): startup creates the schema only on an empty database and otherwise
     # verifies what is there, refusing to boot against a schema behind this build. The old
     # unconditional `create_all` could half-apply a release — its tables yes, its columns no — and
@@ -201,6 +212,12 @@ async def lifespan(app: FastAPI):
         # `create_all` has the table and no row, and an absent row is read as "trust nothing",
         # which is correct but misses every admission cache for the life of the instance.
         await ensure_shared_epoch_row(session)
+
+    # #1176 stage 2: the settings stamp beside the other two epochs. Called after
+    # `load_runtime_settings()` because this process has now applied exactly what the rows say, so it
+    # adopts the row's value and its own tick has nothing to reload; a worker that started before
+    # another wrote settings reloads on its first tick instead.
+    await ensure_settings_epoch_row()
 
     # Peering identity (#1177 stage 1): mint this instance's UUID and ed25519 keypair on first boot.
     # Before the worker lease, and before any invite can be answered, because the identity is what a
@@ -293,6 +310,11 @@ async def lifespan(app: FastAPI):
     # else. Off by default, and a pass asks nothing of an engine until an operator turns it on.
     prewarm_task = asyncio.create_task(run_as_leader("prewarm", worker_id, prewarm_loop))
     worker_lease_task = asyncio.create_task(worker_heartbeat_loop(worker_id))
+    # #1176 stage 2: this worker's own settings tick. Deliberately not leader-guarded, for the same
+    # reason as the request-log writer: applying settings is work on *this* process, so a worker standing
+    # by on a lease would be a worker ignoring the rows it is serving. It reads one row every 2 s, the
+    # cadence the heartbeat above already keeps.
+    settings_task = asyncio.create_task(settings_reload_loop())
 
     # The MCP session manager is opened here rather than by the endpoint's own app: Starlette does not
     # run the lifespan of a delegated sub-app, and the SDK refuses every request until `run()` has been
@@ -320,8 +342,11 @@ async def lifespan(app: FastAPI):
     # `prewarm_load` row (#334 scope 7) rather than vanishing with the task.
     prewarm_task.cancel()
     worker_lease_task.cancel()
+    # Cancelled with the heartbeat, and before the log flush: nothing queues on it, so there is no
+    # drain to wait for — it only reads one row and, when the stamp has moved, applies the rows.
+    settings_task.cancel()
     for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task,
-                 prewarm_task, worker_lease_task):
+                 prewarm_task, worker_lease_task, settings_task):
         try:
             await task
         except asyncio.CancelledError:

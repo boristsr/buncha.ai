@@ -1778,3 +1778,64 @@ async def reset_runtime_settings(
     # Unconditional, unlike the keyed check in `apply_runtime_settings`: a Reset moves every runtime
     # setting, so whatever an outbound client was built from is now the environment's value (#529).
     bump_runtime_revision()
+
+
+async def reload_runtime_settings_from_rows(*, reason: str) -> dict[str, Any]:
+    """Move the live settings object to exactly what the rows say now, including the keys they lost.
+
+    The reload door for another worker's write (#1176 stage 2, called from `settings_epoch.py`). It is
+    not `load_runtime_settings()`, and the difference is the whole reason for a second function: that
+    one applies the rows it finds and never reaches for a field whose row is absent, which is right at
+    boot — the field then still holds the environment's value — and wrong on a reload, where the row
+    that vanished since this process last read them was deleted by *another* worker through
+    `clear_runtime_setting` or `reset_runtime_settings`. That worker restored its own field to the
+    environment; this one would keep the override it removed, which is #985 §1's staleness in its worst
+    shape (a security knob turned off on one process still on on the other).
+
+    So the whole document is read: every runtime key takes its row's value, and every runtime key with
+    no row goes back to a fresh `Settings()`'s value — the same env default the two Reset doors use
+    above. #208's pair rule and #277's engine guard are then enforced from the live values, and
+    #529's revision is bumped only when a construction-time key actually moved, exactly as the write
+    doors do it.
+
+    Only the keys that moved are reported and acted on, for #372's reason: a worker whose tick found an
+    epoch that had moved for one timeout must not retire a fleet's outbound pools for the other 125
+    fields it re-applied unchanged. Names outside the runtime registry are ignored — the retired-name
+    fold and #860's row deletion belong to boot, where a row a previous release stored is read once and
+    said out loud, and neither belongs on a tick that runs every two seconds.
+    """
+    log = get_logger("settings")
+    rows = await _read_rows()
+    settings = get_settings()
+    env = Settings()
+    moved: dict[str, Any] = {}
+    for key in RUNTIME_SETTINGS:
+        if key in rows:
+            try:
+                value = _coerce(key, rows[key])
+            except (ValueError, TypeError):
+                log.warning("runtime_setting_invalid", key=key)
+                continue
+        else:
+            value = getattr(env, key)
+        if getattr(settings, key, None) != value:
+            setattr(settings, key, value)
+            moved[key] = value
+    # The pair rule re-checked against what this process now holds (#208). A write door cannot persist
+    # an unpaired pair, but this one can: an env that caps keyless traffic at 0 alongside a stored
+    # `allow_anonymous_access` row reaches here as it reaches boot, and a process serving keyless
+    # traffic without a cap is the failure the rule exists for whatever wrote it.
+    if getattr(settings, ANON_KEY, False) and not anonymous_access_allowed(settings):
+        setattr(settings, ANON_KEY, False)
+        moved[ANON_KEY] = False
+        log.warning(
+            "anonymous_access_left_off",
+            reason=f"{ANON_GUARD_KEY} is 0, so keyless traffic would be unlimited per address",
+        )
+    if moved:
+        await _reconcile_engine_guard(moved.keys(), reason, None)
+        if "log_level" in moved:
+            _sync_log_level(reason)
+        retire_built_clients(*moved)
+        log.info("runtime_settings_reloaded", count=len(moved), source=reason)
+    return moved
