@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import ast
 import functools
+import signal
 import socket
 from pathlib import Path
 
@@ -214,6 +215,66 @@ async def test_stop_points_at_the_teardown_a_thread_needs() -> None:
     with pytest.raises(TypeError, match="stop_blocking"):
         await live_uvicorn.stop(live)
     live_uvicorn.stop_blocking(live)
+
+
+async def test_a_handler_left_on_a_stopped_server_is_taken_back() -> None:
+    """The state a cancelled task leaves — the handler still the server's own — is cleaned at release.
+
+    uvicorn restores the handlers it took when `serve()` returns, and `stop` cannot make a cancelled task
+    run that `finally`. `sse_starlette` reads `signal.getsignal(SIGTERM).__self__` as "the uvicorn server"
+    and, once that server says `should_exit`, cancels every streamed answer that follows — headers and an
+    empty body, which is what failed five of `/mcp`'s tests only in full-suite order (#1165). The handler is
+    written back after a clean stop to stand in for the task that never unwound: waiting for a real
+    cancellation would test this machine's timing rather than the rule, and the overlap case below is the
+    leak as it happens on its own.
+    """
+    live = await live_uvicorn.start(_answering_app())
+    await live_uvicorn.stop(live)
+    signal.signal(signal.SIGTERM, live.server.handle_exit)
+    live_uvicorn._release_signals(live.server)
+    assert getattr(signal.getsignal(signal.SIGTERM), "__self__", None) is not live.server, (
+        "the stopped server is still SIGTERM's handler: every SSE answer after it is cancelled"
+    )
+
+
+async def test_two_overlapping_servers_leave_no_handler_for_a_gone_one() -> None:
+    """The leak as it actually happens: uvicorn restores what it captured, and that can be a dead server.
+
+    The second server installs over the first and captures the first's handler. Stopping the first restores
+    a handler nobody owns any more, and stopping the second hands the first's back — a server whose
+    `should_exit` is `True`, which is the value `sse_starlette` treats as "the process is shutting down"
+    for every streamed response after it. Asserted for both signals uvicorn takes.
+    """
+    first = await live_uvicorn.start(_answering_app())
+    second = await live_uvicorn.start(_answering_app())
+    await live_uvicorn.stop(first)
+    await live_uvicorn.stop(second)
+    for sig in live_uvicorn.HANDLED_SIGNALS:
+        handler = signal.getsignal(sig)
+        # `__self__` is the module for a builtin handler, so the owner is read, not assumed.
+        owner = getattr(handler, "__self__", None)
+        assert not getattr(owner, "should_exit", False), (
+            f"{sig.name} still points at a server that has stopped: {handler!r}"
+        )
+
+
+async def test_a_handler_a_live_server_owns_is_left_alone() -> None:
+    """The restore must not mute a server that is still serving: it owns its own signals.
+
+    Called through the helper rather than through `stop`, because a real `stop` lets uvicorn restore first
+    and that already changes the answer — what is being pinned here is the guard, that a handler whose owner
+    has not been told to exit is untouched.
+    """
+    first = await live_uvicorn.start(_answering_app())
+    second = await live_uvicorn.start(_answering_app())
+    try:
+        live_uvicorn._release_signals(first.server)
+        assert getattr(signal.getsignal(signal.SIGTERM), "__self__", None) is second.server, (
+            "a release for one server replaced the handler a running server holds"
+        )
+    finally:
+        await live_uvicorn.stop(second)
+        await live_uvicorn.stop(first)
 
 
 # -------------------------------------------------------------------------------- the guard
