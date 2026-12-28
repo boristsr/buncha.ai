@@ -42,6 +42,7 @@ import httpx
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
 from buncha_ai import __version__, cli, settings_catalog
+from buncha_ai.admin.mcp_endpoint import MCP_PATH
 from buncha_ai.auth.serializers import FLASH_SALT, SESSION_SALT
 from buncha_ai.config import Settings
 from buncha_ai.main import app
@@ -1013,6 +1014,18 @@ def test_the_mcp_guard_fails_on_a_doctored_table() -> None:
     assert victim in tools - documented_tools(stripped), (
         f"removing the {victim}() row left it looking documented"
     )
+
+
+def test_the_guides_name_the_mcp_path_the_router_serves_itself() -> None:
+    """The hosted path is a constant in the app, so each guide pointing at it is checked against it (#1160).
+
+    A guide that stopped naming `/mcp` would send an agent to a port nothing opened, while the app went on
+    answering: the guides are the only place the two shapes of the MCP surface are told apart in prose.
+    """
+    for guide in (MCP_GUIDE, ADMIN_GUIDE, REPO / "README.md"):
+        assert MCP_PATH in guide.read_text(encoding="utf-8"), (
+            f"{guide.name} no longer names the MCP path this router serves itself"
+        )
 
 
 # --------------------------------------------------------------------------- entry points and version

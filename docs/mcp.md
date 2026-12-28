@@ -8,13 +8,88 @@ admin API token**.
 It is a thin client over the [admin REST API](admin-api.md): each tool maps to a documented REST call,
 so ownership, SSRF guards, slug rules, and shown-once secret rules apply unchanged.
 
-Every tool is advertised regardless of the caller's role (#431); a refused call returns the route's
-refusal verbatim. The tools cover servers, models, model prices, generation defaults, client keys,
+The tool set ships in **two shapes**: a process beside the router (`buncha-ai-mcp`, #62), and
+**`/mcp` on the router itself** (#1160), which needs no second process, no second port, and no second
+secret. Both advertise the same tools.
+
+Every tool is advertised regardless of the caller's role (#431). A refused call comes back as an error
+result whose text is the route's own sentence — or this surface's own, when it refuses an argument
+before calling any route (#1167) — named after the tool (#1163): the agent reads which permission it
+lacked or what to send instead, rather than a bare code, while a genuine crash (a router that cannot be
+reached) stays a generic message with its traceback on the server. The tools cover servers, models, model
+prices, generation defaults, client keys,
 admin API tokens, virtual pools, and the whole-config document — **36 tools**. The client also makes
 one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). Users,
 pending sign-ups, invite codes, analytics, and the engine-key and session-epoch levers have no tool; use
 REST. Runtime settings and capability declarations/overlays round-trip through `export_config` /
 `import_config` (#297).
+
+## On the router itself: `/mcp` (#1160)
+
+The router serves these same **36 tools at `/mcp` on its own port**, so a harness points at the instance
+it already knows. One credential: the caller presents the router's own **admin API token**, and every
+tool is answered by this router's own routes **as that account** — the REST call is handed to the same
+ASGI app in process, with the caller's bearer and Host re-attached.
+
+```bash
+curl -X POST http://localhost:8000/mcp \
+  -H "Authorization: Bearer lr-admin-…" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -H "MCP-Protocol-Version: 2025-06-18" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+What that shape decides:
+
+* **What an agent may do is what its token may do.** Owner-or-admin (#141), the 30-day floor and
+  self-only mint (#822), shown-once secrets (#431), the private-engine guard (#277): enforced by the
+  routes, once, with no second policy here that could drift or be looser. Mint the token for a dedicated
+  **operator** account and the endpoint grants exactly what that token grants, no more.
+* **The door is `get_current_user`** (`auth/deps.py`), the dependency the REST routes run, so token
+  expiry (#60), the password-change retirement (#347), and the deleted-account rule (#292) apply. A
+  session **cookie does not open `/mcp`** — only `Authorization: Bearer …` is read, so a page the
+  operator is browsing cannot become the credential an agent's tools act on. A request with no bearer,
+  or with one this router does not accept, gets `401` naming how to mint a token.
+* **`POST` is the only verb.** Stateless mode gives a server-to-client request nowhere to land, so a GET
+  would hold open a stream this router can never fill, and DELETE ends a session id the endpoint never
+  issues; both are refused by the route, before any credential check or task is spent.
+* **One JSON answer per `POST`, not an SSE stream.** The spec allows either for a response that is a
+  single message and clients read both; these tools answer with one result each, so streaming carries
+  nothing. It also keeps `/mcp` off `sse_starlette`'s process-global drain flag, which uvicorn's signal
+  handler sets: answered as a stream, a later POST gave `200` with an empty body whenever another server
+  in the same process had begun to exit, because the response's exit-signal listener cancelled the task
+  group writing it.
+* **The SDK's Host/Origin guard is off.** The bearer is the gate, and the router already owns the
+  public-address question (`public_url` #450, the origin floor for cookie writes #964,
+  `log_public_posture`). Checking Host against the bind address would break a deployment behind a TLS
+  proxy, where the Host an agent sends is the published name rather than the socket's — and a snippet
+  card read back through a tool is composed from that Host, so it still names the address the caller
+  would dial.
+* **The admin body floor applies** (#600): a `/mcp` request body is bounded at 2 MB like every other
+  admin surface.
+
+OpenCode's `mcp` block for a remote server is the whole configuration:
+
+```json
+{
+  "mcp": {
+    "buncha-ai": {
+      "type": "remote",
+      "url": "http://localhost:8000/mcp",
+      "headers": { "Authorization": "Bearer {env:BUNCHA_AI_ADMIN_TOKEN}" }
+    }
+  }
+}
+```
+
+Any MCP client that speaks streamable HTTP takes the same URL and the same bearer. The router imports the
+tool set and the REST client from `buncha-ai-mcp`; nothing else from that package runs here.
+
+**Why the standalone server still ships.** `buncha-ai-mcp` keeps stdio and its own HTTP transports for
+what this endpoint cannot do: hand MCP clients a credential of their own, rotatable on its own port and
+never equal to the router's token (#272), and run as a process a harness starts per project. Everything
+below describes those.
 
 ## Run it
 
@@ -212,3 +287,9 @@ The tools wrap these admin endpoint groups, which scripts can also call directly
 lifecycle, config export/import counters, restore, scoped routes, price tools, generation defaults,
 client keys, admin tokens, and virtual pools). See `tests/test_config_scoped.py` for scoped config
 tests.
+
+`tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's three refusals (no
+bearer, a token with no account behind it, a session cookie), `initialize` and `tools/list` over the
+streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows
+and not another account's, `POST` as the only verb, and the session manager across a nested startup and
+a restart of the same process.

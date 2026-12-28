@@ -960,7 +960,14 @@ def test_the_http_constructions_that_remain_are_named():
     the host differs per channel, and the address verdict is per target — and a cached client would keep a
     connection to a recipient an account has since deleted.
 
-    #1177 stage 1's peering dial is the third, and it is on that same side for the same three reasons: a
+    #1160 is the third entry, on the same side for a blunter reason: `admin/mcp_endpoint.py`'s client has no
+    socket at all. Its transport is `httpx.ASGITransport` back into this same app, so there is no engine to
+    dial, no server row to key on (which is what #529's cache is keyed by), and no address verdict to honour
+    — the caller's own Host is re-attached on the request instead. It is also already the sharing this module
+    exists to provide: one client per process serves every MCP caller, with the bearer swapped per request in
+    `InProcessTransport`, so caching it would add a registry entry for a connection that does not exist.
+
+    #1177 stage 1's peering dial is the fourth, and it is on that same side for the same three reasons: a
     peer's router is not a server row this router routes inference to, it carries no engine credential, and
     the pool is per-peer anyway — the address is another organisation's host, and its verdict is re-run at
     dial time rather than inherited from the invite (#284). A cached client would also keep an open
@@ -977,7 +984,12 @@ def test_the_http_constructions_that_remain_are_named():
         if any(name == "httpx.AsyncClient" for _, name in _client_constructions(path)):
             http_builders.append(path.relative_to(root).as_posix())
 
-    assert http_builders == ["notify/channels.py", "notify/providers.py", "peering/handshake.py"], (
+    assert http_builders == [
+        "admin/mcp_endpoint.py",
+        "notify/channels.py",
+        "notify/providers.py",
+        "peering/handshake.py",
+    ], (
         "the list of non-engine-facing `httpx.AsyncClient` constructions moved; decide which side of "
         f"#529's line the new caller is on before updating it: {http_builders}"
     )

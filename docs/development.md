@@ -69,9 +69,12 @@ checkout rather than a path gap.
 The router entry point is `buncha_ai.main:run` (`[project.scripts] buncha-ai`); the app object is
 `buncha_ai.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
 starts the server; `buncha-ai restore-preflight <backup.db>` runs the read-only restore check
-packaged beside it. It is a subcommand, not a script in `scripts/`, because `Dockerfile.router`
-ships only the virtualenv, Alembic scripts and entrypoint. An operator inside a container has no
-repo checkout, and the check needs the same secret resolution as `engine_keys.py`.
+packaged beside it; `buncha-ai top` (#1159) renders a realtime terminal dashboard of a live
+instance — the same picture the web dashboard shows, polled from the same admin API, with
+`--once`/`--json` for scripts and a non-terminal stdout. They are subcommands, not scripts in
+`scripts/`, because `Dockerfile.router` ships only the virtualenv, Alembic scripts and entrypoint.
+An operator inside a container has no repo checkout, and the check needs the same secret
+resolution as `engine_keys.py`.
 
 ### Lint & type-check
 
@@ -256,6 +259,7 @@ which was `packages/agent/`; the router's module was already `tunnel`.
 | Routing decisions | `routing/{scheduler,priority,scoring,pins,sticky,virtual,metrics,log_writer,conversation,residency,warmth,startability,prewarm,last_used,claims}.py` | Queues, priority ranking, server scoring, model pins, virtual pools, conversation identity and residency (#165), the warm-handoff gate (#103) and its cooldowns — probe/load failure (`warm_cooldown_s` #312), mid-swap re-check (`warm_busy_cooldown_s` #181), model-thrash hold and swap-rate cap (`model_swap_cooldown_*` #333) — plus the health cool-off, the one-way projection of residency/hold/refusal state the dispatcher reads, the pair's load-cost median (`startability.py`, #397), idle-time pre-warm (`prewarm_*`, #334), last-used-model stickiness (#34), EWMA metrics, background log writer, and the bounded-claim primitive (`claims.py`, #476): a claim's shortest bound with its name, a deadline ended by its owner, and the arithmetic for pricing a rebuilt prefix |
 | Tunnel | `tunnel/{endpoint,protocol,registry,transport}.py` | WebSocket protocol (`hello`, `ping`/`pong`, `req`/`res`), connection registry |
 | Admin REST API | `admin/{api,servers,keys,users,virtual,models_catalog,model_costs,model_params,model_capabilities,model_capacity,sharing,name_checks,snippets,engine_policy,analytics,cascade,config_io}.py` | `/admin/api/v1/...` JSON endpoints (bearer token): model params and capability declarations, per-model capacity, share grants and the admin-narrowing rule (#141), slug/name checks (#200), shared code snippets, engine-URL guard markers and badge wording (#277, #289, #348) |
+| MCP on the router | `admin/mcp_endpoint.py` | `POST /mcp` (#1160): the admin API's 36 agent tools over streamable HTTP, on the router's own port. `CallerAuth` validates the bearer through `auth/deps.get_current_user`, `CURRENT_CALLER` carries that credential and the caller's own Host into the tool handlers, and `InProcessTransport` hands each tool's REST call back to this app as that caller — so ownership is decided by the routes above and a snippet card still names the published address (#450). The tools themselves live in `packages/mcp`; this file owns the door, the lifespan, and the verbs the route accepts |
 | Admin UI (SSR) | `admin/web.py` + `templates/*.html` + `static/` | Server-rendered pages under `/`, Jinja2 templates, `style.css` and JS enhancements. One Jinja environment with gettext installed at import; `render()` resolves the request's locale (`i18n.locale_source`: `?lang=` → `User.locale` → `lr_locale` cookie → `Accept-Language` → `ui_locale` → `en`) into a context var and passes the language and whether anyone chose it so the top bar's language control shows what is in force. `static/fonts/` vendors the Allo 1.1.0 face with `OFL.txt` (#479). Allo draws no CJK, so `style.css` gives `:lang(zh)` its own stack — Allo for Latin, OS gothics for Han — and uses weight, not slant, for emphasis (#484) |
 | UI localization | `i18n.py` + `locale/` + `babel.cfg` + `scripts/locale/` + `docs/terminology.md` | The locale chain, catalog loading and coverage, the three shipped catalogs (`en`, `pir`, `zh-Hans` — the first real language, #558), and the extract/fill pipeline (#353). English is the source language: `gettext` for `en` is the identity, so a catalog cannot re-word the product. Every non-English word is ruled once in `docs/terminology.md`, parsed by `scripts/locale/terminology.py` in both directions — English → target when writing copy or a translated doc, target → English when logging a Chinese report as English project text (#538) |
 | Monitoring | `monitor/{analytics,ledger_reader,health,retention,slow_log,thrash}.py` + `notify/{manager,providers,channels,events,detector,restart}.py` | Dashboard/analytics queries, health checks, log retention, slow-response guard (#221), model-churn thrash report (#190), notification bus with Gotify and Discord providers and spike detection (#110/#111, #683), per-account channel routing, and the restart rule that keeps a router deploy off the operator's phone (#703) |
@@ -403,6 +407,11 @@ starts to feel wrong, re-measure with `uv run pytest -q --durations=0` and re-ta
   never collide. Start those servers with `tests/live_uvicorn.py`:
   `live = await live_uvicorn.start(app)`, connect to `live.port`, then `await live_uvicorn.stop(live)`;
   a test that never reads the number unpacks `server, task, _ = await live_uvicorn.start(app)`.
+  `stop` also takes back the SIGINT/SIGTERM handler uvicorn installed for that server. Left behind, it
+  points at a stopped server whose `should_exit` is `True` — and `sse_starlette` reads exactly that as "the
+  server is shutting down", cancelling every streamed answer that follows into headers with an empty body
+  (#1165). Two overlapping servers leak it without any cancellation: the second captures the first's
+  handler and hands it back when it stops.
   **Do not pick a port yourself**: binding `0`, reading the number, closing the socket and handing
   that number to uvicorn leaves a window another process can take. The failure is not "address in
   use" — uvicorn raises `SystemExit` inside its task, cancelling the loop's other awaits, so the

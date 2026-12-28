@@ -66,12 +66,15 @@ def walk(routes: list[Any], prefix: str = "") -> list[dict]:
         tier = ("admin" if "admin" in found else
                 "user" if "user" in found else
                 "optional" if "optional" in found else "none")
+        # `__name__` for a function endpoint; the class name for an ASGI-object endpoint, which is how
+        # `/mcp` is registered (#1160 passes an `McpEndpoint` instance, and an instance has no `__name__`).
+        endpoint_name = getattr(route.endpoint, "__name__", None) or type(route.endpoint).__name__
         out.append({
             "path": path,
             "methods": sorted(m for m in getattr(route, "methods", ["GET"])
                               if m not in ("HEAD", "OPTIONS")),
             "tier": tier,
-            "endpoint": f"{route.endpoint.__module__}.{route.endpoint.__name__}",
+            "endpoint": f"{route.endpoint.__module__}.{endpoint_name}",
         })
     return out
 
@@ -86,8 +89,8 @@ def pairs(rows: list[dict], tier: str) -> set[tuple[str, str]]:
 
 
 def is_credential_door(path: str) -> bool:
-    """`/v1` and `/tunnel` authenticate a header inside the handler, not through a dependency."""
-    return path == "/tunnel" or path.startswith("/v1")
+    """`/v1`, `/tunnel` and `/mcp` authenticate a header themselves, not through a dependency."""
+    return path == "/tunnel" or path.startswith("/v1") or path.startswith("/mcp")
 
 
 # --------------------------------------------------------------------------- what may be anonymous
@@ -121,6 +124,12 @@ CREDENTIAL_IN_HANDLER: dict[str, str] = {
     "/v1": "the OpenAI-compatible doors read `Authorization: Bearer sk-lr-…` themselves, so the "
            "refusal keeps the OpenAI envelope rather than FastAPI's `detail`",
     "/tunnel": "the tunnel agent socket authenticates its per-server tunnel token on the handshake",
+    # #1160: `/mcp` is a Starlette `Route` whose endpoint is an ASGI object, so no FastAPI dependency
+    # tree exists to walk. `CallerAuth` reads the bearer and asks this router's own `get_current_user`
+    # whether it accepts it — the same check the REST routes run — before any MCP method is handled.
+    "/mcp": "the MCP endpoint reads `Authorization: Bearer lr-admin-…` in its own ASGI wrapper and "
+            "validates it through `auth.deps.get_current_user`; every tool then calls the admin API as "
+            "that account, so this surface grants nothing the token does not already grant",
 }
 
 # Public in structure, but only published when an operator has configured the thing behind it.
