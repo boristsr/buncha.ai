@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import math
 import sys
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from sqlalchemy.exc import TimeoutError as DBPoolTimeoutError
+from starlette.routing import Route
 
 from . import models  # noqa: F401  (registers every table on SQLModel.metadata, which #257's gate compares against)
 from .admin import analytics as admin_analytics
@@ -24,11 +26,13 @@ from .admin import api as admin_api
 from .admin import blacklist as admin_blacklist
 from .admin import channels as admin_channels
 from .admin import keys as admin_keys
+from .admin import mcp_endpoint as admin_mcp
 from .admin import model_capabilities as admin_model_capabilities
 from .admin import model_capacity as admin_model_capacity
 from .admin import model_costs as admin_model_costs
 from .admin import model_params as admin_model_params
 from .admin import models_catalog as admin_models
+from .admin import peering as admin_peering
 from .admin import servers as admin_servers
 from .admin import users as admin_users
 from .admin import virtual as admin_virtual
@@ -39,6 +43,7 @@ from .admin.origin_guard import AdminOriginFloor
 from .auth.session_epoch import ensure_session_epoch
 from .bootstrap import bootstrap_admin
 from .config import Settings, get_settings
+from .coordination import FLEET_LOOPS, claim_leadership, release_leadership, run_as_leader
 from .db import dispose_engine, get_engine, get_session_factory
 from .engine_key_migration import engine_key_migration_loop
 from .logging_config import configure_logging, get_logger
@@ -52,6 +57,9 @@ from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
 from .notify.restart import snapshot_fleet_at_start
+from .peering import routes as peering_door
+from .peering.catalog import open_missing_catalogs
+from .peering.identity import ensure_instance_identity
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.admission_cache import clear as clear_admission_cache
@@ -67,6 +75,11 @@ from .routing.pins import pin_table
 from .routing.prewarm import prewarm_loop
 from .schema_gate import ensure_schema
 from .security_headers import SecurityHeaders
+from .settings_epoch import (
+    ensure_settings_epoch_row,
+    register_settings_write_hooks,
+    settings_reload_loop,
+)
 from .settings_runtime import load_runtime_settings
 from .static_assets import AssetFiles  # #482: the mount that says how long an asset may be kept
 from .tunnel import endpoint as tunnel_endpoint
@@ -158,6 +171,12 @@ async def lifespan(app: FastAPI):
     # kind of object: process state keyed by server id, watched at the session class so no write path can
     # forget to say so.
     register_upstream_write_hooks()
+    # #1176 stage 2: the same class-level-listener discipline for the settings stamp. A write to a
+    # `Setting` row bumps `settingsepoch` inside its own transaction, which is how a second worker
+    # learns that a timeout, a credential or a log level moved in a process it shares no memory with
+    # (#985 §1). On before the first session of this process can write, for #630's reason: a write in
+    # the window before startup finished would otherwise be published with no stamp to announce it.
+    register_settings_write_hooks()
     # Schema lifecycle (#257): startup creates the schema only on an empty database and otherwise
     # verifies what is there, refusing to boot against a schema behind this build. The old
     # unconditional `create_all` could half-apply a release — its tables yes, its columns no — and
@@ -193,6 +212,25 @@ async def lifespan(app: FastAPI):
         # `create_all` has the table and no row, and an absent row is read as "trust nothing",
         # which is correct but misses every admission cache for the life of the instance.
         await ensure_shared_epoch_row(session)
+
+    # #1176 stage 2: the settings stamp beside the other two epochs. Called after
+    # `load_runtime_settings()` because this process has now applied exactly what the rows say, so it
+    # adopts the row's value and its own tick has nothing to reload; a worker that started before
+    # another wrote settings reloads on its first tick instead.
+    await ensure_settings_epoch_row()
+
+    # Peering identity (#1177 stage 1): mint this instance's UUID and ed25519 keypair on first boot.
+    # Before the worker lease, and before any invite can be answered, because the identity is what a
+    # handshake replies with — a router that minted it lazily inside a handshake would date its own
+    # identity from someone else's request.
+    await ensure_instance_identity()
+
+    # The pseudo-server a peer's catalog lives in (#1177 stage 1, part 3). A peer verified before that
+    # commit shipped has a proved identity and no row of its own, and nothing else creates one: the
+    # handshake is the only other caller and it does not re-run by itself. This sweep is what makes an
+    # upgraded database reach the state `docs/peering.md` describes instead of leaving a peer `active`
+    # with no namespace under it.
+    await open_missing_catalogs()
 
     # Gotify provider (#111, #325): always on the bus, deciding per send whether it has a URL and a
     # token to use — so setting either on the Settings page takes effect on the next event instead of
@@ -233,29 +271,61 @@ async def lifespan(app: FastAPI):
         raise
     init_log_queue()
 
+    # #1176 stage 1: claim the fleet-loop leases before yielding, so an operator who reads
+    # `GET /admin/api/v1/workers` the moment `/readyz` is green sees every loop named rather than
+    # whatever the first background claim happened to write by then. A refused claim is not a fault:
+    # another worker owns that loop, and this process's own task stands by and retries on the standby
+    # cadence. With one worker — the only shape #985's guard accepts today — all six are granted.
+    for loop_name in FLEET_LOOPS:
+        if not await claim_leadership(loop_name, worker_id):
+            log.debug("leader_claim_waiting", loop=loop_name, worker_id=worker_id)
+
     # Health checks (§11): probe /v1/models every interval — this also refreshes model
     # discovery (§6.6) and applies the degraded/online rules.
-    health_task = asyncio.create_task(health_check_loop())
-    # Metrics snapshot (§6.3) + RequestLog writer (§9) — both off the hot path.
-    metrics_task = asyncio.create_task(metrics_snapshot_loop(settings.health_check_interval_s))
+    #
+    # #1176 stage 1: the six loops below that act on the *fleet* rather than on this process's own
+    # work run only while this worker holds their named leader lease. With one worker that claim is
+    # always granted, so cadence and the first pass at boot are unchanged; what it buys is that a
+    # second worker cannot probe the same engine twice, deliver the same alert twice, or contend with
+    # itself over `VACUUM` (#985 §2). `log_task` is deliberately not leader-guarded: it drains this
+    # process's own write queue, so parking it behind a lease would strand rows nobody can flush.
+    health_task = asyncio.create_task(run_as_leader("health", worker_id, health_check_loop))
+    # Metrics snapshot (§6.3) — a snapshot from every worker would be last-writer-wins on the
+    # dashboard, which is the arbitrary-number failure #985 measured.
+    metrics_task = asyncio.create_task(
+        run_as_leader("metrics", worker_id,
+                      lambda: metrics_snapshot_loop(settings.health_check_interval_s))
+    )
+    # The request-log writer (§9) is this process's own queue: guarded per worker, not per fleet.
     log_task = asyncio.create_task(log_writer_loop())
     # Retention pruning (§9): bounded RequestLog / ServerMetrics / ResponseState.
-    retention_task = asyncio.create_task(retention_loop())
+    retention_task = asyncio.create_task(run_as_leader("retention", worker_id, retention_loop))
     # Notification bus (#110): delivers queued events to providers and ticks the spike detector.
-    notify_task = asyncio.create_task(notification_loop())
+    notify_task = asyncio.create_task(run_as_leader("notify", worker_id, notification_loop))
     # Upstream-key drain (#247): moves stored engine credentials onto the active engine key, and
     # reports a key id this process cannot read. Its first pass runs at startup, which is what
     # decouples rows written before the split from the session secret.
-    key_task = asyncio.create_task(engine_key_migration_loop())
+    key_task = asyncio.create_task(run_as_leader("engine-keys", worker_id, engine_key_migration_loop))
     # Idle-time pre-warm (#334): warms the fleet's most-used model on a machine that is doing nothing
     # else. Off by default, and a pass asks nothing of an engine until an operator turns it on.
-    prewarm_task = asyncio.create_task(prewarm_loop())
+    prewarm_task = asyncio.create_task(run_as_leader("prewarm", worker_id, prewarm_loop))
     worker_lease_task = asyncio.create_task(worker_heartbeat_loop(worker_id))
+    # #1176 stage 2: this worker's own settings tick. Deliberately not leader-guarded, for the same
+    # reason as the request-log writer: applying settings is work on *this* process, so a worker standing
+    # by on a lease would be a worker ignoring the rows it is serving. It reads one row every 2 s, the
+    # cadence the heartbeat above already keeps.
+    settings_task = asyncio.create_task(settings_reload_loop())
 
-    _state["ready"] = True
-    log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
-    yield
-    _state["ready"] = False
+    # The MCP session manager is opened here rather than by the endpoint's own app: Starlette does not
+    # run the lifespan of a delegated sub-app, and the SDK refuses every request until `run()` has been
+    # entered (`admin/mcp_endpoint.py` answers 503 until then). Closing it as this block unwinds puts the
+    # cut-off at the start of shutdown, before the drain below, so a harness mid-tool-call loses the call
+    # rather than the log flush.
+    async with app.state.mcp_endpoint.run():
+        _state["ready"] = True
+        log.info("startup_complete", data_dir=str(settings.data_dir), scores_restored=seeded)
+        yield
+        _state["ready"] = False
     # The restart pardon set belongs to a running process (#703): this one is finished, and whatever
     # announced the tunnels dropping is already done — uvicorn closes the WebSocket connections
     # before it sends the lifespan shutdown event. Clearing here means no test, and no process that
@@ -272,14 +342,25 @@ async def lifespan(app: FastAPI):
     # `prewarm_load` row (#334 scope 7) rather than vanishing with the task.
     prewarm_task.cancel()
     worker_lease_task.cancel()
+    # Cancelled with the heartbeat, and before the log flush: nothing queues on it, so there is no
+    # drain to wait for — it only reads one row and, when the stamp has moved, applies the rows.
+    settings_task.cancel()
     for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task,
-                 prewarm_task, worker_lease_task):
+                 prewarm_task, worker_lease_task, settings_task):
         try:
             await task
         except asyncio.CancelledError:
             pass
     await flush_logs()
     await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
+    # #1176 stage 1: give the fleet loops back, so the next start claims them immediately instead of
+    # waiting out the lease TTL. Only leases this worker still owns are released — a lease taken over
+    # after a stale heartbeat belongs to whoever took it, and dropping it would hand the same loop to
+    # a third process while that one is running it.
+    for loop_name in FLEET_LOOPS:
+        with contextlib.suppress(Exception):
+            if not await release_leadership(loop_name, worker_id):
+                log.debug("leader_release_skipped", loop=loop_name, worker_id=worker_id)
     # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
     # the interval the next process would otherwise have to re-measure from scratch.
     await snapshot_to_db()
@@ -361,7 +442,7 @@ def create_app() -> FastAPI:
     # `redoc_url=None`: ReDoc is registered below instead of by FastAPI's default, because the default
     # page links Google Fonts. That one link is the difference between the CSP exemption this ticket
     # grants covering one CDN and covering two hosts (#281: the exemption narrows to jsdelivr alone).
-    app = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan,
+    app = FastAPI(title=settings.app_name, version="0.2.1", lifespan=lifespan,
                   docs_url="/docs", redoc_url=None)
 
     # Request-body floor for the admin surfaces (#600): mounted first, so it is the innermost layer and the
@@ -528,12 +609,29 @@ def create_app() -> FastAPI:
     app.include_router(admin_model_params.router)  # per-model generation defaults (#150)
     app.include_router(admin_model_capabilities.router)  # declared capability tags (#64)
     app.include_router(admin_analytics.router)
+    app.include_router(peering_door.router)  # the door a peer's router dials (#1177 stage 1)
+    app.include_router(admin_peering.router)  # peer federation (#1177 stage 1)
+    app.include_router(admin_peering.identity_router)  # this router's own identity (#1193)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():
         # `AssetFiles` rather than `StaticFiles`, for one header: the vendored font faces get a year, the
         # CSS and JS keep revalidating (#482). `static_assets.py` is why those two are different answers.
         app.mount("/static", AssetFiles(directory=str(STATIC_DIR)), name="static")
+
+    # MCP on the router's own address (#1160): the admin API's 36 agent tools over streamable HTTP at
+    # `/mcp`, so a harness points at the instance it already knows instead of at a second process beside
+    # it, and the caller's credential is the router's own `lr-admin-…` token rather than a secret the MCP
+    # server holds. `methods=["POST"]` is the only verb with something to do here: stateless mode gives a
+    # server-to-client request nowhere to land, so a GET would hold open a stream this router can never
+    # fill (measured: it hangs until the client gives up), and DELETE ends a session id the endpoint does
+    # not issue. A `Route` with an ASGI endpoint rather than a `Mount`: Mount's regex needs a trailing
+    # slash (`/mcp/{path}`), and every MCP client asks for `/mcp` exactly. `include_in_schema=False`
+    # because it is not a REST route — `/openapi.json` documents the surface these tools call, and an
+    # agent that wants the tools reads `docs/mcp.md` or asks the server itself with `tools/list`.
+    app.state.mcp_endpoint = admin_mcp.McpEndpoint(app)
+    app.router.routes.append(Route(admin_mcp.MCP_PATH, endpoint=app.state.mcp_endpoint,
+                                   methods=["POST"], include_in_schema=False))
 
     # OpenTelemetry export (#685, ruled option C 2026-12-20). Installed here rather than in the lifespan
     # for one hard reason: the FastAPI instrumentor resolves the global tracer and meter providers the

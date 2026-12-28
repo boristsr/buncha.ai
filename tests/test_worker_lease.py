@@ -57,6 +57,30 @@ def test_second_process_is_refused_and_release_frees_the_lease():
     _clear_lease()
 
 
+def test_the_refusal_names_what_is_shared_and_what_is_not():
+    """#1176 item 7: the guard's reason moves, so the sentence has to carry both halves of it.
+
+    #1176's first two stages already share state the original refusal implied was impossible — the
+    registry, the six fleet-loop leases, the settings stamp, #839's admission-cache stamp — while the
+    queue, the slot counters and the residency memory remain per-process. A refusal that names only the
+    first half invites an operator to lift `uvicorn --workers` into N × `max_concurrent` on one engine;
+    one that names only the second keeps them waiting on work that has landed. The message therefore
+    states both lists and points at the inventory, and this test is what stops it drifting.
+    """
+    _clear_lease()
+    asyncio.run(claim_worker_lease(worker_id="w1", pid=44001, hostname="host-d"))
+    with pytest.raises(WorkerAlreadyRunningError) as got:
+        asyncio.run(claim_worker_lease(worker_id="w2", pid=44002, hostname="host-e"))
+    message = str(got.value)
+    for phrase in ("worker registry", "leader lease", "settings", "#839"):
+        assert phrase in message, f"the refusal must name the state it shares, missing {phrase!r}"
+    for phrase in ("queue", "slot", "max_concurrent", "single-model", "residency", "tunnel"):
+        assert phrase in message, f"the refusal must name what still binds it, missing {phrase!r}"
+    assert "docs/deployment.md" in message, "and say where the full inventory is"
+    assert asyncio.run(release_worker_lease("w1")) is True
+    _clear_lease()
+
+
 def test_a_stale_lease_from_a_crashed_worker_can_be_taken_over():
     _clear_lease()
     old = utcnow() - timedelta(seconds=120)

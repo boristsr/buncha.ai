@@ -3,6 +3,20 @@
 **A powerful AI router in front of all your inference servers — one API endpoint for every model,
 with priorities and pooling built for friends and groups to share hardware.**
 
+- Open-source AI router
+- Designed for locally hosted AI
+- Any inference engine: llama.cpp, oMLX, Strata, Basalt
+- API compatibility: OpenAI & Anthropic
+- Supports text, images, audio, decision models
+- Multi-user: pool and share servers and models with friends
+- Virtual models: pool models and servers under one name so apps go to whatever is available
+- Powerful web UI: configure it all, usage analytics, leaderboards and more
+- User management: signup controls, invite codes, admin approval
+- Configure it with agents: a REST API, an MCP server at `/mcp`, and a CLI (`buncha`)
+- Up to 6× faster multi-agent workflows on single-concurrency servers
+- Owner Priority: your servers serve you first, you only share idle capacity
+- Key Priorities: background jobs don't starve your agents or chat bots
+
 buncha.ai is an async FastAPI reverse proxy in front of your OpenAI-compatible engines — LM Studio,
 oMLX, vLLM, llama.cpp, Strata, and others. It exposes the OpenAI-compatible `/v1` API and the
 Anthropic Messages API on one address, and handles routing, priorities, load balancing, private
@@ -72,8 +86,12 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   multipart and binary bodies are forwarded byte-for-byte.
 
 **Admin and monitoring**
-- Server-rendered admin panel (Jinja2, no JS framework): dashboard, servers, keys, users, virtual
-  models, model costs, analytics, and settings.
+- Server-rendered admin panel (Jinja2, no JS framework): dashboard, servers, peers, keys, users,
+  virtual models, model costs, analytics, and settings.
+- A federated peer's catalog row is marked **federated peer** on the Servers page and edited on the
+  Peers page: its name is the peer's handle, its address is the peer's own URL, and removing the
+  federation is a Peers-page act, so the machine card prints those two values read-only and offers
+  no delete.
 - Every user can register servers and client keys and see their own analytics: request volume,
   per-key / per-server / per-model usage, latency and error breakdowns, and cache and warm-model
   effectiveness.
@@ -84,7 +102,12 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   name.
 - Full REST admin API (`/admin/api/v1`), JSON/YAML config export and import, first-boot seeding from
   `config.yaml`, and a bundled **MCP server** that exposes the admin API as agent tools
-  ([`docs/mcp.md`](docs/mcp.md)).
+  ([`docs/mcp.md`](docs/mcp.md)). The router serves those tools on its own port at **`/mcp`** (#1160),
+  authenticated with the caller's own admin API token, so a harness points at the instance it already
+  knows; the standalone `buncha-ai-mcp` process stays available when you want a separate MCP port and
+  inbound token (#272). A **`buncha` command line** installs on your own machine to sign in, manage
+  keys and API tokens, and launch OpenCode, Pi or Codex against the router
+  ([`docs/cli.md`](docs/cli.md)).
 
 **Security and hygiene**
 - argon2id passwords; client keys, tunnel tokens, and admin API tokens stored only as hashes;
@@ -112,13 +135,17 @@ chmod 600 buncha.env
 docker volume create buncha-ai-data
 docker run -d --name buncha-ai --restart unless-stopped \
   -p 8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 timeout 150 bash -c 'until docker inspect -f "{{.State.Health.Status}}" buncha-ai 2>/dev/null | grep -q healthy; do sleep 2; done'
 docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time admin password
 ```
 
 Sign in at `http://localhost:8000` — or `http://<machine's-IP>:8000` from another machine — as
 `admin` with that password. Port 8000 taken? Change the *left* side of `-p 8000:8000`.
+`:stable` is the latest *release* — it moves only when a release is cut (`:latest` is the gated
+`main` line and `:dev` the pre-release one; channel table:
+[`docs/deployment.md`](docs/deployment.md) §5). It first appears with the release cut after #1187 —
+until then, pull the newest version tag (`:v0.2.1` at the time of writing).
 **More detailed quickstart:** [`docs/quickstart-http.md`](docs/quickstart-http.md) — the full
 guide, Compose variant included.
 
@@ -138,7 +165,7 @@ chmod 600 buncha.env
 docker volume create buncha-ai-data
 docker run -d --name buncha-ai --restart unless-stopped \
   -p 127.0.0.1:8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 cat > Caddyfile <<EOF
 router.example.com {
     reverse_proxy 127.0.0.1:8000
@@ -198,7 +225,7 @@ or `data/config.yaml` on first boot.
 Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
-pyproject.toml            # uv workspace root (members: packages/router, packages/tunnel, packages/mcp)
+pyproject.toml            # uv workspace root (members: packages/router, packages/tunnel, packages/mcp, packages/cli)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
 Dockerfile.tunnel         # tunnel agent image
 docker-compose.yml        # the buncha service; TLS belongs to whatever you put in front
@@ -209,6 +236,8 @@ packages/
   tunnel/                 # inference-server agent (importable as buncha_ai_tunnel)
   mcp/                    # MCP server wrapping the admin API as agent tools
     src/buncha_ai_mcp/    #   36 agent tools + a REST client for the admin API
+  cli/                    # the `buncha` command line (importable as buncha_ai_cli) — installs on a
+    src/buncha_ai_cli/    #   user's machine, not on the server, on the MCP package's API client
 tests/
 data/                     # SQLite (WAL) + config.yaml (gitignored)
 ```
@@ -221,6 +250,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Authentication model: [`docs/authentication.md`](docs/authentication.md)
 - Admin REST API: [`docs/admin-api.md`](docs/admin-api.md)
 - MCP server: [`docs/mcp.md`](docs/mcp.md)
+- The `buncha` command line: [`docs/cli.md`](docs/cli.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)
 - Anthropic Messages API (`/v1/messages`): [`docs/anthropic.md`](docs/anthropic.md)
 - Adding engines, protocols, and strategies: [`docs/extensibility.md`](docs/extensibility.md)
@@ -232,6 +262,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Self-hosting with Compose, plain HTTP: [`docs/self-host-http.md`](docs/self-host-http.md)
 - Self-hosting with Compose and Caddy TLS: [`docs/self-host-https.md`](docs/self-host-https.md)
 - Connecting your own inference server: [`docs/tunnel-agent.md`](docs/tunnel-agent.md)
+- Peering with another router: [`docs/peering.md`](docs/peering.md)
 - Worked examples: [`docs/examples/README.md`](docs/examples/README.md)
 - Security and hardening: [`docs/security.md`](docs/security.md)
 - Load-testing a live router: [`scripts/loadtest/README.md`](scripts/loadtest/README.md)

@@ -97,6 +97,11 @@
       {% if user %}
         <a href="/">{% trans %}Dashboard{% endtrans %}</a>
         <a href="/servers">{% trans %}Servers{% endtrans %}</a>
+        {# #1203: a peer sits beside Servers because it is the other kind of machine this router takes
+           models from — one you host, one somebody else hosts. It stays in the signed-in block rather
+           than the admin block: an account opens its own federations, and `GET /peers` answers a normal
+           user their own rows only. #}
+        <a href="/peers">{% trans %}Peers{% endtrans %}</a>
         <a href="/keys">{% trans %}Keys{% endtrans %}</a>
         {# #347: the two credentials an account hands out are adjacent because they are the two things
            an account is asked for — a client key for inference clients, an agent token for a program

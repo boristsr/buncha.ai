@@ -127,6 +127,48 @@ def _release_server_names():
         con.close()
 
 
+def _fold_wal(db: str) -> tuple[int, int]:
+    """Fold a database's write-ahead log into the main file: `(busy, pages_left_in_log)`.
+
+    A plain sqlite3 connection in autocommit, so this leaves nothing open when it returns — that is the
+    whole point of it, since a pooled async connection is what holds a read mark. Best-effort by design:
+    a reader somebody is still holding is that holder's business, and a fold that cannot finish must not
+    fail the suite. `(-1, -1)` means the file was not a database this could checkpoint.
+    """
+    con = sqlite3.connect(db, timeout=5.0)
+    try:
+        busy, pages = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[:2]
+        return int(busy or 0), int(pages or 0)
+    except sqlite3.Error:  # pragma: no cover - DB-less unit tests have no file to fold
+        return -1, -1
+    finally:
+        con.close()
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _fold_the_write_ahead_log():
+    """Fold the suite's log at every module boundary (#1182).
+
+    #148's isolation gives the whole session one file-backed database, and nothing on the write path
+    folds its log, so frames from every module's writes stay in `-wal` until the file is tens of
+    megabytes. Measured on the quick set: `wal_checkpoint(TRUNCATE)` reported busy after 26 module
+    boundaries with the log between 396 and 4,544 pages. The module that pays for it is
+    `tests/test_retention_compact.py`, because #716's job folds the log before it measures — a fold over
+    a log that size is slow enough to overlap a pooled read or a background loop's write, so it returns
+    busy, the job answers `readers_open`, and the route test's shutdown dies on `database is locked`.
+    `readers_open` is the right answer for a router with an open reader; it is the wrong answer for a
+    test that only needs to know what a *quiet* database looks like.
+
+    Folding at the boundary keeps each module's log the size of that module's work, which is what those
+    tests measure. It belongs here rather than in the retention file because the growth is the suite's,
+    and any module that folds the log or measures the file inherits it.
+    """
+    yield
+    db = os.path.join(DATA_DIR, "buncha_ai.db")
+    if os.path.exists(db):
+        _fold_wal(db)
+
+
 def _reset_runtime_settings() -> None:
     """Put the live `Settings` object back to what a fresh boot would carry (#1019).
 
@@ -207,6 +249,8 @@ async def _fresh_world() -> None:
     from buncha_ai.routing.prewarm import reset as reset_prewarm
     from buncha_ai.routing.residency import residency_planner
     from buncha_ai.routing.scheduler import scheduler_registry
+    from buncha_ai.settings_epoch import clear as clear_settings_epoch
+    from buncha_ai.settings_epoch import register_settings_write_hooks
     from buncha_ai.worker_lease import reset_local_leases
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
@@ -239,6 +283,11 @@ async def _fresh_world() -> None:
     # longer exist, and one test file's live client should not outlive it.
     await close_upstream_clients()
     register_upstream_write_hooks()  # #529: class-level and process-wide, same reason as #630's
+    # #1176 stage 2: the settings stamp's hooks are class-level too, and this process's belief in the
+    # shared row has to go with the schema — a test that starts after another module's lifespan must not
+    # think it has applied an epoch the new file's row does not hold.
+    clear_settings_epoch()
+    register_settings_write_hooks()
     reset_prewarm()  # #334: the pre-warm's decline memo is keyed by server id, and ids restart too
     reset_local_leases()  # #985: the workerlease row goes with the schema; drop the local holder map too
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache

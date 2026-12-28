@@ -42,19 +42,20 @@ Paste `deploy/compose.ghcr.yml` and change two lines:
 ```yaml
 services:
   router:
-    image: ghcr.io/OWNER/buncha-ai:v0.2.0
+    image: ghcr.io/OWNER/buncha-ai:v0.2.1
 ```
 
 - `OWNER`: the GitHub account publishing the images.
-- Tag: one that exists in the registry. Releases publish `v0.2.0`, `v0.2`, and `latest`. Check:
+- Tag: one that exists in the registry. Releases publish `v0.2.1`, `v0.2`, and `stable` (#1187). Check:
 
   ```bash
   curl -s -H "Authorization: Bearer <classic read:packages token>" \
     https://ghcr.io/v2/<owner>/buncha-ai/tags/list | head -c 400
   ```
 
-`latest` is fine for a test box. Pin a version for anything you care about: `latest` makes "which
-build is running" unanswerable and lets a redeploy change the code silently.
+`stable` is the release line — the tag for a box you care about. A test box can ride `:latest`
+(gated `main`, #943) or `:dev`. Pin a version tag for anything that must never move on its own: a
+moving tag makes "which build is running" unanswerable and lets a redeploy change the code silently.
 
 Leave `volumes:`, the `${NAME}` environment references, and the rest unchanged; the file's comments
 explain them, including why there is no `ports:` or `healthcheck`.

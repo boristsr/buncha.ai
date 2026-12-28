@@ -34,7 +34,12 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.main import app as router_app
 from buncha_ai.models import ClientKey, ConnectMode, KeyPriority, RequestLog, Server, ShareScope, User
 from buncha_ai.proxy.discovery import discover_server
-from buncha_ai.proxy.router import _extract_cached_tokens, _strip_usage_event, _usage_pair
+from buncha_ai.proxy.router import (
+    _extract_cached_tokens,
+    _sse_relayed_boundary,
+    _strip_usage_event,
+    _usage_pair,
+)
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 
@@ -286,6 +291,39 @@ def test_strip_usage_event_keeps_content_bearing_usage():
     # client's own reporting (its own stream_options) and passes through untouched.
     chunk = b'data: {"choices":[{"delta":{"content":"x"}}],"usage":{"total_tokens":1}}\n\n'
     assert _strip_usage_event(chunk) == chunk
+
+
+# --------------------------------------------------------------------------- event boundary (#1154)
+# The keep-alive comment may only be written where an SSE event has ended. Written inside a
+# half-written `data:` line, its newline closes that line and its blank line dispatches the
+# incomplete event, so the client gets invalid JSON where it expected a chunk.
+def test_relayed_boundary_is_a_blank_line():
+    tail, at_boundary = _sse_relayed_boundary(b'data: {"choices":[{"delta":{"content":"Hi"}}]}\n\n', b"")
+    assert at_boundary is True
+    assert tail == b"\n\n"
+
+
+def test_relayed_boundary_is_false_mid_line():
+    _, at_boundary = _sse_relayed_boundary(b'data: {"choices":[{"delta":{"tool_ca', b"")
+    assert at_boundary is False
+
+
+def test_relayed_boundary_spans_two_chunks():
+    # The blank line can arrive as a chunk of its own: neither half is a boundary alone.
+    tail, at_boundary = _sse_relayed_boundary(b"data: x\n", b"")
+    assert at_boundary is False
+    _, at_boundary = _sse_relayed_boundary(b"\n", tail)
+    assert at_boundary is True
+
+
+def test_relayed_boundary_reads_crlf():
+    # llama.cpp and several proxies write CRLF, and its blank line is a boundary too.
+    tail, at_boundary = _sse_relayed_boundary(b"data: x\r\n\r\n", b"")
+    assert at_boundary is True
+    tail, at_boundary = _sse_relayed_boundary(b"data: x\r\n", b"")
+    assert at_boundary is False
+    _, at_boundary = _sse_relayed_boundary(b"\r\n", tail)
+    assert at_boundary is True
 
 
 # --------------------------------------------------------------------------- injection end to end

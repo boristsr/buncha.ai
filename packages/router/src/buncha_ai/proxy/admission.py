@@ -46,6 +46,10 @@ SWAP_COOLDOWN = "swap_cooldown"  # #333: serving this would mean a swap the cool
 AVAILABILITY = "availability"  # #99: the server's availability mode blocks that model
 PROTOCOL = "protocol"  # #192: that server's wires do not speak this request's dialect
 NOT_ADVERTISED = "not_advertised"  # no row for that model id: nothing advertises it
+# #1186's ruling: a federated host is a candidate only for a caller that named its `<handle>/` prefix.
+# A row exists and advertises the id; the request did not ask for that peer, so the exclusion is stated
+# rather than left as "nothing has this model".
+PEER_UNNAMED = "peer_unnamed"
 OFFLINE = "offline"  # #32/#33: degraded, disconnected, or switched off by hand. #938: the hand switch
 # writes `offline(disabled)` — the code stays one, so the note's grouping is untouched, and the gate that
 # fired rides in parentheses beside it.
@@ -72,8 +76,8 @@ CANCELLED = "client_cancelled"
 # declined it". Within a reason, server ids ascending.
 _ORDER: tuple[str, ...] = (
     CAPABILITY, ROUTE, GAP_MEMORY, LOAD_FAILED, SWAP_COOLDOWN, AVAILABILITY, PROTOCOL,
-    NOT_ADVERTISED, OFFLINE, TRIPPED, OWNER_PARKED, NOT_SHARED, BLACKLISTED, QUEUE_FULL, WARMING,
-    QUEUE_TIMEOUT, REQUEST_TIMEOUT, SERVER_OFFLINE, CANCELLED,
+    PEER_UNNAMED, NOT_ADVERTISED, OFFLINE, TRIPPED, OWNER_PARKED, NOT_SHARED, BLACKLISTED, QUEUE_FULL,
+    WARMING, QUEUE_TIMEOUT, REQUEST_TIMEOUT, SERVER_OFFLINE, CANCELLED,
 )
 _RANK = {reason: i for i, reason in enumerate(_ORDER)}
 

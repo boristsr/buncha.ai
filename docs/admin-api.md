@@ -30,7 +30,10 @@ The admin API answers errors as `{"detail": "..."}`, never the OpenAI envelope.
 
 If you would rather drive the router through **MCP tools** than raw HTTP calls, the router
 also ships an [MCP server](mcp.md) that wraps this exact API as agent tools — see
-[docs/mcp.md](mcp.md).
+[docs/mcp.md](mcp.md). It is served on this same port at **`POST /mcp`** (#1160) with the bearer this
+API takes, so a tool call is answered by the routes below as the caller's own account. `/mcp` is
+deliberately **not** in `/openapi.json`: it is not a REST route, and an agent that wants the tool list
+asks the server itself with `tools/list`.
 
 ---
 
@@ -1286,6 +1289,30 @@ account may use: `GET /admin/api/v1/config/account`,
 
 **Which build is answering** (admin only, #464) — `GET /admin/api/v1/build`.
 
+**Which workers are serving** (admin only, #1176) — `GET /admin/api/v1/workers`.
+
+**Peers** (#1177 stage 1) — `GET /admin/api/v1/peers`, `POST /admin/api/v1/peers` (the peering code is
+shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{peer_id}`,
+`POST /admin/api/v1/peers/{peer_id}/rotate-code` (shown once; supersedes the old code),
+`POST /admin/api/v1/peers/{peer_id}/remote-code` (stores the code *their* router minted for us; never
+echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
+`DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
+code, and tombstones the server row its catalog lives in). A verified peer is therefore a server on the
+Servers page as well as a peer row here (#1177 part 3). `PATCH` takes `state` as `paused`,
+`active`, or `invited` — the last only to undo a pause on a peer that has never handshook,
+owner-only (#1204). Owner-or-admin, with the narrowing rule applied: an administrator may
+pause and delete but may
+not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
+Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
+`GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin
+credential at all. To read **this router's own** instance id, public key and fingerprint beside the
+peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
+`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md). Every route here is
+also an MCP tool (#1201) — `list_peers`, `get_peer`, `create_peer`, `update_peer`, `rotate_peer_code`,
+`store_peer_code`, `handshake_peer`, `delete_peer` — so an agent holding one admin token can invite a
+router, paste its code, run the handshake and revoke the relationship without leaving the MCP surface
+([`docs/mcp.md`](mcp.md)). The peering code appears only in the create and rotate answers there too.
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope: the key resolves **every**
@@ -1383,6 +1410,101 @@ Everything else — `traffic_spike`, signup and login storms, `user_registration
 
 Delivery uses one provider on the bus (`notify/channels.py::AccountChannelsProvider`); each channel's
 failure is caught separately. Page equivalent: the **Notification channels** card on Profile.
+
+### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
+
+A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
+opens that row (`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
+own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
+full id (#1186). The catalog behind that row is read at the peer's **catalog door**
+(`GET /peering/v1/catalog`), not at its `/v1/models`, because a router's wire listing includes what it
+federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document). The door answers the
+inviting account's **own** hosted models, so a machine another account shared publicly is not exported
+to a peer without its owner's agreement (#1196).
+[`docs/peering.md`](peering.md) is the document for the whole model — identity, the
+handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
+why every peer must be reachable at a plain HTTPS address today.
+
+The peering code is an **invite secret, not a wire credential**: `/v1` resolves a bearer among this
+router's client keys and a peer has none there, so a peer holding our code is refused `401` and cannot
+route our models yet (#1198; **#1199** rules the credential that will, and at what queue priority).
+
+- `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
+- `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
+  `peering_code` **once**. The row is `state: invited`, and an invited peer routes nothing.
+  `handle` must be a slug and must not shadow a live server name, a live username (folded, #677), or
+  another live peer — `<handle>/<model>` shares the prefix namespace that eligibility resolves
+  server-first (#207), so a conflict answers `409`. It answers the other way too: a server
+  registration, a rename, a name the router invents, and a new account username each refuse a handle a
+  live peer holds, so the window between inviting and verifying cannot be filled by another machine.
+  `base_url` must be `https` and must pass the same
+  SSRF guard a direct-mode engine URL faces (#284, #275); a trailing `/` is stripped.
+- `GET /peers/{peer_id}` — one peer. `PeerOut` answers what this side asked for (handle, address,
+  state) and what the other side has proven (`remote_instance_id`, `remote_public_key`,
+  `remote_key_fingerprint`, `verified_at`). A peer with nothing proven is an invite waiting, not an
+  error, so both halves are always present and the second is simply empty. Neither peering code is **in**
+  this response: `peering_code_present` and `peering_code_expires_at` say whether ours is live,
+  `remote_code_present` says whether theirs has been pasted, and `challenge_pending` says whether a
+  nonce is outstanding — which is how "did their router call me back?" is answered without a log.
+  `last_error` holds the sentence the last handshake failed on.
+- `PATCH /peers/{peer_id}` `{display_name?, base_url?, state?}` — an absent field changes nothing
+  (#243). `state` accepts only `paused` and `active`; `invited` and `pending` belong to the handshake
+  (`400` for any other). `active` further requires a peer that has proved its identity
+  (`remote_instance_id` and `verified_at`), so resuming an invite that never handshook answers `400`
+  and leaves the row `paused` — the handshake is the only path into `active`. The peer's server row
+  follows this write: a pause takes it out of rotation and releases work waiting on it (#406), a resume
+  puts it back — creating the row if an upgraded database left this peer without one — a re-point moves
+  its dial target, and a new label is copied onto it.
+- `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
+  working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
+  handshake.
+- `POST /peers/{peer_id}/remote-code` `{code}` — paste the peering code **their** router minted for us,
+  so our own dial has something to carry. Stored encrypted rather than hashed, because unlike our own
+  code it has to be put on the wire (#247's envelope, the same reason a server's engine key is). The
+  value is not echoed back; the answer is `PeerOut` with `remote_code_present: true`. Owner only.
+- `POST /peers/{peer_id}/handshake` — start the exchange: dial their router, present our identity,
+  verify what they sign back, and record it. Needs `remote-code` pasted first (`400` without it), and
+  re-checks the address at dial time rather than trusting the invite's value (#284). A refusal leaves the
+  state where it was and writes `last_error`: `502` when their router refused or did not answer, `400`
+  when our own address is what was refused, `409` when a live server already answers to the handle and
+  the peer therefore has no namespace to publish under. A verified answer opens the peer's server row in
+  the same commit as the proof, so an `active` peer always has somewhere to route. Owner only.
+- `DELETE /peers/{peer_id}` (`204`) — tombstones. The handle becomes reusable, as a deleted server's
+  name is, and both peering codes are destroyed rather than left stored: a dead relationship must not
+  still be dialable in either direction. An outstanding nonce goes with them, and so does the peer's
+  server row: tombstoned through the ordinary server path (§16.8), which drops its model rows, share
+  grants and dial credential while request history keeps its attribution.
+
+**Own identity** (`/peering/identity`, #1193) — `GET /peering/identity` answers `instance_id`,
+`public_key`, `fingerprint` and `created_at`: what a peer sees when it handshakes with this box.
+§8 of that document's first trust step is two operators comparing fingerprints on two screens, and
+until this route existed only the peer's half of that pair was readable from here. Router-wide (one
+identity per box, §2), gated by the same sign-in as `GET /peers`; the private half is not a field on
+the response model, which is the schema's answer rather than a docstring's. The Peers page shows
+`instance_id`, `fingerprint` and `created_at` on it as well (#1206), read from the same helper as this
+route, so the console and the door cannot print two different fingerprints for one identity.
+
+**Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
+The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
+and so does re-pointing `base_url`, minting a peering code, storing the other router's code, or dialing
+it with this router's identity — those five are the owner's alone, for #822's reason that no surface
+mints a credential as another account, and because who this router trusts is not an administrator's call
+to make for someone else. A stranger's refused write leaves the row standing, which
+`test_cross_account_refusal.py` now checks for these six routes.
+
+**The peer's server row** is an ordinary card on the Servers page, and most of that card's controls
+work on it: availability, sharing, priority, and the engine-key field, which is where the peer's
+client key goes — the credential the peer's own router accepts on its `/v1` door. Three writes are
+refused with `409`, because the `peer` row owns those facts and two spellings of one namespace root
+would resolve differently on the wire: renaming the row, re-pointing its address, and deleting it on
+its own (a lone tombstone would leave an `active` peer with no catalog, and the boot repair would bring
+the row back). Each refusal names the peer's own route instead. The two engine-address guards (#284, #289) visit
+a peer's row like any other direct row: federation is not an SSRF exemption.
+
+**This router's own identity** is minted at boot into `instanceidentity` — an instance UUID and the
+ed25519 key that proves it (#129 §2.1: a UUID alone is a claim). Its private half rides #247's envelope,
+so it appears in the key-rotation census and the drain on `/engine-keys` beside a server's engine key and
+a notification token (#325's rule that the census must be true of every secret this router holds).
 
 ### Virtual models (`/virtual`)
 - `POST /virtual` `{name, strategy(any|preferred_order|fastest|custom), entries:[model ids], params?, share_scope, share_user_ids}`.
@@ -1865,7 +1987,7 @@ Both are scoped like server CRUD: an admin sees every server, a normal user only
 
 `GET /admin/api/v1/build` answers the question every other surface leaves open: **which build of this
 router is answering**. It exists because the question used to be unanswerable from outside the host.
-`/openapi.json` reports the product version, which sits at `0.2.0` across pushes because a
+`/openapi.json` reports the product version, which sits at `0.2.1` across pushes because a
 release number is not a revision; `/healthz` answers `{"status":"ok"}`; and the one place the revision
 did live was an OCI label readable by `docker image inspect` — on the host, which a Coolify container
 does not give anyone. Dating a deploy meant reading the request ledger sideways, looking for a field only
@@ -1925,6 +2047,57 @@ Where the stamp comes from, and how to write your own: `docs/deployment.md` § *
 A Change Request's "version the box answers now" line quotes `commit_display` (or `image_version`) from
 this route, not the tag the platform was told to pull — a tag is what was asked for, the stamp is what
 is serving.
+
+### Which workers are serving (`/workers`) — admin only (#1176)
+
+`GET /admin/api/v1/workers` answers the two questions a multi-worker deployment is built on, without a
+shell on the box: **which processes are live**, and **which of them is allowed to run each fleet loop**.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
+```
+
+```json
+{"workers": [{"worker_id": "6f1c…", "pid": 41, "hostname": "router", "started_at": "2026-12-27T20:11:04Z",
+  "heartbeat_at": "2026-12-27T20:19:46Z"}],
+ "live_workers": 1,
+ "leaders": [{"name": "health", "holder": "6f1c…", "pid": 41, "hostname": "router",
+   "acquired_at": "2026-12-27T20:11:04Z", "heartbeat_at": "2026-12-27T20:19:44Z", "leading": true}],
+ "multi_worker_supported": false,
+ "settings_epoch": 7, "settings_applied_epoch": 7, "settings_reload_interval_s": 2.0}
+```
+
+- `workers` is the registry: one row per process still heartbeating, aged out after 30 s of silence so a
+  process killed without a shutdown stops being counted. `live_workers` is what every per-worker budget
+  divides by once multi-worker is supported; today it is 1 for any router that booted.
+- `leaders` has one row per fleet loop — `health`, `metrics`, `retention`, `notify`, `engine-keys`,
+  `prewarm` — naming the worker currently entitled to run it and whether that worker is still refreshing
+  its lease. `leading: false` means the holder's heartbeat has gone stale and the loop is up for grabs.
+  A loop that acts on the *fleet* in every worker is #985 §2's duplication: N copies of each alert, N
+  probes per machine, and compaction contending with itself. Two loops are the ruled exception, in the
+  next bullet and the one after: work on the process itself, which no lease can do on another worker's
+  behalf.
+- The request-log writer is deliberately absent from `leaders`. It drains this process's own queue, so
+  parking it behind a lease would strand rows no other worker can flush. The notification queue is
+  likewise still per-process, so a worker that is not leading `notify` queues events it cannot deliver
+  itself — #1176's later stages share that queue; the lease only stops a delivered event being delivered
+  twice.
+- The **settings tick** (#1176 stage 2) is the second exception, for the same reason: applying settings is
+  work on the process that has to obey them, so a worker standing by on a lease would be a worker ignoring
+  the rows it is serving. Every worker reads the stamp below on its own tick and re-reads the settings
+  document when it has moved — including the rows another worker deleted, which restore to their
+  env value there too.
+- `multi_worker_supported` is `false` while the singleton lease refuses a second process against this
+  database (`docs/deployment.md` § *Multi-worker deployments are refused at startup*). It is stated rather
+  than implied so a caller reading one leader row after a failed `uvicorn --workers 3` is told the second
+  worker never started, instead of being shown a coordination state that looks healthy.
+- `settings_epoch` is the shared settings stamp and `settings_applied_epoch` is what **this** worker — the
+  one answering — has applied (#1176 stage 2). Together they answer the question a stale worker raises:
+  *"has my Save reached this process?"* `applied` behind `epoch` means it has not yet, and resolves within
+  `settings_reload_interval_s` (2 s, the cadence the registry heartbeat already keeps). `null` for the
+  stamp means the row is missing, so every worker reloads its settings every tick until
+  `alembic upgrade head` or a restart puts it back: slow, and the safe reading of a stamp that cannot be
+  asked.
 
 ### Analytics (`/analytics`)
 
@@ -2006,7 +2179,7 @@ All under `/admin/api/v1/analytics/`. Non-admins see only their own scope; admin
   `expired` (#925) or `known`. A refusal row carries `admission_note` (#341): ordered, deduplicated
   `server_id:reason` pairs (reasons include `capability(flags)` #64, `route(source)` #327/#330,
   `gap_memory` #233, `load_failed` #312, `swap_cooldown` #333, `availability` #99, `protocol` #192,
-  `not_advertised`, `offline` / `offline(disabled)` #938, `owner_parked` #292, `not_shared`,
+  `not_advertised`, `peer_unnamed` #1186, `offline` / `offline(disabled)` #938, `owner_parked` #292, `not_shared`,
   `queue_full` #314, `warming` #103, `queue_timeout`, `server_offline`, `client_cancelled` #169/#322),
   cut past 240 characters with `(+N more)`; servers are named by id. A served row carries
   `queue_full_skipped_ids` (#609, masked on another account's row), and a depth refusal carries

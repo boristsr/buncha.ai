@@ -329,7 +329,15 @@ class AdminBodyFloor:
                 # required fields) into a transport error, which is not this guard's business.
                 index = 1
                 return {"type": "http.request", "body": b"", "more_body": False}
-            return {"type": "http.disconnect"}
+            if truncated:
+                return {"type": "http.disconnect"}
+            # The body is replayed and the caller never hung up, so what is left to learn is only whether
+            # they still have. A route that streams its answer asks for exactly that — the MCP endpoint's
+            # SSE response (#1160) listens on this channel and a fabricated disconnect here closed the
+            # stream after the first byte, so the caller got headers and no answer. Forwarding the server's
+            # own channel is what a route without this guard would see, which is the whole point of the
+            # replay: the route must not be able to tell the two paths apart.
+            return await receive()
 
         await self.app(scope, replay_receive, send)
 

@@ -66,12 +66,15 @@ def walk(routes: list[Any], prefix: str = "") -> list[dict]:
         tier = ("admin" if "admin" in found else
                 "user" if "user" in found else
                 "optional" if "optional" in found else "none")
+        # `__name__` for a function endpoint; the class name for an ASGI-object endpoint, which is how
+        # `/mcp` is registered (#1160 passes an `McpEndpoint` instance, and an instance has no `__name__`).
+        endpoint_name = getattr(route.endpoint, "__name__", None) or type(route.endpoint).__name__
         out.append({
             "path": path,
             "methods": sorted(m for m in getattr(route, "methods", ["GET"])
                               if m not in ("HEAD", "OPTIONS")),
             "tier": tier,
-            "endpoint": f"{route.endpoint.__module__}.{route.endpoint.__name__}",
+            "endpoint": f"{route.endpoint.__module__}.{endpoint_name}",
         })
     return out
 
@@ -86,8 +89,15 @@ def pairs(rows: list[dict], tier: str) -> set[tuple[str, str]]:
 
 
 def is_credential_door(path: str) -> bool:
-    """`/v1` and `/tunnel` authenticate a header inside the handler, not through a dependency."""
-    return path == "/tunnel" or path.startswith("/v1")
+    """`/v1`, `/tunnel`, `/mcp` and `/peering/v1` authenticate in the handler, not through a dependency.
+
+    The peering door belongs here rather than in the public allowlist (#1190): its three routes do
+    answer machine-to-machine, but none of them answers a stranger. The handshake routes carry the
+    peering code in the body and the catalog read carries the caller's instance signature in headers,
+    so in both cases there is a credential the handler reads itself and no FastAPI dependency to walk.
+    """
+    return (path == "/tunnel" or path.startswith("/v1") or path.startswith("/mcp")
+            or path.startswith("/peering/v1"))
 
 
 # --------------------------------------------------------------------------- what may be anonymous
@@ -106,6 +116,14 @@ PUBLIC_ROUTES: dict[str, str] = {
     "/readyz": "the readiness probe, public on purpose (#105); it reports draining, not data",
     "/.well-known/security.txt": "the contact file RFC 9116 asks for",
     "/static/{asset}": "CSS, JS and fonts — no user data in them, and no page renders without them",
+    # #1177 stage 1's peering door, machine-to-machine. The credential is the peering code in the body,
+    # not a bearer token, and the door is deliberately **not** under `/admin/api/v1`: an admin token must
+    # not be able to complete a handshake as whoever holds it (#822's objection in another form). Neither
+    # route reads anything beyond the one peer row its code belongs to, and neither routes inference.
+    "/peering/v1/challenge": "a peer's router asks for a nonce; answering needs the peering code this "
+                             "router minted and showed once (#1177 stage 1)",
+    "/peering/v1/handshake": "a peer's router answers that nonce; the same code gates it, and the row "
+                             "moves to `active` only when the signature verifies (#129 §2.1)",
 }
 
 # No FastAPI dependency, because the credential is a header the handler reads itself.
@@ -113,6 +131,18 @@ CREDENTIAL_IN_HANDLER: dict[str, str] = {
     "/v1": "the OpenAI-compatible doors read `Authorization: Bearer sk-lr-…` themselves, so the "
            "refusal keeps the OpenAI envelope rather than FastAPI's `detail`",
     "/tunnel": "the tunnel agent socket authenticates its per-server tunnel token on the handshake",
+    # #1160: `/mcp` is a Starlette `Route` whose endpoint is an ASGI object, so no FastAPI dependency
+    # tree exists to walk. `CallerAuth` reads the bearer and asks this router's own `get_current_user`
+    # whether it accepts it — the same check the REST routes run — before any MCP method is handled.
+    "/mcp": "the MCP endpoint reads `Authorization: Bearer lr-admin-…` in its own ASGI wrapper and "
+            "validates it through `auth.deps.get_current_user`; every tool then calls the admin API as "
+            "that account, so this surface grants nothing the token does not already grant",
+    # #1190: the catalog half of the peering door. The credential is a signature over the caller's own
+    # instance id and a timestamp, verified against the key that peer's handshake proved, because the
+    # peering code is spent on the handshake and expires while a catalog is read every health cycle.
+    "/peering/v1": "the peering door authenticates its own credential in the handler — the peering code "
+                   "in the handshake body (#1177 stage 1), the caller's instance signature in headers "
+                   "for the catalog read (#1190) — and answers 401 for a stranger either way",
 }
 
 # Public in structure, but only published when an operator has configured the thing behind it.

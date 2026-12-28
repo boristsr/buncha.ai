@@ -15,8 +15,9 @@ value decides. Read it before changing a security setting.
 ## 1. Build the images
 
 Most deployments need nothing here: GitHub Actions publishes both images to GHCR from a release tag
-(cutting the tag is the release) and from branch pushes as tag families — `:dev` for `dev`, `:latest`
-for `main`, `:prevstable` for the previous `main` build (§4, §5, `.github/workflows/images.yml`).
+(cutting the tag is the release — it publishes `vX.Y.Z`, `vX.Y` and `stable`, #1187) and from branch
+pushes as tag families — `:dev` for `dev`, `:latest` for `main`, `:prevstable` for the previous
+`main` build (§4, §5, `.github/workflows/images.yml`).
 Build locally only when developing the image or when a deployment cannot reach the registry.
 
 Both images build from the repo root with the same uv workspace:
@@ -623,7 +624,7 @@ so the router needs no front end of its own — deploy the plain HTTP router and
    becomes the build machine on a host nobody can log into, for an architecture that may not match.
    Add the registry under **Deploy → Private Container Registry**: username = the GitHub account
    owning the package, password = a **classic** personal access token with only `read:packages`. Name
-   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.0`), never `latest`, and confirm §5
+   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.1`), never `latest`, and confirm §5
    that the registry has that tag. A token that cannot see a private package yields `unauthorized`,
    surfacing as a deploy that never starts.
 2. **Domain.** In *Domains*, add `https://router.example.com` and set **Internal port** to `8000`
@@ -683,7 +684,7 @@ release.
 
 ```bash
 # Builds Dockerfile.router and Dockerfile.tunnel for linux/amd64 and linux/arm64, and pushes
-# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-tunnel at vX.Y.Z, vX.Y and latest.
+# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-tunnel at vX.Y.Z, vX.Y and stable.
 git tag vX.Y.Z && git push github vX.Y.Z
 ```
 
@@ -715,7 +716,22 @@ curl -s -H "Authorization: Bearer <classic read:packages token>" \
   https://ghcr.io/v2/<owner>/buncha-ai/tags/list
 ```
 
-Release tags publish `vX.Y.Z`, `vX.Y` and `latest` (since #423 fixed the `v` prefix). The publish run
+Release tags publish `vX.Y.Z`, `vX.Y` and `stable` (since #423 fixed the `v` prefix; the moving entry
+became `stable` in #1187 — while a release also moved `latest`, the next merge to `main` silently
+re-pointed it at a non-release build, so the two channels could not both name one tag). The moving
+channels, and who moves them:
+
+| Tag | Moves when | Use it for |
+|---|---|---|
+| `stable` | a `v*` release is cut | users and the quickstarts: the latest release, and nothing between releases ever lands here |
+| `latest` | a gated `main` push | test boxes that want fixes days before a release; PR + `checks / gates`, admin bypass off |
+| `dev` | a `dev` push | the ungated bleeding edge |
+
+A version tag (`vX.Y.Z`) is the pinned form of a release, and `vX.Y` tracks its minor line. `stable`
+exists only from the first release cut after #1187 — until then the registry's newest release tag is
+the closest thing, and the tag-list check below is the witness.
+
+The publish run
 itself verifies both packages' tags after the matrix and fails loudly if only one image landed — a
 red **the registry has both packages** job means half-published, not rolled back; re-run the named
 package/leg. It prefers the repository secret `PACKAGE_READ_TOKEN` (a classic `read:packages` token),
@@ -742,7 +758,10 @@ the agent can be newer than the router that minted the command, so the tunnel pr
 compatible across that gap, and "which build is that GPU box running" is not answerable from the
 command alone. Both are fixable without a redeploy because `tunnel_image` is runtime-editable
 (*Tunnel command & deployment*): pin it for answerability, or point it at your own registry (with a
-host; a reference without one means Docker Hub). The old default,
+host; a reference without one means Docker Hub). Since #1187 the release-owned moving tag is
+`stable`, and one publish run writes the router and the agent together — a deployment that wants the
+agent to move only with releases can set `tunnel_image` to `:stable` and the pair stays
+version-matched. The old default,
 `example-owner/llm-router-agent:latest`, was a Docker Hub name never published under any spelling; a
 command built from it failed its pull and looked like the inference host's fault (#418). The router prints:
 
@@ -900,14 +919,37 @@ exits before `/readyz` becomes ready or any background loop starts. A singleton 
 deleted on clean shutdown. A crashed worker's heartbeat goes stale after 30 s and the next start may
 take over. There is no override.
 
+The refusal sentence names **both** halves of the reason, because the reason is a moving list (#1176
+item 7): what #1176 has already shared across workers — the registry, the six fleet-loop leases, the
+settings stamp, #839's admission-cache stamp — and what still forces one worker, which is the list below.
+An operator who read only the first half would lift `uvicorn --workers` and get N queues, N slot counters
+and N × `max_concurrent` on one engine; one who read only the second would keep waiting on work that is
+already done. `tests/test_worker_lease.py` fails if the sentence stops naming both.
+
 What breaks under N workers:
 
-* **Settings and cached clients are per process.** A saved setting or credential takes effect only in
-  the worker that handled the write; others keep stale values until restart.
-* **Background work runs N times.** Health checks, metrics snapshots, request-log writer, retention,
-  notification bus and pre-warm loop all repeat: alerts delivered N times, engines probed N times,
-  snapshots last-writer-wins; retention's `VACUUM`/checkpoint contends and can report
-  `database is locked`. Boot one-shots (bootstrap admin, config seed, schema check) repeat too.
+* **Settings reach every worker within one tick (#1176 stage 2).** A saved setting or credential used to
+  take effect only in the worker that handled the write, and #529's revision counter — the thing that
+  retires an outbound client built from an old timeout — was per-process too, so an engine credential, a
+  timeout and a log level were true in one process and not in the other with no ceiling on how long that
+  lasted. A write to `setting` now bumps a one-row `settingsepoch` stamp (official migration
+  `a7d3e5b8c2f4_settings_epoch`) **inside its own transaction**, and every worker compares that stamp
+  with what it has applied on its own 2 s tick, re-reading the whole document when they differ: the rows
+  another worker wrote, and the rows it deleted, which restore to their env value here as they do on the
+  process that reset them. #208's pair rule, #277's private-engine
+  guard and #529's revision are re-applied by that reload, so a security knob cannot be off in one process
+  and on in the next for longer than the tick.
+* **Background work would run N times — six of the seven loops are leader-guarded now (#1176 stage 1).**
+  Health checks, metrics snapshots, retention, the notification bus, the engine-key drain and pre-warm
+  each run only while their worker holds that loop's `leaderlease` row, so a second process cannot
+  deliver an alert twice, probe an engine twice, or contend with itself over `VACUUM`. The request-log
+  writer is deliberately not guarded: it drains this process's own queue, so parking it behind a lease
+  would strand rows no other worker can flush. The settings tick (#1176 stage 2) is unguarded for the same
+  reason — applying settings is work on the process that has to obey them, so a worker standing by on a
+  lease would be a worker ignoring the rows it is serving. The notification queue itself is still
+  per-process, so guarding its delivery is not the same as delivering a standby worker's queued events —
+  that belongs to a later stage of #1176. Boot one-shots (bootstrap admin, config seed, schema check)
+  still repeat.
 * **Rate and security budgets multiply by N.** Failed sign-in, `/v1` limits, sign-up budgets,
   key-identify, password re-verification, notification storm limits, realtime socket caps and the
   Argon2 semaphore are per-process. Key-cache and parked-owner windows are per worker too.
@@ -920,9 +962,17 @@ What breaks under N workers:
   one; `:memory:` is a different empty database in each process.
 
 Keep one replica and use a front proxy or a single process for throughput; Path B/C multi-worker work
-is parked in #985. Admission's read-set cache is bounded across processes since #839 (a `cacheepoch`
-row bumps in the same transaction and admission reads it before using a cached entry); the guards
-above remain the reason one replica is supported.
+is #1176, whose first two stages have landed: a `workernode` registry naming every live process, a
+`leaderlease` row per fleet loop (`health`, `metrics`, `retention`, `notify`, `engine-keys`, `prewarm`),
+so those six run in exactly one worker however many are live, and a `settingsepoch` stamp every worker
+follows on its own 2 s tick, so a Save is the settings of every worker and not only of the one that took
+the POST. `GET /admin/api/v1/workers` shows all of it (`docs/admin-api.md` § *Which workers are serving*).
+The guards and admission state above are why the boot refusal stays until that ticket's later stages give
+them a shared home. Two caches are bounded across
+processes already: admission's read-set since #839 (a `cacheepoch` row bumps in the same transaction and
+admission reads it before using a cached entry), and the settings object since #1176 stage 2
+(`settingsepoch` bumps the same way, and each worker's 2 s tick re-reads the document from it —
+`settings_epoch.py`, `tests/test_settings_epoch.py`).
 
 **Upgrading onto the split secrets (#247)** changes no data: stored keys written before the split
 report the session-secret-derived key id and keep reading under it, and `sessionepoch` starts empty
@@ -1037,7 +1087,7 @@ Three surfaces answer "which build is this", and only one is specific:
 | Surface | What it says | Why |
 |---|---|---|
 | `GET /healthz`, `GET /readyz` | `{"status":"ok"}` / `{"status":"ready"}` — nothing else | an unauthenticated caller learns the router is up, not what is running |
-| `/openapi.json` → `info.version` | the **product** release number (`0.2.0`) | coarse on purpose: a schema version, not a revision |
+| `/openapi.json` → `info.version` | the **product** release number (`0.2.1`) | coarse on purpose: a schema version, not a revision |
 | `GET /admin/api/v1/build` | commit, image tag, Actions run, build time, and database Alembic revision | admin credential required |
 
 The split is deliberate: a public build string names the exact vulnerable build to an attacker before

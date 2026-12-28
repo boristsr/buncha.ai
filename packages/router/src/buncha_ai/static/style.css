@@ -16,6 +16,8 @@
   --accent-rgb: 79,140,255;    /* rgba tints derived from --accent */
   --warn: #ffb347;             /* degraded text */
   --virtual: #a78bfa;          /* virtual-model marking (#760): a violet no state family uses */
+  --federated: #22b8cf;        /* a peer's catalog row (#1205): cyan, free of the red/amber/green state
+                                    families and of the violet #760 spends on virtual models */
   --well: #0b0d11;             /* input/code wells: darker than the card */
   --cmd-fg: #d7e0ff;           /* mono text inside the wells */
   --overlay-rgb: 255,255,255;  /* hover/chip fills on top of surfaces */
@@ -44,6 +46,7 @@
     --accent-rgb: 36,86,179;
     --warn: #8a5a09;
     --virtual: #6d28d9;
+    --federated: #0e7490;
     --well: #eef1f5;
     --cmd-fg: #24405f;
     --overlay-rgb: 23,29,38;
@@ -70,6 +73,7 @@
   --accent-rgb: 36,86,179;
   --warn: #8a5a09;
   --virtual: #6d28d9;
+  --federated: #0e7490;
   --well: #eef1f5;
   --cmd-fg: #24405f;
   --overlay-rgb: 23,29,38;
@@ -377,6 +381,18 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   width: 0.8em; height: 0.8em; margin-right: 0.28em;
   vertical-align: -0.1em; flex: none;
 }
+/* #1205: a peer's catalog row on `/servers`. Cyan is the third hue this project rules — the
+   red/amber/green/grey families all mean a health verdict or a sharing decision (#687), and #760
+   spends violet on virtual models — so a row's *provenance* gets a colour no verdict owns. Quiet
+   rather than loud: the chip says where the row came from, not that something is wrong. */
+.tag-federated { background: rgba(34, 184, 207, 0.16); color: var(--federated); }
+/* The chip is a link, because the page that owns the relationship is `/peers`. A chip is not body
+   text, so it takes no underline until it is hovered or focused — and the focus ring is the same
+   2px outline `a.bar-col` uses (#585), because hiding the keyboard path to the page that can pause
+   a federation is how an operator finds out by accident. */
+a.tag { text-decoration: none; }
+a.tag:hover { text-decoration: underline; }
+a.tag:focus-visible { outline: 2px solid var(--federated); outline-offset: 2px; }
 /* #813: the language marker beside the current-language name in the topbar summary. The flag is 4:3
    inside a square icon box (the viewBox insets it at y=2..14), so this box is a touch wider than
    `.roll-icon`'s square to keep the flag at a readable height beside the name. */
@@ -640,6 +656,20 @@ button.link.danger { color: var(--error); }
 .server-card h3 { margin: 0.25rem 0 0; font-size: 1rem; }
 .inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; }
 .inline-form label { flex: 1 1 140px; }
+/* #1203: the peer card's fact rows. Same grid shape as `.stats-more dl` — a term and its value,
+   wrapping to columns at the card's width — because a peer card answers four questions (address,
+   identity, the two codes) and a `<p>` per answer stacks them into prose. The address sits on its own
+   line rather than in the head: it is the one value an operator copies to the other operator's screen,
+   and a `<code>` beside a status chip shrinks to an unreadable host name on a narrow card. */
+.peer-address { margin: 0; font-size: 0.92rem; overflow-wrap: anywhere; }
+.peer-facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.4rem 1rem; margin: 0.6rem 0 0;
+}
+.peer-facts dt { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+.peer-facts dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* One action row per card, the destructive control last, mirroring `.server-actions` (#140). */
+.peer-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.75rem; }
 /* #140: one deliberate action row — secondary buttons on the left, the destructive action
    separated to the right; every card action is a real button with a consistent hierarchy
    (primary = default button styling, secondary = outlined, destructive = red outline). */
@@ -1199,9 +1229,20 @@ main.wide .table-scroll > table.data { width: auto; min-width: 100%; }
   font-size: clamp(2rem, 5.2vw, 3rem); font-weight: 750; line-height: 1.1;
   letter-spacing: -0.02em; margin: 0 0 1rem; text-wrap: balance;
 }
-.landing-lede {
-  font-size: 1.125rem; color: var(--muted); max-width: 640px; margin: 0 0 1.75rem; line-height: 1.65;
+.landing-hero-points {
+  list-style: none; margin: 0 0 1.75rem; padding: 0;
+  display: grid; grid-template-columns: 1fr; row-gap: 0.6rem;
+  font-size: 1rem; line-height: 1.5; max-width: 640px;
 }
+.landing-hero-points li { position: relative; padding-left: 1.25rem; }
+.landing-hero-points li::before {
+  content: "\25B8"; position: absolute; left: 0; color: var(--lp-accent-hot);
+}
+.landing-proof {
+  font-family: var(--lp-mono); font-size: 0.875rem; color: var(--muted);
+  max-width: 640px; margin: 0 0 1.75rem;
+}
+.landing-proof strong { color: var(--lp-accent-hot); font-weight: 600; }
 .landing-actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 2.5rem; }
 .landing-page .btn {
   font-size: 0.9rem; font-weight: 600; padding: 0.65rem 1.25rem; border-radius: 8px;

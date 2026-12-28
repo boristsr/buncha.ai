@@ -34,6 +34,12 @@ VIRTUAL_PATH = "/admin/api/v1/virtual"
 # the route, because the REST behaviour is somebody's script's contract and does not tighten just
 # because an agent found the surface.
 TOKENS_PATH = "/admin/api/v1/tokens"
+# Peer federation (#1177 stage 1), through MCP by #1201: a peer is a relationship with another router,
+# and the six routes around it are the whole flow — invite, paste their code, handshake, read, pause,
+# delete. Without these tools that flow has no agent path at all, which is how the configure-a-server
+# skill stops short of a federation.
+PEERS_PATH = "/admin/api/v1/peers"
+PEERING_IDENTITY_PATH = "/admin/api/v1/peering/identity"
 # #431's floor: no admin API token minted **through MCP** may outlive this many days. `None` was
 # legal over REST and still is — a human's long-lived service credential is theirs to carry,
 # knowingly — but the repo's own operator rule is that an agent-facing token is "scoped and
@@ -94,12 +100,38 @@ class ModelRowNotFound(RuntimeError):
     """
 
 
+class LocalRefusal(ValueError):
+    """A refusal this surface wrote itself, before any route was called (#1167).
+
+    Eight argument shapes are refused without dialling a route: a price call naming no price, a token
+    mint naming no expiry or naming one past #431's 30-day ceiling, a pool edit naming no field, a
+    config document sent as the format its own ``format`` says it is not, a peer edit naming no field,
+    and a peer code paste that is empty (#1201 — storing nothing would leave the handshake to fail
+    later with a sentence about a missing code). Each sentence says what to
+    send instead and that nothing was written, which is what #431's Q2 rules a refusal must carry —
+    so this class exists to be *carried*: the MCP boundary turns it into a `ToolError` the caller
+    reads, rather than the SDK's crash branch, which answers `Error executing tool <name>` and keeps
+    the sentence in the server log.
+
+    It subclasses `ValueError` because that is what these sites already raise and what a caller of
+    `RouterClient` catches today. A `ValueError` from a defect stays a plain `ValueError` and is still
+    reported as a crash, with its traceback — the split that keeps an intended refusal from being
+    mistaken for a bug.
+    """
+
+
 class RouterClient:
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, cache_role: bool = True) -> None:
         self._client = client
         # Which bulk-config route this credential should use, resolved once (#336). `None` means
         # "not asked yet"; the config tools ask on their first call.
         self._is_admin: bool | None = None
+        # #1218: whether that answer may be remembered. `True` is this package's own shape — one
+        # credential per process, so a role cannot change while the token stays the same. The
+        # router-hosted `/mcp` is not that shape: it builds **one** client for the process and
+        # substitutes a different bearer per request, so a remembered role is whichever caller asked
+        # first, answering every later one. That caller passes `False`.
+        self._cache_role = cache_role
 
     @classmethod
     def from_env(cls) -> RouterClient:
@@ -151,6 +183,21 @@ class RouterClient:
             return resp.text
         return resp.json()
 
+    # ---- who the credential belongs to -------------------------------------------------------
+    async def whoami(self) -> dict[str, Any]:
+        """`GET /admin/api/v1/me` — the account this bearer belongs to, and whether it is an admin.
+
+        The cheapest proof that a credential works, which is why both callers ask it first: the MCP
+        server's first tool call, and `buncha login` before it saves a pasted token (#977). A bad,
+        expired or retired token raises :class:`RouterAPIError` with the router's 401 sentence, so a
+        caller never stores something that will refuse later.
+
+        Side effect worth knowing: calling with a bearer token stamps that token's `last_used_at`,
+        so `buncha status` is not a purely read-only look at the credential.
+        """
+        me: dict[str, Any] = await self._call("GET", ME_PATH)
+        return me
+
     # ---- the caller's role (#336) ----------------------------------------------------------
     async def config_scope(self) -> bool:
         """Whether this credential is an administrator's — which config document it is answered with.
@@ -158,14 +205,23 @@ class RouterClient:
         Bulk config lives on two routes: the admin pair, which answers the whole fleet, and the scoped
         pair beside it that answers one account's rows and no settings at all. The MCP tools keep one
         signature each (#336 item 5), so the client picks the route from the credential it was
-        configured with rather than from a parameter an agent could guess. The answer is read once from
-        `GET /admin/api/v1/me` and remembered: a role cannot change while the token stays the same, and
-        probing per call would be a request per import.
+        configured with rather than from a parameter an agent could guess.
+
+        The answer comes from `GET /admin/api/v1/me`, and whether it is remembered is the `cache_role`
+        argument. Remembering it is right for this package: one credential per process, so a role cannot
+        change while the token stays the same, and probing per call would be a request per import. It is
+        wrong for the router-hosted `/mcp`, which shares one client across callers (#1218): there a
+        remembered role is whichever caller asked first, so an admin's later export is answered the
+        scoped document and an ordinary account's later export is sent to the admin-only route and
+        refused. Re-reading costs one in-process `GET /me` per config call, which is cheaper than
+        holding a role cache keyed by somebody's credential for the process's lifetime.
         """
-        if self._is_admin is None:
-            me: dict[str, Any] = await self._call("GET", ME_PATH)
-            self._is_admin = bool(me.get("is_admin"))
-        return self._is_admin
+        if self._is_admin is not None and self._cache_role:
+            return self._is_admin
+        is_admin = bool((await self.whoami()).get("is_admin"))
+        if self._cache_role:
+            self._is_admin = is_admin
+        return is_admin
 
     async def _config_path(self) -> str:
         """`/config` for an admin token, `/config/account` for any other account's."""
@@ -323,7 +379,7 @@ class RouterClient:
         }
         kept = {k: v for k, v in payload.items() if v is not None}
         if not kept:
-            raise ValueError(
+            raise LocalRefusal(
                 "set_model_cost with no price changes nothing; pass the field you mean to set "
                 "(cost_in_per_mtok / cost_out_per_mtok / cost_cached_in_per_mtok), or call "
                 "clear_model_cost to remove them all"
@@ -564,14 +620,14 @@ class RouterClient:
         `name` is empty or over 80 characters.
         """
         if expires_in_days is None:
-            raise ValueError(
+            raise LocalRefusal(
                 "create_admin_token needs expires_in_days: this surface mints no credential that "
                 f"outlives {MCP_TOKEN_MAX_EXPIRY_DAYS} days, and omitting the figure used to mean "
                 "'never expires'. Pass a whole number of days from 1 to "
                 f"{MCP_TOKEN_MAX_EXPIRY_DAYS}; nothing was minted."
             )
         if expires_in_days > MCP_TOKEN_MAX_EXPIRY_DAYS:
-            raise ValueError(
+            raise LocalRefusal(
                 f"create_admin_token refuses {expires_in_days} days: an MCP-minted admin token may "
                 f"live at most {MCP_TOKEN_MAX_EXPIRY_DAYS} days (#431's floor). Mint one now and re-mint "
                 "it when it expires rather than carrying a permanent credential, or have a human mint "
@@ -674,7 +730,7 @@ class RouterClient:
             "share_user_ids": share_user_ids, "params": params,
         }.items() if v is not None}
         if not payload:
-            raise ValueError(
+            raise LocalRefusal(
                 "update_virtual_profile with no field changes nothing; pass at least one of "
                 "strategy / entries / share_scope / share_user_ids / params"
             )
@@ -690,6 +746,185 @@ class RouterClient:
         same id answers `410`.
         """
         await self._call("DELETE", f"{VIRTUAL_PATH}/{profile_id}")
+
+    # ---- peer federation (#1177 stage 1, through MCP by #1201) ---------------------------
+    async def list_peers(self) -> list[dict[str, Any]]:
+        """The peers this credential's account invited — every account's for an administrator.
+
+        Each row is `PeerOut`: `id`, `handle`, `display_name`, `base_url`, `state`
+        (`invited` / `pending` / `active` / `paused`), `created_at`, `updated_at`, the two
+        presence flags (`peering_code_present`, `remote_code_present`), what the other side proved
+        (`remote_instance_id`, `remote_public_key`, `remote_key_fingerprint`, `verified_at`),
+        `challenge_pending`, and `last_error`.
+
+        **No peering code is here and none can be added.** Both halves are stored as a hash
+        (ours) or an encrypted value never echoed (theirs), so this listing answers "is a code live,
+        and until when?" and nothing more. A lost code is rotated, not recovered.
+
+        Tombstoned peers are not listed. A peer whose `state` is `invited` routes nothing: the
+        catalog row its models live in is created by the handshake, not by the invite.
+        """
+        data: list[dict[str, Any]] = await self._call("GET", PEERS_PATH)
+        return data
+
+    async def get_peer(self, peer_id: int) -> dict[str, Any]:
+        """One peer, including the identity its router has proved.
+
+        `remote_key_fingerprint` is derived from `remote_public_key` on every read, so it cannot
+        disagree with the key it labels. `verified_at` set means the handshake checked a signature
+        against that key: before it, `remote_instance_id` is nothing but an assertion.
+
+        A peer belonging to another account and a peer that does not exist both answer `404`, in the
+        same words (#141): an id walk must not learn which peers exist elsewhere.
+        """
+        data: dict[str, Any] = await self._call("GET", f"{PEERS_PATH}/{peer_id}")
+        return data
+
+    async def create_peer(self, handle: str, base_url: str,
+                          display_name: str | None = None) -> dict[str, Any]:
+        """Invite another router — **`peering_code` is shown once, ever**.
+
+        Capture `peering_code` from this response and send it to the peer's operator. It is stored as
+        a SHA-256, so no later call can print it: `list_peers` answers `peering_code_present` and
+        `peering_code_expires_at`, and a lost code is replaced by `rotate_peer_code`. The window is 7
+        days, and the code is an **invite secret only** — this router's `/v1` refuses it, because a
+        peer has no client key here (#1198).
+
+        `handle` is the namespace root of every federated id this peer contributes
+        (`<handle>/<their-id>`), so it is refused when a live server name, a live username or another
+        live peer holds that spelling — `409`, checked both directions (#207, #677: folding means
+        `GPU1` and `gpu1` are one name). It must be a slug, or `400`.
+
+        `base_url` must be `https` and passes the same guard a direct engine URL faces (#284, #275:
+        no credentials in the URL). A peer that is not reachable at a plain HTTPS address is #1178's
+        problem, not this call's.
+        """
+        payload: dict[str, Any] = {"handle": handle, "base_url": base_url}
+        if display_name is not None:
+            payload["display_name"] = display_name
+        data: dict[str, Any] = await self._call("POST", PEERS_PATH, json=payload)
+        return data
+
+    async def update_peer(self, peer_id: int, display_name: str | None = None,
+                          base_url: str | None = None,
+                          state: str | None = None) -> dict[str, Any]:
+        """Rename the label, re-point the address, or pause and resume — partial, owner-or-admin.
+
+        The rights are asymmetric on purpose (#141, #822). **Pausing is narrowing**, so an
+        administrator may do it on a foreign peer. **Resuming and re-pointing widen** where this
+        router's traffic and trust go, so they are the owner's alone and a foreign call answers
+        `403`. A foreign peer answers `404` before either.
+
+        `state` accepts `paused` and `active` only; anything else is `400`. Writing `active` onto a
+        peer that has not proved its identity is `400` as well — verification is the handshake's act,
+        not this field's. A pause takes the peer's catalog row out of rotation and cuts the callers
+        parked on it (#406); a resume puts it back, and repairs a verified peer whose row is missing.
+
+        `base_url` is re-checked against the address guard on the write, and the trailing slash is
+        dropped. A trailing-slash echo of the stored value is not an edit, and `None` on every field
+        refuses locally rather than dialling a `PATCH` that would write `updated_at` for nothing.
+        """
+        payload = {k: v for k, v in {
+            "display_name": display_name, "base_url": base_url, "state": state,
+        }.items() if v is not None}
+        if not payload:
+            raise LocalRefusal(
+                "update_peer with no field changes nothing; pass at least one of "
+                "display_name / base_url / state"
+            )
+        data: dict[str, Any] = await self._call("PATCH", f"{PEERS_PATH}/{peer_id}", json=payload)
+        return data
+
+    async def rotate_peer_code(self, peer_id: int) -> dict[str, Any]:
+        """Replace the peering code and re-open its 7-day window — **shown once, owner only**.
+
+        The old code stops working at the moment this answers: its hash is overwritten, so a paste of
+        a superseded code cannot finish a handshake later. Send the new code to the peer's operator
+        and say which one is now live, because both may be sitting in a chat window.
+
+        A foreign peer is `404`, and an administrator's rotation of somebody else's peer is `403`
+        (#822): minting a code decides who may prove into this relationship.
+        """
+        data: dict[str, Any] = await self._call("POST", f"{PEERS_PATH}/{peer_id}/rotate-code")
+        return data
+
+    async def store_peer_code(self, peer_id: int, code: str) -> dict[str, Any]:
+        """Store the peering code **their** router minted for us. Never echoed back.
+
+        Our dial of them presents this value, so it is kept encrypted (#247) rather than hashed —
+        the mirror of our own code, which exists only as a hash because nothing here ever sends it.
+        The response is the ordinary peer row: `remote_code_present: true` and no secret in it.
+
+        An empty code is refused here, before the call, because a stored empty value would fail the
+        handshake later with a sentence about a missing code. Storing one while the peer is `paused` is
+        accepted: the paste is not what resumes a federation, `update_peer(state="active")` is, and a
+        paused peer's own dial answers `409`.
+        """
+        if not code.strip():
+            raise LocalRefusal(
+                "store_peer_code with an empty value stores nothing and would leave the handshake "
+                "unable to dial; paste the code their router showed you once"
+            )
+        data: dict[str, Any] = await self._call("POST", f"{PEERS_PATH}/{peer_id}/remote-code",
+                                                json={"code": code})
+        return data
+
+    async def handshake_peer(self, peer_id: int) -> dict[str, Any]:
+        """Dial the peer's router, prove this instance, and record what it proved back. Owner only.
+
+        One call runs both legs: `POST /peering/v1/challenge` to get their nonce and identity, a
+        signature over that nonce with this router's own ed25519 key, then `POST /peering/v1/handshake`
+        carrying both. On success the peer is `active` and the server row its catalog lives in exists
+        and is switched on, in the same commit as the proof — there is no window in which a peer is
+        verified with nothing to route. Their models arrive namespaced as `<handle>/…` (#1186: that
+        full id is the only spelling that reaches them).
+
+        A failed dial changes no state: the peer stays where it was, `last_error` holds the sentence
+        their router used, and this call answers `502`. `400` says the *address* was refused by the
+        engine guard (#284) or that no code from them is stored yet, and `409` that a paused peer must
+        be resumed first. `403` means the peer is not yours: starting a handshake decides where this
+        router's trust goes.
+        """
+        data: dict[str, Any] = await self._call("POST", f"{PEERS_PATH}/{peer_id}/handshake")
+        return data
+
+    async def delete_peer(self, peer_id: int) -> None:
+        """Tombstone a federation: `204`, both codes destroyed, the handle released.
+
+        Deleting is the revocation path, and it is thorough by design: our invite code and the code
+        their router minted for us are dropped along with any outstanding nonce, so a tombstoned
+        relationship is not still dialable in either direction. The peer's catalog row goes through
+        the ordinary server tombstone, which keeps request history's attribution while taking the
+        federated ids out of the wire — a dead federation must not route under a handle that is free
+        again.
+
+        Owner or administrator (#141); a foreign peer is `404`. A second delete answers `404` too: the
+        row is tombstoned, and a tombstone is hidden the same way another account's peer is, so this is
+        not an idempotent `204`. If the intent was "stop federating for now", `update_peer` with
+        `state="paused"` is the reversible half.
+        """
+        await self._call("DELETE", f"{PEERS_PATH}/{peer_id}")
+
+    async def get_peering_identity(self) -> dict[str, Any]:
+        """What this router *is* to the peers it talks to (#1193): instance id, key, fingerprint.
+
+        A peer row answers what **their** router proved to us. This answers the other half, and it is
+        the only place that half exists: the three values below are what a challenger receives from
+        `POST /peering/v1/challenge`, so §8's trust-on-first-use check — two operators comparing one
+        fingerprint on two screens — has an MCP reader on both screens now.
+
+        **The private half is not a field on this answer.** It is not this route's to give, and leaving
+        it out of the model is what makes that a fact of the schema rather than a promise in a
+        docstring. One identity per box, minted at first boot and not rotatable yet (#1195), so a peer
+        that was told this fingerprint once refuses the box if the key ever changes.
+
+        Readable by any signed-in account, because these values already travel to every router that
+        completes a handshake here. A token with no account behind it is `401`, and a box with no
+        identity row — a database older than the boot pass that mints one — is `404` naming the remedy,
+        which is a restart rather than a peer to fix.
+        """
+        data: dict[str, Any] = await self._call("GET", PEERING_IDENTITY_PATH)
+        return data
 
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:
@@ -757,7 +992,7 @@ class RouterClient:
             params["restore"] = True
         if fmt == "yaml":
             if not isinstance(document, str):
-                raise ValueError(
+                raise LocalRefusal(
                     "a yaml config document must be sent as text; pass format='json' with the "
                     "exported object instead"
                 )
@@ -766,7 +1001,7 @@ class RouterClient:
             body: dict[str, Any] | None = None
         else:
             if isinstance(document, str):
-                raise ValueError(
+                raise LocalRefusal(
                     "a json config document must be the exported object, not a string; pass it "
                     "directly, or use format='yaml' for YAML text"
                 )

@@ -1180,6 +1180,52 @@ class BuildInfo(BaseModel):
     commit_display: str
 
 
+# --------------------------------------------------------------------------- worker coordination (#1176)
+class WorkerNodeOut(BaseModel):
+    """One live router process (#1176): who is serving this database right now."""
+
+    worker_id: str
+    pid: int
+    hostname: str
+    started_at: datetime
+    heartbeat_at: datetime
+
+
+class LeaderOut(BaseModel):
+    """Who runs one named fleet loop, and whether that holder is still refreshing its lease."""
+
+    name: str  # "health" | "metrics" | "retention" | "notify" | "engine-keys" | "prewarm"
+    holder: str
+    pid: int
+    hostname: str
+    acquired_at: datetime
+    heartbeat_at: datetime
+    leading: bool  # False means the holder's heartbeat has gone stale and the lease is up for grabs
+
+
+class CoordinationOut(BaseModel):
+    """The coordination state a multi-worker deployment is being built on, read live (#1176).
+
+    `workers` is the registry — one row per process still heartbeating, so the count is what every
+    per-worker budget divides by. `leaders` is one row per fleet loop naming the worker allowed to run
+    it. `multi_worker_supported` is False while #985's guard refuses a second process: this read shows
+    the groundwork, not a promise that a second worker would be accepted today.
+
+    `settings_epoch` is the shared settings stamp and `settings_applied_epoch` is what the worker
+    answering has applied (#1176 stage 2). The two together answer the question a stale worker raises —
+    "has my Save reached this process?" — and `null` for the stamp means the row is missing, so every
+    worker is reloading its settings every tick until it exists again.
+    """
+
+    workers: list[WorkerNodeOut]
+    live_workers: int
+    leaders: list[LeaderOut]
+    multi_worker_supported: bool
+    settings_epoch: int | None
+    settings_applied_epoch: int | None
+    settings_reload_interval_s: float
+
+
 # --------------------------------------------------------------------------- users (§10.1)
 class UserCreate(BaseModel):
     # #237 put the two minimums in single constants; #246 moved the *check* into one shared

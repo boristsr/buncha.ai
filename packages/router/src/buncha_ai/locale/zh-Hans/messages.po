@@ -120,6 +120,26 @@ msgid "unknown"
 msgstr "未知"
 
 #: packages/router/src/buncha_ai/admin/web.py
+msgid "invited"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
+msgid "pending"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/settings.html
+#: packages/router/src/buncha_ai/templates/tokens.html
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "active"
+msgstr "有效"
+
+#: packages/router/src/buncha_ai/admin/web.py
+msgid "paused"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
 #, python-format
 msgid "at %(at)s"
 msgstr "时间 %(at)s"
@@ -147,13 +167,13 @@ msgstr[0] "%(count)d 个路由缺失"
 msgid "latency %(ms)s ms"
 msgstr "延迟 %(ms)s ms"
 
-#: packages/router/src/buncha_ai/templates/_license_notice.html
 # by hand — #1148 licence footer
+#: packages/router/src/buncha_ai/templates/_license_notice.html
 msgid "Copyright © 2026 Philip Edwards."
 msgstr "版权所有 © 2026 Philip Edwards。"
 
-#: packages/router/src/buncha_ai/templates/_license_notice.html
 # by hand — #1148 licence footer
+#: packages/router/src/buncha_ai/templates/_license_notice.html
 msgid "buncha.ai is free software, available under the AGPL-3.0-only license."
 msgstr "buncha.ai 是自由软件，依据 AGPL-3.0-only 许可证提供。"
 
@@ -2070,6 +2090,11 @@ msgid "Servers"
 msgstr "服务器"
 
 #: packages/router/src/buncha_ai/templates/base.html
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Peers"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Keys"
 msgstr "密钥"
@@ -2390,6 +2415,67 @@ msgstr "否"
 msgid "No requests logged yet."
 msgstr "尚未记录请求。"
 
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "API endpoints"
+msgstr "API 接入点"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#, python-format
+msgid ""
+"Paste <code class=\"copyable\">%(openai)s</code> into any OpenAI-compatible"
+" client, and <code class=\"copyable\">%(anthropic)s</code> into an "
+"Anthropic one — the Anthropic SDK and Claude Code append "
+"<code>/v1/...</code> to the base themselves."
+msgstr ""
+"将 <code class=\"copyable\">%(openai)s</code> 粘贴到任何 OpenAI 兼容客户端，将 <code "
+"class=\"copyable\">%(anthropic)s</code> 粘贴到 Anthropic 客户端 —— Anthropic SDK "
+"和 Claude Code 会自行在基址后追加 <code>/v1/...</code>。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The HTTP method the route answers, exactly as a client sends it; the one "
+"row marked WebSocket is an upgrade route, not an HTTP method."
+msgstr "该路由响应的 HTTP 方法，与客户端发送的完全一致；标为 WebSocket 的一行是升级路由，不是 HTTP 方法。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Method"
+msgstr "方法"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The path to append to the base URL above, exactly as the router mounts it —"
+" a name in braces is the placeholder a client substitutes."
+msgstr "追加到上方基址 URL 的路径，与路由器挂载的完全一致 —— 花括号中的名称是客户端替换的占位符。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Endpoint"
+msgstr "接入点"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid ""
+"The client-facing API surface the path answers on. A row marked both serves"
+" both shapes from the one path, and the anthropic-version header selects "
+"which at request time."
+msgstr "该路径响应的面向客户端的 API 接口。标为两种门的行从同一路径提供两种形态，由 anthropic-version 请求头在请求时选择。"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Door"
+msgstr "门"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "Anthropic Messages"
+msgstr "Anthropic Messages"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+msgid "Both doors"
+msgstr "两种门"
+
+#: packages/router/src/buncha_ai/templates/dashboard.html
+#: packages/router/src/buncha_ai/templates/models.html
+msgid "OpenAI /v1"
+msgstr "OpenAI /v1"
+
 #: packages/router/src/buncha_ai/templates/digest.html
 #: packages/router/src/buncha_ai/templates/request_detail.html
 msgid "Routing digest"
@@ -2605,6 +2691,7 @@ msgstr "%(name)s 的队列优先级"
 #: packages/router/src/buncha_ai/templates/model_costs.html
 #: packages/router/src/buncha_ai/templates/model_params.html
 #: packages/router/src/buncha_ai/templates/models.html
+#: packages/router/src/buncha_ai/templates/peers.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Save"
 msgstr "保存"
@@ -2647,13 +2734,6 @@ msgstr "%(name)s 的等待请求上限"
 #: packages/router/src/buncha_ai/templates/tokens.html
 msgid "never"
 msgstr "从不"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/settings.html
-#: packages/router/src/buncha_ai/templates/tokens.html
-#: packages/router/src/buncha_ai/templates/users.html
-msgid "active"
-msgstr "有效"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Config"
@@ -2857,27 +2937,62 @@ msgstr ""
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "self-hosted · no message contents logged · no telemetry"
-msgstr "自托管 · 不记录消息内容 · 无遥测"
+msgid "open source · self-hosted · no message contents logged · no telemetry"
+msgstr "开源 · 自托管 · 不记录消息内容 · 无遥测"
 
-# by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
-msgid "Share your AI."
-msgstr "分享你的 AI。"
+msgid "Open-source AI router"
+msgstr "开源 AI 路由器"
 
-# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Designed for locally hosted AI"
+msgstr "专为本地托管的 AI 设计"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Any inference engine: llama.cpp, oMLX, Strata, Basalt"
+msgstr "任何推理引擎：llama.cpp、oMLX、Strata、Basalt"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "API compatibility: OpenAI &amp; Anthropic"
+msgstr "API 兼容：OpenAI &amp; Anthropic"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Supports text, images, audio, decision models"
+msgstr "支持文本、图片、音频、决策模型"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Multi-user: pool and share servers and models with friends"
+msgstr "多用户：与朋友汇集并共享服务器和模型"
+
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid ""
-"buncha.ai is a self-hosted reverse proxy and router that sits in front of "
-"every inference server you and your group own and points your apps at one "
-"OpenAI-compatible endpoint. Pool the garage server, the cloud GPU, and the "
-"gaming rig with colleagues, friends, and family, and everyone gets extra "
-"capacity for their bursts. Your hardware stays yours: your requests get "
-"priority on your own machines, and you only donate idle capacity."
-msgstr ""
-"buncha.ai 是一个自托管反向代理和路由器，位于你和你的团队拥有的每台推理服务器之前，把你的应用指向一个 OpenAI "
-"兼容接入点。把车库里的服务器、云端 GPU "
-"和游戏机与同事、朋友和家人汇聚在一起，每个人都能在突发时获得额外容量。你的硬件始终属于你：在你的机器上，你的请求优先，你只捐出空闲容量。"
+"Virtual models: pool models and servers under one name so apps go to "
+"whatever is available"
+msgstr "虚拟模型：把模型和服务器汇集到一个名字下，请求自动发往可用的服务器"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Powerful web UI: configure it all, usage analytics, leaderboards and more"
+msgstr "强大的 Web 界面：配置一切、用量分析、排行榜等"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "User management: signup controls, invite codes, admin approval"
+msgstr "用户管理：注册控制、邀请码、管理员审批"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Configure it with agents: a REST API and an MCP server"
+msgstr "让智能体来配置：一个 REST API 和 MCP 服务器"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Up to 6&times; faster multi-agent workflows on single-concurrency servers"
+msgstr "单并发服务器上的多智能体工作流，最高快 6&times;"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Owner Priority: your servers serve you first, you only share idle capacity"
+msgstr "所有者优先：你的服务器先服务你，你只共享空闲容量"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Key Priorities: background jobs don't starve your agents or chat bots"
+msgstr "密钥优先级：后台任务不会饿死你的智能体或聊天机器人"
 
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid "Log in"
@@ -2891,6 +3006,12 @@ msgstr "注册账号"
 #: packages/router/src/buncha_ai/templates/landing.html
 msgid "Read the code"
 msgstr "阅读代码"
+
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid ""
+"Two agents, one server slot: <strong>100 s instead of 320 s</strong>, six "
+"times the responses."
+msgstr "两个智能体，一个空闲并发位：<strong>100 秒代替 320 秒</strong>，六倍的响应。"
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
@@ -3243,6 +3364,11 @@ msgstr "实验性的 Anthropic 兼容 API（尚未经过充分测试）。"
 #, python-format
 msgid "Developed in Australia %(flag)s in public, on GitHub."
 msgstr "在澳大利亚公开开发 %(flag)s，开源在 GitHub 上。"
+
+# by hand — landing page refresh
+#: packages/router/src/buncha_ai/templates/landing.html
+msgid "Share your AI."
+msgstr "分享你的 AI。"
 
 # by hand — landing page refresh
 #: packages/router/src/buncha_ai/templates/landing.html
@@ -3681,14 +3807,6 @@ msgid "Door:"
 msgstr "门："
 
 #: packages/router/src/buncha_ai/templates/models.html
-msgid "OpenAI /v1"
-msgstr "OpenAI /v1"
-
-#: packages/router/src/buncha_ai/templates/models.html
-msgid "Anthropic Messages"
-msgstr "Anthropic Messages"
-
-#: packages/router/src/buncha_ai/templates/models.html
 #, python-format
 msgid "as %(name)s, as a privacy-mode key"
 msgstr "作为 %(name)s，作为隐私模式密钥"
@@ -4080,6 +4198,218 @@ msgstr "此账号"
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "No virtual models yet."
 msgstr "还没有虚拟模型。"
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"A peer is another buncha.ai router that this one takes models from. Invite "
+"it, send its operator the peering code, paste the code that router minted "
+"for you, and run the handshake: the two routers prove their keys to each "
+"other, and this one learns the models the other hosts. A federated model is"
+" addressed as <code>handle/model</code> — a bare model id never matches a "
+"peer. Stage 1 lists and routes what a peer hosts; it does not reach through"
+" a firewall or share a queue."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid ""
+"Peering code for %(name)s. Send it to the other operator — it is shown once"
+" now and never again:"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Copy peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Invite a peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Handle"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Peer address"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Label"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "optional, shown on this card"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Invite peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"The handle is a claim on the shared model-id namespace: a live server's "
+"name and a live account's username both outbid it, and it stays yours while"
+" the peer exists."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router's identity"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our instance"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our key fingerprint"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Minted"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"Give this fingerprint to the other operator. Each of you reads it on your "
+"own screen and compares it with the copy the other router recorded — theirs"
+" is on the peer's card below — and if the two match, both sides are "
+"federating with the same box."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"One identity per router, the same for every account on it. This key is "
+"fixed: there is no way to rotate a peering identity yet, so a fingerprint "
+"confirmed wrongly cannot be undone from here."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router has no peering identity row yet. Restart it to mint one."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Federations"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "· invited by %(name)s"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "· invited by another account"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their instance"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Key fingerprint"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Verified"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"Read the fingerprint against the other operator's screen before you trust "
+"this federation: the router cannot see their machine."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Not verified yet — its models are not on this router."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our code to them"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "issued"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "none"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "It expires"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their code to us"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "stored"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "not pasted yet"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Handshake"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "challenge outstanding"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "Replace %(name)s's peering code? The code you already sent stops working."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "New peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Store it"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Start handshake"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Pause"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Resume"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid ""
+"Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
+"and the handshake can run again."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Return to invited"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "Remove the federation with %(name)s? Both peering codes are destroyed."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Remove peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "No peers yet. Invite one above."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Profile"
@@ -5747,6 +6077,18 @@ msgstr "所有者已停用"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Federated: this row is not a machine on this box. It is the catalog of a "
+"peer — another buncha.ai that has proved its identity here — so its models "
+"are that router's hardware. Pause it, re-point it or remove the federation "
+"on the Peers page, which owns the relationship."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "federated peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Single-model mode: this server only runs concurrent requests for one model;"
 " requests for other models queue until the served model drains."
 msgstr "单模型模式：此服务器仅运行单个模型的并发请求；对其他模型的请求会进入排队，直到已服务的模型跑完"
@@ -6006,6 +6348,13 @@ msgid "Identity"
 msgstr "身份"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"This is the peer's handle, and the prefix of every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page owns it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Roll a fresh generated name into this box. Nothing changes until you save. "
 "This name is the server's public-id prefix, so saving a new one changes "
@@ -6094,6 +6443,13 @@ msgid ""
 "The greyed fields below are shown so you can read how this server is "
 "configured; only its owner can change them."
 msgstr "下方的灰色字段仅供查看此服务器的配置；只有其所有者可以修改。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This is the peer's own address. Re-point the federation on the Peers page: "
+"moving it from this card would put that peer's traffic somewhere its own "
+"row does not say."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -6663,6 +7019,13 @@ msgstr "此服务器模型的每个模型生成默认值：仅当请求未设置
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model params"
 msgstr "模型参数"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A federation is removed on the Peers page, which tombstones this row with "
+"the peer and frees its handle. Deleting the row alone would leave the peer "
+"and its peering codes standing, so the guard refuses it."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
@@ -9882,5 +10245,42 @@ msgstr "· 所有者已删除的用户"
 #~ "requests. 100 s instead of 320 s,"
 #~ " six times the responses in the "
 #~ "same window."
+#~ msgstr ""
+
+# by hand — landing page refresh
+#~ msgid ""
+#~ "buncha.ai is a self-hosted reverse "
+#~ "proxy and router that sits in front"
+#~ " of every inference server you and "
+#~ "your group own and points your apps"
+#~ " at one OpenAI-compatible endpoint. "
+#~ "Pool the garage server, the cloud "
+#~ "GPU, and the gaming rig with "
+#~ "colleagues, friends, and family, and "
+#~ "everyone gets extra capacity for their "
+#~ "bursts. Your hardware stays yours: your"
+#~ " requests get priority on your own "
+#~ "machines, and you only donate idle "
+#~ "capacity."
+#~ msgstr ""
+#~ "buncha.ai 是一个自托管反向代理和路由器，位于你和你的团队拥有的每台推理服务器之前，把你的应用指向一个 "
+#~ "OpenAI 兼容接入点。把车库里的服务器、云端 GPU "
+#~ "和游戏机与同事、朋友和家人汇聚在一起，每个人都能在突发时获得额外容量。你的硬件始终属于你：在你的机器上，你的请求优先，你只捐出空闲容量。"
+
+#~ msgid ""
+#~ "Peering code for %(name)s. Send it to the other operator — it is shown\n"
+#~ "      once now and never again:"
+#~ msgstr ""
+
+#~ msgid "issued, expires %(expires)s UTC"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "A federation is removed on the Peers"
+#~ " page: Remove peer tombstones this row"
+#~ " with the peer and frees its "
+#~ "handle. Deleting the row alone would "
+#~ "leave the peer and its codes "
+#~ "standing, so the guard refuses it."
 #~ msgstr ""
 

@@ -7,20 +7,31 @@
   <div class="landing">
     <section class="landing-hero">
       {% if server_name %}<p class="landing-instance">{{ server_name }}</p>{% endif %}
-      <p class="landing-kicker">{% trans %}self-hosted · no message contents logged · no telemetry{% endtrans %}</p>
-      <h1 class="landing-title">{% trans %}Share your AI.{% endtrans %}</h1>
-      <p class="landing-lede">
-        {% trans trimmed %}buncha.ai is a self-hosted reverse proxy and router that sits in front of every inference
-        server you and your group own and points your apps at one OpenAI-compatible endpoint. Pool the
-        garage server, the cloud GPU, and the gaming rig with colleagues, friends, and family, and
-        everyone gets extra capacity for their bursts. Your hardware stays yours: your requests get
-        priority on your own machines, and you only donate idle capacity.{% endtrans %}
-      </p>
+      <p class="landing-kicker">{% trans %}open source · self-hosted · no message contents logged · no telemetry{% endtrans %}</p>
+      <h1 class="landing-title">buncha.ai</h1>
+      <ul class="landing-hero-points">
+        <li>{% trans %}Open-source AI router{% endtrans %}</li>
+        <li>{% trans %}Designed for locally hosted AI{% endtrans %}</li>
+        <li>{% trans %}Any inference engine: llama.cpp, oMLX, Strata, Basalt{% endtrans %}</li>
+        <li>{% trans %}API compatibility: OpenAI &amp; Anthropic{% endtrans %}</li>
+        <li>{% trans %}Supports text, images, audio, decision models{% endtrans %}</li>
+        <li>{% trans %}Multi-user: pool and share servers and models with friends{% endtrans %}</li>
+        <li>{% trans %}Virtual models: pool models and servers under one name so apps go to whatever is available{% endtrans %}</li>
+        <li>{% trans %}Powerful web UI: configure it all, usage analytics, leaderboards and more{% endtrans %}</li>
+        <li>{% trans %}User management: signup controls, invite codes, admin approval{% endtrans %}</li>
+        <li>{% trans %}Configure it with agents: a REST API and an MCP server{% endtrans %}</li>
+        <li>{% trans %}Up to 6&times; faster multi-agent workflows on single-concurrency servers{% endtrans %}</li>
+        <li>{% trans %}Owner Priority: your servers serve you first, you only share idle capacity{% endtrans %}</li>
+        <li>{% trans %}Key Priorities: background jobs don't starve your agents or chat bots{% endtrans %}</li>
+      </ul>
       <div class="landing-actions">
         <a class="btn btn-primary" href="/login">{% trans %}Log in{% endtrans %}</a>
         <a class="btn" href="/signup">{% trans %}Create an account{% endtrans %}</a>
         {% if repo_url %}<a class="btn landing-repo" href="{{ repo_url }}">{% trans %}Read the code{% endtrans %}</a>{% endif %}
       </div>
+      <p class="landing-proof">
+        {% trans %}Two agents, one server slot: <strong>100 s instead of 320 s</strong>, six times the responses.{% endtrans %}
+      </p>
       <div class="landing-term" role="img"
            aria-label="{{ _('Terminal example: pointing an OpenAI client at a buncha.ai instance') }}">
         <div class="landing-term-bar"><span></span><span></span><span></span></div>

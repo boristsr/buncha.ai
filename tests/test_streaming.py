@@ -12,6 +12,7 @@ assert whether it completed, errored, or was cancelled.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 import httpx
@@ -71,9 +72,19 @@ async def _chat(request: Request):
     tid = body.get("test_id", "x")
     gap = float(body.get("gap", 0))
     fail_mid = bool(body.get("fail_mid"))
+    split_mid_line = bool(body.get("split_mid_line"))
 
     async def gen():
         try:
+            if split_mid_line:
+                # #1154's shape: a tool-call delta flushed in the middle of the line, then a gap
+                # longer than the keepalive interval while the engine finishes the arguments string.
+                yield b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arg'
+                await asyncio.sleep(gap)
+                yield b'uments":"x"}}]}}]}\n\n'
+                yield b"data: [DONE]\n\n"
+                ENGINE_STATE[tid] = "completed"
+                return
             yield b'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
             if fail_mid:
                 raise RuntimeError("engine exploded mid-stream")
@@ -279,6 +290,48 @@ async def test_sse_keepalive_injection_tunnel():
                 await asyncio.wait_for(agent_task, timeout=5)
             except (TimeoutError, asyncio.CancelledError, Exception):
                 pass
+        await _shutdown(engine, router)
+
+
+async def test_sse_keepalive_never_splits_an_event():
+    """#1154: silence alone does not license a comment — the relay must be at an event boundary.
+
+    The engine flushes half a `data:` line and then goes quiet past the keepalive interval, which is
+    what a long `tool_calls` arguments delta looks like on a tunnel. Injecting there glued
+    `": keep-alive"` onto the unfinished line and its blank line dispatched that half-written event,
+    so the client's next frame was half an object: OpenCode answered with
+    `Invalid … stream event` / `Expected a valid JSON string`. The relay waits out the interval
+    instead, so every payload the client has to parse is whole.
+    """
+    engine = await _start(engine_app)
+    engine_port = engine.port
+    router = await _start(router_app)
+    router_port = router.port
+    try:
+        admin_id = await _admin_id()
+        key = await _create_key(admin_id)
+        await _create_direct_server(admin_id, engine_port)
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{router_port}",
+            headers={"Authorization": f"Bearer {key}"},
+        ) as client:
+            body = await _collect_stream(client, {
+                "model": f"chat-{engine_port}", "messages": [{"role": "user", "content": "hi"}],
+                "stream": True, "gap": 2.5, "split_mid_line": True, "test_id": "ka-split",
+            })
+        assert ENGINE_STATE["ka-split"] == "completed"
+        assert b": keep-alive" not in body, f"comment landed inside the event: {body!r}"
+        events = [e for e in body.split(b"\n\n") if e.strip()]
+        assert len(events) == 2, f"expected 2 events, got {body!r}"
+        for event in events:
+            for line in event.split(b"\n"):
+                if not line.startswith(b"data:"):
+                    continue
+                payload = line[len(b"data:"):].strip()
+                if payload != b"[DONE]":  # the sentinel is not JSON, and the client knows it
+                    json.loads(payload)
+        assert b'"arguments":"x"' in body
+    finally:
         await _shutdown(engine, router)
 
 

@@ -15,11 +15,14 @@ Typical agent flow to bring a server online:
 from __future__ import annotations
 
 import argparse
+import functools
+from collections.abc import Callable
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
-from .client import RouterClient
+from .client import LocalRefusal, ModelRowNotFound, RouterAPIError, RouterClient
 from .http_guard import (
     LOOPBACK_HOSTS,
     allowed_hosts_from_env,
@@ -34,9 +37,11 @@ INSTRUCTIONS = (
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
     "<server>/<model_id> ids inference clients send to /v1. Shown-once secrets come back from exactly "
-    "four tools — create_server, regenerate_token, create_client_key, and create_admin_token (#431) — "
+    "six tools — create_server, regenerate_token, create_client_key, create_admin_token, create_peer, "
+    "and rotate_peer_code (#431, #1201) — "
     "and none of them can be re-read afterwards: list_client_keys gives a key_prefix, "
-    "client_key_snippets describes a key without printing it, and list_admin_tokens gives metadata. "
+    "client_key_snippets describes a key without printing it, list_admin_tokens gives metadata, "
+    "and list_peers answers only peering_code_present with an expiry. "
     "Per-(server, model) prices (#243), per-model generation defaults (#150) and "
     "virtual pools (#363) each have their own tools (#430): a price, a default or a pool is one narrow "
     "call, not a whole-document apply, and each one is live on the next request. Mint what you need and "
@@ -45,9 +50,20 @@ INSTRUCTIONS = (
     "(metadata, no secret), create_admin_token, and revoke_admin_token. The mint is for this "
     "credential's own account — no parameter exists to mint as somebody else — and it must name "
     "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
-    "operator rule, and a refusal there mints nothing. Any tool whose rights do not cover the call "
-    "answers with the router's refusal verbatim, rule sentence included, so read the sentence and act on "
-    "it rather than retrying. "
+    "operator rule, and a refusal there mints nothing. "
+    "Peering (#1177 stage 1) is nine tools about another router: create_peer invites and shows the "
+    "peering code once, rotate_peer_code replaces it, store_peer_code keeps the code their router minted "
+    "for us, handshake_peer dials them and records the identity they proved, list_peers and get_peer read "
+    "the relationship, update_peer relabels, re-points or pauses it, delete_peer revokes it, and "
+    "get_peering_identity answers this box's own instance id, key and fingerprint — the half of the "
+    "§8 cross-check a peer row cannot carry. Their "
+    "models arrive namespaced as <handle>/…, and #1186 rules that "
+    "full id as the only spelling that reaches another organisation's machines. The peering code "
+    "invites and nothing more: our /v1 refuses it, because a peer has no client key here (#1198), so "
+    "stage 1 pulls a peer's models and does not yet serve it ours. "
+    "Any tool whose rights do not cover the call "
+    "answers an error result carrying the router's refusal, rule sentence included after the tool "
+    "name (#1163), so read the sentence and act on it rather than retrying. "
     "export_config and import_config "
     "round-trip the whole declarative config — settings, servers, profiles, per-server model prices "
     "and capability "
@@ -63,16 +79,59 @@ INSTRUCTIONS = (
 )
 
 
+def _carries_refusal_text(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Make a refusal an *anticipated* tool failure, so its text reaches the caller (#1163).
+
+    The SDK's tool runner takes one of two branches. A `ToolError` is the author's own anticipated
+    failure: the call returns `is_error` with its message for the model to read. Anything else is a
+    crash — the client reads only `Error executing tool <name>` and the exception's own text stays on
+    the server (`mcp/server/mcpserver/tools/base.py`, the `except Exception` branch). `RouterAPIError`
+    is a crash to that runner, so #431's Q2 ruling — *the refusal must arrive verbatim, rule sentence
+    included* — held in process and not over the wire: an agent refused on ownership (#141), the
+    token floor (#822), or the private-engine guard (#277) got a tool name and nothing it could act
+    on. `ModelRowNotFound` is carried for the same reason: it exists to say which list to look in,
+    and `LocalRefusal` because this surface writes its own refusals before calling a route (#1167) —
+    a mint naming no expiry, a price call naming no price — and their sentences are the whole point
+    of them.
+
+    This chooses the branch and decides nothing else. The route still decides the permission, and the
+    client still raises its own types, so a caller using `RouterClient` as a library keeps writing
+    `except RouterAPIError`.
+    """
+
+    @functools.wraps(fn)
+    async def wrapped(**kwargs: Any) -> Any:
+        try:
+            return await fn(**kwargs)
+        except (RouterAPIError, ModelRowNotFound, LocalRefusal) as exc:
+            raise ToolError(str(exc)) from exc
+
+    return wrapped
+
+
 def build_server(client: RouterClient) -> MCPServer:
     """Create an MCP server whose tools call ``client`` (injectable for tests)."""
     mcp = MCPServer(name="buncha-ai-admin", instructions=INSTRUCTIONS)
 
-    @mcp.tool()
+    def tool() -> Callable[[Callable[..., Any]], Any]:
+        """`mcp.tool()`, with #1163's boundary put around the function before it is registered.
+
+        The signature, the docstring and the name come from the wrapped function through
+        `functools.wraps`, so the published schema and description are unchanged; only failures
+        leaving the body are reframed.
+        """
+
+        def decorator(fn: Callable[..., Any]) -> Any:
+            return mcp.tool()(_carries_refusal_text(fn))
+
+        return decorator
+
+    @tool()
     async def list_servers(deleted: str = "active") -> list[dict[str, Any]]:
         """List inference servers this token can manage. deleted: active | all | deleted."""
         return await client.list_servers(deleted)
 
-    @mcp.tool()
+    @tool()
     async def get_server(server_id: int) -> dict[str, Any]:
         """Fetch one server, including online / model_count / routable status.
 
@@ -99,7 +158,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def create_server(
         name: str | None = None,
         display_name: str | None = None,
@@ -201,7 +260,7 @@ def build_server(client: RouterClient) -> MCPServer:
             fields["share_windows"] = share_windows
         return await client.create_server(**fields)
 
-    @mcp.tool()
+    @tool()
     async def update_server(
         server_id: int,
         name: str | None = None,
@@ -313,7 +372,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_windows=share_windows,
         )
 
-    @mcp.tool()
+    @tool()
     async def enable_server(server_id: int) -> dict[str, Any]:
         """Re-enable a disabled server so it becomes routable again.
 
@@ -328,7 +387,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.enable_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def disable_server(server_id: int) -> dict[str, Any]:
         """Take a server out of rotation without deleting it (queued callers are released).
 
@@ -341,7 +400,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.disable_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def revoke_server(server_id: int) -> dict[str, Any]:
         """Invalidate a tunnel server's current token and drop its agent connection.
 
@@ -353,7 +412,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_server(server_id)
 
-    @mcp.tool()
+    @tool()
     async def regenerate_token(server_id: int) -> dict[str, Any]:
         """Mint a fresh tunnel token + docker_command (shown once); invalidates the old one.
 
@@ -370,7 +429,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.regenerate_token(server_id)
 
-    @mcp.tool()
+    @tool()
     async def delete_server(server_id: int) -> dict[str, Any]:
         """Soft-delete (tombstone) a server; metrics and request attribution are preserved.
 
@@ -384,7 +443,7 @@ def build_server(client: RouterClient) -> MCPServer:
         await client.delete_server(server_id)
         return {"deleted": True, "server_id": server_id}
 
-    @mcp.tool()
+    @tool()
     async def connect_instructions(server_id: int) -> dict[str, Any]:
         """How to connect this server's agent, without rotating its token (non-destructive).
 
@@ -395,7 +454,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.connect_instructions(server_id)
 
-    @mcp.tool()
+    @tool()
     async def list_models(
         capabilities: str | None = None,
         protocol: str | None = None,
@@ -423,7 +482,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_models(capabilities=capabilities, protocol=protocol, window=window)
 
-    @mcp.tool()
+    @tool()
     async def model_capacity(model: str | None = None) -> Any:
         """How much concurrency a model can back: live servers offering it x their max_concurrent.
 
@@ -440,7 +499,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.model_capacity(model)
 
-    @mcp.tool()
+    @tool()
     async def list_model_costs(include_tombstoned: bool = False) -> list[dict[str, Any]]:
         """Every priceable (server, model) row and the price on it, in USD per million tokens.
 
@@ -471,7 +530,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_model_costs(include_tombstoned)
 
-    @mcp.tool()
+    @tool()
     async def set_model_cost(
         server_id: int,
         model: str,
@@ -506,7 +565,7 @@ def build_server(client: RouterClient) -> MCPServer:
             cost_cached_in_per_mtok=cost_cached_in_per_mtok,
         )
 
-    @mcp.tool()
+    @tool()
     async def clear_model_cost(server_id: int, model: str) -> dict[str, Any]:
         """Unprice one (server, model) row: in, cached-in and out all back to null.
 
@@ -520,7 +579,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.clear_model_cost(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def list_param_fields() -> list[dict[str, Any]]:
         """The knobs `set_model_params` may carry, with their kinds and guard ranges (#152).
 
@@ -538,7 +597,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_param_fields()
 
-    @mcp.tool()
+    @tool()
     async def list_model_params() -> list[dict[str, Any]]:
         """Every model row this token may edit, and the generation defaults stored on it (#150).
 
@@ -557,7 +616,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_model_params()
 
-    @mcp.tool()
+    @tool()
     async def get_model_params(server_id: int, model: str) -> dict[str, Any]:
         """One model row's stored generation defaults — read before you write.
 
@@ -571,7 +630,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_model_params(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def set_model_params(server_id: int, model: str, params: dict[str, Any]) -> dict[str, Any]:
         """Set a model's generation defaults — **owner-or-admin** (#150).
 
@@ -610,7 +669,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.set_model_params(server_id, model, params)
 
-    @mcp.tool()
+    @tool()
     async def copy_model_params(server_id: int, model: str,
                                source_server_id: int, source_model: str) -> dict[str, Any]:
         """Copy one model's generation defaults onto another — both rows must be yours to edit (#150).
@@ -628,7 +687,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.copy_model_params(server_id, model, source_server_id, source_model)
 
-    @mcp.tool()
+    @tool()
     async def apply_model_params_to_server(server_id: int, model: str) -> dict[str, Any]:
         """Write one row's defaults into **every other model row on that server** — one call, whole machine.
 
@@ -651,7 +710,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.apply_model_params_to_server(server_id, model)
 
-    @mcp.tool()
+    @tool()
     async def list_client_keys(deleted: str = "active") -> list[dict[str, Any]]:
         """The client keys (`sk-lr-…`) this token's account owns — all of them for an admin.
 
@@ -676,7 +735,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_client_keys(deleted)
 
-    @mcp.tool()
+    @tool()
     async def create_client_key(name: str, priority: str = "medium",
                                 privacy_mode: bool = False) -> dict[str, Any]:
         """Mint a client key for the OpenAI-compatible `/v1` proxy — **`key` is shown once, ever**.
@@ -712,7 +771,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.create_client_key(name, priority=priority, privacy_mode=privacy_mode)
 
-    @mcp.tool()
+    @tool()
     async def client_key_snippets(key_id: int, base_url: str | None = None,
                                   model: str | None = None, include_params: bool = False,
                                   include_models: bool = False) -> dict[str, Any]:
@@ -762,7 +821,7 @@ def build_server(client: RouterClient) -> MCPServer:
             include_params=include_params, include_models=include_models,
         )
 
-    @mcp.tool()
+    @tool()
     async def revoke_client_key(key_id: int) -> None:
         """Revoke a client key so it stops authenticating against `/v1` — and mean it in the same turn.
 
@@ -784,7 +843,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_client_key(key_id)
 
-    @mcp.tool()
+    @tool()
     async def list_admin_tokens() -> list[dict[str, Any]]:
         """The admin API tokens (`Authorization: Bearer …`) this credential can see — **metadata, never a secret**.
 
@@ -806,7 +865,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_admin_tokens()
 
-    @mcp.tool()
+    @tool()
     async def create_admin_token(name: str, expires_in_days: int) -> dict[str, Any]:
         """Mint an admin API token for **this credential's own account** — `token` is shown once, ever.
 
@@ -842,7 +901,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.create_admin_token(name, expires_in_days=expires_in_days)
 
-    @mcp.tool()
+    @tool()
     async def revoke_admin_token(token_id: int) -> None:
         """Delete an admin API token so it stops authenticating immediately (204, no body).
 
@@ -860,7 +919,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.revoke_admin_token(token_id)
 
-    @mcp.tool()
+    @tool()
     async def list_virtual_profiles() -> list[dict[str, Any]]:
         """The virtual-model pools this token's account may use — its own first, then shared ones.
 
@@ -887,7 +946,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.list_virtual_profiles()
 
-    @mcp.tool()
+    @tool()
     async def get_virtual_profile(profile_id: int) -> dict[str, Any]:
         """One pool by id, for a caller who may **use** it — owner, named grantee, or anyone when shared.
 
@@ -903,7 +962,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.get_virtual_profile(profile_id)
 
-    @mcp.tool()
+    @tool()
     async def create_virtual_profile(
         name: str,
         entries: list[str],
@@ -956,7 +1015,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_user_ids=share_user_ids, params=params,
         )
 
-    @mcp.tool()
+    @tool()
     async def update_virtual_profile(
         profile_id: int,
         strategy: str | None = None,
@@ -996,7 +1055,7 @@ def build_server(client: RouterClient) -> MCPServer:
             share_scope=share_scope, share_user_ids=share_user_ids, params=params,
         )
 
-    @mcp.tool()
+    @tool()
     async def delete_virtual_profile(profile_id: int) -> None:
         """Tombstone a pool: it stops routing at once, and the row, the name and the history survive.
 
@@ -1013,7 +1072,185 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.delete_virtual_profile(profile_id)
 
-    @mcp.tool()
+    # ---- peer federation (#1177 stage 1, through MCP by #1201) ---------------------------
+
+    @tool()
+    async def list_peers() -> list[dict[str, Any]]:
+        """The routers this account has federated with: `invited`, `pending`, `active`, `paused`.
+
+        Each row answers what you asked for (`handle`, `base_url`, `display_name`, `state`) and what
+        the other side **proved** (`remote_instance_id`, `remote_public_key`,
+        `remote_key_fingerprint`, `verified_at`), plus `peering_code_present`,
+        `peering_code_expires_at`, `remote_code_present`, `challenge_pending` and `last_error`.
+
+        **No peering code appears here and none can be added.** Ours is kept as a SHA-256 and theirs
+        encrypted-but-never-echoed, so this is the call that answers "is a code live, and until when?"
+        while the value itself exists only in `create_peer`'s and `rotate_peer_code`'s responses. A lost
+        code is rotated, never recovered.
+
+        `remote_key_fingerprint` is derived from the stored key on every read, so it cannot drift from
+        it; `verified_at` is what separates a proved identity from an asserted one. A peer still in
+        `invited` routes nothing — the server row its catalog lives in is created by the handshake
+        (#1177 part 3), not by the invite. Tombstoned peers are listed to nobody.
+        """
+        return await client.list_peers()
+
+    @tool()
+    async def get_peer(peer_id: int) -> dict[str, Any]:
+        """One peer, with the identity its router has proved so far.
+
+        Read `verified_at` before trusting `remote_instance_id`: an instance id without a verified
+        signature is an assertion the other side made about itself (§2.1 of `docs/peering.md` — the
+        handshake is what turns it into a proof). `challenge_pending` says a challenge is outstanding,
+        which is how "did their router call our door yet?" is answered without reading a log.
+
+        **Rights: owner-or-admin.** Another account's peer and an id that does not exist answer the same
+        `404` (#141), so a failed read never tells you which. A peer you may read is not necessarily a
+        peer you may change: resuming and re-pointing are the owner's alone (#822).
+        """
+        return await client.get_peer(peer_id)
+
+    @tool()
+    async def create_peer(handle: str, base_url: str,
+                          display_name: str | None = None) -> dict[str, Any]:
+        """Invite another router — **`peering_code` is shown once, ever**.
+
+        Send `peering_code` to the peer's operator out of band. It is stored as a SHA-256, so no call can
+        print it again; `rotate_peer_code` replaces it and the window is 7 days. The row lands in
+        `state: invited` and routes nothing until a handshake verifies the other side.
+
+        **The code is an invite secret, not a wire credential** (#1198): this router's `/v1` answers
+        `401 invalid_api_key` for it, because a peer has no client key here. Federation today pulls their
+        models and does not serve them ours; #1199 rules the credential that changes that.
+
+        `handle` is the namespace root of every federated id (`<handle>/<their-id>`), so it is refused if
+        a live server name, a live username or another live peer holds that spelling — `409`, checked in
+        both directions, and folded so `GPU1` and `gpu1` are one name (#207, #677). A handle that is not a
+        slug answers `400`.
+
+        `base_url` must be `https` and passes the same guard a direct engine URL faces: no credentials in
+        the URL, and the host is judged rather than trusted (#284, #275). Anything else answers `400`. A
+        peer behind NAT is #1178's problem, not this route's.
+        """
+        return await client.create_peer(handle, base_url, display_name=display_name)
+
+    @tool()
+    async def update_peer(peer_id: int, display_name: str | None = None,
+                          base_url: str | None = None,
+                          state: str | None = None) -> dict[str, Any]:
+        """Rename the label, re-point the address, or pause and resume — partial, owner-or-admin.
+
+        **The rights are asymmetric, and that is the rule rather than a quirk** (#141, #822): pausing is
+        narrowing, so an administrator may pause a foreign peer; resuming and re-pointing decide where this
+        router's traffic and trust go, so they are the owner's alone and a foreign call answers `403`. A
+        peer that is not yours answers `404` before either question is asked.
+
+        `state` takes `paused` or `active`; anything else is `400`. Writing `active` onto a peer that has
+        not proved its identity is `400` too — verification is the handshake's act, and `handshake_peer`
+        is the route that earns that state. A pause switches the peer's catalog row out of rotation and
+        cuts the callers parked on it with `503 server_offline` where nothing else can take them (#406);
+        a resume puts it back and repairs a verified peer whose row is somehow missing.
+
+        `base_url` is re-checked against the address guard on the write (`400` if it now fails) and its
+        trailing slash is dropped. An echoed value is not an edit (#243), and naming no field at all is
+        refused here, locally, rather than stamping `updated_at` for nothing.
+        """
+        return await client.update_peer(peer_id, display_name=display_name,
+                                        base_url=base_url, state=state)
+
+    @tool()
+    async def rotate_peer_code(peer_id: int) -> dict[str, Any]:
+        """Replace the peering code and re-open its 7-day window — **shown once, owner only**.
+
+        The old code stops working the moment this answers: its hash is overwritten, so a paste of a
+        superseded code cannot finish a handshake later. Say which code is now live when you send the new
+        one, because the old one is usually still sitting in whoever's chat window you pasted it into.
+
+        **Rights.** Another account's peer is `404`; an administrator's rotation of a peer it does not own
+        is `403` (#822) — minting a code decides who may prove into this relationship, which is widening,
+        and an administrator may not do that on somebody else's behalf. A tombstoned peer is `404`.
+        """
+        return await client.rotate_peer_code(peer_id)
+
+    @tool()
+    async def store_peer_code(peer_id: int, code: str) -> dict[str, Any]:
+        """Store the peering code **their** router minted for us. Never echoed back.
+
+        Our dial of them presents this value, so it is kept encrypted (#247) rather than hashed — the
+        mirror of our own code, which exists only as a hash because nothing here ever sends it. The answer
+        is the ordinary peer row with `remote_code_present: true` and no secret in it.
+
+        An empty value is refused **before any call** — storing nothing would leave the handshake to fail
+        later with a sentence about a missing code. Rights are owner-or-admin, with a foreign peer `404`
+        and an administrator's write to a foreign peer `403` (#141). A `paused` peer accepts the paste and
+        answers `200`: storing their code does not resume anything, and the pause is what makes the *next*
+        call of `handshake_peer` answer `409`.
+        """
+        return await client.store_peer_code(peer_id, code)
+
+    @tool()
+    async def handshake_peer(peer_id: int) -> dict[str, Any]:
+        """Dial the peer's router, prove this instance, and record what it proved back. Owner only.
+
+        One call runs both legs: their `challenge` door gives a nonce and its identity, this router signs
+        that nonce with its own ed25519 key, and their `handshake` door checks it and does the same back.
+        On success the peer is `active` and the server row its catalog lives in is created switched on, in
+        the same commit as the proof — there is no window in which a verified peer has nothing to route.
+        Their models arrive namespaced as `<handle>/…`, and #1186 rules that full id as the only spelling
+        that reaches them.
+
+        **A failed dial changes nothing.** The peer keeps its state, `last_error` holds the sentence their
+        router used, and this answers `502`. `400` means the address is what the engine guard refused
+        (#284) or that no code from them is stored yet — run `store_peer_code` first. `409` means the peer
+        is paused and must be resumed by its owner. `403` means the peer is not yours: starting a handshake
+        spends this router's trust, so it is not an act an administrator takes for somebody else (#822).
+        """
+        return await client.handshake_peer(peer_id)
+
+    @tool()
+    async def delete_peer(peer_id: int) -> None:
+        """Tombstone a federation: `204`, both codes destroyed, the handle released.
+
+        This is the revocation path, and it is thorough by design. Our invite code, the code their router
+        minted for us, and any outstanding nonce are dropped, so a tombstoned relationship is not still
+        dialable in either direction. The peer's catalog row goes through the ordinary server tombstone:
+        request history keeps its attribution while the federated ids leave the wire, because a dead
+        federation must not route under a handle that is free for reuse again.
+
+        **Rights:** owner or administrator (`404` for a foreign peer, which hides rather than confirms,
+        #141). Deleting is narrowing, so an administrator may do it on a peer it does not own (#141's
+        rule). **Not idempotent:** a second delete answers `404`, because the tombstone is hidden exactly
+        as another account's row is — reading and editing the id afterwards answer `404` as well. If the
+        intent was "stop federating for now", `update_peer(state="paused")` is the reversible half.
+        """
+        return await client.delete_peer(peer_id)
+
+    @tool()
+    async def get_peering_identity() -> dict[str, Any]:
+        """What this router *is* to the peers it talks to: instance id, public key, fingerprint (#1193).
+
+        These are the three values a peer receives from `POST /peering/v1/challenge`, so they are the
+        half of `docs/peering.md` §8 that only this side can read. §8's trust-on-first-use step is two
+        operators comparing **one** fingerprint on two screens — before this tool, one of those screens
+        was a shell. Call it first, and give the other operator the fingerprint beside your address; then
+        read `remote_key_fingerprint` on the peer row and confirm the two strings match.
+
+        **The private half is not a field on this answer.** It cannot be read here, over MCP, on the
+        page or through any route — it is left out of the response model rather than withheld, so a
+        caller cannot be talked into asking for it.
+
+        One identity per box, minted at first boot, **not rotatable yet** (#1195): a peer that was told
+        this fingerprint once refuses this router if the key ever changes, so a re-minted box is a new
+        federation rather than a repair of an old one.
+
+        **Rights:** any signed-in account may read it, because these values already leave this machine to
+        every router that completes a handshake — reading it grants nothing new. A token with no account
+        behind it is `401`, and a box with no identity row is `404` telling you to restart it, which is a
+        broken box rather than a broken peer.
+        """
+        return await client.get_peering_identity()
+
+    @tool()
     async def export_config(format: str = "json") -> Any:
         """Read the whole declarative config of this router as one document.
 
@@ -1034,7 +1271,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.export_config(format)
 
-    @mcp.tool()
+    @tool()
     async def import_config(document: Any, format: str = "json",
                             acknowledge_posture: bool = False,
                             restore: bool = False) -> dict[str, Any]:
@@ -1096,7 +1333,7 @@ def build_server(client: RouterClient) -> MCPServer:
         """
         return await client.import_config(document, format, acknowledge_posture, restore)
 
-    @mcp.tool()
+    @tool()
     async def get_build() -> dict[str, Any]:
         """Which build of the router is answering — commit, image tag, build time, schema revision (#464).
 

@@ -16,6 +16,11 @@ to the 90-day ceiling rather than trusting the setting alone.
 Two of the five rules key on an expiry column rather than an age — `response_state` and, since #401,
 `connection_pin`. Those rows stop meaning something at a timestamp, so that timestamp is what decides
 them: an age-based rule would prune a long-`pin_ttl_s` pin while memory was still honouring it.
+
+#1176 added a third rule of that shape for `workernode`: a worker registry row ages on the heartbeat
+its own process stamps, not on a retention window, because the row stops meaning "a worker is serving"
+as soon as that heartbeat goes stale and a ghost row would be counted as a worker by everything that
+divides a budget by the live worker count.
 """
 from __future__ import annotations
 
@@ -32,6 +37,7 @@ from sqlmodel import select
 
 from ..admin.pii_vault import purge_expired as purge_vault_rows
 from ..config import get_settings
+from ..coordination import NODE_STALE_S
 from ..db import get_engine, get_session_factory
 from ..logging_config import get_logger
 from ..models import (
@@ -41,6 +47,7 @@ from ..models import (
     RequestLog,
     ResponseState,
     ServerMetrics,
+    WorkerNode,
     utcnow,
 )
 
@@ -142,7 +149,8 @@ async def roll_up_requests(session, cutoff: datetime) -> tuple[int, int]:
 
 
 async def prune_expired() -> dict[str, int]:
-    """Delete aged RequestLog / ServerMetrics, expired ResponseState and ConnectionPin, and vault rows.
+    """Delete aged RequestLog / ServerMetrics, expired ResponseState and ConnectionPin, vault rows,
+    and worker registry rows whose process stopped heartbeating.
 
     Returns the number of rows removed per table. The vault count is what makes "the purge ran and
     removed N identities" visible to an operator who is checking that the retention promise was kept
@@ -176,6 +184,13 @@ async def prune_expired() -> dict[str, int]:
             # a long `pin_ttl_s` is never pruned while memory is still honouring it; a row whose
             # memory twin is still live is re-written by the next `set`, and memory wins either way.
             ("connection_pin", delete(ConnectionPin).where(ConnectionPin.expires_at < now)),
+            # #1176: the worker registry. A process killed without a shutdown leaves its row, and
+            # everything that divides a per-worker budget by the live worker count would read a ghost
+            # as a worker. The row ages out on the clock its own heartbeat was stamped against, which
+            # is why this rule keys on `heartbeat_at` and not on `started_at`.
+            ("worker_node", delete(WorkerNode).where(
+                WorkerNode.heartbeat_at < now - timedelta(seconds=NODE_STALE_S)
+            )),
         ):
             result = await session.exec(stmt)
             counts[name] = int(result.rowcount or 0)

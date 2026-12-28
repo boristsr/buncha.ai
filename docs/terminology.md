@@ -137,7 +137,7 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | drain | 排空 | 清空 | #533 decision 4b; [k8s-drain] writes 清空 for draining a *node*, another concept |
 | would-flip | 预计翻转 | | #533 decision 4b, one entry |
 | virtual model | 虚拟模型 | 虚拟档案 · 虚拟配置 | #994 ruling 2026-12-23 (English term) and #1006 re-coin (Chinese term): the concept formerly called *virtual profile* is 虚拟模型; `virtual profile` and 虚拟档案 are the rejected spellings, and 配置 collides with 设置 |
-| proxy / reverse proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01 |
+| proxy | 反向代理 | 代理 | what Aliyun and Tencent console copy prints; and 代理 is the word this guide already uses for **agent** (`Agent Tokens` → 代理令牌), so the two must not collide — #550 approved 2026-12-01. The row said `proxy / reverse proxy` until the 2026-12-26 hero sync removed the lede's "reverse proxy and router" sentence, the only corpus line that said it; the README and docs still do, and a UI line that says `reverse proxy` again needs the pair back |
 | agent (the tunnel process) | 代理 | 客户端 | 31 ids say it; the guide already writes it in four ruled credential ids — #550 approved 2026-12-01 |
 | admin / administrator | 管理员 | 超级管理员 | 39 + 19 ids; 超级管理员 names a superuser role this product does not have — #550 approved 2026-12-01 |
 | profile | 档案 | 配置文件 | the account's own Profile page (not the virtual-model concept, which is virtual model → 虚拟模型 after #1006) — #550 approved 2026-12-01 |
@@ -154,6 +154,22 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | id / ids | 编号 / 标识符 | | #561's ruling (comment 23256), the `token` shape (#533 decision 3) reached per id: a sentence is not a name, so prose ids say 编号 for a serial number and 标识符 for an identifier; the name-shaped ids — `Model id`, `Profile id`, `Bare model id(s)`, the bare `ID` — keep `ID` the way 阿里云百炼 writes 请求 ID and DeepSeek keeps `Request ID`, and each carries a row in *Ruled entries*. One row for both spellings because both take the same verdict — the slash in the target is the ruling's two words for the word, not a positional pair like `window / windowed`. The two-things guard cannot carry this (its key is shorter than its threshold), so `test_every_name_shaped_id_has_its_own_row` pins it |
 | invite code | 邀请码 | | 11 catalog ids ask for one; the shipped zh-Hans writes 邀请码 for all 11, and [aliyun-invite] is the same word Aliyun's enterprise account docs print |
 | admin approval | 管理员审批 | | the signup page's `no admin approval needed` promise, which the catalog already renders 管理员审批; [ms-uac] is Microsoft's zh-Hans copy for the same compound |
+| open source | 开源 | | the kicker and the router bullet; the marketing site's badge names the same thing, ruled 2026-12-26 (buncha.ai-website `I18N.md`) |
+| decision model | 决策模型 | | a model whose output is a decision, not text; the site's hero ruled it 2026-12-26 (`I18N.md`) and the landing bullet now says it in UI copy |
+| web UI | Web 界面 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `Powerful web UI`, and 网页用户界面 is the MT shape the ruling exists to refuse |
+| signup control | 注册控制 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `signup controls` |
+| owner priority | 所有者优先 | | built from the *owner* and *priority* rows; the site ruled the feature name 2026-12-26 (`I18N.md`) and the landing bullet says it |
+| key priorities | 密钥优先级 | | built from the *key* and *priority* rows; the site ruled the feature 2026-12-26 (`I18N.md`) under the singular name, and the only copy that says it is the landing bullet's plural, so the row keys the spelling the corpus says |
+| single-concurrency | 单并发 | | the site ruled `single concurrency` 2026-12-26 (`I18N.md`); the corpus hyphenates the compound modifier, so the row is keyed on the hyphen the copy writes |
+| multi-agent | 多智能体 | | the site ruled it 2026-12-26 (`I18N.md`); the AI-agent sense is 智能体 (see the landing entries in *Ruled entries*), the tunnel-process sense stays 代理 (*agent* row) |
+| chat bot | 聊天机器人 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet says `chat bots` |
+| locally hosted | 本地托管 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet draws the contrast with cloud-hosted engines |
+| starve / starved | 饿死 | | the site's published hero bullet writes 饿死 (2026-12-26) and the landing keeps that word; the Analytics tooltips already write 饥饿 — the scheduler register the product docs would want — and the site's `I18N.md` leaves the choice open, so the two registers coexist until the maintainer picks one, and neither is banned for the other's lines |
+| capacity | 容量 | 算力 | the shipped catalog answers 空闲容量 for *idle capacity* twice; the site's hero wrote 闲置算力, and the product keeps its own word — the guide is the primary source for both repos |
+| peer (another router) | 对等路由器 | 同伴 · 对端 | 对等 is what Chinese cloud networking writes for a peer connection — 阿里云, 天翼云 and 华为云 all head it 对等连接, and the etcd/Kubernetes Chinese literature gloss `Peer` as 对等 — so the machine is 对等路由器. 同伴 is social register and 对端 is the *far end* of a link (天翼云 writes 本端和对端 for the two sides of one connection), not the router someone invited — #1203 added the page |
+| peering code | 对等邀请码 | 对等代码 | the credential is an invite, not a wire secret (#1198's ruling): 邀请码 is what Chinese products print for a code you hand someone to open a relationship, and 代码 would read as source code |
+| handle (the model-id prefix) | 命名前缀 | 句柄 · 手柄 | what the field holds is the prefix of every public model id on that peer (`<handle>/<model>`, #207), so 前缀 says what the reader types; 句柄 is an in-memory handle and 手柄 a controller |
+| federation / federated | 联邦 | 联合 | 联邦学习 is the established Chinese word for a federation of independent machines, and this is the same shape between two routers rather than inside one cluster — #1203. One row for both spellings, the `resident / residency` shape: the inverse guard cannot let 联邦 answer two English words, and the adjective a Servers card prints on a peer's catalog row (#1205) is the same thing as the noun it names — 联邦对等路由器 for the row itself |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -212,11 +228,13 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `HTTP` | protocol name |
 | `HTTPS` | protocol name |
 | `TLS` | protocol name |
+| `WebSocket` | protocol name, in the Method tooltip that explains the column whose rows print it (#1151 review) |
 | `JSON` | a format name |
 | `IP` | universal |
 | `Bearer` | a scheme name in `Authorization: Bearer` |
 | `OpenAI` | vendor name; the sentence around it is translated |
 | `Anthropic` | vendor name; the sentence around it is translated |
+| `Claude Code` | Anthropic's CLI product name, in the sentence that says the SDK and Claude Code append `/v1/...` to the base themselves (#1151 review) |
 | `Gotify` | a vendor name |
 | `Discord` | a vendor name, the second notification provider #683 added: it is the word in the option a person picks and in the hint that names it, and Chinese copy writes the service's own name the way it is spelled |
 | `LM Studio` | an engine name |
@@ -231,10 +249,12 @@ Latin belongs in this table, not in a *Ruled terms* row with a Latin target.
 | `CIDR` | a notation the operator types back into a box — #550 approved 2026-12-01 |
 | `cookie` | browser state the UI names, and Chinese console copy writes Cookie in Latin — #550 approved 2026-12-01, the row offered for editing and kept |
 | `slug` | the string clients address a server by, which the reader types, not reads — #550 approved 2026-12-01, the row offered for editing and kept |
+| `anthropic-version` | the request header name a client sends to choose the door; the reader types it into code, the same reason as `CIDR` and `slug` (#1151 review) |
 | `NAT` | [aliyun-nat] names its own product NAT 网关 and keeps the abbreviation in the page title; 网络地址转换 is the expansion a textbook writes, not a console |
 | `REST` | [aliyun-rest] writes REST API through its Chinese docs, as its API-gateway pages do throughout; the sentence around it is translated, as with `OpenAI` |
 | `oMLX` | an engine name, kept like `MLX`, `vLLM` and `LM Studio`; the corpus names it beside them |
 | `Strata` | an engine name, in the same list as those four on the landing page and in the code that probes it |
+| `Basalt` | an engine name, in the landing page's engine list beside `llama.cpp`, `oMLX` and `Strata`; a name is kept, not described |
 | `Responses` | the API shape's own name (`/v1/responses`): the reader meets it in a path, an SDK and a request log, so a translated label would not match what they search for |
 | `Messages` | the Anthropic API's own name (`/v1/messages`): same reason as `Responses` — a path, an SDK and a request log all carry it in Latin |
 | `Mtok` | the per-million-token unit on a compact price header (`Cost cached in ($/Mtok)`); the same reason this table keeps `Tok/s` |
@@ -376,6 +396,7 @@ row that shows why a slash there has to mean a slash.
 | `Requests` | 请求 | | #533 decision 5; the page is not 请求数 |
 | `Settings` | 设置 | | universal |
 | `Servers` | 服务器 | | universal |
+| `Peers` | 对等路由器 | | the nav item and heading for the federation page (#1203): the *peer* row's word, ruled per id because a nav name is what a reader navigates by, and 对等路由器 is the shortest answer that says which machine it is |
 | `Keys` | 密钥 | | [kimi-key] |
 | `Models` | 模型列表 | | [bailian-list] |
 | `Costs` | 费用 | | [aliyun-billing] |
@@ -428,6 +449,7 @@ row that shows why a slash there has to mean a slash.
 | `Bare model ids` | 裸模型 ID | | the plural of the row above; Chinese does not mark the plural here, and both spellings print the same name |
 | `ID` | ID | | the bare column header is the name the ecosystem prints, so the answer is the source itself — the one identical-answer ruling #561 makes, declared in the brief's `name_ids` |
 | `Identity` | 身份 | | the Servers legend names an identity, a word rather than a column; the catalog already answers it 身份, and #561's 编号/标识符 word row is for prose only |
+| `This router's identity` | 本路由器的身份 | | #1206's heading on the Peers page, where §8's trust check needs the name of the key this box shows its peers. 身份 is the row above's answer and the possessive names the box, not a number: `identity` is the concept this id says, so #561's 编号/标识符 ruling for the noun `id` does not reach it, and Babel's fuzzy guess 本路由器的构建 (`This router's build`) is the wrong concept for the same reason |
 | `Identify a key` | 识别密钥 | | the verb, not a name-shaped id: #561's 编号/标识符 ruling is for the noun `id`, and the paste-a-key lookup names the act of working out which key a value is. 识别 is the mainland's own word for that act (人脸识别), and 密钥 is the ruled credential word |
 | `Identify` | 识别 | | the same verb as the form's button; the row above and this one are one ruling in two ids, and the fuzzy-match to 身份 — the `Identity` row's answer — is exactly the confusion they exist to prevent |
 | `Not idle` | 非空闲 | | the Analytics column: a model not free to push out; 空闲 is the ruled slot word (#533 decision 4b), and the negation reads 非空闲, which the catalog already answers |
@@ -435,6 +457,10 @@ row that shows why a slash there has to mean a slash.
 | `Public-id prefix: clients address %(name)s/&lt;model&gt;` | 公开标识符前缀：客户端通过 %(name)s/&lt;model&gt; 访问 | | a sentence, not a header, so #561's point 4 sends its `id` to the sentence's verdict: the public id is what clients paste, and the catalog says 标识符 for a requestable id; `%(name)s` and the `&lt;model&gt;` span stay byte-identical |
 | `Type a model id to add` | 输入模型标识符以添加 | | prose — the ruling's own example ("A model id you invent") translates the word, and an id the reader types is a 标识符, the catalog's requestable-id word |
 | `or type a model id` | 或输入模型标识符 | | the same sentence's verdict in the add-model input's placeholder |
+| `Configure it with agents: a REST API and an MCP server` | 让智能体来配置：一个 REST API 和 MCP 服务器 | | the AI-agent sense is 智能体, the site's hero wording (2026-12-26, `I18N.md`); the *agent* row's 代理 is the tunnel process, and a word row cannot carry both senses |
+| `Powerful web UI: configure it all, usage analytics, leaderboards and more` | 强大的 Web 界面：配置一切、用量分析、排行榜等 | | the *web UI* row rules Web 界面, and this row is what licenses the Latin `Web` the ruling keeps in the answer |
+| `Key Priorities: background jobs don't starve your agents or chat bots` | 密钥优先级：后台任务不会饿死你的智能体或聊天机器人 | | the site's published bullet, with the *key priorities*, *chat bot* and *starve* rows above and 智能体 for the AI-agent sense |
+| `Two agents, one server slot: <strong>100 s instead of 320 s</strong>, six times the responses.` | 两个智能体，一个空闲并发位：<strong>100 秒代替 320 秒</strong>，六倍的响应。 | | the site's bullet wrote 服务器槽位, but the *slot* row (#533 decision 4b) bans 槽位 in product copy: 空闲并发位, the word the catalog already answers for one-slot servers |
 
 Two obstacles found while writing this table, both settled on #537 so the pass has one answer per id:
 

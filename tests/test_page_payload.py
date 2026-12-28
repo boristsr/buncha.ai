@@ -36,6 +36,7 @@ import asyncio
 import json
 import os
 import re
+from base64 import b64encode
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
@@ -51,6 +52,8 @@ from buncha_ai.models import (
     ModelAccessMode,
     ModelStatus,
     NodeType,
+    Peer,
+    PeerState,
     RequestLog,
     Server,
     ServerModel,
@@ -106,7 +109,7 @@ KB = 1024
 # does and does not promise. That is the whole growth, and it is the knob itself rather than markup
 # around it, so the budget moves to 155 KB and nothing was shortened to fit.
 REVIEW_BUDGETS: dict[str, int] = {
-    "/servers": 232 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
+    "/servers": 256 * KB,  # #346: the roll-name dice moved onto every card, not only a generated
     # name's, so each card now renders its public-id warning plus a new Name hint saying a slug may be
     # typed or a name rolled, and the collapsed register section gained a line saying the Name box
     # arrives pre-filled and Regenerate name rolls another. Both are the copy this ticket asked for; nothing else
@@ -193,9 +196,30 @@ REVIEW_BUDGETS: dict[str, int] = {
     # multiple>` would be cheaper, and was not used because a schedule you cannot see the shape of is a
     # schedule you cannot trust, and the plain checkboxes are what make the form work with no script.
     # 232 KB = 237,568 leaves ~6.4 KB.
+    #
+    # Raised to 256 KB for #1203: the fixture fleet now carries a verified peer, so this page renders a
+    # federated catalog row for the first time (#1177 §4.1 makes it a `Server` row). Measured 230,808
+    # bytes without one against 254,956 with it: +24,148 is one card — its model table, its sharing
+    # controls and the tooltips #219 requires on every column, the same weight an ordinary machine's card
+    # costs. Nothing was shortened to fit. That card's Name, Engine URL and Delete controls are refused by
+    # #1189's three guards when an operator actually uses them; the Peers page says the same thing on the
+    # card instead, which is #1203's rule that a control never offers a write its route refuses. 256 KB =
+    # 262,144 leaves ~7.2 KB.
+    #
+    # #1205 made that card **smaller**: 254,953 bytes before it, 254,126 after (-827). A federated row
+    # loses the Name box with its dice, the public-id warning, the no-JavaScript roll-name fallback, the
+    # Engine URL input and the Delete form, and gains one chip plus the three sentences naming who owns
+    # each of those values instead. The budget stays at 256 KB, and the number is quoted because a page
+    # getting lighter on a feature that adds copy is worth recording — the two read-only inputs print the
+    # same values #671 requires an administrator to see, so nothing became invisible to save bytes.
     "/model-params": 139 * KB,
     "/model-costs": 56 * KB,
-    "/settings": 303 * KB,  # #1132 raised this 302 → 303 KB: `trusted_proxy_cidrs`'s help
+    "/settings": 311 * KB,  # #1203 raised this 303 → 311 KB: `base.html`'s nav gained a **Peers** link,
+    # which is chrome on every signed-in page. Measured 310,252 bytes on this fixture without it against
+    # 310,287 with it (+35). This is the page the ceiling caught — 303 KB = 310,272 left ~20 bytes, so a
+    # nav line of any length crossed it. Nothing was shortened to fit; 311 KB = 318,464 leaves ~8 KB.
+    #
+    # #1132 raised this 302 → 303 KB: `trusted_proxy_cidrs`'s help
     # stopped telling a same-machine Caddy's operator to trust 127.0.0.1/32 — measured
     # 2026-12-24, a published-port router never sees loopback as the peer, because Docker's
     # userland proxy rewrites host-local connections to the bridge gateway — and now says the
@@ -525,6 +549,22 @@ REVIEW_BUDGETS: dict[str, int] = {
     # this is the smallest page, so it is the one a fixed 231 bytes of head markup pushes past a ceiling
     # chosen in whole kilobytes. Measured 12,419 bytes with them; the three lines are 231 of those, so
     # 12,188 without. Nothing was cut to fit.
+    #
+    # #1203: the Peers page. Measured 12,780 bytes on this fixture with two federations — one still
+    # invited, one verified and active — so the number includes an identity block, a fingerprint, an
+    # expiry stamp and five action forms per card rather than an empty list.
+    #
+    # #1204 measured it again at 13,068: the invited card gained its Pause button (holding an invite
+    # whose other side is down is the act the page could not offer before), and a paused card renders
+    # *Return to invited* where a verified one renders Resume.
+    #
+    # #1206 measured 14,033: **This router's identity** is the other half of §8's trust check, so it is
+    # three labelled facts (instance id, fingerprint, minted stamp), a copy-friendly pair of `<code>`
+    # values and the two sentences that say what to do with them — and the honest sentence saying the key
+    # cannot be rotated yet (#1195). Nothing was cut to fit. 14 KB is the nearest ceiling above what was
+    # measured, which leaves 303 bytes: the next control on this page moves it again, and that is the
+    # point of a budget rather than a cap.
+    "/peers": 14 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a
@@ -658,6 +698,22 @@ def _seed_fleet() -> None:
             s.add(AdminApiToken(user_id=owner, created_by=owner, name="agent-stale",
                                 token_hash=hash_token(generate_admin_token()),
                                 expires_at=utcnow() - timedelta(days=2)))
+            # #1203: two federations, so the Peers page is measured with rows rather than with an empty
+            # list. One is still invited — its card carries the code's expiry and no identity block — and
+            # one is verified and active, which is the only shape that renders their instance id, the
+            # key fingerprint, the verified stamp and the Resume control.
+            s.add(Peer(owner_id=owner, handle="peer-invited", display_name="Second hand",
+                       base_url="https://peer-invited.invalid", state=PeerState.invited,
+                       peering_code_hash=hash_token("payload-peer-code-1"),
+                       peering_code_expires_at=utcnow() + timedelta(days=7)))
+            s.add(Peer(owner_id=owner, handle="peer-active", display_name="Proven",
+                       base_url="https://peer-active.invalid", state=PeerState.active,
+                       peering_code_hash=hash_token("payload-peer-code-2"),
+                       peering_code_expires_at=utcnow() + timedelta(days=7),
+                       remote_code_enc="payload-remote-envelope",
+                       remote_instance_id="payload-peer-instance",
+                       remote_public_key=b64encode(b"payload key material, 32 bytes.").decode(),
+                       verified_at=utcnow()))
             await s.commit()
 
     asyncio.run(_go())

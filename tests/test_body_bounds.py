@@ -459,3 +459,65 @@ def test_a_client_that_drops_mid_body_still_looks_dropped_to_the_route():
     asyncio.run(AdminBodyFloor(inner)(scope, receive, send))
 
     assert seen == [("chunk", 64 * 1024, True), ("disconnect",), ("client-disconnect",)], seen
+
+
+def test_a_replayed_body_does_not_end_with_a_fabricated_disconnect():
+    """The replay has to hand back the caller's own channel once the body is done, not invent a hang-up.
+
+    A route that reads the body and then streams its answer asks the receive channel exactly one thing:
+    whether the caller is still there. The fabricated disconnect that used to end the replay answered that
+    before the caller had gone anywhere, so the first byte of an SSE response was followed by nothing —
+    headers and no answer, which is how `/mcp` failed when it was mounted (#1160). The truncated case above
+    keeps its disconnect, because there the caller really did go; this one is the caller that stayed.
+    (`/mcp` answers with one JSON object now, so this route is a stand-in for any streaming one rather than
+    the endpoint's own shape.)
+    """
+    seen: list[tuple] = []
+    sent: list[tuple] = []
+    hung_up = asyncio.Event()
+    asked = asyncio.Event()
+    body = b"mcp-request-body"
+    state = {"got": False}
+
+    async def inner(scope, receive, send):
+        """The route's side of it: read the whole body, then stream, then wait to hear about the caller."""
+        seen.append(("body", len(await Request(scope, receive).body())))
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"text/event-stream")]})
+        await send({"type": "http.response.body", "body": b"event: message\n", "more_body": True})
+        seen.append(("chunk-sent",))
+        asked.set()
+        seen.append(("channel", (await receive())["type"]))
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+        seen.append(("final-sent",))
+
+    async def receive():
+        if not state["got"]:
+            state["got"] = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        await hung_up.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append((message["type"], message.get("more_body", False)))
+
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+             "path": "/mcp", "raw_path": b"/mcp", "root_path": "", "scheme": "http",
+             "query_string": b"", "headers": [(b"content-type", b"application/json"),
+                                              (b"content-length", str(len(body)).encode())],
+             "client": ("127.0.0.1", 51234), "server": ("testserver", 80)}
+
+    async def drive() -> None:
+        task = asyncio.create_task(AdminBodyFloor(inner)(scope, receive, send))
+        await asyncio.wait_for(asked.wait(), 2.0)
+        await asyncio.sleep(0.05)
+        assert not task.done(), "the floor answered the caller's absence before the caller left"
+        hung_up.set()
+        await asyncio.wait_for(task, 2.0)
+
+    asyncio.run(drive())
+
+    assert seen == [("body", len(body)), ("chunk-sent",), ("channel", "http.disconnect"),
+                    ("final-sent",)], seen
+    assert sent == [("http.response.start", False), ("http.response.body", True),
+                    ("http.response.body", False)], sent

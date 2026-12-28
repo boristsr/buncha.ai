@@ -49,6 +49,11 @@ from ..models import (
     utcnow,
 )
 from ..names import SLUG_HINT, is_slug, public_id
+from ..peering.catalog import (
+    federated_address_refusal,
+    federated_delete_refusal,
+    federated_rename_refusal,
+)
 from ..proxy.discovery import discover_server, engine_can_be_asked_now, nested_router_verdict
 from ..proxy.eligibility import liveness_reason, model_is_available
 from ..proxy.protocols import stored_protocols
@@ -883,6 +888,11 @@ async def update_server(
         # a slug so the `server/model` namespace can never contain the `/` separator (§6.5).
         if new_name != server.name and not is_slug(new_name):
             raise HTTPException(status_code=422, detail=f"Server name: {SLUG_HINT}")
+        # A peer's row is named after the peer's handle, so it cannot be renamed here at all
+        # (#1177 part 3): two spellings of one namespace root would resolve differently on the wire.
+        refusal = federated_rename_refusal(server, new_name)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         # Active-scoped uniqueness: a changed name cannot collide with another live server, nor
         # take a live account's username (#207 — `<username>/<profile>` is the same namespace).
         if new_name != server.name:
@@ -896,6 +906,10 @@ async def update_server(
     if payload.display_name is not None:
         server.display_name = payload.display_name or None
     if payload.engine_url is not None and payload.engine_url != server.engine_url:
+        # A peer's row dials the peer's own address, which the Peers page owns (#1177 part 3).
+        refusal = federated_address_refusal(server, payload.engine_url)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         if server.connect_mode == ConnectMode.direct:
             verdict = _validate_direct_url(payload.engine_url)  # SSRF guard (§11)
             # #284: the badge follows the URL, so http→https clears it and https→http sets it. A
@@ -1458,6 +1472,9 @@ async def delete_server(
     `GET /{id}/edits` stays readable afterwards.
     """
     server = await _get_owned(server_id, user, db, include_deleted=True)
+    refusal = federated_delete_refusal(server)
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     # #243 D: deletion is an admin lever an owner cannot undo and cannot see coming, so it is the

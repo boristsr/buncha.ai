@@ -59,12 +59,14 @@ docker run -d --name buncha-ai --restart unless-stopped \
   -p 127.0.0.1:8000:8000 \
   -v buncha-ai-data:/data \
   --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 ```
 
 The bind is deliberately `127.0.0.1:` — the router should be reachable only through Caddy, not
 directly over plain HTTP on the host's interface. The named volume holds the database and needs
-no permission fixing. The first run downloads the image; the `alembic` lines in
+no permission fixing. `:stable` moves only when a release is cut — the latest *release*; `:latest`
+is the gated `main` line and `:dev` the pre-release one (channel table:
+[`deployment.md`](deployment.md) §5). The first run downloads the image; the `alembic` lines in
 `docker logs buncha-ai` are first-boot migrations, not errors.
 
 ## 3. Write the Caddyfile
@@ -114,7 +116,7 @@ Caddyfile — this `compose.yaml` replaces steps 2 and 4:
 ```yaml
 services:
   router:
-    image: ghcr.io/boristsr/buncha-ai:latest
+    image: ghcr.io/boristsr/buncha-ai:stable
     container_name: buncha-ai
     restart: unless-stopped
     ports:
@@ -244,8 +246,8 @@ same way, so the trusted-proxy entry is still the bridge gateway, not loopback.
    `https://router.example.com/v1`.
 3. **Upgrading later** is `docker pull` + `docker rm -f` + re-run for each container, same as
    [`quickstart-http.md`](quickstart-http.md) § Upgrading — Compose users: `docker compose pull`
-   and `docker compose up -d`. Pin version tags instead of `latest` on a production box —
-   [`deployment.md`](deployment.md) §5.
+   and `docker compose up -d`. Pin a version tag instead of `stable` on a box that must never
+   move on its own — [`deployment.md`](deployment.md) §5.
 
 ## Troubleshooting
 

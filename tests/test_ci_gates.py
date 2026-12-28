@@ -520,23 +520,45 @@ def test_every_tag_entry_uses_attributes_the_action_knows():
                 f"spelling. Known attributes for type={entry['type']}: {sorted(allowed)}")
 
 
-def test_a_release_publishes_the_v_prefixed_tag_and_latest():
-    """The spelling every document and every compose file names, asserted where it is decided (#423).
+def test_a_release_publishes_the_v_prefixed_tag_and_stable():
+    """The spelling every document and every compose file names, asserted where it is decided (#423, #1187).
 
     `{{version}}` renders `v0.1.1` as `0.1.1`, so the `v` has to be *added* by `prefix=v`. A step
     assertion in the workflow checks the same thing at run time from the action's resolved output; this
     checks the source, which is the half that can fail before a release is cut rather than after a
     private package has been half-published across two matrix legs.
+
+    The moving entry is `stable`, not `latest` (#1187): `latest` has exactly one writer, the gated
+    `main` line (#943). While a release also moved `latest`, the next merge to `main` after a release
+    silently re-pointed it at a non-release build — so "the latest release" and "the latest gated
+    build" could not both name the same tag, and the quickstarts' `:latest` shipped main commits to
+    users who read it as "the release".
+
+    The last assertion is the implicit half of the same split (#1187 review): the action's default
+    `flavor: latest=auto` generates a `latest` tag for every `type=semver` entry, and that default
+    lives outside the `tags:` list this test parses — so the declared entries above can be exactly
+    right while the release still moves `latest` through the back door.
     """
     entries = tag_entries("meta-release")
     semver = [e for e in entries if e["type"] == "semver"]
     assert [e.get("pattern") for e in semver] == ["{{version}}", "{{major}}.{{minor}}"], semver
     for entry in semver:
         assert entry.get("prefix") == "v", f"semver entry {entry} publishes the unprefixed spelling"
-    assert any(e["type"] == "raw" and e.get("value") == "latest" and "prefix" not in e
+    assert any(e["type"] == "raw" and e.get("value") == "stable" and "prefix" not in e
                for e in entries), (
-        "there is no unprefixed `latest`: a prefixed latest would be a tag nobody types, and the "
-        "documents that say `:latest` would be pointing at a tag this job never writes")
+        "there is no unprefixed `stable`: a prefixed stable would be a tag nobody types, and the "
+        "documents that say `:stable` would be pointing at a tag this job never writes")
+    assert not any(e["type"] == "raw" and e.get("value") == "latest" for e in entries), (
+        "a release tag moves `latest` again: #1187 gave the moving release tag the name `stable` so "
+        "`latest` has exactly one writer, the gated `main` line (#943) — a release that re-points it "
+        "hands the quickstarts' tag to whatever merges to `main` next")
+    step = next(s for s in steps(workflow(PUBLISH)) if s.get("id") == "meta-release")
+    flavor = (step.get("with") or {}).get("flavor") or ""
+    assert "latest=false" in flavor, (
+        "the release metadata step does not set `flavor: latest=false`: the action's default "
+        "`latest=auto` generates `latest` for every `type=semver` entry, so the release would move "
+        "`latest` again — the tag #1187 gave to the gated `main` line alone (#943) — through a path "
+        "the `tags:` entries cannot show")
 
 
 def test_both_publish_paths_guard_the_tags_they_claim():
@@ -717,3 +739,28 @@ def test_the_registry_read_offers_the_run_token_first_and_records_the_trade():
     # And the trade is still the only optional secret in the file. A second one is a different decision.
     secrets_used = set(re.findall(r"secrets\.[A-Z_]+", PUBLISH.read_text(encoding="utf-8")))
     assert secrets_used == {"secrets.GITHUB_TOKEN", "secrets.PACKAGE_READ_TOKEN"}, secrets_used
+
+
+# --------------------------------------------------------------- the mirror is main and dev only ----
+
+def test_the_mirror_target_pushes_only_main_and_dev_and_never_prunes():
+    """#418's mirror must not publish feature branches or delete branches on GitHub by accident.
+
+    `git push github --all --prune` pushed every local branch and pruned every GitHub-only branch.
+    The target is an explicit allow-list of the two shipping branches, and it never prunes.
+    """
+    text = (REPO / "Makefile").read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^mirror:[^\n]*\n((?:\t[^\n]*\n?)+)", text)
+    assert match, "the Makefile has no `mirror` target"
+    lines = [line.strip().lstrip("@") for line in match.group(1).splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    joined = " ".join(lines)
+    assert "git fetch origin" in joined, "mirror must fetch Gitea before pushing its refs"
+    push = [line for line in lines if line.startswith("git push github")]
+    assert len(push) == 1, f"mirror must be one explicit GitHub push: {lines}"
+    command = push[0]
+    assert "origin/main:refs/heads/main" in command, command
+    assert "origin/dev:refs/heads/dev" in command, command
+    assert set(re.findall(r":refs/heads/([A-Za-z0-9_.-]+)", command)) == {"main", "dev"}, command
+    for forbidden in ("--all", "--prune", "--mirror", "*"):
+        assert forbidden not in joined, f"mirror must not use {forbidden!r}: {lines}"

@@ -84,9 +84,11 @@ Copy both now.
   `<PASTE_TUNNEL_TOKEN_FROM_CREATE>`, but the token itself comes only from creation or rotation, and
   rotation immediately drops the running agent.
 - Check the image reference in the command before running it: it should be
-  `ghcr.io/OWNER/buncha-ai-tunnel:<tag you can pull>`. `latest` is the default but exists only after a
-  `v*` release has published it; before then use `:dev`. A `manifest unknown` error after a successful
-  login means the tag was never published (#594).
+  `ghcr.io/OWNER/buncha-ai-tunnel:<tag you can pull>`. `latest` is the default — the gated `main`
+  line, which exists from the first push to `main` (#943). `stable` moves only with `v*` releases
+  (#1187): pin it when you want the agent to change only when a release does. A `manifest unknown`
+  error after a successful login means the tag was never published (#594) — and a package that
+  started empty after a rename (#582, #941) carries no tags until its first publish.
 
 ## 4. Run the agent
 
