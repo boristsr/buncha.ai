@@ -77,6 +77,12 @@ Rotate the key. Nothing deletes the identity row: a missing row mints a fresh id
 boot, which every peer would read as this box becoming someone else. A rotation is only visible to a
 peer when that peer handshakes again — which is why it is a peering action and not a Settings toggle.
 
+**This is a rule for a lever that does not exist yet.** No route and no page rotates the identity key
+(#1195 decides what a rotation does to the instance id before anything is built), so `/peers` prints the
+fingerprint read-only and says plainly that it is fixed. A page with a rotate button beside a credential
+that does nothing would be the worse failure: an operator would believe a wrong trust had been undone
+when the key, and every peer's record of it, is unchanged.
+
 ### 2.3 The key is in the rotation census
 
 `GET /admin/api/v1/engine-keys` reports which encryption secrets stored rows are still under, and an
@@ -355,8 +361,12 @@ routes no inference.
 appears on both halves of the exchange: it is the value two operators read aloud to each other to confirm
 they are looking at the same box. Each reads their own side from `GET /admin/api/v1/peering/identity`
 (#1193) and the other side's from their peer's row — before that route the fingerprint of *this* router
-was reported on no surface here, so the comparison had one half. §2.2's rotation is how a fingerprint
-confirmed wrongly gets undone.
+was reported on no surface here, so the comparison had one half. On the console both halves are on one
+page: `/peers` prints this router's instance id and fingerprint under **This router's identity** and the
+peer's on its card (#1206), and the page takes the first from the same helper the route answers from, so
+the two surfaces cannot show two strings for one identity. A fingerprint confirmed wrongly is undone by
+rotating the key (§2.2) — which is not built yet (#1195), so until it is, this key cannot be changed and
+the comparison is the only protection there is.
 
 **Starting it from this side** is `POST /admin/api/v1/peers/{peer_id}/handshake`, owner-only. It needs the
 code that router minted for us, pasted with `POST /admin/api/v1/peers/{peer_id}/remote-code` and stored in
@@ -395,9 +405,13 @@ the rule #660 and #755 set for every other page. The page renders §6's asymmetr
 re-deciding it: an administrator looking at somebody else's peer sees its state, its fingerprint and its
 owner, and is offered only Pause and *Remove peer*. Pause is on every card, verified or not, because
 holding an invite whose other side is down is a thing an operator does (§6); a paused card of their own
-offers Resume when the identity is proved and *Return to invited* when it is not (#1204). The page is
-gated on a signed-in session like every other page, and a suspended account is refused all seven writes,
-as `require_active_account` refuses them on the door.
+offers Resume when the identity is proved and *Return to invited* when it is not (#1204). One read is not a
+card: **This router's identity** prints this box's instance id, key fingerprint and the moment it was
+minted, from `own_identity` — the same helper `GET /admin/api/v1/peering/identity` answers from — because
+§8's cross-check needs both fingerprints on screens and this is the page an operator is already reading
+them on (#1206). It carries no control: rotation is not built (#1195). The page is gated on a signed-in
+session like every other page, and a suspended account is refused all seven writes, as
+`require_active_account` refuses them on the door.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:

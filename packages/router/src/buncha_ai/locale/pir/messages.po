@@ -4994,6 +4994,54 @@ msgstr ""
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router's identity"
+msgstr "This router's mark"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our instance"
+msgstr "Our vessel"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our key fingerprint"
+msgstr "Yer key's fingerprint"
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Minted"
+msgstr "Forged"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"Give this fingerprint to the other operator. Each of you reads it on your "
+"own screen and compares it with the copy the other router recorded — theirs"
+" is on the peer's card below — and if the two match, both sides are "
+"federating with the same box."
+msgstr ""
+"Hand this fingerprint to the other captain. Each o' ye reads it on yer own "
+"screen and compares it wi' the copy the other vessel recorded — theirs be "
+"on the peer's card below — and if the two match, both sides be federatin' "
+"wi' the same box."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"One identity per router, the same for every account on it. This key is "
+"fixed: there is no way to rotate a peering identity yet, so a fingerprint "
+"confirmed wrongly cannot be undone from here."
+msgstr ""
+"One mark per vessel, the same for every account on it. This key be fixed: "
+"there be no way to rotate a peerin' identity yet, so a fingerprint "
+"confirmed wrong cannot be undone from here."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router has no peering identity row yet. Restart it to mint one."
+msgstr "This vessel has no peerin' identity row yet. Restart it to mint one."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
 msgid "Federations"
 msgstr "Great Fleets"
 
@@ -5125,8 +5173,8 @@ msgid ""
 "Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
 "and the handshake can run again."
 msgstr ""
-"Send %(name)s back to sent an invite? Naught be scuttled: both peering codes "
-"bide, and the handshake can run once more."
+"Send %(name)s back to sent an invite? Naught be scuttled: both peering "
+"codes bide, and the handshake can run once more."
 
 #: packages/router/src/buncha_ai/templates/peers.html
 msgid "Return to invited"

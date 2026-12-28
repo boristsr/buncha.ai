@@ -4253,6 +4253,41 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router's identity"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our instance"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our key fingerprint"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Minted"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"Give this fingerprint to the other operator. Each of you reads it on your "
+"own screen and compares it with the copy the other router recorded — theirs"
+" is on the peer's card below — and if the two match, both sides are "
+"federating with the same box."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"One identity per router, the same for every account on it. This key is "
+"fixed: there is no way to rotate a peering identity yet, so a fingerprint "
+"confirmed wrongly cannot be undone from here."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "This router has no peering identity row yet. Restart it to mint one."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
 msgid "Federations"
 msgstr ""
 

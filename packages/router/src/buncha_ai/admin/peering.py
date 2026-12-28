@@ -547,6 +547,27 @@ async def start_handshake(
 
 # ------------------------------------------------------------------ this router's own identity (#1193)
 
+
+async def own_identity(db: AsyncSession) -> InstanceIdentityOut | None:
+    """What this router is to the peers it talks to, or `None` when the box has no identity row.
+
+    The single operator-facing reader of the identity singleton (#1193). The REST route below and the
+    `/peers` card (#1206) both call it, and that sharing is the point: §8's trust-on-first-use step is
+    two people reading **one** string on two screens, so the page that shows a peer what this box proved
+    about it must derive the string the same way the door does. A second computation in the page would be
+    a fingerprint nobody's peer ever received.
+    """
+    row = await load_identity(db)
+    if row is None:
+        return None
+    return InstanceIdentityOut(
+        instance_id=row.instance_id,
+        public_key=row.public_key,
+        fingerprint=key_fingerprint(row.public_key),
+        created_at=row.created_at,
+    )
+
+
 @identity_router.get("/identity", response_model=InstanceIdentityOut)
 async def read_instance_identity(
     user: User = Depends(require_user),
@@ -564,15 +585,10 @@ async def read_instance_identity(
     Router-wide rather than per account, because there is one identity per box (§2). A second account
     reading it sees the same key its own peers see.
     """
-    row = await load_identity(db)
-    if row is None:
+    identity = await own_identity(db)
+    if identity is None:
         # A database older than the boot pass that mints the row, or a deleted singleton. The remedy is
         # the one `discovery_peer_identity_missing` gives in the log, and it is worth saying here because
         # an operator with no identity has no federation at all, not one broken peer.
         raise HTTPException(404, "This router has no peering identity row. Restart it to mint one.")
-    return InstanceIdentityOut(
-        instance_id=row.instance_id,
-        public_key=row.public_key,
-        fingerprint=key_fingerprint(row.public_key),
-        created_at=row.created_at,
-    )
+    return identity

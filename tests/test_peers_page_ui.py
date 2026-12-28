@@ -166,6 +166,21 @@ def _flashes(markup: str) -> list[tuple[str, str]]:
     return out
 
 
+def _own_identity_block(markup: str) -> str:
+    """The block above the federation list: this router's own instance id and fingerprint (#1206).
+
+    Cut between its own heading and the next one, because an assertion about *our* identity must not be
+    satisfied by the same string printed on a peer's card. Unescaped first — Jinja writes the heading's
+    apostrophe as `&#39;`.
+    """
+    heading = "This router's identity"
+    start = _html.unescape(markup).find(heading)
+    assert start != -1, "the page has no identity block for this router"
+    end = _html.unescape(markup).find("<h2>", start + len(heading))
+    text = _html.unescape(markup)[start:end if end != -1 else len(markup)]
+    return text
+
+
 def _card(markup: str, peer_id: int) -> str:
     """One peer's card, from its `<div class="card">` to the next.
 
@@ -322,6 +337,80 @@ def test_a_verified_card_prints_the_identity_the_handshake_proved():
         assert re.search(r'<time class="ts" datetime="\d{4}-\d{2}-\d{2}T[^"]*\+00:00"', card), \
             "the verified stamp is not #40's machine-readable form"
         assert _chip(card) == "active"
+
+
+def test_the_page_prints_this_routers_own_identity_and_the_door_says_the_same():
+    """#1206: §8's check needs both fingerprints, and the page's half is the route's half.
+
+    Asserted against the API's body rather than recomputed from the key: the point of sharing
+    `admin/peering.py::own_identity` is that the console and the door print one string for one identity,
+    which a test that derived the fingerprint itself could never catch.
+    """
+    _clear()
+    with TestClient(app) as client:
+        _login(client)
+        api = client.get("/admin/api/v1/peering/identity")
+        assert api.status_code == 200, api.text
+        body = api.json()
+        block = _own_identity_block(client.get("/peers").text)
+        assert body["instance_id"] in block
+        assert body["fingerprint"] in block, "the page shows a fingerprint the door does not answer"
+        assert re.search(r'<time class="ts" datetime="\d{4}-\d{2}-\d{2}T[^"]*\+00:00"', block), \
+            "the minted stamp is not #40's machine-readable form"
+        assert "This key is fixed" in block
+
+
+def test_the_page_holds_both_halves_of_the_fingerprint_check_and_they_differ():
+    """The two strings an operator reads aloud are on one page: theirs on the card, ours above it."""
+    _clear()
+    peer_id = _seed_peer("proved", verified=True)
+    with TestClient(app) as client:
+        _login(client)
+        page = client.get("/peers").text
+        theirs = _card(page, peer_id)
+        ours = _own_identity_block(page)
+        mine = re.search(r"[0-9a-f]{2}(?::[0-9a-f]{2}){7}", ours)
+        theirs_fp = re.search(r"[0-9a-f]{2}(?::[0-9a-f]{2}){7}", theirs)
+        assert mine and theirs_fp, "one of the two fingerprints is not on the page"
+        assert mine.group(0) != theirs_fp.group(0), "both blocks print the same key"
+
+
+def test_an_ordinary_account_reads_the_same_identity_as_an_administrator():
+    """§2 rules one identity per box, so the block is router-wide on the same gate as the route (#1193).
+
+    A second account is not shown somebody else's peers, but it is shown the key its own peers see — the
+    three values are already sent to any router that completes a handshake here, so nothing new is
+    disclosed. A reader with no session gets the redirect, as every other page does.
+    """
+    _clear()
+    _account("plainreader")
+    with TestClient(app) as client:
+        anonymous = client.get("/peers", follow_redirects=False)
+        assert anonymous.status_code == 303 and anonymous.headers["location"] == "/login"
+
+        _login(client, "plainreader", USER_PASS)
+        api = client.get("/admin/api/v1/peering/identity")
+        assert api.status_code == 200, api.text
+        block = _own_identity_block(client.get("/peers").text)
+        assert api.json()["fingerprint"] in block
+
+
+def test_the_identity_block_is_read_only_while_rotation_is_unbuilt():
+    """A control beside a credential that does nothing is worse than no control (#1195).
+
+    Rotating the identity key is the *planned* undo for a fingerprint confirmed wrongly (§2.2), and no
+    route or page does it yet. The block therefore says it is fixed and offers nothing to press: a
+    rotate button here would tell an operator a wrong trust had been undone while the key, and every
+    peer's record of it, was unchanged.
+    """
+    _clear()
+    _seed_peer("proved", verified=True)
+    with TestClient(app) as client:
+        _login(client)
+        block = _own_identity_block(client.get("/peers").text)
+        assert "<form" not in block and "<button" not in block, "the identity block gained a control"
+        assert "no way to rotate" in block, \
+            "the block offers, or promises, a rotation that does not exist"
 
 
 def test_the_chip_is_the_readers_word_while_the_door_keeps_the_wire_value():
