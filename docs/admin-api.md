@@ -1298,8 +1298,10 @@ shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{pe
 echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
 `DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
 code, and tombstones the server row its catalog lives in). A verified peer is therefore a server on the
-Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the narrowing rule
-applied: an administrator may pause and delete but may
+Servers page as well as a peer row here (#1177 part 3). `PATCH` takes `state` as `paused`,
+`active`, or `invited` — the last only to undo a pause on a peer that has never handshook,
+owner-only (#1204). Owner-or-admin, with the narrowing rule applied: an administrator may
+pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
 Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
 `GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin

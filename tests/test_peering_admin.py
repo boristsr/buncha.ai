@@ -379,6 +379,87 @@ def test_a_peer_that_has_not_proved_itself_cannot_be_edited_into_active():
         assert resumed.status_code == 200 and resumed.json()["state"] == "active"
 
 
+def test_a_paused_invite_is_undone_by_returning_it_to_invited():
+    """#1204: pausing an invite whose other side is down has to be reversible without deleting it.
+
+    Measured before the fix, on an `invited` peer: `paused` was accepted, then both exits were refused —
+    the handshake answered `409` because the row is paused, and the resume answered `400 NOT_VERIFIED`
+    because `active` is the handshake's state (§3) and the pause blocks the handshake. `invited` is the
+    state the pause took the row from, so returning it widens nothing that had been proved: it re-opens
+    the handshake rather than completing one.
+    """
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "held", "base_url": PEER_URL}).json()
+        peer_id = created["id"]
+        assert client.patch(f"/admin/api/v1/peers/{peer_id}",
+                            json={"state": "paused"}).status_code == 200
+        assert client.patch(f"/admin/api/v1/peers/{peer_id}",
+                            json={"state": "active"}).status_code == 400, (
+            "§3 still holds: an unverified row cannot be edited into `active`")
+        assert client.post(f"/admin/api/v1/peers/{peer_id}/handshake").status_code == 409, (
+            "the pause is what the handshake refuses")
+
+        back = client.patch(f"/admin/api/v1/peers/{peer_id}", json={"state": "invited"})
+        assert back.status_code == 200, back.text
+        assert back.json()["state"] == "invited"
+
+    row = _rows()[0]
+    assert row.state is PeerState.invited
+    assert row.peering_code_hash is not None, "the undo destroyed the invite it exists to save"
+
+    with _admin() as client:
+        dial = client.post(f"/admin/api/v1/peers/{peer_id}/handshake")
+        assert dial.status_code != 409, (
+            f"the pause was undone but the handshake is still refused as paused: {dial.text}")
+
+
+def test_a_verified_peer_cannot_be_dropped_back_to_invited():
+    """§4.1: a proved peer has a catalog row routing under its key, and `invited` would orphan it.
+
+    The undo exists for the state a pause created before any proof did. On a verified row the two
+    states an operator moves between are `paused` and `active`, and the refusal leaves the row paused
+    rather than routing under an identity the operator has just un-trusted.
+    """
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "proved", "base_url": PEER_URL}).json()
+        _verify(created["id"])
+        assert client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"state": "paused"}).status_code == 200
+
+        refused = client.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "invited"})
+        assert refused.status_code == 400, refused.text
+        assert "verified" in refused.json()["detail"]
+
+    assert _rows()[0].state is PeerState.paused, "the refusal moved the row anyway"
+
+    with _admin() as client:
+        assert client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"state": "active"}).status_code == 200
+
+
+def test_undoing_a_pause_on_someone_elses_peer_is_refused():
+    """#141's direction again: an administrator may narrow a foreign peer, never widen it back."""
+    _clear()
+    _account(OTHER_USER, OTHER_PASS)
+    with _signed_in(OTHER_USER, OTHER_PASS) as owner:
+        created = owner.post("/admin/api/v1/peers",
+                             json={"handle": "theirs", "base_url": PEER_URL}).json()
+
+    with _admin() as admin_client:
+        assert admin_client.patch(f"/admin/api/v1/peers/{created['id']}",
+                                  json={"state": "paused"}).status_code == 200
+        widened = admin_client.patch(f"/admin/api/v1/peers/{created['id']}",
+                                     json={"state": "invited"})
+        assert widened.status_code == 403, widened.text
+        assert "owner" in widened.json()["detail"]
+
+    assert _rows()[0].state is PeerState.paused, "the refusal moved the row anyway"
+
+
 def test_an_echoed_field_is_not_an_edit():
     """#243: a PATCH that carries the unchanged value leaves the row alone and says nothing."""
     _clear()

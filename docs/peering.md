@@ -94,7 +94,7 @@ rotation, and only an *identity* rotation changes what a peer holds.
 |---|---|
 | `handle` | The namespace root of every federated model id from that peer: `<handle>/<model>`. A slug, unique among live peers in both the byte-exact and the case-folded form (#677). |
 | `base_url` | Where their router answers. `https` only. |
-| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake. An operator chooses only `paused` and `active`, and `active` is accepted only for a peer that has already proved itself (`remote_instance_id` and `verified_at` both set): pausing is the operator's undo, and the handshake is the only way back into `active` for a peer that never proved a key. |
+| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake. An operator chooses `paused`, `active`, and — as the undo of a pause on a peer that has never proved a key — `invited`. `active` is accepted only where `remote_instance_id` and `verified_at` are both set, so a peer that never proved a key comes back out of a pause as the state it was in, never into the state the catalog trusts (#1204). Only a proved peer moves between `paused` and `active`. |
 | `peering_code_hash` | The code their side dials in with, stored only as its SHA-256 (#325's precedent). Shown once, 7-day window. |
 | `remote_code_enc` | The code **their** router minted for us, in #247's envelope. Our dial has to put it on the wire, so it is encrypted rather than hashed — the same reason a server's engine key is. Never echoed back. |
 | `remote_instance_id`, `remote_public_key`, `verified_at` | What their side proved, and when. Empty while nothing is proved. |
@@ -256,6 +256,7 @@ Ownership is enforced owner-or-admin (#141), with the narrowing rule applied to 
 | Rename the label | yes | yes |
 | Pause | yes | **yes** — pausing narrows |
 | Resume | yes — and only for a peer whose identity is verified | **no** — resuming widens (#141) |
+| Undo a pause on a never-verified peer (`state: invited`) | yes — it re-opens the handshake, it does not complete one (#1204) | **no** — resuming widens (#141) |
 | Re-point `base_url` | yes | **no** — it decides where someone's traffic goes |
 | Mint or rotate the peering code | yes | **no** — #822: no surface mints a credential as another account |
 | Paste the code their router minted | yes | **no** — it decides who this router trusts |
@@ -270,7 +271,10 @@ another account.
 `state` carries one further rule: `active` is the handshake's state (§3), so a `PATCH` that sets it on a
 peer with no `verified_at` answers `400` and leaves the row where it was. An unverified peer stays
 `invited` or `paused` until someone runs the handshake — no edit can put it into the state the catalog
-trusts.
+trusts. A paused invite is therefore not a dead end, which it was before #1204: the handshake is refused
+while paused (`409`, §7) and `active` is refused without a proof, so the only exit was `DELETE`, taking
+the invite with it. `state: invited` is that exit — the row returns to the state the pause took it from,
+owner-only, and the handshake can run again once the other side is up.
 
 ## 7. The peering code
 
@@ -389,9 +393,11 @@ second implementation: both doors call the same functions in `admin/peering.py` 
 offer a write its own route refuses and the two surfaces cannot tell two stories about the same row —
 the rule #660 and #755 set for every other page. The page renders §6's asymmetry rather than
 re-deciding it: an administrator looking at somebody else's peer sees its state, its fingerprint and its
-owner, and is offered only Pause and *Remove peer*. The page is gated on a signed-in session like every
-other page, and a suspended account is refused all seven writes, as `require_active_account` refuses
-them on the door.
+owner, and is offered only Pause and *Remove peer*. Pause is on every card, verified or not, because
+holding an invite whose other side is down is a thing an operator does (§6); a paused card of their own
+offers Resume when the identity is proved and *Return to invited* when it is not (#1204). The page is
+gated on a signed-in session like every other page, and a suspended account is refused all seven writes,
+as `require_active_account` refuses them on the door.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:

@@ -5121,6 +5121,20 @@ msgstr "Weigh anchor"
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/peers.html
 #, python-format
+msgid ""
+"Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
+"and the handshake can run again."
+msgstr ""
+"Send %(name)s back to sent an invite? Naught be scuttled: both peering codes "
+"bide, and the handshake can run once more."
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Return to invited"
+msgstr "Undo the hold"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
 msgid "Remove the federation with %(name)s? Both peering codes are destroyed."
 msgstr "Sever the bond wi' %(name)s? Both peering codes be sunk."
 
