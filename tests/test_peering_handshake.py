@@ -539,6 +539,46 @@ def test_a_peer_s_code_joins_the_rotation_census_and_the_drain():
         asyncio.run(reencrypt_stored_keys())
 
 
+def test_the_drain_moves_the_live_row_when_a_handle_is_reused():
+    """A handle is reusable after a tombstone (§4), so the drain has to write back to the row it read.
+
+    The census selects live rows; the rewrite used to find them again by handle. One tombstoned row and
+    one live row sharing a handle makes that lookup ambiguous, and it picks the older row: the live
+    peer's code written onto a dead one, and the live peer still dialing with the retired secret. That
+    is worse than not moving it — the Settings page then reports nothing left on the retired key while
+    a handshake keeps using it.
+    """
+    _clear()
+    asyncio.run(ensure_instance_identity())
+    code = "peer-code-minted-by-their-router"
+    with _admin() as client:
+        gone_id, _ = _invite(client, "reused")
+        assert client.delete(f"/admin/api/v1/peers/{gone_id}").status_code == 204
+        live_id, _ = _invite(client, "reused")
+        assert client.post(f"/admin/api/v1/peers/{live_id}/remote-code",
+                           json={"code": code}).status_code == 200
+
+    original = get_settings().engine_secret
+    moved = "the-other-engine-secret"
+    before = _peer_row(live_id)
+    with _settings(engine_secret=moved, engine_secret_previous=[original]):
+        report = asyncio.run(reencrypt_stored_keys())
+        assert report["remaining"] == 0, report
+
+        after = _peer_row(live_id)
+        assert after.remote_code_enc != before.remote_code_enc, (
+            "the live peer's code stayed on the retired secret the operator is about to drop"
+        )
+        assert decrypt_credential(after.remote_code_enc,
+                                  subject=handshake.REMOTE_CODE_SUBJECT) == code
+        assert _peer_row(gone_id).remote_code_enc is None, (
+            "the drain wrote a live peer's code onto the tombstone that used to hold the handle"
+        )
+
+    with _settings(engine_secret=original, engine_secret_previous=[moved]):
+        asyncio.run(reencrypt_stored_keys())
+
+
 def test_deleting_a_peer_destroys_both_codes_and_the_outstanding_nonce():
     """A tombstone must not stay dialable in either direction (#325's rule, applied outbound too)."""
     _clear()

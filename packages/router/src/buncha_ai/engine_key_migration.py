@@ -151,7 +151,7 @@ async def key_usage() -> list[dict[str, Any]]:
         counts[key_id] = counts.get(key_id, 0) + 1
     # #1177 part 2: a peer's code is stored under the same envelope and is used outbound, so it belongs
     # in the census for the same reason the Gotify token and the identity key do.
-    for _handle, _subject, ciphertext in await _live_peer_codes():
+    for _peer_id, _subject, ciphertext in await _live_peer_codes():
         key_id = stored_key_id(ciphertext)
         counts[key_id] = counts.get(key_id, 0) + 1
     return [
@@ -188,7 +188,7 @@ async def pending_count() -> int:
         key_id = stored_key_id(ciphertext)
         if key_id != active and key_id in accepted:
             count += 1
-    for _handle, _subject, ciphertext in await _live_peer_codes():
+    for _peer_id, _subject, ciphertext in await _live_peer_codes():
         key_id = stored_key_id(ciphertext)
         if key_id != active and key_id in accepted:
             count += 1
@@ -328,7 +328,7 @@ async def _reencrypt_identity(unreadable_keys: set[str]) -> tuple[int, int]:
     return rewritten, unreadable
 
 
-async def _live_peer_codes() -> list[tuple[str, str, str]]:
+async def _live_peer_codes() -> list[tuple[int, str, str]]:
     """The peering codes this router dials other routers with (#1177 stage 1, part 2).
 
     A fourth kind of stored credential after a server's engine key, a notification token and this
@@ -337,7 +337,9 @@ async def _live_peer_codes() -> list[tuple[str, str, str]]:
     that skipped it would report "nothing left on that id" while a handshake keeps dialling with it.
 
     Tombstoned peers are skipped: deleting a peer destroys the relationship, and a code belonging to a
-    dead one is not a credential in service.
+    dead one is not a credential in service. The tuple carries the **row id**, not the handle, because a
+    handle is reusable once its peer is tombstoned (§4's partial indexes cover live rows only) and the
+    drain has to write back to the row this census read.
     """
     factory = get_session_factory()
     async with factory() as session:
@@ -347,7 +349,7 @@ async def _live_peer_codes() -> list[tuple[str, str, str]]:
             )
         ).all()
     subject = _peer_code_subject()
-    return [(row.handle, subject, stored)
+    return [(int(row.id), subject, stored)
             for row in rows
             if (stored := row.remote_code_enc) is not None and is_credential(stored)]
 
@@ -369,13 +371,18 @@ async def _reencrypt_peer_codes(unreadable_keys: set[str]) -> tuple[int, int]:
 
     Rewriting only the envelope column is enough: a peer's code is used outbound and never published to
     the other side, so unlike the identity's public half nothing a peer holds depends on it.
+
+    The write-back goes to the row the census read, by primary key. Looking it up by handle would be
+    wrong here: a handle is reusable after a tombstone (#677's fold covers live rows only), so one
+    dead row and one live row can share it, and the lookup would pick either — writing the live peer's
+    code onto a tombstone and leaving the live peer dialing with the retired secret.
     """
     rewritten = 0
     unreadable = 0
     subject = _peer_code_subject()
     factory = get_session_factory()
     async with factory() as session:
-        for handle, _subject, stored in await _live_peer_codes():
+        for peer_id, _subject, stored in await _live_peer_codes():
             if not needs_reencrypt(stored):
                 continue
             try:
@@ -385,7 +392,9 @@ async def _reencrypt_peer_codes(unreadable_keys: set[str]) -> tuple[int, int]:
                 unreadable_keys.add(exc.key)
                 continue
             row = (
-                await session.exec(select(Peer).where(Peer.handle == handle))
+                await session.exec(
+                    select(Peer).where(Peer.id == peer_id, Peer.deleted_at.is_(None))
+                )
             ).first()
             if row is None:  # deleted between the census and this write
                 continue
