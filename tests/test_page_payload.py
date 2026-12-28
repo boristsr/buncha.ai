@@ -549,10 +549,15 @@ REVIEW_BUDGETS: dict[str, int] = {
     #
     # #1204 measured it again at 13,068: the invited card gained its Pause button (holding an invite
     # whose other side is down is the act the page could not offer before), and a paused card renders
-    # *Return to invited* where a verified one renders Resume. 13 KB is still the nearest ceiling above
-    # what was measured and nothing was cut to fit; it leaves 244 bytes, so the next control on this
-    # page moves it again, which is the point.
-    "/peers": 13 * KB,
+    # *Return to invited* where a verified one renders Resume.
+    #
+    # #1206 measured 14,033: **This router's identity** is the other half of §8's trust check, so it is
+    # three labelled facts (instance id, fingerprint, minted stamp), a copy-friendly pair of `<code>`
+    # values and the two sentences that say what to do with them — and the honest sentence saying the key
+    # cannot be rotated yet (#1195). Nothing was cut to fit. 14 KB is the nearest ceiling above what was
+    # measured, which leaves 303 bytes: the next control on this page moves it again, and that is the
+    # point of a budget rather than a cap.
+    "/peers": 14 * KB,
 }
 
 # Lines that hold nothing but spaces or tabs, as a share of the page. That is the specific residue of a

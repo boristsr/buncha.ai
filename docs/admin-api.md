@@ -1470,7 +1470,9 @@ route our models yet (#1198; **#1199** rules the credential that will, and at wh
 §8 of that document's first trust step is two operators comparing fingerprints on two screens, and
 until this route existed only the peer's half of that pair was readable from here. Router-wide (one
 identity per box, §2), gated by the same sign-in as `GET /peers`; the private half is not a field on
-the response model, which is the schema's answer rather than a docstring's.
+the response model, which is the schema's answer rather than a docstring's. The Peers page shows
+`instance_id`, `fingerprint` and `created_at` on it as well (#1206), read from the same helper as this
+route, so the console and the door cannot print two different fingerprints for one identity.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,

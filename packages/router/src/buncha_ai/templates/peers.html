@@ -60,6 +60,34 @@
     server's name and a live account's username both outbid it, and it stays yours while the peer exists.{% endtrans %}</small>
   </form>
 
+  {# #1206: §8 rules that trust on first use is two operators comparing one fingerprint on two screens.
+     The peer's card below prints what *their* router proved about *their* box; this block is the other
+     half — what this box is to them — from `admin/peering.py::own_identity`, the same helper
+     `GET /admin/api/v1/peering/identity` answers from, so the two surfaces cannot print different strings
+     for one identity. Read-only on purpose: rotating this key is not built, and a control that does
+     nothing beside a credential is worse than no control. #}
+  <h2>{% trans %}This router's identity{% endtrans %}</h2>
+  {% if own_identity %}
+    <div class="card">
+      <dl class="peer-facts">
+        <dt>{% trans %}Our instance{% endtrans %}</dt>
+        <dd><code class="copyable">{{ own_identity.instance_id }}</code></dd>
+        <dt>{% trans %}Our key fingerprint{% endtrans %}</dt>
+        <dd><code class="copyable">{{ own_identity.fingerprint }}</code></dd>
+        <dt>{% trans %}Minted{% endtrans %}</dt>
+        <dd><time class="ts" datetime="{{ own_identity.created_at | iso_utc }}">{{ own_identity.created_at.strftime('%Y-%m-%d %H:%M') }}</time></dd>
+      </dl>
+      <small class="hint">{% trans trimmed %}Give this fingerprint to the other operator. Each of you reads
+      it on your own screen and compares it with the copy the other router recorded — theirs is on the
+      peer's card below — and if the two match, both sides are federating with the same box.{% endtrans %}</small>
+      <small class="hint">{% trans trimmed %}One identity per router, the same for every account on it. This
+      key is fixed: there is no way to rotate a peering identity yet, so a fingerprint confirmed wrongly
+      cannot be undone from here.{% endtrans %}</small>
+    </div>
+  {% else %}
+    <p class="muted">{% trans %}This router has no peering identity row yet. Restart it to mint one.{% endtrans %}</p>
+  {% endif %}
+
   <h2>{% trans %}Federations{% endtrans %}</h2>
   {% if peers %}
     <div class="card-list">

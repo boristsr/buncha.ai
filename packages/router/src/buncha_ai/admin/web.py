@@ -236,6 +236,7 @@ from .peering import (
     edit_peer,
     invite_peer,
     live_peer,
+    own_identity,
     peer_view,
     revoke_peer,
     rotate_code,
@@ -7566,6 +7567,11 @@ async def _peers_render(request: Request, user: User, db: AsyncSession, *,
         # view of a federation, not a row), and the card's "invited by X" line is the only place an
         # administrator sees whose relationship this is.
         owner_names={row.id: usernames.get(row.owner_id) for row in rows},
+        # #1206: §8's check needs both fingerprints on two screens. This page already prints what a peer
+        # proved about itself; `own_identity` is the same helper the REST door reads, so the string here is
+        # byte-for-byte the one that peer's operator is holding. It is router-wide, so a second account
+        # sees the same value it would get from `GET /admin/api/v1/peering/identity`.
+        own_identity=await own_identity(db),
         new_code=new_code, new_code_for=new_code_for,
         handle_hint=HANDLE_HINT, https_hint=HTTPS_HINT,
     )
