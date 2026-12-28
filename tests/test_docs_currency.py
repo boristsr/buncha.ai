@@ -47,6 +47,8 @@ from buncha_ai.auth.serializers import FLASH_SALT, SESSION_SALT
 from buncha_ai.config import Settings
 from buncha_ai.main import app
 from buncha_ai.settings_runtime import RUNTIME_SETTINGS, env_var_name
+from buncha_ai_cli import cli as buncha_cli
+from buncha_ai_cli import launch as cli_launch
 from buncha_ai_mcp.client import RouterClient
 from buncha_ai_mcp.server import build_server
 
@@ -1032,7 +1034,7 @@ def test_the_guides_name_the_mcp_path_the_router_serves_itself() -> None:
 def console_scripts() -> dict[str, tuple[str, str]]:
     """Every packaged command as `name -> (module, attribute)`, read from each pyproject."""
     out: dict[str, tuple[str, str]] = {}
-    for package in ("router", "tunnel", "mcp"):
+    for package in ("router", "tunnel", "mcp", "cli"):
         pyproject = REPO / "packages" / package / "pyproject.toml"
         scripts = tomllib.load(pyproject.open("rb"))["project"].get("scripts", {})
         for name, target in scripts.items():
@@ -1083,6 +1085,29 @@ def test_the_rest_guide_and_the_cli_agree_about_subcommands() -> None:
     assert undocumented == [], f"subcommands the CLI advertises that no doc explains: {undocumented}"
 
 
+def test_the_cli_guide_names_every_verb_and_every_launch_agent() -> None:
+    """#977's own surface, kept honest both ways, the same rule as `buncha-ai`'s subcommands.
+
+    The verb list is read off `--help`, which is what a user sees, and the agent list off the module
+    that writes the harness configs. A guide that promises `buncha serve` is a promise the parser does
+    not keep, and a verb nobody wrote down is a feature the operator will never find.
+    """
+    help_text = buncha_cli.build_parser().format_help()
+    verbs = set(re.search(r"\{([a-z,-]+)\}", help_text).group(1).split(","))
+    agents = set(cli_launch.AGENTS)
+    guide = (REPO / "docs/cli.md").read_text(encoding="utf-8")
+    # Either spelling counts: the guide writes commands in fenced blocks (a bare line) and names them
+    # in prose (backticks). Requiring one of the two would let a verb disappear from the other.
+    documented = {match.group(1) for match in re.finditer(r"[`\n]buncha ([a-z][a-z-]+)", guide)}
+    documented_agents = {match.group(1)
+                         for match in re.finditer(r"[`\n]buncha launch ([a-z][a-z-]+)", guide)}
+    missing = sorted(verbs - documented)
+    assert missing == [], f"verbs the CLI offers that docs/cli.md never names: {missing}"
+    invented = sorted(documented - verbs)
+    assert invented == [], f"docs/cli.md names commands the parser does not offer: {invented}"
+    assert agents <= documented_agents, f"launch agents missing from docs/cli.md: {agents - documented_agents}"
+
+
 def test_an_unknown_subcommand_boots_nothing() -> None:
     """The behaviour the entry point's docstring promises, checked here because the docs state it.
 
@@ -1111,14 +1136,15 @@ def test_an_unknown_subcommand_boots_nothing() -> None:
 def test_the_version_is_one_number_everywhere_it_is_stated() -> None:
     """The release step's own drift check (#291's release procedure, step 1).
 
-    The version is written in four places — three pyprojects, `buncha_ai.__version__`, and the literal
+    The version is written in five places — four pyprojects, `buncha_ai.__version__`, and the literal
     the FastAPI app publishes — and `/openapi.json` is the copy an agent reads before calling. A bump
     that misses one of them ships an image and an API document that disagree about what is running.
     """
     versions = {path.name: tomllib.load(path.open("rb"))["project"]["version"]
                 for path in (REPO / "packages/router/pyproject.toml",
                              REPO / "packages/tunnel/pyproject.toml",
-                             REPO / "packages/mcp/pyproject.toml")}
+                             REPO / "packages/mcp/pyproject.toml",
+                             REPO / "packages/cli/pyproject.toml")}
     versions["buncha_ai.__init__"] = __version__
     versions["openapi"] = app.openapi()["info"]["version"]
     distinct = sorted(set(versions.values()))

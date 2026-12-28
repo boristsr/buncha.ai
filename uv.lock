@@ -9,6 +9,7 @@ exclude-newer-span = "P3D"
 [manifest]
 members = [
     "buncha-ai",
+    "buncha-ai-cli",
     "buncha-ai-mcp",
     "buncha-ai-tunnel",
     "buncha-ai-workspace",
@@ -275,6 +276,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "buncha-ai-cli"
+version = "0.2.1"
+source = { editable = "packages/cli" }
+dependencies = [
+    { name = "buncha-ai-mcp" },
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "buncha-ai-mcp", editable = "packages/mcp" },
+    { name = "httpx", specifier = ">=0.27" },
+]
+
+[[package]]
 name = "buncha-ai-mcp"
 version = "0.2.1"
 source = { editable = "packages/mcp" }
@@ -316,6 +332,7 @@ version = "0.2.1"
 source = { virtual = "." }
 dependencies = [
     { name = "buncha-ai" },
+    { name = "buncha-ai-cli" },
     { name = "buncha-ai-mcp" },
     { name = "buncha-ai-tunnel" },
 ]
@@ -334,6 +351,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "buncha-ai", editable = "packages/router" },
+    { name = "buncha-ai-cli", editable = "packages/cli" },
     { name = "buncha-ai-mcp", editable = "packages/mcp" },
     { name = "buncha-ai-tunnel", editable = "packages/tunnel" },
 ]

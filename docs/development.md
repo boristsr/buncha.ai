@@ -76,11 +76,18 @@ instance — the same picture the web dashboard shows, polled from the same admi
 An operator inside a container has no repo checkout, and the check needs the same secret
 resolution as `engine_keys.py`.
 
+Two other packages publish commands of their own: `buncha-ai-tunnel` (the agent that runs on an
+inference host) and `buncha-ai-mcp` (the MCP server). The fourth, `buncha`, is not part of any
+deployment: it is the CLI a person installs on their own machine (#977), and its guide is
+[`docs/cli.md`](docs/cli.md). `tests/test_docs_currency.py` imports every `[project.scripts]` target
+in all four packages, so a renamed or deleted entry point fails the suite instead of failing
+somebody's first command.
+
 ### Lint & type-check
 
 [Ruff](https://docs.astral.sh/ruff/), [mypy](https://mypy-lang.org/), and
 [ty](https://docs.astral.sh/ty/) are configured in the root `pyproject.toml` (`[tool.ruff]`,
-`[tool.mypy]`, `[tool.ty]`) and live in the `dev` group. All three are green across all three
+`[tool.mypy]`, `[tool.ty]`) and live in the `dev` group. All three are green across all four
 packages; keep them green before committing.
 
 - **Ruff** runs a curated rule set aimed at real bugs and import hygiene, not formatting churn:
@@ -223,7 +230,7 @@ forward-filled file — and asserts no revision calls an unguarded Alembic opera
 ## Repo layout
 
 ```
-pyproject.toml                 # uv workspace root (members: packages/router, packages/tunnel, packages/mcp)
+pyproject.toml                 # uv workspace root (members: packages/router, packages/tunnel, packages/mcp, packages/cli)
 packages/
   router/  src/buncha_ai/     # the router application (importable as buncha_ai)
     alembic/                   #   migrations (alembic.ini lives in packages/router/)
@@ -232,6 +239,9 @@ packages/
     templates/                 #   Jinja2 templates; the translatable corpus for extraction
   tunnel/  src/buncha_ai_tunnel/ # the tunnel agent (importable as buncha_ai_tunnel)
   mcp/     src/buncha_ai_mcp/ # MCP server wrapping the admin API as agent tools
+  cli/     src/buncha_ai_cli/ # the `buncha` command line (#977): sign in, keys, tokens, model list,
+                               #   launch opencode|pi|codex. Installs on a user's machine; its API
+                               #   client is `buncha_ai_mcp.client`, shared, not copied
 scripts/
   locale/                      # the extract → merge → fill → coverage pipeline (#353), and the
                                # terminology guide it reads (#538)

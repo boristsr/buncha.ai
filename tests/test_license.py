@@ -33,7 +33,7 @@ from buncha_ai.main import app
 
 REPO = Path(__file__).resolve().parents[1]
 ROOT_LICENSE = REPO / "LICENSE"
-PACKAGES = ("router", "tunnel", "mcp")
+PACKAGES = ("router", "tunnel", "mcp", "cli")
 SPDX = "AGPL-3.0-only"
 
 
