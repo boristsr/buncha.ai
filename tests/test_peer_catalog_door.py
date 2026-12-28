@@ -55,6 +55,7 @@ from buncha_ai.peering.catalog import (
     CATALOG_PATH,
     CATALOG_SIGNATURE_HEADER,
     CATALOG_TIMESTAMP_HEADER,
+    CATALOG_UNAUTHENTICATED,
 )
 from buncha_ai.peering.identity import CATALOG_SKEW, catalog_request_message, challenge_message
 from buncha_ai.proxy import transport, upstream_clients
@@ -271,26 +272,42 @@ def test_the_door_leaves_out_a_virtual_model() -> None:
 
 # ------------------------------------------------------------------------ who is answered
 
-def test_the_door_refuses_a_caller_that_proves_nothing() -> None:
-    """No headers, and a header set from an instance nobody verified, both answer the same `401`.
+def test_the_door_refuses_every_caller_that_proves_nothing_with_one_body() -> None:
+    """Four ways to fail the credential, one answer: the door cannot enumerate who is peered.
 
-    One answer for both is deliberate: §7's rule that an unknown peering code is not mapped to a
-    reason applies here too, so a stranger cannot probe which instance ids this router knows.
+    §7's rule that an unknown peering code is not mapped to a reason, applied to a read. The three
+    authentication failures are genuinely different — no peer answers to that instance id, the stamp is
+    outside the replay window, the signature does not match the published key — and a body that said
+    which would turn the door into an oracle: dial any instance id with a stale timestamp and read back
+    whether this router has verified it. So all four refusals carry the same `detail`, and the
+    distinction stays where an operator can read it — the `peer_catalog_refused` reason in the log.
     """
     _clear()
-    _peer_connected("partner")
+    remote = _peer_connected("partner")
     _host_models()
 
-    with TestClient(app) as client:
-        bare = client.get(CATALOG_PATH)
-        assert bare.status_code == 401
+    stranger = _PeerRouter()
+    forged = remote.catalog_headers()
+    forged[CATALOG_SIGNATURE_HEADER] = b64encode(b"not-sig-not-sig-not-sig-not-sig-aaaa").decode()
+    stale = remote.catalog_headers(skew_seconds=-CATALOG_SKEW.total_seconds() - 30)
 
-        stranger = _PeerRouter()
-        unknown = client.get(CATALOG_PATH, headers=stranger.catalog_headers())
-        assert unknown.status_code == 401
-        assert bare.json()["detail"] == unknown.json()["detail"], (
-            "the door does not say which half failed, so it cannot enumerate the peer table")
-        assert HOSTED_MODEL not in json.dumps(unknown.json())
+    with TestClient(app) as client:
+        refusals = {
+            "no headers at all": client.get(CATALOG_PATH),
+            "an instance nobody verified": client.get(CATALOG_PATH,
+                                                    headers=stranger.catalog_headers()),
+            "a verified peer, a forged signature": client.get(CATALOG_PATH, headers=forged),
+            "a verified peer, a stale stamp": client.get(CATALOG_PATH, headers=stale),
+        }
+        for label, r in refusals.items():
+            assert r.status_code == 401, (label, r.status_code, r.text)
+            assert HOSTED_MODEL not in json.dumps(r.json()), f"{label} leaked the fleet"
+
+        bodies = {r.json()["detail"] for r in refusals.values()}
+        assert len(bodies) == 1, (
+            "the door answered the four failures differently, so a caller can test whether an "
+            f"instance id is peered here: {sorted(bodies)}")
+        assert bodies == {CATALOG_UNAUTHENTICATED}
 
 
 def test_the_door_refuses_a_bad_signature_from_a_verified_peer() -> None:

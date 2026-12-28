@@ -218,7 +218,7 @@ HTTP status in `peering/routes.py` and nothing else:
 | Answer | When |
 |---|---|
 | `200` | A live peer whose handshake proved this instance id, and whose signature matches its recorded key inside the 120-second window (§2.1). |
-| `401` | No headers, an instance id this router has never verified, a stale timestamp, or a bad signature — one answer for all four, so the door cannot be used to enumerate who is peered (§7's rule for an unknown code, applied to a read). |
+| `401` | No headers, an instance id this router has never verified, a stale timestamp, or a bad signature. All four answer the **same sentence** (`catalog.CATALOG_UNAUTHENTICATED`), so the door cannot be used to enumerate who is peered: a caller that probes an instance id with a stale stamp learns nothing it did not already guess (§7's rule for an unknown code, applied to a read). Which of the three failed is the log's `peer_catalog_refused` reason, not the body — an operator debugging their own peer's clock still gets the answer, and a stranger does not. |
 | `409` | This router's operator has **paused** the peer. The caller is the peer itself, so it is told the relationship is closed rather than debugging a signature. |
 | `503` | This router has no identity row to sign with, which means its database predates the boot pass that mints one. |
 
