@@ -39,7 +39,9 @@ Identity is therefore an **ed25519 keypair**:
 - minted once, at boot, into `instanceidentity` (one row);
 - the **private half** stored in #247's envelope, the same encryption as every other stored credential;
 - the **public half** in the clear, because it is public and an operator must be able to read the
-  fingerprint their peer verified without decrypting anything;
+  fingerprint their peer verified without decrypting anything — that read is
+  `GET /admin/api/v1/peering/identity` (#1193), which answers the instance id, the public key, the
+  fingerprint, and when the box became itself;
 - the instance **UUID is whatever that key signs** — a label the key vouches for, not the identity
   itself.
 
@@ -284,6 +286,22 @@ The code **their** router minted for us is kept differently, in #247's envelope 
 ours is only ever compared, theirs has to go on the wire (§8). It is never echoed back either way, and it
 joins the rotation census of §2.3 for the same reason the identity key does.
 
+**An invite secret, not a wire credential.** Our own `/v1` refuses this code: the proxy door resolves a
+bearer against `clientkey`, and a peer has no row there, so a peer presenting `peer-…` is answered
+`401 invalid_api_key`. What puts a credential on the wire is the *other* router's client key, pasted onto
+our pseudo-server's engine-key field (§4.1) or stored with `POST /admin/api/v1/peers/{id}/remote-code`.
+Nothing in stage 1 hands a peer a key this router's door accepts, so federation reads **one way** today:
+this router can route a peer's models, and a peer cannot route this router's. §8's *either
+side may start the exchange* means either side may handshake, not either side may be routed to. The
+missing half is #1177's scope item 5 — a synthetic tenant account per peer (`peer_<handle>`, owning no
+servers) with a federation key minted under it — and **#1199** rules which credential that is, whether the
+handshake mints it or an operator does, and at what queue rung; #1177's ticket and this document's §10
+disagree about which stage owns it, which is why that question is separate rather than assumed here.
+Whatever that ruling says, two things are already settled: a tenant account is handed no server row,
+because `authorized_servers` is a read envelope keyed on ownership and a tenant with a row would be a
+federation holding capacity nobody granted it; and deleting a peer revokes whatever credential that peer
+holds, exactly as this section's tombstone destroys both codes.
+
 ## 8. The handshake
 
 **Two roles, one row.** Each router keeps its own row about the same relationship. The router that sent
@@ -330,7 +348,10 @@ routes no inference.
 
 **Trust on first use.** Nothing here knows the other router's key beforehand, which is why the fingerprint
 appears on both halves of the exchange: it is the value two operators read aloud to each other to confirm
-they are looking at the same box. §2.2's rotation is how a fingerprint confirmed wrongly gets undone.
+they are looking at the same box. Each reads their own side from `GET /admin/api/v1/peering/identity`
+(#1193) and the other side's from their peer's row — before that route the fingerprint of *this* router
+was reported on no surface here, so the comparison had one half. §2.2's rotation is how a fingerprint
+confirmed wrongly gets undone.
 
 **Starting it from this side** is `POST /admin/api/v1/peers/{peer_id}/handshake`, owner-only. It needs the
 code that router minted for us, pasted with `POST /admin/api/v1/peers/{peer_id}/remote-code` and stored in
@@ -352,6 +373,12 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `DELETE /admin/api/v1/peers/{peer_id}` — that surface is under the admin bearer or session auth, and
 `docs/admin-api.md` §5 lists it with the rest.
 
+`GET /admin/api/v1/peering/identity` (#1193) is on its own prefix because it is a fact about this box
+rather than about a peer row: one identity per router (§2), readable by any signed-in account, since the
+three values it answers are already sent to every router that completes a handshake here. It sits apart
+from `/peers/{peer_id}` for the mechanical reason too — a literal under that prefix would meet the id
+parser.
+
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:
 no bearer and no code, gated instead by the caller's instance signature, because a catalog is pulled on
@@ -372,6 +399,10 @@ outstanding, which is the answer to "did their router call me back?" without rea
 ## 10. What comes next
 
 - **#1178** — NAT traversal: a peer that is not reachable at a plain HTTPS URL.
+- **A credential a peer presents at our `/v1`** — not built, so federation routes one way (§7, #1198).
+  **#1199** rules which credential it is, whether the handshake mints it or an operator does, and at what
+  queue priority. Which stage ships it is part of that answer — #1177's scope item 5 puts it in stage 1
+  and this document's §10 had it in stage 2 — so neither is asserted here.
 - **#1179** — stage 2: capacity honesty for a remote queue, stacked timeouts so a peer's wait does not
-  eat this router's queue budget, attribution of a request across two ledgers, the catalog's tenant
-  account, and whether a bare model id may reach a peer (§4.2).
+  eat this router's queue budget, attribution of a request across two ledgers, and whether a bare model
+  id may reach a peer (§4.2).
