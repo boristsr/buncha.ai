@@ -21,6 +21,7 @@ import os
 from base64 import b64encode
 from uuid import uuid4
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
@@ -35,6 +36,7 @@ from buncha_ai.main import app
 from buncha_ai.models import (
     ClientKey,
     ConnectMode,
+    EngineType,
     KeyPriority,
     Peer,
     PeerState,
@@ -51,9 +53,12 @@ from buncha_ai.peering.catalog import (
     open_missing_catalogs,
 )
 from buncha_ai.peering.identity import challenge_message
+from buncha_ai.proxy import transport, upstream_clients
 from buncha_ai.proxy.admission import PEER_UNNAMED, AdmissionTrace
+from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.proxy.eligibility import resolve_candidates_full
 from buncha_ai.proxy.errors import OpenAIAPIError
+from buncha_ai.proxy.protocols import OPENAI
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -636,3 +641,115 @@ def test_a_federated_model_appears_in_the_model_list_under_its_full_id():
     listed = TestClient(app).get("/v1/models", headers={"Authorization": f"Bearer {key}"})
     assert listed.status_code == 200, listed.text
     assert [item["id"] for item in listed.json()["data"]] == ["listed/their-box/llama-3"]
+
+
+# --------------------------------------------------------------------------- the refresh that fills the row
+def _peer_router_stub(monkeypatch) -> tuple[list[str], list[str]]:
+    """A peer's own router behind the ordinary outbound client, and what it was asked for.
+
+    Patched at `build_client`, the cache's construction seam, so `client_for`, its handle bookkeeping
+    and the credential decryption are the real ones and only the socket is replaced. The answer
+    carries the #139 router fingerprint on purpose: `/openapi.json` advertising `/admin/api/v1/*` is
+    the conclusive signal, so a peer row is probed exactly like a machine an operator mis-wired.
+    """
+    dials: list[str] = []
+    auth: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        dials.append(f"{request.method} {request.url.path}")
+        auth.append(request.headers.get("authorization", ""))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [
+                {"id": "box-a/llama-3", "owned_by": "llama.cpp"},
+                {"id": "box-b/qwen-3", "owned_by": "vllm"},
+            ]})
+        if request.url.path == "/openapi.json":
+            return httpx.Response(200, json={"info": {"version": "0.2.1"},
+                                             "paths": {"/admin/api/v1/servers": {}, "/v1/models": {}}})
+        return httpx.Response(404, json={"detail": "not here"})
+
+    def build(server: Server, protocol: str = OPENAI) -> httpx.AsyncClient:
+        # The real construction, so the credential injection, the base URL and the timeout are the
+        # shipped ones; only the socket is replaced.
+        client = transport.build_client(server, protocol)
+        client._transport = httpx.MockTransport(handler)
+        return client
+
+    monkeypatch.setattr(upstream_clients, "build_client", build)
+    return dials, auth
+
+
+def _model_ids(server_id: int) -> list[str]:
+    async def _go() -> list[str]:
+        async with get_session_factory()() as session:
+            return [row.model_id for row in (await session.exec(
+                select(ServerModel).where(ServerModel.server_id == server_id)
+            )).all()]
+
+    return asyncio.run(_go())
+
+
+def test_the_ordinary_discovery_cycle_is_what_fills_a_peer_row(monkeypatch):
+    """Part 3 adds no loop: the health cycle's own probe is the catalog refresh (§4.1).
+
+    This is the proof behind that claim, which the rest of the module takes for granted by writing
+    `status` and model rows directly. A peer's row starts `offline`, and only a real probe — through
+    `discover_server`, which is what `monitor/health.py` calls — should bring it online and put its
+    advertised ids in `ServerModel`.
+    """
+    _clear()
+    peer_id, code = _invite()
+    with _admin() as client:
+        _verify_through_the_door(client, peer_id, code)
+        server = _peer_server(peer_id)
+        assert server is not None and server.status is ServerStatus.offline, (
+            "a peer's row starts unprobed: nothing has dialed it yet")
+        pasted = client.patch(f"/admin/api/v1/servers/{server.id}",
+                              json={"upstream_api_key": "sk-theirs"})
+        assert pasted.status_code == 200, pasted.text
+
+    dials, auth = _peer_router_stub(monkeypatch)
+    assert asyncio.run(discover_server(server.id or 0)) is True
+
+    row = _peer_server(peer_id)
+    assert row is not None and row.status is ServerStatus.online, (
+        "the same probe any engine gets is what says a peer answers")
+    assert sorted(_model_ids(server.id or 0)) == ["box-a/llama-3", "box-b/qwen-3"], (
+        "their ids are stored verbatim, so the public id on our wire is <handle>/<their id>")
+    assert any(header == "Bearer sk-theirs" for header in auth), (
+        "the credential the operator pasted is what dials the peer's door")
+    assert "GET /openapi.json" in dials, "the row was fingerprinted, so #139's nesting check really ran"
+    assert row.engine_type == EngineType.llm_router.value, (
+        "the answer behind a peer address is detected as another buncha.ai, and kept anyway")
+
+
+def test_a_peer_row_that_gives_up_the_nested_override_is_refused_like_any_nesting(monkeypatch):
+    """The override on the row is what protects federation — discovery is not lenient about routers.
+
+    An operator can clear `allow_nested_router` on the Servers card. #139 then applies to this row as
+    it applies to a mis-wired machine: cached models go and the row is held degraded, because the
+    alternative is routing into a second router's queue with nothing saying so.
+    """
+    _clear()
+    peer_id, code = _invite(handle="nested-off")
+    with _admin() as client:
+        _verify_through_the_door(client, peer_id, code)
+        server = _peer_server(peer_id)
+        assert server is not None
+
+    async def _clear_override() -> None:
+        async with get_session_factory()() as session:
+            row = await session.get(Server, server.id)
+            assert row is not None
+            row.allow_nested_router = False
+            session.add(row)
+            await session.commit()
+
+    asyncio.run(_clear_override())
+    _peer_router_stub(monkeypatch)
+    assert asyncio.run(discover_server(server.id or 0, force_reprobe=True)) is False
+
+    row = _peer_server(peer_id)
+    assert row is not None and row.status is ServerStatus.degraded, (
+        "#139 refuses a router behind a row that no longer allows the nesting")
+    assert _model_ids(server.id or 0) == [], "a refusal leaves no models to route into that queue"
