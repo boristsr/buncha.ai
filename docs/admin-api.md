@@ -1307,7 +1307,11 @@ Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
 `GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin
 credential at all. To read **this router's own** instance id, public key and fingerprint beside the
 peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
-`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md).
+`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md). Every route here is
+also an MCP tool (#1201) — `list_peers`, `get_peer`, `create_peer`, `update_peer`, `rotate_peer_code`,
+`store_peer_code`, `handshake_peer`, `delete_peer` — so an agent holding one admin token can invite a
+router, paste its code, run the handshake and revoke the relationship without leaving the MCP surface
+([`docs/mcp.md`](mcp.md)). The peering code appears only in the create and rotate answers there too.
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the

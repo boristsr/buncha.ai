@@ -18,17 +18,18 @@ before calling any route (#1167) — named after the tool (#1163): the agent rea
 lacked or what to send instead, rather than a bare code, while a genuine crash (a router that cannot be
 reached) stays a generic message with its traceback on the server. The tools cover servers, models, model
 prices, generation defaults, client keys,
-admin API tokens, virtual pools, and the whole-config document — **36 tools**. The client also makes
-one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). That answer is
-remembered for the standalone package, whose credential cannot change mid-process; the router-hosted
-`/mcp` re-reads it on every config call, because one client there answers every caller (#1218). Users,
+admin API tokens, virtual pools, peer federation (#1201), and the whole-config document — **45 tools**.
+The client also makes one non-tool call, `GET /me`, to pick the config route for the credential's role
+(#336). That answer is remembered for the standalone package, whose credential cannot change
+mid-process; the router-hosted `/mcp` re-reads it on every config call, because one client there answers
+every caller (#1218). Users,
 pending sign-ups, invite codes, analytics, and the engine-key and session-epoch levers have no tool; use
 REST. Runtime settings and capability declarations/overlays round-trip through `export_config` /
 `import_config` (#297).
 
 ## On the router itself: `/mcp` (#1160)
 
-The router serves these same **36 tools at `/mcp` on its own port**, so a harness points at the instance
+The router serves these same **45 tools at `/mcp` on its own port**, so a harness points at the instance
 it already knows. One credential: the caller presents the router's own **admin API token**, and every
 tool is answered by this router's own routes **as that account** — the REST call is handed to the same
 ASGI app in process, with the caller's bearer and Host re-attached.
@@ -258,6 +259,15 @@ at `.opencode/skills/buncha-ai-configure` (`@buncha-ai-configure` in this repo).
 | `create_virtual_profile(name, entries, strategy="any", share_scope="owner", share_user_ids=None, params=None)` | Create a pool owned by this account; clients use `<your-username>/<name>`. `name` is a slug unique among your active pools and cannot be renamed here; duplicates return `409`. Strategies: `any` (least-loaded, warm first), `preferred_order` (list order), `fastest` (throughput, warm first), `custom` (list order); order matters for the last two, and prices break ties on `any`/`fastest` (#243). Entries are bare ids or `<server>/<model>` and are not validated; typos simply never route. Sharing: `owner`, `specific` + valid active `share_user_ids`, or `all`; invalid/unknown grantees are `422` before writing (#168, #292). `params` sets profile generation defaults merged request > profile > model row (#992). |
 | `update_virtual_profile(profile_id, strategy=None, entries=None, share_scope=None, share_user_ids=None, params=None)` | Edit strategy, members, sharing, or defaults — owner or admin, partial update. No rename exists. `entries` replaces the list; `share_user_ids` replaces grants; `params` replaces the blob (`{}` clears; omitted leaves it). Unknown id `404`; another's pool for a non-admin `403`; tombstone `410`. Grants validate before writing. Unlike foreign servers, an admin may widen a pool's sharing — say so when doing it. |
 | `delete_virtual_profile(profile_id)` | Tombstone a pool (`204`, idempotent). Takes effect immediately for everyone using `<owner>/<name>`. Keeps entries in history, wipes grants, and releases the name. Re-deleting is `204`; editing a tombstone is `410`. Use `update_virtual_profile` with `entries: []` to stop using a pool reversibly. |
+| `list_peers()` | The routers this account federated with: `{id, handle, display_name, base_url, state, created_at, updated_at, peering_code_present, peering_code_expires_at, remote_code_present, remote_instance_id, remote_public_key, remote_key_fingerprint, verified_at, challenge_pending, last_error}`. **Never a peering code** — ours is a hash and theirs is encrypted-but-unechoed, so this answers whether a code is live and until when (#1201). Admins see every account's peers; tombstoned peers are listed to nobody. |
+| `get_peer(peer_id)` | One peer. Read `verified_at` before trusting `remote_instance_id`: an instance id without a verified signature is an assertion, and the handshake is what turns it into a proof (#129 §2.1). `remote_key_fingerprint` is derived from the stored key on every read, so it cannot drift from it. `challenge_pending` answers "did their router call our door yet?" without a log. Owner-or-admin; a foreign peer and a missing one both answer `404` (#141). |
+| `create_peer(handle, base_url, display_name=None)` | Invite another router — **`peering_code` shown once, ever** (SHA-256 at rest, 7-day window; `rotate_peer_code` replaces it, nothing re-reads it). `handle` is the namespace root of every federated id (`<handle>/<their-id>`) and is refused with `409` when a live server name, username or peer holds that spelling, folded so `GPU1` and `gpu1` are one name (#207, #677); a non-slug is `400`. `base_url` must be `https` and passes the engine-URL guard — no credentials in the URL (#284, #275), anything else `400`. The row is `state: invited` and routes nothing until the handshake. The code is an **invite secret only**: this router's `/v1` answers `401 invalid_api_key` for it, because a peer has no client key here (#1198). |
+| `update_peer(peer_id, display_name=None, base_url=None, state=None)` | Partial edit. **Pausing is narrowing, so an administrator may pause a foreign peer; resuming and re-pointing are the owner's alone** and a foreign call is `403` (#141, #822). `state` takes `paused` or `active` only (`400` otherwise), and `active` cannot be written onto an unverified peer — that state is the handshake's. A pause switches the peer's catalog row out of rotation and cuts parked callers with `503 server_offline` where nothing else can take them (#406); a resume restores it and repairs a verified peer with no row. `base_url` is re-checked on the write and its trailing slash dropped, so a spelling of the stored address is an echo and not a re-point (#243) — an administrator renaming a foreign peer is not refused for sending its URL back with a slash on the end. Naming no field is refused locally. |
+| `rotate_peer_code(peer_id)` | Replace the peering code and re-open the 7-day window — **shown once, owner only**. The old hash is overwritten, so a paste of a superseded code cannot finish a handshake later; say which code is now live, because the old one is usually still in somebody's chat window. `404` for a foreign peer, `403` for an administrator rotating a peer it does not own (#822). |
+| `store_peer_code(peer_id, code)` | Store the peering code **their** router minted for us, encrypted (#247) because our dial puts it on the wire; never echoed back — the answer is the ordinary peer row with `remote_code_present: true`. An empty value is refused before the call. Owner-or-admin (`404` foreign, `403` an admin writing a foreign peer); a `paused` peer accepts the paste with `200` — storing their code resumes nothing, and the pause is why the next `handshake_peer` answers `409`. |
+| `handshake_peer(peer_id)` | Dial their door, prove this instance, record what they prove back — **owner only**. One call runs both legs (`challenge` then `handshake`). On success the peer is `active` and the server row its catalog lives in is created switched on in the same commit, so a verified peer is never left with nothing to route; their models arrive namespaced as `<handle>/…`, and #1186 rules that full id as the only spelling reaching another organisation's machines. A failed dial changes no state: `502` with their sentence in `last_error`, `400` when the address is what the guard refused (#284) or no code from them is stored, `409` when the peer is paused, `403` when it is not yours. |
+| `delete_peer(peer_id)` | Tombstone the federation (`204`): destroys our code, their code and any outstanding nonce so a dead relationship is dialable in neither direction, releases the handle for reuse, and tombstones the catalog row through the ordinary server path so request history keeps its attribution. Owner-or-admin (`404` hides a foreign peer, #141); deleting is narrowing, so an administrator may do it (#141). **Not idempotent:** a second delete answers `404` — the tombstone is hidden the way another account's row is. `update_peer(state="paused")` is the reversible half. |
+| `get_peering_identity()` | This router's own `instance_id`, `public_key` and `fingerprint` (#1193) — the values a peer reads from `POST /peering/v1/challenge`, so the half of `docs/peering.md` §8 only this side can answer. A peer row carries what *their* router proved; this is what ours is. **The private half is not a field on any surface**, and one identity per box is not rotatable yet (#1195). Any signed-in account may read it (it grants nothing new); no account behind the token is `401`, no identity row is `404` telling you to restart the box. |
 | `export_config(format="json")` | Export declarative config: runtime settings, `servers`, `virtual_profiles`, `model_costs`, and `model_capabilities`. `format="yaml"` returns YAML text. Not a backup (#287): no secrets, tokens, passwords, request history, discovered-model rows, or tombstoned objects. The credential `notify_gotify_token` is omitted entirely (#325). Admin tokens get the whole fleet plus settings; other accounts get `GET /config/account` rows with `scoped: true` and no `settings` (#336). |
 | `import_config(document, format="json", acknowledge_posture=false, restore=false)` | Apply an exported document additively and idempotently: creates missing rows, updates named fields, never deletes. Read the per-section counters: `servers_skipped`, `costs_skipped`, `capabilities_skipped`, `settings_rows_skipped` + `settings_rows_skipped_reasons` (#782), and `settings_unchanged`. A document naming `notify_gotify_token` is refused whole with `422` (#325). Tunnel tokens mint only on server creation; import-created servers default `max_concurrent` to 8. `acknowledge_posture` is required to apply a loosening of `cookie_secure`, `allow_private_engine_urls`, or `trusted_proxy_cidrs`; without it the row is counted `posture_skipped` and the rest applies. `restore` lifts owner-boundary checks to restore a backup's foreign rows, reporting `restore_applied` and `restore_rows`; it never loosens posture or lifts engine-URL/sharing/tunnel-token rules (#285, #286). An admin token uses `/admin/api/v1/config`; other accounts use `/config/account` and report `scoped: true`, `settings_skipped`/`settings_keys`, `foreign_rows_skipped`/`foreign_rows`, and `restore_skipped` (#336). |
 | `get_build()` | Build identity of the answering router: commit fields, `image_version`, `image_ref`, `build_url`, `built_at`, `dirty`, `db_revision`, and `source` (`baked`, `runtime-git`, or `unknown`, #464). **Admin credential only** (`403` otherwise): build strings are absent from `/healthz` and `/openapi.json`. Quote `commit_display` or `image_version`; `image_digest` is null on published images. |
@@ -279,6 +289,33 @@ at `.opencode/skills/buncha-ai-configure` (`@buncha-ai-configure` in this repo).
 If the tunnel token is lost, `connect_instructions(id)` returns the command with a
 `<PASTE_TUNNEL_TOKEN_FROM_CREATE>` placeholder; `regenerate_token(id)` mints a fresh one and
 invalidates the previous token.
+
+## Federate with another router (#1177 stage 1, through MCP by #1201)
+
+1. `create_peer(handle="lab-b", base_url="https://router-b.example")` → capture the shown-once
+   `peering_code` and send it to the peer's operator **with your own fingerprint**
+   (`get_peering_identity()`, #1193): §8's check is two people reading one string on two screens, and
+   the handle becomes the prefix of every model this peer contributes, so check `list_servers()` and the
+   usernames first — a name a live server or account holds is `409` (#207).
+2. `store_peer_code(id, "<the code their router showed you>")` — the credential our dial presents.
+3. `handshake_peer(id)` → `state: active`, `verified_at`, and the peer's `remote_key_fingerprint`.
+4. Compare that fingerprint with what **their** router recorded for us. Our handshake lands on their
+   peer row as `remote_instance_id`, `remote_public_key` and `remote_key_fingerprint`, so two operators
+   reading the same string are looking at the same box; trust on first use means both screens, or
+   nothing was checked (`docs/peering.md` §8). Their operator needs the same nine tools — if their
+   router has no MCP surface, that half is two `curl`s: `GET /admin/api/v1/peers/{id}` for what they
+   proved about us, and `GET /admin/api/v1/peering/identity` for their own. Our side of the string is
+   the `get_peering_identity()` of step 1, because a peer row holds what *their* router proved and
+   never what this box is.
+5. `list_models()` → the peer's ids appear as `<handle>/<their-id>`, and #1186 makes that full spelling
+   the only one that reaches their machines: a bare `llama-3` never lands on another organisation's
+   hardware.
+6. `update_peer(id, state="paused")` takes the federation out of rotation reversibly; `delete_peer(id)`
+   revokes it, destroying both codes.
+
+**One direction only today.** These tools pull a peer's catalog onto this router; they do not hand the
+peer a credential that this router's `/v1` accepts, so the peer cannot route *our* models (#1198). The
+peering code invites and expires in a week; the credential that would change this is ruled on #1199.
 
 ## Supporting REST endpoints
 
@@ -303,6 +340,11 @@ The tools wrap these admin endpoint groups, which scripts can also call directly
   capacity (#83); `404` when no live server offers the model.
 - `GET /admin/api/v1/servers/{id}/connect-instructions` — non-destructive connect info.
 - `GET /admin/api/v1/build` — build identity (#464), admin-only.
+- `GET` and `POST /admin/api/v1/peers`, `GET`/`PATCH`/`DELETE /admin/api/v1/peers/{peer_id}`,
+  `POST /admin/api/v1/peers/{peer_id}/rotate-code`, `.../remote-code`, `.../handshake` — peer
+  federation (#1177 stage 1). The peering code appears only in the create and rotate answers; reads
+  carry presence flags. See [`docs/peering.md`](peering.md) for the model and `docs/admin-api.md` §5
+  for the refusals.
 - `GET` and `POST /admin/api/v1/config` — whole-config document with `?format=yaml`,
   `?acknowledge_posture=true`, `?restore=true`; admin-only on the route.
 - `GET` and `POST /admin/api/v1/config/account` — one account's rows (#336), no `settings`, no

@@ -37,9 +37,11 @@ INSTRUCTIONS = (
     "mode; run that command on the host, then poll get_server until 'routable' is true "
     "(enabled + live + at least one discovered model). list_models returns the exact "
     "<server>/<model_id> ids inference clients send to /v1. Shown-once secrets come back from exactly "
-    "four tools — create_server, regenerate_token, create_client_key, and create_admin_token (#431) — "
+    "six tools — create_server, regenerate_token, create_client_key, create_admin_token, create_peer, "
+    "and rotate_peer_code (#431, #1201) — "
     "and none of them can be re-read afterwards: list_client_keys gives a key_prefix, "
-    "client_key_snippets describes a key without printing it, and list_admin_tokens gives metadata. "
+    "client_key_snippets describes a key without printing it, list_admin_tokens gives metadata, "
+    "and list_peers answers only peering_code_present with an expiry. "
     "Per-(server, model) prices (#243), per-model generation defaults (#150) and "
     "virtual pools (#363) each have their own tools (#430): a price, a default or a pool is one narrow "
     "call, not a whole-document apply, and each one is live on the next request. Mint what you need and "
@@ -48,7 +50,18 @@ INSTRUCTIONS = (
     "(metadata, no secret), create_admin_token, and revoke_admin_token. The mint is for this "
     "credential's own account — no parameter exists to mint as somebody else — and it must name "
     "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
-    "operator rule, and a refusal there mints nothing. Any tool whose rights do not cover the call "
+    "operator rule, and a refusal there mints nothing. "
+    "Peering (#1177 stage 1) is nine tools about another router: create_peer invites and shows the "
+    "peering code once, rotate_peer_code replaces it, store_peer_code keeps the code their router minted "
+    "for us, handshake_peer dials them and records the identity they proved, list_peers and get_peer read "
+    "the relationship, update_peer relabels, re-points or pauses it, delete_peer revokes it, and "
+    "get_peering_identity answers this box's own instance id, key and fingerprint — the half of the "
+    "§8 cross-check a peer row cannot carry. Their "
+    "models arrive namespaced as <handle>/…, and #1186 rules that "
+    "full id as the only spelling that reaches another organisation's machines. The peering code "
+    "invites and nothing more: our /v1 refuses it, because a peer has no client key here (#1198), so "
+    "stage 1 pulls a peer's models and does not yet serve it ours. "
+    "Any tool whose rights do not cover the call "
     "answers an error result carrying the router's refusal, rule sentence included after the tool "
     "name (#1163), so read the sentence and act on it rather than retrying. "
     "export_config and import_config "
@@ -1058,6 +1071,184 @@ def build_server(client: RouterClient) -> MCPServer:
         an empty `entries` list via `update_virtual_profile` does that reversibly.
         """
         return await client.delete_virtual_profile(profile_id)
+
+    # ---- peer federation (#1177 stage 1, through MCP by #1201) ---------------------------
+
+    @tool()
+    async def list_peers() -> list[dict[str, Any]]:
+        """The routers this account has federated with: `invited`, `pending`, `active`, `paused`.
+
+        Each row answers what you asked for (`handle`, `base_url`, `display_name`, `state`) and what
+        the other side **proved** (`remote_instance_id`, `remote_public_key`,
+        `remote_key_fingerprint`, `verified_at`), plus `peering_code_present`,
+        `peering_code_expires_at`, `remote_code_present`, `challenge_pending` and `last_error`.
+
+        **No peering code appears here and none can be added.** Ours is kept as a SHA-256 and theirs
+        encrypted-but-never-echoed, so this is the call that answers "is a code live, and until when?"
+        while the value itself exists only in `create_peer`'s and `rotate_peer_code`'s responses. A lost
+        code is rotated, never recovered.
+
+        `remote_key_fingerprint` is derived from the stored key on every read, so it cannot drift from
+        it; `verified_at` is what separates a proved identity from an asserted one. A peer still in
+        `invited` routes nothing — the server row its catalog lives in is created by the handshake
+        (#1177 part 3), not by the invite. Tombstoned peers are listed to nobody.
+        """
+        return await client.list_peers()
+
+    @tool()
+    async def get_peer(peer_id: int) -> dict[str, Any]:
+        """One peer, with the identity its router has proved so far.
+
+        Read `verified_at` before trusting `remote_instance_id`: an instance id without a verified
+        signature is an assertion the other side made about itself (§2.1 of `docs/peering.md` — the
+        handshake is what turns it into a proof). `challenge_pending` says a challenge is outstanding,
+        which is how "did their router call our door yet?" is answered without reading a log.
+
+        **Rights: owner-or-admin.** Another account's peer and an id that does not exist answer the same
+        `404` (#141), so a failed read never tells you which. A peer you may read is not necessarily a
+        peer you may change: resuming and re-pointing are the owner's alone (#822).
+        """
+        return await client.get_peer(peer_id)
+
+    @tool()
+    async def create_peer(handle: str, base_url: str,
+                          display_name: str | None = None) -> dict[str, Any]:
+        """Invite another router — **`peering_code` is shown once, ever**.
+
+        Send `peering_code` to the peer's operator out of band. It is stored as a SHA-256, so no call can
+        print it again; `rotate_peer_code` replaces it and the window is 7 days. The row lands in
+        `state: invited` and routes nothing until a handshake verifies the other side.
+
+        **The code is an invite secret, not a wire credential** (#1198): this router's `/v1` answers
+        `401 invalid_api_key` for it, because a peer has no client key here. Federation today pulls their
+        models and does not serve them ours; #1199 rules the credential that changes that.
+
+        `handle` is the namespace root of every federated id (`<handle>/<their-id>`), so it is refused if
+        a live server name, a live username or another live peer holds that spelling — `409`, checked in
+        both directions, and folded so `GPU1` and `gpu1` are one name (#207, #677). A handle that is not a
+        slug answers `400`.
+
+        `base_url` must be `https` and passes the same guard a direct engine URL faces: no credentials in
+        the URL, and the host is judged rather than trusted (#284, #275). Anything else answers `400`. A
+        peer behind NAT is #1178's problem, not this route's.
+        """
+        return await client.create_peer(handle, base_url, display_name=display_name)
+
+    @tool()
+    async def update_peer(peer_id: int, display_name: str | None = None,
+                          base_url: str | None = None,
+                          state: str | None = None) -> dict[str, Any]:
+        """Rename the label, re-point the address, or pause and resume — partial, owner-or-admin.
+
+        **The rights are asymmetric, and that is the rule rather than a quirk** (#141, #822): pausing is
+        narrowing, so an administrator may pause a foreign peer; resuming and re-pointing decide where this
+        router's traffic and trust go, so they are the owner's alone and a foreign call answers `403`. A
+        peer that is not yours answers `404` before either question is asked.
+
+        `state` takes `paused` or `active`; anything else is `400`. Writing `active` onto a peer that has
+        not proved its identity is `400` too — verification is the handshake's act, and `handshake_peer`
+        is the route that earns that state. A pause switches the peer's catalog row out of rotation and
+        cuts the callers parked on it with `503 server_offline` where nothing else can take them (#406);
+        a resume puts it back and repairs a verified peer whose row is somehow missing.
+
+        `base_url` is re-checked against the address guard on the write (`400` if it now fails) and its
+        trailing slash is dropped. An echoed value is not an edit (#243), and naming no field at all is
+        refused here, locally, rather than stamping `updated_at` for nothing.
+        """
+        return await client.update_peer(peer_id, display_name=display_name,
+                                        base_url=base_url, state=state)
+
+    @tool()
+    async def rotate_peer_code(peer_id: int) -> dict[str, Any]:
+        """Replace the peering code and re-open its 7-day window — **shown once, owner only**.
+
+        The old code stops working the moment this answers: its hash is overwritten, so a paste of a
+        superseded code cannot finish a handshake later. Say which code is now live when you send the new
+        one, because the old one is usually still sitting in whoever's chat window you pasted it into.
+
+        **Rights.** Another account's peer is `404`; an administrator's rotation of a peer it does not own
+        is `403` (#822) — minting a code decides who may prove into this relationship, which is widening,
+        and an administrator may not do that on somebody else's behalf. A tombstoned peer is `404`.
+        """
+        return await client.rotate_peer_code(peer_id)
+
+    @tool()
+    async def store_peer_code(peer_id: int, code: str) -> dict[str, Any]:
+        """Store the peering code **their** router minted for us. Never echoed back.
+
+        Our dial of them presents this value, so it is kept encrypted (#247) rather than hashed — the
+        mirror of our own code, which exists only as a hash because nothing here ever sends it. The answer
+        is the ordinary peer row with `remote_code_present: true` and no secret in it.
+
+        An empty value is refused **before any call** — storing nothing would leave the handshake to fail
+        later with a sentence about a missing code. Rights are owner-or-admin, with a foreign peer `404`
+        and an administrator's write to a foreign peer `403` (#141). A `paused` peer accepts the paste and
+        answers `200`: storing their code does not resume anything, and the pause is what makes the *next*
+        call of `handshake_peer` answer `409`.
+        """
+        return await client.store_peer_code(peer_id, code)
+
+    @tool()
+    async def handshake_peer(peer_id: int) -> dict[str, Any]:
+        """Dial the peer's router, prove this instance, and record what it proved back. Owner only.
+
+        One call runs both legs: their `challenge` door gives a nonce and its identity, this router signs
+        that nonce with its own ed25519 key, and their `handshake` door checks it and does the same back.
+        On success the peer is `active` and the server row its catalog lives in is created switched on, in
+        the same commit as the proof — there is no window in which a verified peer has nothing to route.
+        Their models arrive namespaced as `<handle>/…`, and #1186 rules that full id as the only spelling
+        that reaches them.
+
+        **A failed dial changes nothing.** The peer keeps its state, `last_error` holds the sentence their
+        router used, and this answers `502`. `400` means the address is what the engine guard refused
+        (#284) or that no code from them is stored yet — run `store_peer_code` first. `409` means the peer
+        is paused and must be resumed by its owner. `403` means the peer is not yours: starting a handshake
+        spends this router's trust, so it is not an act an administrator takes for somebody else (#822).
+        """
+        return await client.handshake_peer(peer_id)
+
+    @tool()
+    async def delete_peer(peer_id: int) -> None:
+        """Tombstone a federation: `204`, both codes destroyed, the handle released.
+
+        This is the revocation path, and it is thorough by design. Our invite code, the code their router
+        minted for us, and any outstanding nonce are dropped, so a tombstoned relationship is not still
+        dialable in either direction. The peer's catalog row goes through the ordinary server tombstone:
+        request history keeps its attribution while the federated ids leave the wire, because a dead
+        federation must not route under a handle that is free for reuse again.
+
+        **Rights:** owner or administrator (`404` for a foreign peer, which hides rather than confirms,
+        #141). Deleting is narrowing, so an administrator may do it on a peer it does not own (#141's
+        rule). **Not idempotent:** a second delete answers `404`, because the tombstone is hidden exactly
+        as another account's row is — reading and editing the id afterwards answer `404` as well. If the
+        intent was "stop federating for now", `update_peer(state="paused")` is the reversible half.
+        """
+        return await client.delete_peer(peer_id)
+
+    @tool()
+    async def get_peering_identity() -> dict[str, Any]:
+        """What this router *is* to the peers it talks to: instance id, public key, fingerprint (#1193).
+
+        These are the three values a peer receives from `POST /peering/v1/challenge`, so they are the
+        half of `docs/peering.md` §8 that only this side can read. §8's trust-on-first-use step is two
+        operators comparing **one** fingerprint on two screens — before this tool, one of those screens
+        was a shell. Call it first, and give the other operator the fingerprint beside your address; then
+        read `remote_key_fingerprint` on the peer row and confirm the two strings match.
+
+        **The private half is not a field on this answer.** It cannot be read here, over MCP, on the
+        page or through any route — it is left out of the response model rather than withheld, so a
+        caller cannot be talked into asking for it.
+
+        One identity per box, minted at first boot, **not rotatable yet** (#1195): a peer that was told
+        this fingerprint once refuses this router if the key ever changes, so a re-minted box is a new
+        federation rather than a repair of an old one.
+
+        **Rights:** any signed-in account may read it, because these values already leave this machine to
+        every router that completes a handshake — reading it grants nothing new. A token with no account
+        behind it is `401`, and a box with no identity row is `404` telling you to restart it, which is a
+        broken box rather than a broken peer.
+        """
+        return await client.get_peering_identity()
 
     @tool()
     async def export_config(format: str = "json") -> Any:
