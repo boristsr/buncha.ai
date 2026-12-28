@@ -253,7 +253,13 @@ wrong one — a peer behind the release that added the door federates nothing un
 refuses before dialling at all (`discovery_peer_identity_missing`), rather than reading a peer's answer
 as if it were its own.
 
-## 5. The address rules
+The two halves of a pause are **not** symmetric, which one router cannot show: pausing *our* peer row
+switches our pseudo-server off and takes the federated ids off `GET /v1/models`, but it does not close
+*their* door — an operator-forced `POST /admin/api/v1/servers/{id}/refresh` still reads that catalog,
+because the `409` above belongs to the router whose own operator paused. The door closes when the other
+side pauses, and then the pulling side fails closed with `discovery_peer_catalog_refused` rather than
+falling back. `tests/test_peering_live_federation.py` measures both halves, on two routers that are each
+other's peers over TLS, together with §8's fingerprint cross-check and the depth-1 rule above.
 
 A peer base URL is an outbound address this router will dial, so it is judged by the same guard a
 direct-mode engine URL is (#284), not by a looser rule for a friendlier object:
