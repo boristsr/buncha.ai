@@ -4354,6 +4354,17 @@ msgstr ""
 
 #: packages/router/src/buncha_ai/templates/peers.html
 #, python-format
+msgid ""
+"Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
+"and the handshake can run again."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Return to invited"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
 msgid "Remove the federation with %(name)s? Both peering codes are destroyed."
 msgstr ""
 

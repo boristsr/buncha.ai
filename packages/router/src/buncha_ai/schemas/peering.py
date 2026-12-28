@@ -45,8 +45,9 @@ class PeerCreate(BaseModel):
 
 class PeerUpdate(BaseModel):
     """Label, address, or pause/resume. `None` leaves each field alone (#243: an echoed field is not an
-    edit), and only the two operator-chosen states are accepted — of which `active` is accepted only for
-    a peer whose identity the handshake has already verified."""
+    edit). `state` accepts `paused`, `active` — the latter only for a peer whose identity the handshake
+    has already verified — and `invited` as the undo of a pause on a peer that has never handshook
+    (#1204)."""
 
     display_name: str | None = Field(default=None, max_length=120)
     base_url: str | None = None

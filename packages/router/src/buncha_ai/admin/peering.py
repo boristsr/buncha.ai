@@ -97,7 +97,23 @@ NOT_OWNER_REPOINT = (
     "traffic and trust go"
 )
 STATE_HINT = (
-    "Only 'paused' and 'active' can be set here; 'invited' and 'pending' belong to the handshake"
+    "'pending' is the handshake's state and cannot be set here. This edit accepts 'paused', 'active', "
+    "and 'invited' only to undo a pause on a peer that has never handshook (#1204)"
+)
+# The undo of a pause, which is the only way out of one for a peer that never proved itself (#1204).
+# `active` is refused there because §3 makes it the handshake's state; leaving `invited` unmentionable
+# is what created the deadlock, so this names the third target and the two cases it does not apply to.
+INVITED_UNDO_HINT = (
+    "'invited' undoes a pause on a peer that has not proved its identity yet. This peer is either not "
+    "paused or already verified: a verified one moves between 'paused' and 'active', because dropping "
+    "it back to 'invited' would leave its catalog row routing under an identity no longer trusted (§4)"
+)
+# Resuming is the widening that pausing narrows (#141), and it covers both exits from a pause: the
+# verified peer's `active`, and the unverified peer's return to `invited`, which lets a handshake land
+# again. An administrator may narrow, never widen, whoever the row belongs to.
+NOT_OWNER_RESUME = (
+    "Only the owner can resume a peer or undo its pause: both decide when this router federates with it "
+    "again"
 )
 # §3's invariant stated as a refusal. `active` means "identity verified", and only the handshake can
 # produce that proof, so an edit cannot put an unverified peer there — which would otherwise let a
@@ -251,6 +267,13 @@ async def edit_peer(
     (#141, #822); `active` is the handshake's state, so an unverified row cannot be edited into it
     (§3); and a field the caller sends unchanged is not an edit (#243).
 
+    `invited` is accepted as one thing only — the undo of a pause on a peer that has never handshook
+    (#1204). Pausing an invite whose other side is down is the lever an operator wants, and before this
+    both exits were refused: the handshake answers `409` while paused, and `active` needs a proof the
+    pause blocks, so the only way back was to delete the invite. Returning the row to the state it was
+    in before the pause widens nothing that had been proved: it re-opens the handshake, it does not
+    complete one.
+
     Returns the row, and `(server_id, enabled)` when a pause or resume really flipped the peer's
     pseudo-server — the caller must commit before `cut_peer_queue` runs, which is why this hands the
     target back rather than cutting a queue that a refused write never moved.
@@ -261,9 +284,14 @@ async def edit_peer(
             pass
         elif state is PeerState.active:
             if not mine:
-                raise HTTPException(403, NOT_OWNER_REPOINT)
+                raise HTTPException(403, NOT_OWNER_RESUME)
             if row.remote_instance_id is None or row.verified_at is None:
                 raise HTTPException(400, NOT_VERIFIED)
+        elif state is PeerState.invited:
+            if not mine:
+                raise HTTPException(403, NOT_OWNER_RESUME)
+            if row.state is not PeerState.paused or row.verified_at is not None:
+                raise HTTPException(400, INVITED_UNDO_HINT)
         else:
             raise HTTPException(400, STATE_HINT)
         row.state = state
@@ -427,12 +455,13 @@ async def update_peer(
 ) -> PeerOut:
     """Rename the label, re-point the address, or pause and resume.
 
-    An echoed field is not an edit (#243): ``None`` leaves each one alone. ``state`` accepts only the
-    two states an operator can choose — pausing narrows and may be done by an administrator, resuming
-    widens and is the owner's own act (#141). Resuming additionally requires a peer that has already
-    proved its identity: ``active`` is the handshake's state (§3), so an unverified row cannot be
-    edited into it and stays ``paused`` until the operator runs the handshake. The rules live in
-    `edit_peer`, which the console page shares (#1203).
+    An echoed field is not an edit (#243): ``None`` leaves each one alone. ``state`` accepts the two
+    states an operator moves a proved peer between, plus ``invited`` as the undo of a pause on a peer
+    that has never handshook (#1204) — pausing narrows and may be done by an administrator, both exits
+    widen and are the owner's own act (#141). ``active`` additionally requires a peer that has already
+    proved its identity: it is the handshake's state (§3), so an unverified row cannot be edited into
+    it and comes back as ``invited`` instead. The rules live in `edit_peer`, which the console page
+    shares (#1203).
     """
     row = await live_peer(db, peer_id, user)
     row, cut_target = await edit_peer(db, row, actor=user, display_name=body.display_name,

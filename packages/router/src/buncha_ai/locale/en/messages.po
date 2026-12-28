@@ -5002,6 +5002,19 @@ msgstr "Resume"
 
 #: packages/router/src/buncha_ai/templates/peers.html
 #, python-format
+msgid ""
+"Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
+"and the handshake can run again."
+msgstr ""
+"Return %(name)s to invited? Nothing is deleted: both peering codes stay, "
+"and the handshake can run again."
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Return to invited"
+msgstr "Return to invited"
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
 msgid "Remove the federation with %(name)s? Both peering codes are destroyed."
 msgstr "Remove the federation with %(name)s? Both peering codes are destroyed."
 

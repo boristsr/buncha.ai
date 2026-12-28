@@ -144,20 +144,29 @@
               <button type="submit">{% trans %}Start handshake{% endtrans %}</button>
             </form>
           {% endif %}
-          {% if verified %}
-            {% if p.state.value != 'paused' %}
-              <form method="post" action="/peers/{{ p.id }}/state">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <input type="hidden" name="state" value="paused">
-                <button type="submit">{% trans %}Pause{% endtrans %}</button>
-              </form>
-            {% elif mine %}
+          {% if p.state.value != 'paused' %}
+            <form method="post" action="/peers/{{ p.id }}/state">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="state" value="paused">
+              <button type="submit">{% trans %}Pause{% endtrans %}</button>
+            </form>
+          {% elif verified %}
+            {% if mine %}
               <form method="post" action="/peers/{{ p.id }}/state">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <input type="hidden" name="state" value="active">
                 <button type="submit">{% trans %}Resume{% endtrans %}</button>
               </form>
             {% endif %}
+          {% elif mine %}
+            {# A pause on a peer that has never handshook has no `active` to go back to (§3), so the
+               card offers the only undo the route accepts: its own state, `invited` (#1204). #}
+            <form method="post" action="/peers/{{ p.id }}/state"
+                  data-confirm="{% trans name=p.handle %}Return {{ name }} to invited? Nothing is deleted: both peering codes stay, and the handshake can run again.{% endtrans %}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="state" value="invited">
+              <button type="submit">{% trans %}Return to invited{% endtrans %}</button>
+            </form>
           {% endif %}
           <form method="post" action="/peers/{{ p.id }}/delete" class="inline"
                 data-confirm="{% trans name=p.handle %}Remove the federation with {{ name }}? Both peering codes are destroyed.{% endtrans %}">

@@ -7684,9 +7684,10 @@ async def peers_set_state(
     """Pause or resume a federation, and cut or restore the queue parked on its catalog (#406).
 
     Pausing narrows, so an administrator may do it on a peer they do not own; resuming widens and is
-    the owner's, and only for a peer that has already proved its key (§3). Both refusals are
-    `edit_peer`'s sentences, so the card that offered the button and the code that refused it say the
-    same thing.
+    the owner's, and only for a peer that has already proved its key (§3). A paused peer that has never
+    handshook has no `active` to return to, so its card posts `invited` instead — the state it was in
+    before the pause (#1204). All three refusals are `edit_peer`'s sentences, so the card that offered
+    the button and the code that refused it say the same thing.
     """
     if user is None:
         return RedirectResponse("/login", status_code=303)
@@ -7708,13 +7709,17 @@ async def peers_set_state(
     await db.commit()
     if cut_target is not None:
         cut_peer_queue(cut_target[0] or 0, cut_target[1])
-    word = "paused" if row.state is PeerState.paused else "resumed"
-    return await _redirect(
-        request, "/peers", category="success",
-        message=(f"Peer {row.handle} {word}. "
-                 + ("Its models are out of rotation." if row.state is PeerState.paused
-                    else "Its models are routable as " + f"{row.handle}/… again.")),
-    )
+    if row.state is PeerState.paused:
+        sentence = f"Peer {row.handle} paused. Its models are out of rotation."
+    elif row.state is PeerState.active:
+        sentence = f"Peer {row.handle} resumed. Its models are routable as {row.handle}/… again."
+    else:
+        # The undo of a pause on a peer that has never handshook (#1204). Nothing was routing, so this
+        # says what is possible again rather than what is routable, and names the one thing that could
+        # still stop the next dial: an invite window that closed while the peer was held.
+        sentence = (f"Peer {row.handle} is back to invited, and can be handshook again. If its peering "
+                    "code has expired since, mint a fresh one first.")
+    return await _redirect(request, "/peers", category="success", message=sentence)
 
 
 @router.post("/peers/{peer_id}/rotate-code")

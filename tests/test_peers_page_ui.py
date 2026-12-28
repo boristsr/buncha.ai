@@ -395,6 +395,38 @@ def test_a_paused_card_offers_resume_and_an_active_one_offers_pause():
         assert _chip(_card(page, dark)) == "paused"
 
 
+def test_a_paused_invite_offers_the_undo_rather_than_a_resume_it_cannot_answer():
+    """#1204: a peer that never handshook comes back out of a pause as `invited`, not `active`.
+
+    Before this the card offered nothing once an invite was paused. The route would accept only
+    `invited` as the undo, and the button the page had — `active` — answers `400 NOT_VERIFIED` for a row
+    with no proof, so pausing an invite left `DELETE` as the only exit.
+    """
+    _clear()
+    peer_id = _seed_peer("held")
+    with TestClient(app) as client:
+        _login(client)
+        csrf = _csrf(client)
+
+        paused = client.post(f"/peers/{peer_id}/state", data={"state": "paused", "csrf_token": csrf},
+                             follow_redirects=True)
+        held = _html.unescape(paused.text)
+        card = _card(held, peer_id)
+        assert 'value="invited"' in card, "a paused invite with no way back on the page"
+        assert 'value="active"' not in card, "a Resume button whose route answers 400 for this row"
+
+        back = client.post(f"/peers/{peer_id}/state", data={"state": "invited", "csrf_token": csrf},
+                           follow_redirects=True)
+        text = _html.unescape(back.text)
+        assert "Peer held is back to invited" in text
+        assert _chip(_card(text, peer_id)) == "invited"
+        row = _peer_row(peer_id)
+        assert row.state is PeerState.invited
+        assert row.peering_code_hash is not None, "the undo destroyed the invite it exists to save"
+        assert f'action="/peers/{peer_id}/handshake"' in _card(text, peer_id), (
+            "the undo did not re-open the handshake it exists to re-open")
+
+
 def test_removing_a_peer_destroys_both_codes_and_frees_the_handle():
     """§4 and §16.8: *Remove peer* is the whole undo of an invite, and the namespace opens again."""
     _clear()
@@ -469,6 +501,32 @@ def test_an_administrator_may_pause_a_foreign_federation_and_may_not_resume_it()
         assert _peer_row(peer_id).state is PeerState.paused
         errors = [message for category, message in _flashes(refused.text) if category == "error"]
         assert errors and "owner" in errors[0].lower(), errors
+
+
+def test_a_foreign_paused_invite_offers_nobody_the_undo_but_its_owner():
+    """#1204 renders #141 the same way the pause does: the undo is a widening, so it is absent.
+
+    The card still says the peer is paused and still offers *Remove peer*, because those are the two
+    acts an administrator holds on somebody else's row. What must not appear is a button whose route
+    answers `403` — here the *Return to invited* control, and the Resume one the row could not answer
+    either way.
+    """
+    _clear()
+    other = _account("inviteowner")
+    peer_id = _seed_peer("foreignheld", owner_id=other, state=PeerState.paused)
+    with TestClient(app) as client:
+        _login(client)
+        card = _card(client.get("/peers").text, peer_id)
+        assert 'value="invited"' not in card and 'value="active"' not in card, (
+            "an administrator was offered a widening on a peer that is not theirs")
+        assert f'action="/peers/{peer_id}/delete"' in card
+
+        refused = client.post(f"/peers/{peer_id}/state",
+                              data={"state": "invited", "csrf_token": _csrf(client)},
+                              follow_redirects=True)
+        errors = [message for category, message in _flashes(refused.text) if category == "error"]
+        assert errors and "owner" in errors[0].lower(), errors
+        assert _peer_row(peer_id).state is PeerState.paused, "the refusal moved the row anyway"
 
 
 def test_a_deactivated_account_is_refused_every_write_on_this_page():

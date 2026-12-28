@@ -545,8 +545,13 @@ REVIEW_BUDGETS: dict[str, int] = {
     #
     # #1203: the Peers page. Measured 12,780 bytes on this fixture with two federations — one still
     # invited, one verified and active — so the number includes an identity block, a fingerprint, an
-    # expiry stamp and five action forms per card rather than an empty list. 13 KB leaves ~530 bytes,
-    # the same headroom `/tokens` carries: the next control on this page moves it, which is the point.
+    # expiry stamp and five action forms per card rather than an empty list.
+    #
+    # #1204 measured it again at 13,068: the invited card gained its Pause button (holding an invite
+    # whose other side is down is the act the page could not offer before), and a paused card renders
+    # *Return to invited* where a verified one renders Resume. 13 KB is still the nearest ceiling above
+    # what was measured and nothing was cut to fit; it leaves 244 bytes, so the next control on this
+    # page moves it again, which is the point.
     "/peers": 13 * KB,
 }
 
