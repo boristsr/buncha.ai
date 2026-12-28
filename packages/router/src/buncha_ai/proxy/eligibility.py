@@ -43,6 +43,7 @@ from .admission import (
     NOT_SHARED,
     OFFLINE,
     OWNER_PARKED,
+    PEER_UNNAMED,
     PROTOCOL,
     ROUTE,
     AdmissionTrace,
@@ -654,7 +655,25 @@ async def candidates_for_model(
     live resolution passes one: the refusal-decision re-reads (:func:`_unavailable_error` and its two
     siblings) run untraced, because on those paths a host is being *classified*, not excluded from
     this request's candidates.
+
+    #1186's ruling adds the federation gate, and it is the whole of what stage 1 routes: a server whose
+    catalog came from a peer (`Server.peer_id`) is a candidate **only** for a request that named its
+    ``<handle>/`` prefix. A bare id never reaches another organisation's machines, so ``llama-3`` keeps
+    meaning "a local box that has it", and an operator who wants the peer's capacity asks for it by its
+    full id. The named branch is the exception because that caller did ask. It also means a virtual pool
+    cannot federate implicitly: a profile's members are resolved through here, so a peer row is invisible
+    to a pool that did not name it. Widening the bare-id case is a deliberate later change (#1179's
+    scheduling honesty is what would make it safe), not a default that quietly broadens.
     """
+    if not named_server:
+        federated = [s for s in servers if s.peer_id is not None]
+        if federated:
+            if trace is not None:
+                for s in federated:
+                    trace.exclude(s.id, PEER_UNNAMED)
+            servers = [s for s in servers if s.peer_id is None]
+            if not servers:
+                return []
     speaking_ids = {
         s.id for s in servers if protocol in parse_protocols(s.protocols_json)
     }

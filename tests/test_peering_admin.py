@@ -110,8 +110,10 @@ def _rows() -> list[Peer]:
 def _clear() -> None:
     async def _go() -> None:
         async with get_session_factory()() as session:
-            await session.exec(Peer.__table__.delete())
+            # Servers before peers: a verified peer's catalog row points at the peer (#1177 part 3),
+            # so the relationship cannot be dropped while something still references it.
             await session.exec(Server.__table__.delete())
+            await session.exec(Peer.__table__.delete())
             await session.commit()
 
     asyncio.run(_go())

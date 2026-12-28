@@ -6,12 +6,13 @@ it is #129, and the ticket that ships it is #1177.
 
 ## 1. What stage 1 is, and what it is not
 
-Stage 1 is **identity, the handshake, and the catalog**. After it, a remote router's models appear on
-this one as if they came from an ordinary direct-mode server, and an operator can see who the other
-box provably is.
+Stage 1 is **identity, the handshake, and the catalog**, and all three are built. After them, a
+verified peer's models arrive on this router through an ordinary direct-mode server (§4.1), and an
+operator can see who the other box provably is. A peer that has not handshaked has no server row at
+all, so it routes nothing.
 
-The first two are built. The catalog is this ticket's third commit, so a peer that is `active` today has a
-proved identity and **no models**: it still routes nothing.
+A federated model is reachable **only by its full id** (`<handle>/<model>`), never by a bare one
+(#1186's ruling, §4.2).
 
 Three things are **not** in stage 1, each in its own ticket:
 
@@ -19,7 +20,7 @@ Three things are **not** in stage 1, each in its own ticket:
 |---|---|---|
 | NAT traversal | #1178 | A peer must be reachable at a plain HTTPS URL today. Hole-punching, relay and a discovery channel are a different problem from deciding who a peer is. |
 | Scheduling honesty | #1179 | A remote router's queue, its timeouts, and attribution of a request across two ledgers. A peer is scheduled like any server until that lands, so a slow peer hurts a local request. |
-| Traffic routing decisions | #1179 | Nothing in this stage changes which server a request goes to beyond the fact that the peer's models are now in the catalog. |
+| Routing a bare id to a peer | #1179 | #1186 ruled that a request naming `llama-3` gets a local machine, not someone else's fleet. Widening that needs a peer queue this router can schedule honestly. |
 
 A peer is **not** a tunnel. The tunnel agent (#41's protocol) is this router talking to *its own*
 machine behind NAT; a peer is this router talking to *someone else's* router across the public
@@ -106,12 +107,62 @@ check a server registration passes:
 
 A peer named `edwards` would otherwise sit in front of account `edwards`'s profile ids.
 
-The check runs **both ways** (#1177). A server registration, a rename, a name `free_server_name`
-invents, a bulk config import, and a new account username all refuse a handle a live peer holds, so the
-window between inviting a peer and verifying it cannot be filled by somebody else's machine — during
-that window no server row holds the handle, and the collision would otherwise be settled at request time
-on the wire. `admin/name_checks.py::peer_handle_taken` is the third holder beside a server name and a
-username, and it folds case the way #677 ruled.
+The check runs **both ways** (#1177 part 3). A server registration, a rename, a name
+`free_server_name` invents, and a new account name all refuse a handle a live peer holds — so the
+window between inviting a peer and verifying it cannot be filled by somebody else's machine.
+`admin/name_checks.py::peer_handle_taken` is the third holder beside a server name and a username,
+and it folds case the way #677 ruled.
+
+## 4.1 The catalog: one server row per verified peer
+
+Routing speaks in server rows, so a verified peer gets one (`peering/catalog.py`): a plain `direct`
+server named after the handle and pointed at the peer's own HTTPS address, marked with
+`Server.peer_id` as the row kind that is a relationship rather than a machine.
+
+| Field | Value | Why |
+|---|---|---|
+| `name` | the peer's handle | The namespace root of every federated id, so it is never editable. `Peer.handle` owns the name; the server row holds a copy. |
+| `connect_mode`, `engine_url` | `direct` at `Peer.base_url` | The ordinary paths do the catalog work: the health cycle probes `GET /v1/models` through the same transport as any engine, and `proxy.discovery` writes the `ServerModel` rows from that answer. |
+| `allow_nested_router` | on | #139 refuses a server whose engine fingerprints as another buncha.ai, because an *accidental* nesting stacks queues and doubles health checks. A peer is the deliberate case, and the namespacing that made #139 refuse is here the feature. |
+| `max_concurrent` | `0` (unlimited, #697) | This router cannot know a remote fleet's admission shape; inventing a cap would throttle another organisation's capacity on a guess. |
+| `residency_enabled` | off | #439's hold defends a prefix on this machine's economics. A remote router does its own residency, and a hold here defends nothing measurable. |
+| `share_scope` | `owner` | Federated capacity is someone else's hardware, so the account that invited the peer decides who may ask for it. |
+| `single_model_mode` | off | #255 infers the flag from engine families, and a buncha.ai peer is not one of them, so nothing writes it from a probe. |
+
+Because the peer's router namespaces its own ids, a federated id is **two prefixes deep** for a
+buncha.ai peer: their `box-a/llama-3` arrives here as `<handle>/box-a/llama-3`.
+
+**Lifecycle.** The handshake creates the row, in the same commit as the proof — there is no window in
+which a peer is `active` with nothing to route. Pausing the peer switches the row off and cuts its
+queue the way a disable does (#406); resuming puts it back; re-pointing the peer moves the address;
+deleting the peer tombstones the row through the ordinary server path (§16.8), so request history
+keeps its attribution while the handle is released for reuse. A peer verified before this commit
+shipped is repaired at boot by `open_missing_catalogs()`, which logs a name collision rather than
+refusing to start.
+
+**What the Servers card owns, and does not.** The card keeps its ordinary controls — availability,
+sharing, and the engine-key field, which is where a peer's operator pastes the **client key that the
+peer's router accepts**. It refuses three edits, because the peer row owns those facts: a rename (the
+name is the handle), a re-point (the address is `Peer.base_url`), and a delete (a lone tombstone would
+leave an `active` peer with no catalog, and the boot sweep would bring the row back). Each answers
+`409` naming the peer's own route (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), since
+stage 1 has no peers page in the UI yet.
+
+The two address guards (#284, #289) visit a peer's row like any other direct row: an SSRF rule
+governs every dial, and federation is not an exemption.
+
+## 4.2 A federated model is asked for by its full id
+
+`#1186` ruled, verbatim: *"Route only the full id for now, but that may change in future."* In
+`proxy/eligibility.py`, a server with `Server.peer_id` set is a candidate **only** for a request that
+named its `<handle>/` prefix. A bare `llama-3` therefore keeps meaning "a local box that has it", and
+a request that reaches another organisation's machines is a request that asked to.
+
+Two consequences worth stating: a virtual pool cannot federate implicitly, because a profile's members
+are resolved through the same clause; and a caller refused on a bare id gets the ordinary `404` with the
+peer exclusion on its admission note as `peer_unnamed` (#341), so "nothing has this model" and "the peer
+that has it was not named" are distinguishable. Widening the bare-id case is #1179's decision, not a
+default.
 
 ## 5. The address rules
 
@@ -141,6 +192,8 @@ Ownership is enforced owner-or-admin (#141), with the narrowing rule applied to 
 | Paste the code their router minted | yes | **no** — it decides who this router trusts |
 | Start a handshake | yes | **no** — it decides what identity this router shows them |
 | Delete | yes | yes |
+| The peer's server row: its client key, sharing, availability | as any server of theirs | as any server of theirs |
+| The peer's server row: rename, re-point, delete | **no** — `409`, the peer row owns those three (§4.1) | **no** — same |
 
 A foreign peer and a missing peer answer the same `404`, so an id walk cannot learn which peers exist on
 another account.
@@ -199,8 +252,11 @@ routes no inference.
   checked before anything is written: a peer whose signature does not match its published key leaves the
   row exactly as it was, and `last_error` says why.
 - A verified answer records `remote_instance_id`, `remote_public_key` and `verified_at`, moves the peer to
-  `active`, and **spends the nonce** — a re-handshake after an identity rotation has to start from a fresh
-  challenge.
+  `active`, **opens its pseudo-server** (§4.1), and **spends the nonce** — a re-handshake after an identity
+  rotation has to start from a fresh challenge.
+- A handle this router cannot claim — a live server already answers to it — answers `409` and leaves the
+  peer unverified: `verified` means the peer has a namespace, and the operator has to delete or rename the
+  machine holding the name before handshaking again.
 - Two live peers cannot claim one verified instance. The route answers `409` naming the other handle; the
   unique index is the backstop under a concurrent handshake.
 - The reply carries this router's signature over the same nonce, so both directions are proved in one round
@@ -246,9 +302,7 @@ outstanding, which is the answer to "did their router call me back?" without rea
 
 ## 10. What comes next
 
-- **The catalog**, this ticket's third commit: an `active` peer's models, and the pseudo-server that makes
-  them routable. Until it lands a verified peer is a relationship with nothing in it.
 - **#1178** — NAT traversal: a peer that is not reachable at a plain HTTPS URL.
 - **#1179** — stage 2: capacity honesty for a remote queue, stacked timeouts so a peer's wait does not
-  eat this router's queue budget, attribution of a request across two ledgers, and the catalog's
-  tenant account and pseudo-server lifecycle.
+  eat this router's queue budget, attribution of a request across two ledgers, the catalog's tenant
+  account, and whether a bare model id may reach a peer (§4.2).

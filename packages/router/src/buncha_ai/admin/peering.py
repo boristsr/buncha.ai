@@ -1,10 +1,11 @@
 """Peer administration: the local half of a federation (#1177 stage 1).
 
-A peer is another router, invited by handle, that this one will take models from. Nothing here routes
-anything: stage 1 opens the relationship and mints the peering code the other side dials in with. The
-handshake that verifies who that side really is (#129 §2.1) is this ticket's next commit, and the
-catalog that fills the pseudo-server is the one after it — so every row this module creates is
-``invited``, and an invited peer routes nothing.
+A peer is another router, invited by handle, that this one takes models from. This module opens the
+relationship, mints the peering code the other side dials in with, and keeps the two rows that hold it
+in step: the `Peer` row is the relationship, and the pseudo-server its catalog lives in
+(`peering/catalog.py`) follows this row's state, address and label. The handshake is what creates that
+server row, so an unverified peer has none and routes nothing; pausing a peer takes its row out of
+rotation, and deleting one tombstones it.
 
 Three rules the routes hold:
 
@@ -39,6 +40,12 @@ from ..config import get_settings
 from ..db import session_scope
 from ..models import Peer, PeerState, User, utcnow
 from ..names import SLUG_HINT, is_slug
+from ..peering.catalog import (
+    cut_peer_queue,
+    remove_peer_server,
+    set_peer_server_state,
+    sync_peer_server,
+)
 from ..peering.handshake import HandshakeRefusal, dial_peer, store_remote_code
 from ..peering.identity import key_fingerprint, load_identity
 from ..proxy.ssrf import validate_engine_url
@@ -177,9 +184,10 @@ async def create_peer(
 ) -> PeerCreated:
     """Invite a peer: reserve its handle and mint the peering code, shown once.
 
-    The handle is checked against both halves of the prefix namespace (#207) and against every live
-    peer, and the base URL against the SSRF guard a direct engine URL faces (#284). The code is not
-    stored in readable form, so this response is the only place it exists.
+    The handle is checked against every holder of the shared prefix namespace — a live server's name, a
+    live account's username, and another live peer's handle (#207, #1177 §4) — and the base URL against
+    the SSRF guard a direct engine URL faces (#284). The code is not stored in readable form, so this
+    response is the only place it exists.
     """
     problem = _handle_error(body.handle)
     if problem is not None:
@@ -259,7 +267,18 @@ async def update_peer(
         row.display_name = body.display_name
     row.updated_at = utcnow()
     db.add(row)
+    # The pseudo-server follows the peer: a pause takes it out of rotation, a resume puts it back, and
+    # a re-point or a renamed label is copied onto it. `moved` says the switch actually flipped, so an
+    # echoed `state` (#243) does not cut a queue that was never waiting on anything.
+    server, moved = await set_peer_server_state(db, row)
+    if server is not None:
+        await sync_peer_server(db, row, server)
+    # Read before the commit: the commit expires the object, and an async session cannot lazy-load it
+    # here. The cut is the queue's side of the switch, so it happens once the write has landed.
+    cut_target = (server.id, server.enabled) if server is not None and moved else None
     await db.commit()
+    if cut_target is not None:
+        cut_peer_queue(cut_target[0] or 0, cut_target[1])
     await db.refresh(row)
     return _peer_out(row)
 
@@ -299,9 +318,10 @@ async def delete_peer(
     Both peering codes are destroyed rather than left stored, because a tombstoned relationship must not
     still be dialable in either direction: ours must not answer a stranger's challenge, and theirs must
     not be carried out to an address we no longer federate with. The outstanding nonce goes too — an
-    answer waiting on a dead row is a half-handshake nobody intends to finish. The pseudo-server and
-    tenant account a verified peer owns are torn down by the catalog commit that creates them; nothing
-    verified routes yet in this stage.
+    answer waiting on a dead row is a half-handshake nobody intends to finish. The pseudo-server goes
+    with it through the ordinary server tombstone (§16.8), so the federated model rows, the share grants
+    and the dial credential are dropped while the request history keeps its attribution: a dead
+    federation must not still be routable under a handle that has just been released for reuse.
     """
     row = await _live_peer(db, peer_id, user)
     row.deleted_at = utcnow()
@@ -311,6 +331,7 @@ async def delete_peer(
     row.challenge_nonce = None
     row.challenge_issued_at = None
     db.add(row)
+    await remove_peer_server(db, row)
     await db.commit()
 
 

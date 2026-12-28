@@ -756,7 +756,8 @@ async def get_requests(
     an identical admission writes an identical string. The reasons are the admission rules that took a
     host out of the candidate list — ``capability`` (with the flags it needed, #64), ``route`` (with
     #327's verdict source, #330), ``gap_memory`` (#233), ``load_failed`` (#312), ``swap_cooldown``
-    (#333), ``availability`` (#99), ``protocol`` (#192), ``not_advertised``, ``offline`` (#32/#33),
+    (#333), ``availability`` (#99), ``protocol`` (#192), ``peer_unnamed`` (#1186's federation gate),
+    ``not_advertised``, ``offline`` (#32/#33),
     ``owner_parked`` (#292), ``not_shared``, ``blacklisted`` (#691), ``queue_full`` (#314),
     ``warming`` (#103),
     ``queue_timeout``, ``server_offline`` and ``client_cancelled`` (#169). A list over the cap is cut

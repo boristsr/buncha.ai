@@ -27,8 +27,10 @@ budget a caller can spend; and the work a request costs is a hash comparison and
 microseconds, with no key derivation and no engine call. The surfaces that do need a guard (#244, #290) are
 the ones where a wrong answer is cheap to try and the work behind it is argon2.
 
-Neither half routes anything: an `active` peer has a verified identity and still no catalog, which is the
-next commit.
+Neither half routes inference, and neither used to hold a catalog: verification is now what opens the
+pseudo-server the peer's models land in (`peering/catalog.py`), so an `active` peer has a namespace and
+a row to route through. Nothing reaches it until its operator pastes a client key that peer's router
+accepts, and a request has to name the peer's prefix (#1177 §4, #1186's ruling).
 """
 from __future__ import annotations
 
@@ -45,6 +47,7 @@ from ..logging_config import get_logger
 from ..models import InstanceIdentity, Peer, PeerState, utcnow
 from ..proxy.ssrf import validate_engine_url
 from ..security import new_token
+from .catalog import PeerCatalogConflict, ensure_peer_server
 from .identity import (
     PeerIdentityError,
     challenge_message,
@@ -200,6 +203,16 @@ async def accept_handshake(
         raise HandshakeRefusal(503, "identity_unavailable",
                                "This router has not minted its peering identity yet.")
 
+    # The namespace is claimed **before** the proof is written. A peer that reached `active` with no
+    # pseudo-server would be a relationship with no ids under it and nothing to unwind it with, so the
+    # row is created first and the same commit carries both facts. A collision is this router's own
+    # naming problem, not the peer's fault, so it is remembered on the row and answered 409: delete or
+    # rename the machine holding the name, then handshake again.
+    try:
+        await ensure_peer_server(db, row)
+    except PeerCatalogConflict as exc:
+        raise await _remember_failure(db, row, "catalog_name_taken", str(exc), status=409) from exc
+
     row.remote_instance_id = instance_id
     row.remote_public_key = public_key
     row.verified_at = utcnow()
@@ -218,11 +231,13 @@ async def accept_handshake(
 
 
 async def _remember_failure(db: AsyncSession, row: Peer, reason: str,
-                          message: str) -> HandshakeRefusal:
+                          message: str, *, status: int = 403) -> HandshakeRefusal:
     """Say why the handshake stopped, and leave that reason on the row for the operator to read.
 
     Written before the exception because the row is what the operator looks at; the exception is what the
-    peer's router reads, and neither side should have to guess afterwards.
+    peer's router reads, and neither side should have to guess afterwards. `status` is 403 for the refusals
+    a caller's proof causes, and 409 for the one that is this router's own state — a handle whose name a
+    server already holds is nothing the caller can fix by presenting something better.
     """
     row.last_error = message
     row.updated_at = utcnow()
@@ -231,7 +246,7 @@ async def _remember_failure(db: AsyncSession, row: Peer, reason: str,
     # `session_scope` rolls a session back when the route raised. The reason is the only thing an operator
     # can read afterwards, so it has to be on disk before the exception travels.
     await db.commit()
-    return HandshakeRefusal(403, reason, message)
+    return HandshakeRefusal(status, reason, message)
 
 
 def store_remote_code(code: str) -> str:
@@ -310,6 +325,14 @@ async def dial_peer(db: AsyncSession, peer: Peer, identity: InstanceIdentity) ->
                          reply.get("signature") or "")
     except PeerIdentityError as exc:
         raise await _refuse_dial(db, peer, "their_signature_invalid", str(exc)) from exc
+
+    # The same order as `accept_handshake`: the namespace is claimed before the proof is recorded, so the
+    # commit the caller makes writes a peer that has somewhere to publish its models, never a peer that
+    # is `active` with no row under its handle.
+    try:
+        await ensure_peer_server(db, peer)
+    except PeerCatalogConflict as exc:
+        raise await _refuse_dial(db, peer, "catalog_name_taken", str(exc), 409) from exc
 
     peer.remote_instance_id = their_instance
     peer.remote_public_key = their_key

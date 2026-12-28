@@ -106,6 +106,11 @@ from ..net import client_ip
 from ..notify import ProbeNotification, UserRegistrationPending, emit, get_manager
 from ..notify.channels import channel_out, prepare_channel, rows_for, test_channel
 from ..notify.providers import gotify_url_problems
+from ..peering.catalog import (
+    federated_address_refusal,
+    federated_delete_refusal,
+    federated_rename_refusal,
+)
 from ..proxy.advertised import advertised_entries, servers_at_door
 from ..proxy.discovery import (
     NESTED_REFUSED,
@@ -4221,6 +4226,11 @@ async def servers_update(
     before = await snapshot(db, server)
 
     url_changed = url_form != server.engine_url
+    if url_changed:
+        # A peer's row dials the peer's own address, which the Peers page owns (#1177 part 3).
+        address_refusal = federated_address_refusal(server, url_form)
+        if address_refusal is not None:
+            return await _redirect(request, "/servers", category="error", message=address_refusal)
     url_verdict: EngineUrlVerdict | None = None
     if url_changed and server.connect_mode == ConnectMode.direct:
         try:
@@ -4248,6 +4258,10 @@ async def servers_update(
     # Grandfathered names (e.g. ones with spaces) may stay; a new/changed name must be a slug.
     if new_name != server.name and not is_slug(new_name):
         return await _redirect(request, "/servers", category="error", message=f"Server name: {SLUG_HINT}")
+    # A peer's row carries the peer's handle as its name (#1177 part 3), so the card cannot rename it.
+    refusal = federated_rename_refusal(server, new_name)
+    if refusal is not None:
+        return await _redirect(request, "/servers", category="error", message=refusal)
     # A changed name cannot collide with another live server, nor take a live account's username
     # (#207 — `<username>/<profile>` model ids share the same first-slash prefix namespace).
     if new_name != server.name:
@@ -4689,6 +4703,9 @@ async def servers_delete(
     server = await _owned_server(server_id, user, db, include_deleted=True)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
+    refusal = federated_delete_refusal(server)
+    if refusal is not None:
+        return await _redirect(request, "/servers", category="error", message=refusal)
     await tombstone_server(db, server.id)  # #168 gap 1: tombstone now also closes the live tunnel socket
     await db.commit()
     # #243 D: an admin deleting someone else's server is the least recoverable foreign action there is.

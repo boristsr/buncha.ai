@@ -12,7 +12,8 @@ two halves disagree about the message they sign.
   `challenge_message` — a stub written against the current wording fails the moment that wording moves.
 
 What is deliberately *not* here: a TLS path, and a peer whose address is only reachable through a tunnel.
-Both are #1178's. Nor is anything routing: an `active` peer has a proved identity and no catalog yet.
+Both are #1178's. Nor is anything routed here: what a verified peer's catalog row is, and who may
+reach it, is `tests/test_peering_catalog.py`.
 """
 from __future__ import annotations
 
@@ -35,7 +36,7 @@ from buncha_ai.db import get_session_factory
 from buncha_ai.engine_key_migration import key_usage, pending_count, reencrypt_stored_keys
 from buncha_ai.engine_keys import decrypt_credential, stored_key_id
 from buncha_ai.main import app
-from buncha_ai.models import Peer, PeerState, User, utcnow
+from buncha_ai.models import Peer, PeerState, Server, User, utcnow
 from buncha_ai.peering import handshake
 from buncha_ai.peering.identity import (
     PeerIdentityError,
@@ -82,8 +83,14 @@ def _account(username: str, password: str) -> int:
 
 
 def _clear() -> None:
+    """Drop this module's peers, and the pseudo-server a verified one owns (#1177 part 3).
+
+    Servers first: a peer's catalog row points at the peer, so deleting the relationship while that
+    row lives is a foreign-key failure rather than a clean slate.
+    """
     async def _go() -> None:
         async with get_session_factory()() as session:
+            await session.exec(Server.__table__.delete())
             await session.exec(Peer.__table__.delete())
             await session.commit()
 
