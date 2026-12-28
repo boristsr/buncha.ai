@@ -6077,6 +6077,18 @@ msgstr "所有者已停用"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Federated: this row is not a machine on this box. It is the catalog of a "
+"peer — another buncha.ai that has proved its identity here — so its models "
+"are that router's hardware. Pause it, re-point it or remove the federation "
+"on the Peers page, which owns the relationship."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "federated peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Single-model mode: this server only runs concurrent requests for one model;"
 " requests for other models queue until the served model drains."
 msgstr "单模型模式：此服务器仅运行单个模型的并发请求；对其他模型的请求会进入排队，直到已服务的模型跑完"
@@ -6336,6 +6348,13 @@ msgid "Identity"
 msgstr "身份"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"This is the peer's handle, and the prefix of every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page owns it."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Roll a fresh generated name into this box. Nothing changes until you save. "
 "This name is the server's public-id prefix, so saving a new one changes "
@@ -6424,6 +6443,13 @@ msgid ""
 "The greyed fields below are shown so you can read how this server is "
 "configured; only its owner can change them."
 msgstr "下方的灰色字段仅供查看此服务器的配置；只有其所有者可以修改。"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This is the peer's own address. Re-point the federation on the Peers page: "
+"moving it from this card would put that peer's traffic somewhere its own "
+"row does not say."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -6993,6 +7019,13 @@ msgstr "此服务器模型的每个模型生成默认值：仅当请求未设置
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model params"
 msgstr "模型参数"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A federation is removed on the Peers page, which tombstones this row with "
+"the peer and frees its handle. Deleting the row alone would leave the peer "
+"and its peering codes standing, so the guard refuses it."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
@@ -10240,5 +10273,14 @@ msgstr "· 所有者已删除的用户"
 #~ msgstr ""
 
 #~ msgid "issued, expires %(expires)s UTC"
+#~ msgstr ""
+
+#~ msgid ""
+#~ "A federation is removed on the Peers"
+#~ " page: Remove peer tombstones this row"
+#~ " with the peer and frees its "
+#~ "handle. Deleting the row alone would "
+#~ "leave the peer and its codes "
+#~ "standing, so the guard refuses it."
 #~ msgstr ""
 

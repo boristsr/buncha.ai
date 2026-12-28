@@ -7168,6 +7168,24 @@ msgstr ""
 msgid "owner deactivated"
 msgstr "owner be deactivated, arrr"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"Federated: this row is not a machine on this box. It is the catalog of a "
+"peer — another buncha.ai that has proved its identity here — so its models "
+"are that router's hardware. Pause it, re-point it or remove the federation "
+"on the Peers page, which owns the relationship."
+msgstr ""
+"Federated: this row be no hull on this vessel. 'Tis a catalog from a matey "
+"— another buncha.ai that has shown its colors here — so its models be that "
+"router's gear. Pause it, re-point it, or scuttle the alliance on the Peers "
+"page, which holds the bond."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "federated peer"
+msgstr "federated matey"
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Single-model mode: this server only runs concurrent requests for one model;"
@@ -7493,6 +7511,16 @@ msgstr "Settings for &amp; hulls"
 msgid "Identity"
 msgstr "Yer Identity"
 
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"This is the peer's handle, and the prefix of every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page owns it."
+msgstr ""
+"This be the matey's handle, and the prefix o' every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page holds it."
+
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Roll a fresh generated name into this box. Nothing changes until you save. "
@@ -7603,6 +7631,17 @@ msgid ""
 msgstr ""
 "Them greyed-out bits below be for ye to spy how this hull be rigged; only "
 "its master can change 'em, arrr."
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This is the peer's own address. Re-point the federation on the Peers page: "
+"moving it from this card would put that peer's traffic somewhere its own "
+"row does not say."
+msgstr ""
+"This be the matey's own coordinates. Re-point the alliance on the Peers "
+"page: movin' it from this card would send that matey's plunder to waters "
+"its own row don't claim."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -8269,6 +8308,17 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model params"
 msgstr "Hull specs"
+
+# authored-by: scripts/locale/author.py
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A federation is removed on the Peers page, which tombstones this row with "
+"the peer and frees its handle. Deleting the row alone would leave the peer "
+"and its peering codes standing, so the guard refuses it."
+msgstr ""
+"Scuttle a federation on the Peers page, and this row be marked for the "
+"locker, leavin' its handle free for use. Simply deletin' the row leaves the"
+" peer and its peerin' codes adrift, so the guard won't allow it, arrr."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format
