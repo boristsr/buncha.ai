@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+{% block title %}{% trans %}Peers{% endtrans %} — buncha.ai{% endblock %}
+{# #1203: the console half of a federation. Every string here is a message id; the two sentences this
+   page cannot supply itself are `peering.HANDLE_HINT` and `peering.HTTPS_HINT`, shown under their fields
+   because the page and the REST door refuse a bad handle or a plain-HTTP address in those words and no
+   rewording is allowed (#660). They are declared in `locale_gaps.PAGE_GAPS`.
+
+   Three shapes this page borrows rather than invents:
+   - `keys.html`'s shown-once credential box (#740): one `<pre>`, one copy button pointing at it by id,
+     so the value is in the document exactly once. A peering code is the same kind of secret — printed
+     by the one response that minted it and by nothing ever again.
+   - `servers.html`'s card head: the public id in `<code>`, the operator's label beside it, `#id`.
+   - `virtual.html`'s `editable` split (#141): a card for another account's peer renders what that peer
+     is and offers only the writes an administrator holds. `owned` is passed in from `admin/web.py`,
+     which is where the authority actually lives, so the markup cannot advertise a 403. #}
+{% block content %}
+  <h1>{% trans %}Peers{% endtrans %}</h1>
+  <p class="muted">
+    {% trans trimmed %}A peer is another buncha.ai router that this one takes models from. Invite it, send
+    its operator the peering code, paste the code that router minted for you, and run the handshake: the
+    two routers prove their keys to each other, and this one learns the models the other hosts. A
+    federated model is addressed as <code>handle/model</code> — a bare model id never matches a peer.
+    Stage 1 lists and routes what a peer hosts; it does not reach through a firewall or share a queue.{% endtrans %}
+  </p>
+
+  {% if new_code %}
+    <div class="flash flash-success">
+      {% trans name=new_code_for %}Peering code for {{ name }}. Send it to the other operator — it is shown once now and never again:{% endtrans %}
+    </div>
+    <pre class="cmd" id="new-peer-code">{{ new_code }}</pre>
+    <button type="button" class="link copy-btn" data-copy-target="new-peer-code">
+      <svg class="copy-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+        <path d="M5.6 1.8h7a1.6 1.6 0 0 1 1.6 1.6v7" fill="none" stroke="currentColor"
+              stroke-width="1.4" stroke-linecap="round"/>
+        <rect x="1.8" y="5.6" width="8.6" height="8.6" rx="1.6" fill="none"
+              stroke="currentColor" stroke-width="1.4"/>
+      </svg>{% trans %}Copy peering code{% endtrans %}
+    </button>
+  {% endif %}
+
+  <h2>{% trans %}Invite a peer{% endtrans %}</h2>
+  <form method="post" action="/peers" class="card">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>{% trans %}Handle{% endtrans %}
+      <input name="handle" placeholder="remote-lab" required maxlength="{{ MAX_NAME_LEN }}"
+             pattern="[A-Za-z0-9_.\-]+" title="{{ handle_hint }}">
+      <small class="hint">{{ handle_hint }}</small>
+    </label>
+    <label>{% trans %}Peer address{% endtrans %}
+      <input name="base_url" type="url" placeholder="https://router.example.com" required
+             title="{{ https_hint }}">
+      <small class="hint">{{ https_hint }}</small>
+    </label>
+    <label>{% trans %}Label{% endtrans %}
+      <input name="display_name" placeholder="{% trans %}optional, shown on this card{% endtrans %}"
+             maxlength="120">
+    </label>
+    <button type="submit">{% trans %}Invite peer{% endtrans %}</button>
+    <small class="hint">{% trans trimmed %}The handle is a claim on the shared model-id namespace: a live
+    server's name and a live account's username both outbid it, and it stays yours while the peer exists.{% endtrans %}</small>
+  </form>
+
+  <h2>{% trans %}Federations{% endtrans %}</h2>
+  {% if peers %}
+    <div class="card-list">
+    {% for p in peers %}
+      {% set mine = owned[p.id] %}
+      {% set verified = p.remote_instance_id is not none and p.verified_at is not none %}
+      <div class="card">
+        <div class="server-head">
+          <strong><code class="copyable">{{ p.handle }}</code></strong>
+          <span class="id-tag">#{{ p.id }}</span>
+          <span class="status {{ 'status-ok' if p.state.value == 'active' else ('status-offline' if p.state.value == 'paused' else 'status-degraded') }}">
+            {{ p.state | peer_state_label }}</span>
+          {% if p.display_name %}<span class="muted">{{ p.display_name }}</span>{% endif %}
+          {% if not mine %}
+            {% set peer_owner = owner_names.get(p.id, None) %}
+            <span class="muted">{% if peer_owner %}{% trans name=peer_owner %}· invited by {{ name }}{% endtrans %}{% else %}{% trans %}· invited by another account{% endtrans %}{% endif %}</span>
+          {% endif %}
+        </div>
+        <p class="peer-address"><code class="copyable">{{ p.base_url }}</code></p>
+
+        {% if verified %}
+          <dl class="peer-facts">
+            <dt>{% trans %}Their instance{% endtrans %}</dt>
+            <dd><code class="copyable">{{ p.remote_instance_id }}</code></dd>
+            <dt>{% trans %}Key fingerprint{% endtrans %}</dt>
+            <dd><code class="copyable">{{ p.remote_key_fingerprint }}</code></dd>
+            <dt>{% trans %}Verified{% endtrans %}</dt>
+            <dd><time class="ts" datetime="{{ p.verified_at | iso_utc }}">{{ p.verified_at.strftime('%Y-%m-%d %H:%M') }}</time></dd>
+          </dl>
+          <small class="hint">{% trans trimmed %}Read the fingerprint against the other operator's screen
+          before you trust this federation: the router cannot see their machine.{% endtrans %}</small>
+        {% else %}
+          <p class="muted">{% trans %}Not verified yet — its models are not on this router.{% endtrans %}</p>
+        {% endif %}
+
+        <dl class="peer-facts">
+          <dt>{% trans %}Our code to them{% endtrans %}</dt>
+          <dd>{% if p.peering_code_present %}{% trans %}issued{% endtrans %}{% else %}{% trans %}none{% endtrans %}{% endif %}</dd>
+          <dt>{% trans %}It expires{% endtrans %}</dt>
+          <dd>{% if p.peering_code_present %}<time class="ts" datetime="{{ p.peering_code_expires_at | iso_utc }}">{{ p.peering_code_expires_at.strftime('%Y-%m-%d %H:%M') }}</time>{% else %}—{% endif %}</dd>
+          <dt>{% trans %}Their code to us{% endtrans %}</dt>
+          <dd>{% if p.remote_code_present %}{% trans %}stored{% endtrans %}{% else %}{% trans %}not pasted yet{% endtrans %}{% endif %}</dd>
+          {% if p.challenge_pending %}
+            <dt>{% trans %}Handshake{% endtrans %}</dt>
+            <dd>{% trans %}challenge outstanding{% endtrans %}</dd>
+          {% endif %}
+        </dl>
+
+        {% if p.last_error %}
+          <p class="flash flash-warn">{{ p.last_error }}</p>
+        {% endif %}
+
+        <form method="post" action="/peers/{{ p.id }}" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>{% trans %}Label{% endtrans %}
+            <input name="display_name" value="{{ p.display_name or '' }}" maxlength="120">
+          </label>
+          {% if mine %}
+            <label>{% trans %}Peer address{% endtrans %}
+              <input name="base_url" value="{{ p.base_url }}" title="{{ https_hint }}">
+            </label>
+          {% endif %}
+          <button type="submit">{% trans %}Save{% endtrans %}</button>
+        </form>
+
+        <div class="peer-actions">
+          {% if mine %}
+            <form method="post" action="/peers/{{ p.id }}/rotate-code"
+                  data-confirm="{% trans name=p.handle %}Replace {{ name }}'s peering code? The code you already sent stops working.{% endtrans %}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">{% trans %}New peering code{% endtrans %}</button>
+            </form>
+            <form method="post" action="/peers/{{ p.id }}/remote-code" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <label>{% trans %}Their peering code{% endtrans %}
+                <input name="code" placeholder="peer-…" autocomplete="off">
+              </label>
+              <button type="submit">{% trans %}Store it{% endtrans %}</button>
+            </form>
+            <form method="post" action="/peers/{{ p.id }}/handshake">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit">{% trans %}Start handshake{% endtrans %}</button>
+            </form>
+          {% endif %}
+          {% if verified %}
+            {% if p.state.value != 'paused' %}
+              <form method="post" action="/peers/{{ p.id }}/state">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="state" value="paused">
+                <button type="submit">{% trans %}Pause{% endtrans %}</button>
+              </form>
+            {% elif mine %}
+              <form method="post" action="/peers/{{ p.id }}/state">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <input type="hidden" name="state" value="active">
+                <button type="submit">{% trans %}Resume{% endtrans %}</button>
+              </form>
+            {% endif %}
+          {% endif %}
+          <form method="post" action="/peers/{{ p.id }}/delete" class="inline"
+                data-confirm="{% trans name=p.handle %}Remove the federation with {{ name }}? Both peering codes are destroyed.{% endtrans %}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="link danger">{% trans %}Remove peer{% endtrans %}</button>
+          </form>
+        </div>
+      </div>
+    {% endfor %}
+    </div>
+  {% else %}
+    <p class="muted">{% trans %}No peers yet. Invite one above.{% endtrans %}</p>
+  {% endif %}
+{% endblock %}

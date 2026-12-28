@@ -120,6 +120,26 @@ msgid "unknown"
 msgstr "未知"
 
 #: packages/router/src/buncha_ai/admin/web.py
+msgid "invited"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
+msgid "pending"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
+#: packages/router/src/buncha_ai/templates/keys.html
+#: packages/router/src/buncha_ai/templates/settings.html
+#: packages/router/src/buncha_ai/templates/tokens.html
+#: packages/router/src/buncha_ai/templates/users.html
+msgid "active"
+msgstr "有效"
+
+#: packages/router/src/buncha_ai/admin/web.py
+msgid "paused"
+msgstr ""
+
+#: packages/router/src/buncha_ai/admin/web.py
 #, python-format
 msgid "at %(at)s"
 msgstr "时间 %(at)s"
@@ -2070,6 +2090,11 @@ msgid "Servers"
 msgstr "服务器"
 
 #: packages/router/src/buncha_ai/templates/base.html
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Peers"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/base.html
 #: packages/router/src/buncha_ai/templates/leaderboard.html
 msgid "Keys"
 msgstr "密钥"
@@ -2666,6 +2691,7 @@ msgstr "%(name)s 的队列优先级"
 #: packages/router/src/buncha_ai/templates/model_costs.html
 #: packages/router/src/buncha_ai/templates/model_params.html
 #: packages/router/src/buncha_ai/templates/models.html
+#: packages/router/src/buncha_ai/templates/peers.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Save"
 msgstr "保存"
@@ -2708,13 +2734,6 @@ msgstr "%(name)s 的等待请求上限"
 #: packages/router/src/buncha_ai/templates/tokens.html
 msgid "never"
 msgstr "从不"
-
-#: packages/router/src/buncha_ai/templates/keys.html
-#: packages/router/src/buncha_ai/templates/settings.html
-#: packages/router/src/buncha_ai/templates/tokens.html
-#: packages/router/src/buncha_ai/templates/users.html
-msgid "active"
-msgstr "有效"
 
 #: packages/router/src/buncha_ai/templates/keys.html
 msgid "Config"
@@ -4179,6 +4198,172 @@ msgstr "此账号"
 #: packages/router/src/buncha_ai/templates/models.html
 msgid "No virtual models yet."
 msgstr "还没有虚拟模型。"
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"A peer is another buncha.ai router that this one takes models from. Invite "
+"it, send its operator the peering code, paste the code that router minted "
+"for you, and run the handshake: the two routers prove their keys to each "
+"other, and this one learns the models the other hosts. A federated model is"
+" addressed as <code>handle/model</code> — a bare model id never matches a "
+"peer. Stage 1 lists and routes what a peer hosts; it does not reach through"
+" a firewall or share a queue."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid ""
+"Peering code for %(name)s. Send it to the other operator — it is shown once"
+" now and never again:"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Copy peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Invite a peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Handle"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Peer address"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Label"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "optional, shown on this card"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Invite peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"The handle is a claim on the shared model-id namespace: a live server's "
+"name and a live account's username both outbid it, and it stays yours while"
+" the peer exists."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Federations"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "· invited by %(name)s"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "· invited by another account"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their instance"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Key fingerprint"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Verified"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid ""
+"Read the fingerprint against the other operator's screen before you trust "
+"this federation: the router cannot see their machine."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Not verified yet — its models are not on this router."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Our code to them"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "issued"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "none"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "It expires"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their code to us"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "stored"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "not pasted yet"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Handshake"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "challenge outstanding"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "Replace %(name)s's peering code? The code you already sent stops working."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "New peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Their peering code"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Store it"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Start handshake"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Pause"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Resume"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+#, python-format
+msgid "Remove the federation with %(name)s? Both peering codes are destroyed."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "Remove peer"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/peers.html
+msgid "No peers yet. Invite one above."
+msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid "Profile"
@@ -10002,4 +10187,12 @@ msgstr "· 所有者已删除的用户"
 #~ "buncha.ai 是一个自托管反向代理和路由器，位于你和你的团队拥有的每台推理服务器之前，把你的应用指向一个 "
 #~ "OpenAI 兼容接入点。把车库里的服务器、云端 GPU "
 #~ "和游戏机与同事、朋友和家人汇聚在一起，每个人都能在突发时获得额外容量。你的硬件始终属于你：在你的机器上，你的请求优先，你只捐出空闲容量。"
+
+#~ msgid ""
+#~ "Peering code for %(name)s. Send it to the other operator — it is shown\n"
+#~ "      once now and never again:"
+#~ msgstr ""
+
+#~ msgid "issued, expires %(expires)s UTC"
+#~ msgstr ""
 

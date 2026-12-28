@@ -10,7 +10,7 @@ from typing import Any, Literal, NamedTuple
 from urllib.parse import quote, urlencode, urlsplit
 
 import jinja2
-from fastapi import APIRouter, Depends, Form, Query, Request, Response
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -78,6 +78,8 @@ from ..models import (
     ModelStatus,
     NodeType,
     NotifyChannel,
+    Peer,
+    PeerState,
     PendingSignup,
     ProfileUser,
     RequestLog,
@@ -107,6 +109,7 @@ from ..notify import ProbeNotification, UserRegistrationPending, emit, get_manag
 from ..notify.channels import channel_out, prepare_channel, rows_for, test_channel
 from ..notify.providers import gotify_url_problems
 from ..peering.catalog import (
+    cut_peer_queue,
     federated_address_refusal,
     federated_delete_refusal,
     federated_rename_refusal,
@@ -156,6 +159,7 @@ from ..schemas.admin import (
     UserUpdate,
     VirtualProfileCreate,
 )
+from ..schemas.peering import PeerCreate
 from ..security import (
     MIN_PASSWORD_LEN,
     hash_password_async,
@@ -223,6 +227,18 @@ from .name_checks import (
     pending_signup_by_name,
     profile_name_taken,
     server_name_taken,
+)
+from .peering import (
+    HANDLE_HINT,
+    HTTPS_HINT,
+    accept_remote_code,
+    begin_handshake,
+    edit_peer,
+    invite_peer,
+    live_peer,
+    peer_view,
+    revoke_peer,
+    rotate_code,
 )
 from .row_id import RowId
 from .server_authority import (
@@ -494,6 +510,30 @@ def _pool_state_label(value: str) -> str:
 
 
 templates.env.filters["pool_state_label"] = _pool_state_label
+
+
+def _peer_state_label(raw) -> str:
+    """The chip on a peer card: ``invited``, ``pending``, ``active`` or ``paused`` (#1203).
+
+    These four are wire values — `GET /admin/api/v1/peers` answers `state: "active"` and a `PATCH`
+    takes them — but #533's decision 4a rules a *status* word translated while the wire keeps its
+    spelling, so this filter is the display half and the door and the badge classes keep the value. An
+    unexpected state prints as it came: a state this build has no word for must print the value rather
+    than a guess, the same rule `_model_state_label` states.
+    """
+    value = raw.value if isinstance(raw, PeerState) else str(raw)
+    if value == PeerState.invited.value:
+        return gettext("invited")
+    if value == PeerState.pending.value:
+        return gettext("pending")
+    if value == PeerState.active.value:
+        return gettext("active")
+    if value == PeerState.paused.value:
+        return gettext("paused")
+    return value
+
+
+templates.env.filters["peer_state_label"] = _peer_state_label
 
 # #348: the badge that says an engine is out of rotation. The two sentences are the same ones the
 # live poll receives in its payload (`monitor/analytics.server_status`), and they are functions
@@ -2239,6 +2279,7 @@ _PAGE_ID_SPACES: dict[str, tuple[str, str]] = {
     "/models": ("/models", "model"),
     "/model-costs": ("/model-costs", "model cost"),
     "/model-params": ("/model-params", "model parameter"),
+    "/peers": ("/peers", "peer"),
     "/requests": ("/requests", "request"),
     "/servers": ("/servers", "server"),
     "/tokens": ("/tokens", "session"),
@@ -7488,3 +7529,306 @@ async def settings_sign_everyone_out(
     )
     clear_session_cookie(response)
     return response
+
+
+# --------------------------------------------------------------------------- peers (#1177 stage 1)
+#
+# The console half of a federation. Every write here goes through the same function the REST door
+# uses (`admin/peering.py`), so the page cannot offer a button its own route would refuse, and a
+# refusal arrives as that module's `HTTPException` in the door's own sentence — printed as a flash
+# rather than reworded. `docs/peering.md` is the model; `docs/admin-api.md` §5 is the REST surface
+# this mirrors.
+#
+# One rule no template gets to forget: a peering code exists in exactly one response. `new_code` is
+# passed to the render that minted it and to no other, so "did this page ever print it" is answerable
+# from this file rather than from the markup.
+
+async def _peers_render(request: Request, user: User, db: AsyncSession, *,
+                        new_code: str | None = None, new_code_for: str | None = None):
+    """Render the peers this viewer may act on: their own, and every account's for an administrator.
+
+    `owned` is what keeps the cards honest (#141): a card for somebody else's peer renders its state
+    and its proof, and offers only the two writes an administrator holds — pause and delete. Rendering
+    a Resume or a New-code button on a foreign card would advertise a write the route refuses with 403.
+    `new_code` reaches exactly the one render that minted it, and carries the handle it belongs to so
+    the shown-once box says which peer it opens (§7).
+    """
+    stmt = select(Peer).where(Peer.deleted_at.is_(None)).order_by(Peer.id)
+    if not admin_authority_holds(user):
+        stmt = stmt.where(Peer.owner_id == user.id)
+    rows = (await db.exec(stmt)).all()
+    usernames = {u.id: u.username for u in (await db.exec(select(User))).all()}
+    return render(
+        request, "peers.html", user=user,
+        peers=[peer_view(row) for row in rows],
+        owned={row.id: row.owner_id == user.id for row in rows},
+        # Keyed by peer, not by account: `PeerOut` carries no `owner_id` on purpose (it is the operator's
+        # view of a federation, not a row), and the card's "invited by X" line is the only place an
+        # administrator sees whose relationship this is.
+        owner_names={row.id: usernames.get(row.owner_id) for row in rows},
+        new_code=new_code, new_code_for=new_code_for,
+        handle_hint=HANDLE_HINT, https_hint=HTTPS_HINT,
+    )
+
+
+@router.get("/peers")
+async def peers_page(
+    request: Request,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Every federation this account invited, with what the other router has proved so far."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    return await _peers_render(request, user, db)
+
+
+@router.post("/peers")
+async def peers_invite(
+    request: Request,
+    # #755: a cleared box is this page's sentence, not the framework's JSON 422.
+    handle: str | None = Form(default=None),
+    base_url: str | None = Form(default=None),
+    display_name: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Invite a peer and print its peering code — the only time that value is ever shown (§7)."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    # #292: an invite mints a credential, so a suspended account cannot open a federation.
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    handle_word, error = _form_word("Handle", handle)
+    if error is not None:
+        return await _redirect(request, "/peers", category="error", message=error)
+    too_long = _form_length(PeerCreate, "handle", handle_word)
+    if too_long is not None:
+        return await _redirect(request, "/peers", category="error", message=too_long)
+    address_word, error = _form_word("Peer address", base_url)
+    if error is not None:
+        return await _redirect(request, "/peers", category="error", message=error)
+    label = (display_name or "").strip() or None
+    if label is not None:
+        too_long = _form_length(PeerCreate, "display_name", label)
+        if too_long is not None:
+            return await _redirect(request, "/peers", category="error", message=too_long)
+    try:
+        row, code = await invite_peer(db, actor=user, handle=handle_word,
+                                      base_url=address_word, display_name=label)
+    except HTTPException as exc:
+        # The slug hint, the namespace collision (#207) and the address guard (#284) all refuse in
+        # their own words; the page repeats them rather than writing its own.
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    await db.commit()
+    return await _peers_render(request, user, db, new_code=code, new_code_for=row.handle)
+
+
+@router.post("/peers/{peer_id}")
+async def peers_edit(
+    request: Request,
+    peer_id: RowId,
+    display_name: str | None = Form(default=None),
+    base_url: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Rename the label or re-point the address. Re-pointing is the owner's alone (#141, #822).
+
+    Every write on this page takes `_refuse_suspended_write`, unlike the Servers page's create-only
+    pattern: `admin/peering.py` gates all seven peer routes with `require_active_account`, and a page
+    that let a parked account pause, resume, paste or delete from a card would be a second door with
+    looser rules than the first (#1203's rule that a card cannot offer a write its own route refuses).
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    label = (display_name or "").strip() or None
+    address = (base_url or "").strip() or None
+    if label is not None:
+        too_long = _form_length(PeerCreate, "display_name", label)
+        if too_long is not None:
+            return await _redirect(request, "/peers", category="error", message=too_long)
+    if label is None and address is None:
+        # An empty form is not an edit (#243): the route would stamp `updated_at` and flash "updated"
+        # over a card that changed nothing.
+        return await _redirect(request, "/peers", category="error",
+                               message="Nothing to change: set the label or the address.")
+    try:
+        row, cut_target = await edit_peer(db, await live_peer(db, peer_id, user),
+                                          actor=user, display_name=label,
+                                          base_url=address, state=None)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    await db.commit()
+    if cut_target is not None:
+        cut_peer_queue(cut_target[0] or 0, cut_target[1])
+    return await _redirect(request, "/peers", category="success",
+                           message=f"Peer {row.handle} updated.")
+
+
+@router.post("/peers/{peer_id}/state")
+async def peers_set_state(
+    request: Request,
+    peer_id: RowId,
+    state: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Pause or resume a federation, and cut or restore the queue parked on its catalog (#406).
+
+    Pausing narrows, so an administrator may do it on a peer they do not own; resuming widens and is
+    the owner's, and only for a peer that has already proved its key (§3). Both refusals are
+    `edit_peer`'s sentences, so the card that offered the button and the code that refused it say the
+    same thing.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    choice, error = _enum_choice(PeerState, state, "peer state")
+    if error is not None:
+        return await _redirect(request, "/peers", category="error", message=error)
+    if choice is None:
+        return await _redirect(request, "/peers", category="error",
+                               message="peer state: Field required")
+    try:
+        row, cut_target = await edit_peer(db, await live_peer(db, peer_id, user),
+                                          actor=user, display_name=None,
+                                          base_url=None, state=choice)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    await db.commit()
+    if cut_target is not None:
+        cut_peer_queue(cut_target[0] or 0, cut_target[1])
+    word = "paused" if row.state is PeerState.paused else "resumed"
+    return await _redirect(
+        request, "/peers", category="success",
+        message=(f"Peer {row.handle} {word}. "
+                 + ("Its models are out of rotation." if row.state is PeerState.paused
+                    else "Its models are routable as " + f"{row.handle}/… again.")),
+    )
+
+
+@router.post("/peers/{peer_id}/rotate-code")
+async def peers_rotate_code(
+    request: Request,
+    peer_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Replace the invite code and print the new one, once; the old paste stops working (§7)."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    try:
+        row, code = await rotate_code(db, row=await live_peer(db, peer_id, user), actor=user)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    await db.commit()
+    return await _peers_render(request, user, db, new_code=code, new_code_for=row.handle)
+
+
+@router.post("/peers/{peer_id}/remote-code")
+async def peers_paste_code(
+    request: Request,
+    peer_id: RowId,
+    code: str | None = Form(default=None),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Store the peering code *their* router minted for us. The value is never printed back."""
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    code_word, error = _form_word("Their peering code", code)
+    if error is not None:
+        return await _redirect(request, "/peers", category="error", message=error)
+    try:
+        row = await accept_remote_code(db, row=await live_peer(db, peer_id, user),
+                                       actor=user, code=code_word)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    await db.commit()
+    return await _redirect(
+        request, "/peers", category="success",
+        message=f"Stored the code for peer {row.handle}. It is not shown again — start the handshake.",
+    )
+
+
+@router.post("/peers/{peer_id}/handshake")
+async def peers_handshake(
+    request: Request,
+    peer_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Dial the peer, prove this instance, and record the identity it proved back (§8).
+
+    The success flash carries the fingerprint: §8's trust-on-first-use is two operators reading one
+    string, and this page is the half of that reading this side can do. A failed dial changes nothing
+    and flashes the peer's own sentence, which is why `last_error` is also on the card — the operator
+    cannot see the other machine.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    try:
+        row = await begin_handshake(db, row=await live_peer(db, peer_id, user), actor=user)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    view = peer_view(row)
+    return await _redirect(
+        request, "/peers", category="success",
+        message=(f"Peer {row.handle} verified. Its key fingerprint is "
+                 f"{view.remote_key_fingerprint} — read it against the other operator's screen."),
+    )
+
+
+@router.post("/peers/{peer_id}/delete")
+async def peers_delete(
+    request: Request,
+    peer_id: RowId,
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Revoke a federation: both codes and the outstanding nonce are destroyed, and the handle frees.
+
+    Deleting narrows, so an administrator may do it on a peer they do not own (#141). The catalog row
+    goes through the ordinary server tombstone, so request history keeps its attribution while the
+    federated ids leave the wire.
+    """
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    validate_csrf(request, csrf_token)
+    if (resp := await _refuse_suspended_write(request, user, "/peers")) is not None:
+        return resp
+    try:
+        row = await live_peer(db, peer_id, user)
+    except HTTPException as exc:
+        return await _redirect(request, "/peers", category="error", message=str(exc.detail))
+    handle = row.handle
+    await revoke_peer(db, row)
+    await db.commit()
+    return await _redirect(
+        request, "/peers", category="success",
+        message=(f"Peer {handle} removed. Both peering codes are destroyed and the handle "
+                 f"{handle} is free to invite again."),
+    )

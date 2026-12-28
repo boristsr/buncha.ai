@@ -293,6 +293,16 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `DELETE /admin/api/v1/peers/{peer_id}` — that surface is under the admin bearer or session auth, and
 `docs/admin-api.md` §5 lists it with the rest.
 
+The same eight actions exist on the **`/peers` page** (#1203), which posts to `/peers` and
+`/peers/{peer_id}[/state|/rotate-code|/remote-code|/handshake|/delete]`. It is not a second
+implementation: both doors call the same functions in `admin/peering.py` (`invite_peer`, `edit_peer`,
+`rotate_code`, `accept_remote_code`, `begin_handshake`, `revoke_peer`), so a card cannot offer a write
+its own route refuses and the two surfaces cannot tell two stories about the same row — the rule #660
+and #755 set for every other page. The page renders §6's asymmetry rather than re-deciding it: an
+administrator looking at somebody else's peer sees its state, its fingerprint and its owner, and is
+offered only Pause and *Remove peer*. The page is gated on a signed-in session like every other page,
+and a suspended account is refused all six writes, as `require_active_account` refuses them on the door.
+
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `tests/route_census.py` carries both as deliberately public, each
 with the reason it is allowed to answer a stranger.

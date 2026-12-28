@@ -640,6 +640,20 @@ button.link.danger { color: var(--error); }
 .server-card h3 { margin: 0.25rem 0 0; font-size: 1rem; }
 .inline-form { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: flex-end; }
 .inline-form label { flex: 1 1 140px; }
+/* #1203: the peer card's fact rows. Same grid shape as `.stats-more dl` — a term and its value,
+   wrapping to columns at the card's width — because a peer card answers four questions (address,
+   identity, the two codes) and a `<p>` per answer stacks them into prose. The address sits on its own
+   line rather than in the head: it is the one value an operator copies to the other operator's screen,
+   and a `<code>` beside a status chip shrinks to an unreadable host name on a narrow card. */
+.peer-address { margin: 0; font-size: 0.92rem; overflow-wrap: anywhere; }
+.peer-facts {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.4rem 1rem; margin: 0.6rem 0 0;
+}
+.peer-facts dt { color: var(--muted); font-size: 0.8rem; font-weight: 600; }
+.peer-facts dd { margin: 0; font-size: 0.92rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* One action row per card, the destructive control last, mirroring `.server-actions` (#140). */
+.peer-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.75rem; }
 /* #140: one deliberate action row — secondary buttons on the left, the destructive action
    separated to the right; every card action is a real button with a consistent hierarchy
    (primary = default button styling, secondary = outlined, destructive = red outline). */

@@ -31,6 +31,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from base64 import b64encode
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -51,6 +53,8 @@ from buncha_ai.models import (
     AdminApiToken,
     ClientKey,
     ConnectMode,
+    Peer,
+    PeerState,
     RequestLog,
     Server,
     ServerModel,
@@ -91,6 +95,7 @@ PAGES = {
     "/model-params": "model_params.html",
     "/digest": "digest.html",
     "/leaderboard": "leaderboard.html",
+    "/peers": "peers.html",
 }
 
 # The pages that need the id of a row this module seeded, so the fixture fills them in after the world exists.
@@ -112,7 +117,7 @@ ANON_PAGES = {"/login": "login.html", "/signup": "signup.html", "/": "landing.ht
 # into a whitelist of English words. `gap-srv/gap-model` is in it because a model qualified by its server is
 # what the virtual-profile picker prints, and the scanner reads it as one token.
 SEED_NAMES = frozenset({"admin", "gap-srv", "gap-model", "gap-key", "gap-token", "sk-lr-gap",
-                        "gap-srv/gap-model"})
+                        "gap-srv/gap-model", "gap-peer", "gap-label"})
 
 # A Han stand-in table. The fixture is not a translation — it is a catalog whose answers are *not Latin*,
 # which is the only property the guard reads. Fixed rather than random, so a failure names the same words
@@ -310,6 +315,17 @@ def _seed_world() -> dict[str, int]:
                 pin_state="created", model_status="ready",
             )
             session.add(row)
+            # #1203: one federation, verified and paused, so the peer card renders its identity block,
+            # its code lines and its Resume control rather than an empty list — a guard over a page with
+            # no rows checks nothing (#219's lesson).
+            peer = Peer(owner_id=admin.id, handle="gap-peer", display_name="gap-label",
+                        base_url="https://gap-peer.invalid", state=PeerState.paused,
+                        peering_code_hash=hash_token("gap-peer-code"),
+                        peering_code_expires_at=utcnow() + timedelta(days=7),
+                        remote_code_enc="stub", remote_instance_id="gap-instance",
+                        remote_public_key=b64encode(b"\x00" * 32).decode("ascii"),
+                        verified_at=utcnow())
+            session.add(peer)
             await session.commit()
             await session.refresh(row)
             return {"server_id": srv.id, "key_id": key.id, "log_id": row.id}
@@ -424,6 +440,13 @@ def test_the_exempt_names_are_the_ones_the_fixture_seeded(han_pages):
                 names.add(one)
             for one in await session.exec(select(User.username)):
                 names.add(one)
+            # #1203: a peer card prints its handle and the operator's label for it, and both are the
+            # operator's own words rather than the product's copy.
+            for one in await session.exec(select(Peer.handle)):
+                names.add(one)
+            for one in await session.exec(select(Peer.display_name)):
+                if one:
+                    names.add(one)
             for model, server in await session.exec(
                     select(ServerModel.model_id, Server.name)
                     .where(ServerModel.server_id == Server.id)):
