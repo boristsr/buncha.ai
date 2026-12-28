@@ -69,9 +69,12 @@ checkout rather than a path gap.
 The router entry point is `buncha_ai.main:run` (`[project.scripts] buncha-ai`); the app object is
 `buncha_ai.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
 starts the server; `buncha-ai restore-preflight <backup.db>` runs the read-only restore check
-packaged beside it. It is a subcommand, not a script in `scripts/`, because `Dockerfile.router`
-ships only the virtualenv, Alembic scripts and entrypoint. An operator inside a container has no
-repo checkout, and the check needs the same secret resolution as `engine_keys.py`.
+packaged beside it; `buncha-ai top` (#1159) renders a realtime terminal dashboard of a live
+instance — the same picture the web dashboard shows, polled from the same admin API, with
+`--once`/`--json` for scripts and a non-terminal stdout. They are subcommands, not scripts in
+`scripts/`, because `Dockerfile.router` ships only the virtualenv, Alembic scripts and entrypoint.
+An operator inside a container has no repo checkout, and the check needs the same secret
+resolution as `engine_keys.py`.
 
 ### Lint & type-check
 
