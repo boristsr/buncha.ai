@@ -1302,7 +1302,9 @@ Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the
 applied: an administrator may pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
 Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
-credential at all. See [`docs/peering.md`](peering.md).
+credential at all. To read **this router's own** instance id, public key and fingerprint beside the
+peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
+`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md).
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
@@ -1460,6 +1462,13 @@ route our models yet (#1198; **#1199** rules the credential that will, and at wh
   still be dialable in either direction. An outstanding nonce goes with them, and so does the peer's
   server row: tombstoned through the ordinary server path (§16.8), which drops its model rows, share
   grants and dial credential while request history keeps its attribution.
+
+**Own identity** (`/peering/identity`, #1193) — `GET /peering/identity` answers `instance_id`,
+`public_key`, `fingerprint` and `created_at`: what a peer sees when it handshakes with this box.
+§8 of that document's first trust step is two operators comparing fingerprints on two screens, and
+until this route existed only the peer's half of that pair was readable from here. Router-wide (one
+identity per box, §2), gated by the same sign-in as `GET /peers`; the private half is not a field on
+the response model, which is the schema's answer rather than a docstring's.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
