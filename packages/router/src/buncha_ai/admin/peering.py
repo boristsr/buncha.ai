@@ -29,7 +29,6 @@ from datetime import timedelta
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -39,7 +38,7 @@ from ..auth.tokens import hash_token
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Peer, PeerState, User, utcnow
-from ..names import SLUG_HINT, fold_name, is_slug
+from ..names import SLUG_HINT, is_slug
 from ..peering.handshake import HandshakeRefusal, dial_peer, store_remote_code
 from ..peering.identity import key_fingerprint, load_identity
 from ..proxy.ssrf import validate_engine_url
@@ -157,21 +156,6 @@ async def _live_peer(db: AsyncSession, peer_id: int, user: User) -> Peer:
     return row
 
 
-async def _peer_handle_taken(db: AsyncSession, handle: str) -> bool:
-    """Whether a live peer already holds ``handle``, in any case (#677's fold).
-
-    The folded unique index is the backstop under a concurrent create; this is the answer that reaches
-    the operator as a 409 instead of an `IntegrityError`.
-    """
-    return (
-        await db.exec(
-            select(Peer.id).where(
-                func.lower(Peer.handle) == fold_name(handle), Peer.deleted_at.is_(None)
-            )
-        )
-    ).first() is not None
-
-
 @router.get("", response_model=list[PeerOut])
 async def list_peers(
     user: User = Depends(require_user),
@@ -200,11 +184,10 @@ async def create_peer(
     problem = _handle_error(body.handle)
     if problem is not None:
         raise HTTPException(400, problem)
-    # Both halves of the shared prefix namespace (#207): a live server's name and a live account's
-    # username each outbid a handle, because eligibility resolves a prefix as a server first.
+    # All three holders of the shared prefix namespace (#207, #1177 §4), through the same guard a
+    # server registration asks: eligibility resolves a prefix as a server first, so a peer named
+    # `edwards` would sit in front of account `edwards`'s profile ids.
     conflict = await server_name_taken(db, body.handle)
-    if conflict is None and await _peer_handle_taken(db, body.handle):
-        conflict = f"A peer named {body.handle!r} already exists"
     if conflict is not None:
         raise HTTPException(409, conflict)
     problem = await _address_error(body.base_url)

@@ -292,6 +292,16 @@ class Server(SQLModel, table=True):
     # identity. None means "no label" and every surface falls back to the slug — no default is
     # invented, because an operator leaving it blank must keep reading the name they registered.
     display_name: str | None = None
+    # Set only on a peer's **pseudo-server** (#1177 stage 1, part 3): the server row a verified peer's
+    # catalog is ingested into, named after the peer's handle and pointed at the peer's own HTTPS
+    # address. It is read wherever a relationship must not be treated as a machine — the queue is
+    # another router's, the handle is not this row's editable name, and a federated candidate is only
+    # offered to a caller that named the prefix (#1186's ruling). A marker column rather than a lookup
+    # on `name`, because a peer handle becomes reusable once its peer is tombstoned
+    # (`docs/peering.md` §4): a live server named like a dead peer is an ordinary box. Nothing writes it
+    # until the catalog commit; the column and the namespace guard land together so a handle cannot be
+    # claimed by a peer before there is a place to record the claim.
+    peer_id: int | None = Field(default=None, foreign_key="peer.id", index=True)
     connect_mode: ConnectMode = ConnectMode.tunnel
     engine_url: str
     tunnel_token_hash: str | None = Field(default=None, unique=True, index=True, repr=False)

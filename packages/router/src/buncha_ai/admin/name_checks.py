@@ -23,11 +23,14 @@ by the database for active usernames: the folded partial unique index
 a second worker or a hand-edited row (#1015). Tombstoned rows stay excluded by the partial predicate,
 so a deleted account's name remains reusable.
 
-The two tables share ONE prefix namespace, because a public model id is split on its first
-slash: ``<server-name>/<model>`` and ``<username>/<profile>``. So a server name is unavailable
-when an active server *or* a live account already owns it (#207) — otherwise a server named
-``alice`` would shadow alice's virtual models in ``proxy.eligibility``, which resolves a
-prefix as a server first and a profile owner second.
+The tables share ONE prefix namespace, because a public model id is split on its first
+slash: ``<server-name>/<model>``, ``<username>/<profile>`` and ``<peer-handle>/<model>`` (#1177 §4).
+So a server name is unavailable when an active server, a live account *or* a live peer already owns
+it (#207) — otherwise a server named ``alice`` would shadow alice's virtual models in
+``proxy.eligibility``, which resolves a prefix as a server first and a profile owner second. The peer
+half is checked on both sides as of #1177: an invite reserves its handle against servers and accounts,
+and a server registration or a signup refuses a handle a live peer holds, including during the window
+before that peer's pseudo-server exists.
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from ..models import PendingSignup, Server, User, VirtualProfile
+from ..models import Peer, PendingSignup, Server, User, VirtualProfile
 from ..names import countered, fold_name, suggested_server_name
 
 # `fold_name` is re-exported from here rather than defined: it is the rule this module owns (#677), and
@@ -75,14 +78,40 @@ async def active_server_name_taken(
     return found is not None and (exclude_id is None or found.id != exclude_id)
 
 
+async def peer_handle_taken(db: AsyncSession, handle: str) -> bool:
+    """True when a live peer holds ``handle`` in any case (#1177 §4, folded as in #677).
+
+    The half the #207 guard was missing. Server creates and account sign-ups asked the server table and
+    the user table, so a live peer's handle could be taken by a new server or a new account during the
+    window between inviting a peer and verifying it — before its pseudo-server exists to hold the name.
+    `proxy.eligibility` resolves a prefix as a server first, so that collision was settled at request
+    time on the wire rather than at the door that created it.
+
+    Takes no ``exclude_id``: the ids of a peer and a server are different tables, so a rename that
+    excludes server 7 must not wave through a peer whose id happens to be 7. A peer's own pseudo-server
+    never asks this function at all — its name *is* its peer's handle by design (`models.Peer`).
+    """
+    return (
+        await db.exec(
+            select(Peer.id).where(
+                func.lower(Peer.handle) == fold_name(handle), Peer.deleted_at.is_(None)
+            )
+        )
+    ).first() is not None
+
+
 async def server_name_taken(
     db: AsyncSession, name: str, *, exclude_id: int | None = None
 ) -> str | None:
     """The reason ``name`` cannot be a server name, or ``None`` when it is free (#207).
 
-    Checks both halves of the shared prefix namespace: an active server's name and a live
-    account's username. Returns the message to surface to the operator (409 / form error), so
-    the two causes read differently instead of both saying "already exists".
+    Checks every holder of the shared prefix namespace: an active server's name, a live account's
+    username, and a live peer's handle (#1177 §4). Returns the message to surface to the operator
+    (409 / form error), so the causes read differently instead of all saying "already exists".
+
+    A peer's own pseudo-server is the one caller that must not ask this: its name *is* the peer's
+    handle, by design (`models.Peer`). It checks the other two holders directly, through
+    :func:`active_server_name_taken` and :func:`username_taken`.
     """
     if await active_server_name_taken(db, name, exclude_id=exclude_id):
         return f"A server named {name!r} already exists"
@@ -91,6 +120,8 @@ async def server_name_taken(
             f"The name {name!r} is an account's username. <username>/<profile> model ids share "
             "this prefix namespace, so a server cannot take it."
         )
+    if await peer_handle_taken(db, name):
+        return f"A peer named {name!r} already exists"
     return None
 
 
@@ -177,6 +208,10 @@ NAME_TAKEN_SERVER = (
     "That name belongs to a server. <username>/<profile> and <server>/<model> share one namespace "
     "(#207), so an account cannot take it"
 )
+NAME_TAKEN_PEER = (
+    "That name belongs to a federated peer. <username>/<profile> and <peer>/<model> share one "
+    "namespace (#207, #1177 §4), so an account cannot take it"
+)
 
 
 async def account_name_taken(db: AsyncSession, username: str) -> str | None:
@@ -188,6 +223,10 @@ async def account_name_taken(db: AsyncSession, username: str) -> str | None:
     `proxy/eligibility.py` resolves a public-id prefix as a server first — rather than at the door
     that created it. Both directions are now checked on both sides of the namespace.
 
+    A live peer's handle is the third holder (#1177 §4): a peer reserves its handle the moment it is
+    invited, and an account that signed up with that spelling would sit beside the peer in every list
+    while the peer's federated ids resolved to it.
+
     The two causes are returned as different sentences because they need different fixes: an
     applicant whose name is another account's picks another name, and an applicant whose name is a
     machine's has to understand the id format before they can. #452 ruled that sign-up names the field
@@ -197,6 +236,8 @@ async def account_name_taken(db: AsyncSession, username: str) -> str | None:
         return NAME_TAKEN_ACCOUNT
     if await active_server_name_taken(db, username):
         return NAME_TAKEN_SERVER
+    if await peer_handle_taken(db, username):
+        return NAME_TAKEN_PEER
     return None
 
 

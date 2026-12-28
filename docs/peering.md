@@ -106,6 +106,13 @@ check a server registration passes:
 
 A peer named `edwards` would otherwise sit in front of account `edwards`'s profile ids.
 
+The check runs **both ways** (#1177). A server registration, a rename, a name `free_server_name`
+invents, a bulk config import, and a new account username all refuse a handle a live peer holds, so the
+window between inviting a peer and verifying it cannot be filled by somebody else's machine — during
+that window no server row holds the handle, and the collision would otherwise be settled at request time
+on the wire. `admin/name_checks.py::peer_handle_taken` is the third holder beside a server name and a
+username, and it folds case the way #677 ruled.
+
 ## 5. The address rules
 
 A peer base URL is an outbound address this router will dial, so it is judged by the same guard a

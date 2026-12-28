@@ -4,7 +4,9 @@ Three rules the routes hold, each tested against the case it exists for rather t
 
 * **A handle is a claim on the shared prefix namespace** (#207): a peer named ``ed`` would sit in front
   of account ``ed``'s profile ids, because eligibility resolves a prefix as a server first, so a live
-  server name, a live username and another live peer each refuse the invite.
+  server name, a live username and another live peer each refuse the invite. The check runs **both
+  ways** (#1177): a server registration, a rename, an invented name and a new account each refuse a
+  spelling a live peer already holds.
 * **HTTPS only** (#1177, with #1178's NAT traversal not attempted), and the address is judged by the
   same SSRF guard a direct engine URL faces (#284) rather than by a friendlier rule.
 * **An owner re-points, an administrator pauses** (#141, #822): minting a peering code or moving a base
@@ -62,14 +64,39 @@ def _account(username: str, password: str) -> int:
     return asyncio.run(_go())
 
 
-def _server(name: str, owner_id: int) -> None:
-    async def _go() -> None:
+def _server(name: str, owner_id: int) -> int:
+    async def _go() -> int:
         async with get_session_factory()() as session:
-            session.add(Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
-                               engine_url="http://127.0.0.1:9/v1", status=ServerStatus.online))
+            row = Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                         engine_url="http://127.0.0.1:9/v1", status=ServerStatus.online)
+            session.add(row)
             await session.commit()
+            return row.id
 
-    asyncio.run(_go())
+    return asyncio.run(_go())
+
+
+def _peer(handle: str) -> int:
+    """An invited peer, created directly: these tests are about the name, not the handshake."""
+    owner_id = _account(ADMIN_USER, ADMIN_PASS)
+
+    async def _go() -> int:
+        async with get_session_factory()() as session:
+            row = Peer(owner_id=owner_id, handle=handle, base_url=PEER_URL,
+                       state=PeerState.invited)
+            session.add(row)
+            await session.commit()
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _server_names() -> list[str]:
+    async def _go() -> list[str]:
+        async with get_session_factory()() as session:
+            return [row.name for row in (await session.exec(select(Server))).all()]
+
+    return asyncio.run(_go())
 
 
 def _rows() -> list[Peer]:
@@ -178,6 +205,66 @@ def test_a_handle_has_to_be_a_slug():
                                json={"handle": "bad/handle", "base_url": PEER_URL})
         assert response.status_code == 400
         assert "namespace prefix" in response.json()["detail"]
+
+
+def test_a_live_peers_handle_blocks_a_server_and_an_account():
+    """The guard runs the other way too (#1177): an invite reserves its handle at once.
+
+    Before this, `name_checks` asked only the server and user tables, so a new machine or a new account
+    could take a spelling a peer had already claimed — including in the window between inviting a peer
+    and verifying it, when no server row holds the handle yet. `proxy.eligibility` resolves a prefix as a
+    server first, so that collision was settled on the wire rather than at the door that created it.
+    """
+    _clear()
+    _peer("reserved-name")
+    admin_id = _account(ADMIN_USER, ADMIN_PASS)
+    with _admin() as client:
+        created = client.post("/admin/api/v1/servers",
+                              json={"name": "reserved-name", "engine_url": "http://127.0.0.1:9/v1"})
+        assert created.status_code == 409, created.text
+        assert "peer" in created.json()["detail"].lower()
+
+        folded = client.post("/admin/api/v1/servers",
+                             json={"name": "RESERVED-NAME", "engine_url": "http://127.0.0.1:9/v1"})
+        assert folded.status_code == 409, "the fold is #677's, so a case variant is refused too"
+
+        machine = _server("ordinary-machine", admin_id)
+        renamed = client.patch(f"/admin/api/v1/servers/{machine}", json={"name": "Reserved-Name"})
+        assert renamed.status_code == 409, renamed.text
+
+    assert not [name for name in _server_names() if name.lower() == "reserved-name"], (
+        "a refused registration must not have written a row under any spelling of the handle")
+
+
+def test_an_account_cannot_take_a_live_peers_handle():
+    """A peer's handle is the third holder beside a server name and a username (#207, #1177 §4)."""
+    _clear()
+    _peer("account-shadow")
+    with _admin() as client:
+        response = client.post("/admin/api/v1/users",
+                               json={"username": "account-shadow", "password": "shadow-pass-1"})
+        assert response.status_code == 409, response.text
+        assert "peer" in response.json()["detail"].lower()
+
+        folded = client.post("/admin/api/v1/users",
+                             json={"username": "ACCOUNT-SHADOW", "password": "shadow-pass-1"})
+        assert folded.status_code == 409, "the fold is #677's, so a case variant is refused too"
+
+
+def test_a_generated_server_name_walks_past_a_peers_handle():
+    """`free_server_name` is the surface that invents names, so it must not hand out a peer's."""
+    _clear()
+    _peer("boxy-name")
+
+    async def _go() -> str:
+        from buncha_ai.admin.name_checks import free_server_name
+
+        async with get_session_factory()() as session:
+            return await free_server_name(session, base="boxy-name")
+
+    name = asyncio.run(_go())
+    assert name != "boxy-name"
+    assert name.startswith("boxy-name-"), f"expected a countered name, got {name!r}"
 
 
 # --------------------------------------------------------------------------- the address guard
