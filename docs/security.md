@@ -1928,6 +1928,13 @@ module can test.
 * `/healthz` is a liveness probe and stays `200` while draining.
 * `/readyz` returns `503 draining` once a SIGTERM begins the drain, so the orchestrator stops sending new
   traffic while in-flight streams finish.
+* **A background loop's failure does not abort the drain** (#1225). `run_as_leader` raises a loop's exception
+  into whatever awaits it on purpose (#1176), so it cannot vanish — but it must not also stop the shutdown,
+  which logs it as `background_task_failed` naming the loop and carries on. What follows the await is work
+  the process owes whoever reads its database: the ledger and pin flush, the fleet-lease release, the final
+  metrics snapshot, the worker row, and the engine dispose. `dispose_engine()` sits in a `finally` for the
+  same reason — a pool left open keeps the database file held past the process, and a WAL fold by the next
+  reader then reports busy over a reader nobody owns.
 * **Request bodies are bounded on every surface, not only on `/v1`** (#258). The proxy cap
   (`max_request_body_bytes`, tightened to `anonymous_max_request_body_bytes` for keyless traffic) is
   enforced in the one function every `/v1` door uses, so the Responses-API relay routes are covered as well

@@ -345,35 +345,59 @@ async def lifespan(app: FastAPI):
     # Cancelled with the heartbeat, and before the log flush: nothing queues on it, so there is no
     # drain to wait for — it only reads one row and, when the stamp has moved, applies the rows.
     settings_task.cancel()
-    for task in (health_task, metrics_task, log_task, retention_task, notify_task, key_task,
-                 prewarm_task, worker_lease_task, settings_task):
+    # Named by the loop each one runs, because `run_as_leader` reports its failure by name and
+    # asyncio's own names (`Task-32`) are not something an operator can act on.
+    for task_name, task in (("health", health_task), ("metrics", metrics_task),
+                            ("log-writer", log_task), ("retention", retention_task),
+                            ("notify", notify_task), ("engine-keys", key_task),
+                            ("prewarm", prewarm_task), ("worker-heartbeat", worker_lease_task),
+                            ("settings", settings_task)):
         try:
             await task
         except asyncio.CancelledError:
             pass
-    await flush_logs()
-    await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
-    # #1176 stage 1: give the fleet loops back, so the next start claims them immediately instead of
-    # waiting out the lease TTL. Only leases this worker still owns are released — a lease taken over
-    # after a stale heartbeat belongs to whoever took it, and dropping it would hand the same loop to
-    # a third process while that one is running it.
-    for loop_name in FLEET_LOOPS:
-        with contextlib.suppress(Exception):
-            if not await release_leadership(loop_name, worker_id):
-                log.debug("leader_release_skipped", loop=loop_name, worker_id=worker_id)
-    # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
-    # the interval the next process would otherwise have to re-measure from scratch.
-    await snapshot_to_db()
-    # #529: the outbound clients are per-process too. Closed here rather than left to GC because a client
-    # owns a pool of keepalive sockets to somebody's engine, and this process is finished with them. Any
-    # stream still holding one at this point has outlived uvicorn's drain, and gets what it gets.
-    await close_upstream_clients()
-    # #985: release the singleton worker lease on a clean shutdown so the next start needs no wait.
-    # Conditional on ownership: an expired lease taken over by a new worker is not this one's to drop.
-    if not await release_worker_lease(worker_id):
-        log.warning("worker_lease_release_skipped", worker_id=worker_id,
-                    note="the row was already gone or owned by another worker")
-    await dispose_engine()
+        except Exception as exc:
+            # A loop that died on its own has already stopped, and `run_as_leader` deliberately
+            # raises a loop's failure into whatever awaits it (#1176) so it cannot vanish. It must
+            # not also be able to stop this: everything below is work the process owes whoever is
+            # reading its database — the ledger and pin flush, the fleet-lease release, the final
+            # snapshot, the worker row, and the pool release. Measured on the quick set: the
+            # on-demand compaction route ran `VACUUM`, the health loop's lease renewal landed on
+            # that lock and raised after `busy_timeout`, and this `await` aborted the lifespan, so
+            # the pool stayed open and the next module's WAL fold reported busy (#1224's symptom,
+            # and the `database is locked` that failed `tests/test_retention_compact.py`).
+            # Loud rather than silent: that loop is gone for the rest of this process, which is the
+            # fact an operator needs.
+            log.warning("background_task_failed", task=task_name, error=str(exc)[:200])
+    try:
+        await flush_logs()
+        await flush_pins()  # #396: pins ride the same writer, so the last seconds still reach the table
+        # #1176 stage 1: give the fleet loops back, so the next start claims them immediately instead
+        # of waiting out the lease TTL. Only leases this worker still owns are released — a lease
+        # taken over after a stale heartbeat belongs to whoever took it, and dropping it would hand
+        # the same loop to a third process while that one is running it.
+        for loop_name in FLEET_LOOPS:
+            with contextlib.suppress(Exception):
+                if not await release_leadership(loop_name, worker_id):
+                    log.debug("leader_release_skipped", loop=loop_name, worker_id=worker_id)
+        # SPEC-S1 (#490): and so do the scores. One last snapshot here means a deploy loses nothing to
+        # the interval the next process would otherwise have to re-measure from scratch.
+        await snapshot_to_db()
+        # #529: the outbound clients are per-process too. Closed here rather than left to GC because a
+        # client owns a pool of keepalive sockets to somebody's engine, and this process is finished
+        # with them. Any stream still holding one at this point has outlived uvicorn's drain, and gets
+        # what it gets.
+        await close_upstream_clients()
+        # #985: release the singleton worker lease on a clean shutdown so the next start needs no wait.
+        # Conditional on ownership: an expired lease taken over by a new worker is not this one's to drop.
+        if not await release_worker_lease(worker_id):
+            log.warning("worker_lease_release_skipped", worker_id=worker_id,
+                        note="the row was already gone or owned by another worker")
+    finally:
+        # In a `finally` for the same reason as above: the pool is what holds this process's database
+        # file, and a drain step that raised would otherwise leave it open past the lifespan for
+        # nobody to close.
+        await dispose_engine()
     log.info("shutdown_complete")
     # #685: flush and stop the OTel exporters last, so `shutdown_complete` is itself exportable and the
     # batch processor's pending window reaches the backend instead of dying with the interpreter. A
