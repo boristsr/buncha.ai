@@ -3,8 +3,8 @@
 Routing speaks in server rows: eligibility resolves candidates from ``Server`` and ``ServerModel``,
 the scheduler admits against a ``Server``, and the ledger attributes to one. A peer is a
 *relationship*, so the bridge between the two is one row per verified peer: a plain ``direct``
-server named after the peer's handle and pointed at the peer's own HTTPS address, marked with
-``Server.peer_id`` as the one row kind that is not a machine.
+server named after the peer's handle and marked with ``Server.peer_id`` as the one row kind that is
+not a machine.
 
 **What that row is, and why each field is what it is.**
 
@@ -12,10 +12,11 @@ server named after the peer's handle and pointed at the peer's own HTTPS address
   (``<handle>/<model>``), so two spellings of it would resolve differently on the wire — the mirror
   is one-directional: ``Peer.handle`` is the owner of the name, ``Server.name`` is a copy.
 * ``connect_mode`` is ``direct`` at ``Peer.base_url``, which means the ordinary paths do the catalog
-  work. The health cycle probes ``GET /v1/models`` through the same transport as any engine, and
-  ``proxy.discovery`` writes the ``ServerModel`` rows from that answer. A peer's models therefore
-  arrive namespaced — their router advertises ``box-a/llama-3``, so ours is
-  ``<handle>/box-a/llama-3`` — which is exactly what the handle is for.
+  work. The health cycle probes through the same transport as any engine, and ``proxy.discovery``
+  writes the ``ServerModel`` rows from that answer. It asks the **local catalog door** (§4.3) rather
+  than ``/v1/models``, because that door answers what a router *hosts* while ``/v1/models`` answers
+  what its callers may request — including what it federates from elsewhere. A peer's models
+  therefore arrive namespaced: their ``box-a/llama-3`` becomes ``<handle>/box-a/llama-3`` here.
 * ``allow_nested_router`` is on. #139 refuses a server whose engine fingerprints as another
   buncha.ai, because an *accidental* nesting stacks queues, doubles health checks and nests ids. A
   peer is the deliberate case: the box behind the address really is another router, and the
@@ -47,15 +48,35 @@ colliding machine can handshake again.
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from .. import __version__
 from ..admin.cascade import tombstone_server
 from ..admin.name_checks import active_server_name_taken
+from ..auth.keys import KeyPrincipal
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..models import ConnectMode, Peer, PeerState, Server, ServerStatus
+from ..models import ConnectMode, InstanceIdentity, Peer, PeerState, Server, ServerStatus, utcnow
+from ..proxy.advertised import (
+    advertised_architecture,
+    advertised_entries,
+    advertised_reasoning_levels,
+    advertised_view,
+)
+from ..proxy.eligibility import authorized_servers
+from ..proxy.protocols import OPENAI
 from ..routing.cut import return_to_service, take_out_of_service
+from .identity import (
+    CATALOG_SKEW,
+    PeerIdentityError,
+    catalog_request_message,
+    load_identity,
+    sign_challenge,
+    verify_challenge,
+)
 
 log = get_logger("peering")
 
@@ -297,3 +318,171 @@ async def open_missing_catalogs() -> int:
     if opened:
         log.info("peer_catalogs_opened", peers=opened)
     return opened
+
+
+# ------------------------------------------------------------------------ the local catalog door (#1190)
+
+# The door a peer's router reads our hosted models at. It sits on `/peering/v1` for the reason §8 of
+# `docs/peering.md` gives for the other two peering routes: an admin token must not be able to act as
+# whoever holds it (#822), and this is a machine-to-machine read, not an operator's page.
+CATALOG_PATH = "/peering/v1/catalog"
+CATALOG_INSTANCE_HEADER = "X-Buncha-Peer-Instance"
+CATALOG_TIMESTAMP_HEADER = "X-Buncha-Peer-Timestamp"
+CATALOG_SIGNATURE_HEADER = "X-Buncha-Peer-Signature"
+
+# Why a peer row's probe is refused when the door does not answer. Named apart from #139's
+# `nested_router_refused` because the operator's fix is different: that one is "this machine is wired
+# at the wrong address", this one is "the other router is behind the release that added the door".
+HEALTH_CAUSE_PEER_CATALOG = "peer_catalog_refused"
+
+# The refusal an operator reads when a peer's router will not answer its catalog door. It names the
+# version requirement rather than the transport, because a `404` here is not a network failure.
+PEER_CATALOG_UNANSWERED = (
+    "This peer's router did not answer GET /peering/v1/catalog, so its models are not ingested. "
+    "That door is what says which models a router hosts rather than which it relays from elsewhere "
+    "(#1190); a peer behind that release federates nothing until it is upgraded."
+)
+
+
+class PeerCatalogRefusal(Exception):
+    """The catalog door cannot answer this caller, with the status and the sentence for its operator.
+
+    The same three fields :class:`peering.handshake.HandshakeRefusal` carries, for the same reason: the
+    route needs a status, the log needs a name to count on, and the operator needs a sentence. It is a
+    separate class because `handshake.py` imports this module, and a refusal defined there would be a
+    circular import for a condition that is not a handshake.
+    """
+
+    def __init__(self, status: int, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.reason = reason
+        self.message = message
+
+
+def catalog_request_headers(identity: InstanceIdentity) -> dict[str, str]:
+    """The headers that say *this router* is asking, for a peer's catalog door (#1190).
+
+    Signed with our own instance key rather than with a shared secret: the peering code expires after a
+    week and is what a handshake spends, while a catalog is read on every health cycle for as long as
+    the relationship lasts. §2's ruling is that identity is a key, so the key is the credential.
+    """
+    stamp = str(int(utcnow().timestamp()))
+    return {
+        CATALOG_INSTANCE_HEADER: identity.instance_id,
+        CATALOG_TIMESTAMP_HEADER: stamp,
+        CATALOG_SIGNATURE_HEADER: sign_challenge(
+            identity, catalog_request_message(identity.instance_id, stamp)),
+    }
+
+
+async def hosted_catalog(db: AsyncSession, instance_id: str, timestamp: str,
+                         signature: str) -> dict:
+    """The models **this router hosts**, answered to a peer that proved its identity (#1190).
+
+    `/v1/models` is the wrong answer for a peer. It lists what its caller may request, and a peer's
+    listing includes the ids that peer federates from a third router — so pulling it made federation
+    depth 2 reachable: A ingests B's `c-handle/model`, advertises it as `b-handle/c-handle/model`, and
+    A's users spend C's capacity through two queues on nobody's agreement (#1190, #1177 scope item 6's
+    "advertise-local-only, so federation depth is always 1"). This door answers the hosted half only.
+
+    Three rules decide who is answered:
+
+    * **Identity.** The signature is checked against the `remote_public_key` the handshake recorded for
+      the peer claiming that instance id, so a stranger with a captured header cannot read a fleet.
+      An instance nobody has verified, a stale timestamp, and a bad signature all answer `401`: the
+      door does not say which, for the same reason §7 keeps an unknown peering code from being mapped.
+    * **State.** A paused relationship answers `409`. The party holding the credential is the peer
+      itself, and it needs to know our operator stopped federating.
+    * **Hosting.** The set is what this router's own account may route right now — the same
+      `authorized_servers` envelope a request would pass, sharing hours and privacy mode included — with
+      the federated rows taken out (`Server.peer_id IS NULL`), and with a virtual profile left out
+      because a pool is a routing construct rather than a model on a machine of ours. Reusing that
+      envelope is the point: the catalog is what this router can actually serve, not a second list that
+      could disagree with its own admission rules.
+
+    The entry shape is the OpenAI listing's, so the pulling side parses it with the same code it uses
+    for `/v1/models` and `context_length`, `capabilities` and `reasoning_levels` arrive filled rather
+    than being re-probed from a router that has no engine to probe.
+    """
+    peer = await _peer_by_instance(db, instance_id)
+    if peer is None:
+        raise PeerCatalogRefusal(401, "peer_unknown",
+                                 "This router has no verified peer answering to that instance id.")
+    if not _stamp_is_live(timestamp):
+        raise PeerCatalogRefusal(401, "request_stale",
+                                 "That catalog request is too old to accept. Check its clock, or "
+                                 "rotate its peering identity if it has just moved.")
+    try:
+        verify_challenge(peer.remote_public_key or "",
+                         catalog_request_message(instance_id, timestamp), signature)
+    except PeerIdentityError as exc:
+        raise PeerCatalogRefusal(401, "signature_invalid", str(exc)) from exc
+    if peer.state is PeerState.paused:
+        raise PeerCatalogRefusal(409, "peer_paused",
+                                 "This router's operator has paused the peer. Resume it to federate.")
+
+    identity = await load_identity(db)
+    if identity is None:
+        raise PeerCatalogRefusal(503, "identity_unavailable",
+                                 "This router has not minted its peering identity yet.")
+
+    principal = KeyPrincipal(key_id=None, user_id=peer.owner_id, priority=None,
+                             privacy_mode=False, is_admin=False)
+    hosted = [s for s in await authorized_servers(db, principal) if s.peer_id is None]
+    data: list[dict] = []
+    for entry in await advertised_entries(db, hosted, peer.owner_id, OPENAI):
+        if entry.is_profile:
+            continue  # a pool routes; it is not a model this router hosts (§4.3)
+        caps, ctx = advertised_view(entry.rows, OPENAI)
+        data.append({
+            "id": entry.public_id, "object": "model", "owned_by": entry.owner,
+            "created": int(entry.updated_at.timestamp()) if entry.updated_at else 0,
+            "capabilities": caps, "context_length": ctx,
+            "architecture": advertised_architecture(entry.rows),
+            "reasoning_levels": advertised_reasoning_levels(entry.rows),
+        })
+    log.info("peer_catalog_served", peer_id=peer.id, handle=peer.handle, models=len(data))
+    return {
+        "object": "list", "data": data,
+        # The catalogue's own shape version, so a peer can tell a hosted-only answer from the
+        # `/v1/models` body it used to read, and so #1179's lease columns have a revision to compare.
+        "catalog_format": "peer-catalog/1",
+        "router_version": __version__,
+        "instance_id": identity.instance_id,
+        "generated_at": utcnow().isoformat(),
+    }
+
+
+async def _peer_by_instance(db: AsyncSession, instance_id: str) -> Peer | None:
+    """The live peer that holds this instance id as proved, or ``None``.
+
+    Looked up by the **proved** id rather than by handle: a handle is what our operator typed, and the
+    instance id is what the handshake verified (§2.1). One live peer claims one instance, which
+    `handshake._claim_instance` refuses to break, so this first() is never ambiguous.
+    """
+    if not instance_id:
+        return None
+    return (
+        await db.exec(
+            select(Peer).where(
+                Peer.remote_instance_id == instance_id,
+                Peer.deleted_at.is_(None),
+                Peer.remote_public_key.is_not(None),
+            )
+        )
+    ).first()
+
+
+def _stamp_is_live(timestamp: str) -> bool:
+    """Whether a catalog request's timestamp is inside :data:`CATALOG_SKEW` of this clock.
+
+    A non-numeric stamp is not live rather than an error to report: the caller's answer is the same
+    `401` as a stale one, and a `500` on a malformed header would make the door's failure mode depend
+    on what a stranger sent.
+    """
+    try:
+        sent = datetime.fromtimestamp(int(timestamp), tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return False
+    return abs((utcnow() - sent).total_seconds()) <= CATALOG_SKEW.total_seconds()

@@ -12,7 +12,9 @@ operator can see who the other box provably is. A peer that has not handshaked h
 all, so it routes nothing.
 
 A federated model is reachable **only by its full id** (`<handle>/<model>`), never by a bare one
-(#1186's ruling, §4.2).
+(#1186's ruling, §4.2). Federation is **one hop deep**: a peer's catalog holds what that router hosts,
+never what it relays from a third one, so a model on this router's wire is somebody's machine that
+this router's operator agreed to federate (§4.3).
 
 Three things are **not** in stage 1, each in its own ticket:
 
@@ -55,6 +57,17 @@ The instance id is **inside** the signed bytes, not beside them. A signature ove
 possession of a key but not which instance that key belongs to, so a peer could replay an answer it
 watched another give. The version is inside the message rather than in a header so a peer speaking an
 older shape cannot be read as having proved something under the newer one.
+
+The same key also signs a **read** (#1190):
+
+```
+buncha-ai/peer-catalog/1|<instance_id>|<unix_seconds>
+```
+
+A timestamp rather than a nonce, because a catalog pull is a poll: the health cycle asks every
+`health_check_interval_s` and there is no round trip in which to hand out a nonce. The accepted skew is
+120 seconds, which is a replay bound rather than a clock requirement — what a captured request buys an
+outsider is two minutes of a model list the verified peer was entitled to read anyway.
 
 ### 2.2 Revoking an identity
 
@@ -122,7 +135,7 @@ server named after the handle and pointed at the peer's own HTTPS address, marke
 | Field | Value | Why |
 |---|---|---|
 | `name` | the peer's handle | The namespace root of every federated id, so it is never editable. `Peer.handle` owns the name; the server row holds a copy. |
-| `connect_mode`, `engine_url` | `direct` at `Peer.base_url` | The ordinary paths do the catalog work: the health cycle probes `GET /v1/models` through the same transport as any engine, and `proxy.discovery` writes the `ServerModel` rows from that answer. |
+| `connect_mode`, `engine_url` | `direct` at `Peer.base_url` | The ordinary paths do the catalog work: the health cycle probes through the same transport as any engine, and `proxy.discovery` writes the `ServerModel` rows from that answer. It asks the **catalog door** (§4.3) rather than `GET /v1/models`. |
 | `allow_nested_router` | on | #139 refuses a server whose engine fingerprints as another buncha.ai, because an *accidental* nesting stacks queues and doubles health checks. A peer is the deliberate case, and the namespacing that made #139 refuse is here the feature. |
 | `max_concurrent` | `0` (unlimited, #697) | This router cannot know a remote fleet's admission shape; inventing a cap would throttle another organisation's capacity on a guess. |
 | `residency_enabled` | off | #439's hold defends a prefix on this machine's economics. A remote router does its own residency, and a hold here defends nothing measurable. |
@@ -170,6 +183,46 @@ are resolved through the same clause; and a caller refused on a bare id gets the
 peer exclusion on its admission note as `peer_unnamed` (#341), so "nothing has this model" and "the peer
 that has it was not named" are distinguishable. Widening the bare-id case is #1179's decision, not a
 default.
+
+## 4.3 The catalog door: what a router hosts, not what it relays
+
+`GET /peering/v1/catalog` answers a verified peer with the models this router **hosts**. It exists
+because #1177 scope item 6 rules that federation depth is 1, and the obvious source for a peer's
+catalog broke that on the first commit that shipped a peer row: `GET /v1/models` lists what its caller
+may request, and on a router that includes what it federates from somewhere else. A pulling A would
+store B's `c-box/mistral`, present it as `b-handle/c-box/mistral`, and A's users would spend C's
+capacity through two queues neither operator agreed to.
+
+The door answers the hosted half only:
+
+* **Own machines.** The set is built from this router's own admission envelope — the same
+  `authorized_servers` a request would pass, sharing hours and privacy mode included — filtered to
+  `Server.peer_id IS NULL`, so what this router federates is not handed on.
+* **No pools.** A virtual profile is a routing construct whose members this router chooses; handing it
+  to a peer would advertise an id whose machines the peer cannot see and whose queue the peer could
+  steer.
+* **The listing shape stays OpenAI's**, with `context_length`, `capabilities`, `architecture` and
+  `reasoning_levels` filled from the stored rows, so the pulling side parses it with the code it
+  already has and does not re-probe a box it has no engine to probe. `catalog_format:
+  "peer-catalog/1"` says which shape the body is.
+
+Who is answered is decided in `peering/catalog.py::hosted_catalog`, and every refusal there becomes an
+HTTP status in `peering/routes.py` and nothing else:
+
+| Answer | When |
+|---|---|
+| `200` | A live peer whose handshake proved this instance id, and whose signature matches its recorded key inside the 120-second window (§2.1). |
+| `401` | No headers, an instance id this router has never verified, a stale timestamp, or a bad signature — one answer for all four, so the door cannot be used to enumerate who is peered (§7's rule for an unknown code, applied to a read). |
+| `409` | This router's operator has **paused** the peer. The caller is the peer itself, so it is told the relationship is closed rather than debugging a signature. |
+| `503` | This router has no identity row to sign with, which means its database predates the boot pass that mints one. |
+
+The pulling side reads the door for any row with `Server.peer_id`, and **refuses the probe** when the
+door does not answer: no model rows, and the health loop degrades the row the way it degrades a machine
+that stopped answering. There is no fallback to `GET /v1/models`, because the only easier answer is the
+wrong one — a peer behind the release that added the door federates nothing until it is upgraded, and
+`discovery_peer_catalog_refused` in the log says so with that remedy. A router with no identity row
+refuses before dialling at all (`discovery_peer_identity_missing`), rather than reading a peer's answer
+as if it were its own.
 
 ## 5. The address rules
 
@@ -294,8 +347,11 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `docs/admin-api.md` §5 lists it with the rest.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
-bearer, gated by the peering code alone. `tests/route_census.py` carries both as deliberately public, each
-with the reason it is allowed to answer a stranger.
+bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:
+no bearer and no code, gated instead by the caller's instance signature, because a catalog is pulled on
+every health cycle while a peering code is spent on one handshake and expires (#1190). All three carry a
+credential the handler reads itself, so `tests/route_census.py` classes them as credential doors rather
+than as routes that may answer a stranger — each of them answers `401` to one.
 
 `PeerOut` answers two questions together: what this side **asked for** (handle, address, state) and what
 the other side has **proven** (instance id, public key, fingerprint, `verified_at`). A peer with nothing

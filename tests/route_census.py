@@ -89,8 +89,15 @@ def pairs(rows: list[dict], tier: str) -> set[tuple[str, str]]:
 
 
 def is_credential_door(path: str) -> bool:
-    """`/v1`, `/tunnel` and `/mcp` authenticate a header themselves, not through a dependency."""
-    return path == "/tunnel" or path.startswith("/v1") or path.startswith("/mcp")
+    """`/v1`, `/tunnel`, `/mcp` and `/peering/v1` authenticate in the handler, not through a dependency.
+
+    The peering door belongs here rather than in the public allowlist (#1190): its three routes do
+    answer machine-to-machine, but none of them answers a stranger. The handshake routes carry the
+    peering code in the body and the catalog read carries the caller's instance signature in headers,
+    so in both cases there is a credential the handler reads itself and no FastAPI dependency to walk.
+    """
+    return (path == "/tunnel" or path.startswith("/v1") or path.startswith("/mcp")
+            or path.startswith("/peering/v1"))
 
 
 # --------------------------------------------------------------------------- what may be anonymous
@@ -130,6 +137,12 @@ CREDENTIAL_IN_HANDLER: dict[str, str] = {
     "/mcp": "the MCP endpoint reads `Authorization: Bearer lr-admin-…` in its own ASGI wrapper and "
             "validates it through `auth.deps.get_current_user`; every tool then calls the admin API as "
             "that account, so this surface grants nothing the token does not already grant",
+    # #1190: the catalog half of the peering door. The credential is a signature over the caller's own
+    # instance id and a timestamp, verified against the key that peer's handshake proved, because the
+    # peering code is spent on the handshake and expires while a catalog is read every health cycle.
+    "/peering/v1": "the peering door authenticates its own credential in the handler — the peering code "
+                   "in the handshake body (#1177 stage 1), the caller's instance signature in headers "
+                   "for the catalog read (#1190) — and answers 401 for a stranger either way",
 }
 
 # Public in structure, but only published when an operator has configured the thing behind it.

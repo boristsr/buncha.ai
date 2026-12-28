@@ -25,6 +25,7 @@ signature is wrong" and "that is not a public key" need different things from th
 from __future__ import annotations
 
 from base64 import b64decode, b64encode
+from datetime import timedelta
 from hashlib import sha256
 from uuid import uuid4
 
@@ -49,6 +50,16 @@ SINGLETON_ID = 1
 # What a signature covers, spelled out. The version is inside the message rather than in a header so
 # a peer that speaks an older shape cannot be read as having proved something under the newer one.
 CHALLENGE_PREFIX = "buncha-ai/peer-challenge/1"
+
+# The same key proves a *read*, not only a handshake (#1190): a peer pulls its catalog every health
+# cycle, and the credential for that has to outlive the peering code, which expires after a week.
+# The path is inside the message so one signature cannot be replayed against a different door.
+CATALOG_PREFIX = "buncha-ai/peer-catalog/1"
+
+# How far a catalog request's timestamp may be from this router's clock. It is a replay bound, not a
+# clock-accuracy requirement: the door answers a model list, so the most a captured request buys an
+# outsider is this window of a list the verified peer was entitled to see anyway.
+CATALOG_SKEW = timedelta(seconds=120)
 
 # Naming the credential, so a dropped engine secret produces #247's sentence about *this* value rather
 # than a message about a server that has no engine key.
@@ -85,6 +96,18 @@ def challenge_message(instance_id: str, nonce: str) -> str:
     answer it watched another give.
     """
     return f"{CHALLENGE_PREFIX}|{instance_id}|{nonce}"
+
+
+def catalog_request_message(instance_id: str, timestamp: str) -> str:
+    """The exact string a peer signs to ask for this router's local catalog (#1190).
+
+    A timestamp rather than a nonce, because this is a **poll**: the health cycle asks every
+    `health_check_interval_s` and there is no round trip to hand a nonce out in. What the window costs
+    an attacker is stated at :data:`CATALOG_SKEW` — a captured request reads a model list the peer it
+    came from was already entitled to read. The instance id is inside the message for the same reason
+    it is in the challenge's: a signature must say *which box* it speaks for.
+    """
+    return f"{CATALOG_PREFIX}|{instance_id}|{timestamp}"
 
 
 def sign_challenge(identity: InstanceIdentity, message: str) -> str:
