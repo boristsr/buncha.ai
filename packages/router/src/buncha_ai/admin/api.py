@@ -24,7 +24,7 @@ from ..coordination import leader_snapshot, live_workers
 from ..db import session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id
-from ..models import AdminApiToken, InviteCode, InviteUse, User, utcnow
+from ..models import AdminApiToken, InviteCode, InviteUse, SettingEpoch, User, utcnow
 from ..monitor.retention import compact_database, optimise_database, truncate_wal
 from ..routing.displacement import pin_writes_held
 from ..routing.pins import pin_table
@@ -50,6 +50,7 @@ from ..schemas.admin import (
     WorkerNodeOut,
 )
 from ..security import new_invite_code
+from ..settings_epoch import SETTINGS_RELOAD_INTERVAL_S, applied_epoch
 from ..settings_runtime import (
     RUNTIME_SETTINGS,
     BadSettingValueError,
@@ -140,7 +141,10 @@ async def build_info(
 
 # --------------------------------------------------------------------------- worker coordination (#1176)
 @router.get("/workers", response_model=CoordinationOut)
-async def workers(admin: User = Depends(require_admin)) -> CoordinationOut:
+async def workers(
+    admin: User = Depends(require_admin),
+    db: AsyncSession = Depends(session_scope),
+) -> CoordinationOut:
     """Which processes are serving this database, and who is allowed to run each fleet loop.
 
     The read that makes the multi-worker groundwork checkable without a shell: `workers` is the
@@ -155,8 +159,15 @@ async def workers(admin: User = Depends(require_admin)) -> CoordinationOut:
     database. It is reported rather than implied because this route shows what is *built*, and an
     operator reading three leader rows after a failed `uvicorn --workers 3` needs the answer that says
     the second worker never started.
+
+    `settings_epoch` is the shared stamp (#1176 stage 2), and `settings_applied_epoch` is what **this**
+    worker — the one answering — has applied. `applied` behind `epoch` means this process is still
+    serving a settings document another worker has already changed, which should resolve within
+    `settings_reload_interval_s`; `applied` ahead of it is impossible, and a missing stamp reads as
+    `null` with every worker reloading until the row exists again.
     """
     nodes = await live_workers()
+    stamp = await db.get(SettingEpoch, 1)
     return CoordinationOut(
         workers=[WorkerNodeOut(
             worker_id=node.worker_id, pid=node.pid, hostname=node.hostname,
@@ -165,6 +176,9 @@ async def workers(admin: User = Depends(require_admin)) -> CoordinationOut:
         live_workers=len(nodes),
         leaders=[LeaderOut(**entry) for entry in await leader_snapshot()],
         multi_worker_supported=MULTI_WORKER_SUPPORTED,
+        settings_epoch=None if stamp is None else stamp.epoch,
+        settings_applied_epoch=applied_epoch(),
+        settings_reload_interval_s=SETTINGS_RELOAD_INTERVAL_S,
     )
 
 

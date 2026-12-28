@@ -438,6 +438,19 @@ starts to feel wrong, re-measure with `uv run pytest -q --durations=0` and re-ta
   to `0` and then closed, in a module that builds a uvicorn server. Where a harness module owns the
   picking for others, its borrowers are guarded with it (#939's first conversion of
   `test_engine_adapters.py` broke nine tests in `test_audio_engines.py`).
+- **Two routers on one wire (#1212)**: `tests/live_router.py` starts an app in a **child process** over
+  TLS and reports the port uvicorn bound, so a test can point a real router at another real router. A
+  second router cannot live in the same interpreter — `config.get_settings()`, the session factory and
+  the engine are module singletons — which is why peering was testable only from one side of a
+  `MockTransport` until this existed. `spawn(name, "buncha_ai.main:app", tmp_path, cert=cert)` returns a
+  box with `.base_url` and a verifying `httpx.AsyncClient`; `make_tls(tmp_path)` mints a throwaway CA
+  for `127.0.0.1` that is passed to uvicorn, to the driver, and to each router as `SSL_CERT_FILE` so
+  both sides verify each other. The child is `tests/live_router_child.py`, and the port arrives through a
+  port file rather than a picked number (#935's rule holds: nobody here chooses a port, so there is no
+  interval to lose one in). `tests/live_engine.py` is the same child serving
+  `scripts/loadtest/fake_engine` with its advertised ids named from `LIVE_ENGINE_MODELS`, whose
+  `[model] prompt` echo is how a test tells which box answered. Anything using this is long-set
+  (`pytest.mark.slow`): three child processes cost tens of seconds.
 - **Seeding helpers** create users/keys/servers directly via `get_session_factory()` when a test
   does not need the HTTP surface.
 

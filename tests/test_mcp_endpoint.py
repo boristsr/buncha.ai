@@ -1,15 +1,23 @@
 """#1160: the router serves MCP itself at `/mcp`.
 
-Three things are locked, in the order a caller meets them:
+Four things are locked, in the order a caller meets them:
 
 1. **The door.** A request with no bearer, or with a bearer this router does not accept, is refused
    before any MCP method is handled — and the refusal says how to get a token. `/mcp` is reachable
-   through no other credential: a browser session cookie does not open it.
+   through no other credential: a browser session cookie does not open it, a client key does not, and
+   neither does an expired token (#60), one retired by a password change (#347, answered with that
+   sentence rather than a bare 401), or a deleted account's (#292, where a suspended account keeps its
+   reads) (#1214).
 2. **The caller.** A tool runs as the account that presented the token, because the tool's REST call is
    answered by this router's own routes with that bearer. That is the whole security argument for
    hosting MCP here instead of beside the router, so it is checked as behaviour: an ordinary account
-   sees its own servers through MCP and gets the router's refusal for somebody else's row.
-3. **The lifespan.** The SDK's session manager must be opened by the router's own startup, and rebuilt
+   sees its own servers through MCP and gets the router's refusal for somebody else's row, a write on a
+   foreign row is refused and leaves the row alone, one client answering every caller cannot remember
+   the first caller's role (#1218), and no published schema takes a credential or an account id, so no
+   argument can carry an identity a bearer already named (#1214).
+3. **The concurrency.** Four calls in flight with two tokens each act as their own account — the
+   per-request `CURRENT_CALLER` rule stateless mode exists to keep.
+4. **The lifespan.** The SDK's session manager must be opened by the router's own startup, and rebuilt
    on each startup rather than reused — Starlette does not run a delegated sub-app's lifespan, and this
    SDK's `run()` is once-per-instance. Two sequential startups answering `/mcp` proves both halves.
 
@@ -18,23 +26,28 @@ MCP client sends: one POST, one JSON answer, no session id to carry between them
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from typing import Any
 
 import httpx
 from sqlmodel import select
 from sse_starlette.sse import AppStatus
 
+from buncha_ai.admin.credential_revocation import invalidate_credentials
 from buncha_ai.auth.session_epoch import current_epoch
 from buncha_ai.auth.sessions import SESSION_COOKIE, create_session_token
 from buncha_ai.auth.tokens import hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import AdminApiToken, ConnectMode, Server, ServerStatus, User
+from buncha_ai.models import AdminApiToken, ConnectMode, Server, ServerStatus, User, utcnow
 from buncha_ai.security import hash_password
+from buncha_ai_mcp.client import RouterClient
+from buncha_ai_mcp.server import build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 # A version the SDK's handshake path knows, so the request is answered by the transport this endpoint
@@ -160,6 +173,127 @@ async def test_a_token_the_router_does_not_accept_is_refused():
         assert "tools" not in response.text
 
 
+async def _set_token_state(raw: str, **changes: Any) -> None:
+    """Move one token's own clock, so a refusal can be provoked without a second credential."""
+    async with get_session_factory()() as session:
+        token = (await session.exec(
+            select(AdminApiToken).where(AdminApiToken.token_hash == hash_token(raw))
+        )).first()
+        assert token is not None, "token not planted"
+        for name, value in changes.items():
+            setattr(token, name, value)
+        session.add(token)
+        await session.commit()
+
+
+async def _set_user_state(user_id: int, **changes: Any) -> None:
+    async with get_session_factory()() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        for name, value in changes.items():
+            setattr(user, name, value)
+        session.add(user)
+        await session.commit()
+
+
+async def test_a_client_key_does_not_open_the_door():
+    """#1214: inference does not buy configuration.
+
+    The credential under test is minted *through* MCP by an account that can otherwise configure, so the
+    refusal is about the surface and not about the account. A client key has no `AdminApiToken` row
+    behind it, so `get_current_user`'s bearer branch misses it and the request is refused before any MCP
+    method runs — the same 401 as no credential at all, which is the right answer to send to someone
+    holding the wrong kind of secret.
+    """
+    _user_id, admin_token = await _mint_token("mcpkeydoor", is_admin=False)
+    async with started_app() as client:
+        minted = _tool_document(await client.post(
+            "/mcp", **_post("tools/call", {"name": "create_client_key",
+                                           "arguments": {"name": "door-test"}},
+                            token=admin_token)))
+        secret = minted["key"]
+        assert secret.startswith("sk-lr-"), f"minted credential is not a client key: {secret[:8]!r}"
+
+        response = await client.post("/mcp", **_post("tools/list", token=secret))
+        assert response.status_code == 401, "a client key opened the configuration surface"
+        assert "tools" not in response.text
+        assert "Bearer" in response.headers["WWW-Authenticate"]
+
+        # The key is real and live, so leave nothing behind: revoking it through the same endpoint is
+        # also the proof it was only the door that refused, not a broken mint.
+        err, text = _tool_result(await client.post(
+            "/mcp", **_post("tools/call", {"name": "revoke_client_key",
+                                           "arguments": {"key_id": minted["id"]}},
+                            token=admin_token)))
+        assert not err, text
+
+
+async def test_an_expired_token_is_refused_and_gains_no_use():
+    """#60 at this door: expiry makes a token an invalid bearer, not a stale one.
+
+    The refusal matters twice. It happens before any MCP method, so an expired credential cannot list the
+    surface or reach a tool; and it happens before `last_used_at` is written, so a token that never
+    authenticated does not gain a use in its history. A migration that authenticated first and checked
+    expiry afterwards would keep this first assertion green and break the second.
+    """
+    _user_id, raw = await _mint_token("mcpexpired", is_admin=True)
+    await _set_token_state(raw, expires_at=utcnow() - timedelta(days=1))
+    async with started_app() as client:
+        response = await client.post("/mcp", **_post("tools/list", token=raw))
+        assert response.status_code == 401
+        assert "tools" not in response.text
+
+    async with get_session_factory()() as session:
+        token = (await session.exec(
+            select(AdminApiToken).where(AdminApiToken.token_hash == hash_token(raw))
+        )).first()
+        assert token is not None
+        assert token.last_used_at is None, "an expired token was stamped as used"
+
+
+async def test_a_retired_token_is_refused_with_the_remint_sentence():
+    """#347: the caller holds a credential that exists, so the answer names why and says re-mint.
+
+    A bare 401 here sends a harness back to retry the same secret forever. The REST routes already
+    answer this with the mint route, and the door passes that sentence through rather than replacing it
+    with its own generic instruction.
+    """
+    user_id, raw = await _mint_token("mcpretired", is_admin=False)
+    async with get_session_factory()() as session:
+        user = await session.get(User, user_id)
+        assert user is not None
+        await invalidate_credentials(session, user)
+
+    async with started_app() as client:
+        response = await client.post("/mcp", **_post("tools/list", token=raw))
+        assert response.status_code == 401
+        detail = response.json()["detail"]
+        assert "retired by a password change" in detail, detail
+        assert "/admin/api/v1/tokens" in detail, f"not actionable: {detail!r}"
+
+
+async def test_a_deleted_account_is_refused_and_a_suspended_one_is_not():
+    """#292's two halves, because a migration will reach for the wrong column.
+
+    A deleted account is credential-inert: its admin token authenticates as nothing. A *suspended*
+    account is a suspension, not an evaporation — its token keeps working for reads and its own objects,
+    and only the create/mint/enable routes refuse it. Checking `is_active` instead of `deleted_at` at
+    this door would silently lock a suspended operator out of the panel they need to read.
+    """
+    deleted_id, deleted_token = await _mint_token("mcpdeleted", is_admin=True)
+    suspended_id, suspended_token = await _mint_token("mcpsuspended", is_admin=False)
+    await _set_user_state(deleted_id, deleted_at=utcnow())
+    await _set_user_state(suspended_id, is_active=False)
+
+    async with started_app() as client:
+        response = await client.post("/mcp", **_post("tools/list", token=deleted_token))
+        assert response.status_code == 401, "a deleted account's token opened the endpoint"
+        assert "tools" not in response.text
+
+        listed = _answer(await client.post("/mcp", **_post("tools/list", token=suspended_token)))
+        assert listed["result"]["tools"], "a suspended account lost read access to the surface (#292)"
+
+
 async def _session_cookie(username: str) -> str:
     """A cookie this router accepts on its own pages: signed, current epoch (#247), real account."""
     async with get_session_factory()() as session:
@@ -267,6 +401,202 @@ async def test_a_tool_runs_as_the_account_that_presented_the_token():
     finally:
         await _drop_server(mine)
         await _drop_server(theirs)
+
+
+async def _server_name(server_id: int) -> str:
+    async with get_session_factory()() as session:
+        server = await session.get(Server, server_id)
+        assert server is not None
+        return server.name
+
+
+def _tool_document(response: httpx.Response) -> dict[str, Any]:
+    """The object a `tools/call` returned, parsed rather than searched as text.
+
+    The SDK answers a dict result as JSON text (and, on the versions that carry it, a
+    `structuredContent` copy of the same object). Reading the object is what lets this file assert on
+    *which keys came back* — the distinction #336 draws between a whole-fleet document and a scoped one
+    is a key's presence, not a substring.
+    """
+    err, text = _tool_result(response)
+    assert not err, text
+    structured = (_answer(response).get("result") or {}).get("structuredContent")
+    return structured if isinstance(structured, dict) else json.loads(text)
+
+
+async def test_an_ordinary_accounts_export_covers_only_its_own_rows():
+    """#1218: the config route is chosen by the caller, not once per process.
+
+    `RouterClient` remembers whether its credential is an administrator's (#336), which is correct for
+    the standalone package — one process, one `BUNCHA_AI_ADMIN_TOKEN` — and wrong for the hosted
+    endpoint, which builds one client for the process and substitutes a different bearer per request.
+    The remembered role was then whichever caller asked first, in both directions: an ordinary account
+    exporting first answered an admin's later call with one account's rows and no `settings` at all, and
+    an admin exporting first answered an ordinary account with the admin route's `403` — nothing leaked,
+    because the route still enforced the caller's own bearer, but the tool returned a refusal the
+    caller could not act on.
+
+    Admin first, ordinary second, admin third in one process is the order that shows both halves and
+    proves neither caller poisons the other.
+    """
+    _admin_id, admin_token = await _mint_token("mcpadminrole", is_admin=True)
+    caller_id, caller_token = await _mint_token("mpccallerrole", is_admin=False)
+    other_id, _ = await _mint_token("mcpotherrole", is_admin=False)
+    mine = await _plant_server(caller_id, "own")
+    theirs = await _plant_server(other_id, "for")
+    mine_name, theirs_name = await _server_name(mine), await _server_name(theirs)
+    try:
+        async with started_app() as client:
+            admin_first = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=admin_token)))
+            assert admin_first.get("scoped") is not True
+            assert "settings" in admin_first, "an admin's document carries the instance section (#336)"
+            names = {row["name"] for row in admin_first["servers"]}
+            assert {mine_name, theirs_name} <= names, f"the fleet document omitted rows: {names}"
+
+            ordinary = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=caller_token)))
+            assert ordinary.get("scoped") is True, (
+                "the caller after an admin was answered with the fleet document: "
+                f"{sorted(ordinary)}"
+            )
+            assert "settings" not in ordinary, "instance settings are admin-only"
+            names = {row["name"] for row in ordinary["servers"]}
+            assert mine_name in names and theirs_name not in names, (
+                f"a scoped export crossed accounts: {names}"
+            )
+
+            # Third call, same admin as the first: the ordinary answer in between must not have moved
+            # the role the other way either.
+            admin_again = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=admin_token)))
+            assert admin_again.get("scoped") is not True and "settings" in admin_again, (
+                f"an ordinary caller changed what an admin is answered with: {sorted(admin_again)}"
+            )
+    finally:
+        await _drop_server(mine)
+        await _drop_server(theirs)
+
+
+IDENTITY_ARGUMENTS = frozenset({
+    "token", "authorization", "auth", "bearer", "api_key", "access_token", "admin_token",
+    "credentials", "session", "session_cookie", "cookie", "password", "user", "user_id",
+    "username", "owner", "owner_id", "as_user", "impersonate",
+})
+
+
+async def _standalone_tool_names() -> set[str]:
+    """The tools the standalone stdio server publishes — the surface `/mcp` claims to be the same as."""
+    async with httpx.AsyncClient(base_url="http://testserver") as inner:
+        return {tool.name for tool in await build_server(RouterClient(inner)).list_tools()}
+
+
+async def test_no_published_schema_carries_an_identity():
+    """#1214: identity arrives only in the header, so no argument can name somebody else.
+
+    FastAPI 0.169's own documentation for its new `app.mcp()` says a parameter declared with `Depends()`
+    is published as an argument the client can supply, and that global dependencies do not apply to MCP
+    tools — so on that stack a tool whose identity came from a dependency would advertise `user_id` as a
+    field an agent fills in. This endpoint is not built that way, and nothing but this test would notice
+    a migration making it so: every published schema is checked for a name that could carry an identity,
+    and a call that tries to send one is refused instead of answering with a row the caller cannot own.
+
+    The tool set is compared with the standalone server rather than a fixed count, so this stays true when
+    #1201's peer tools land rather than breaking on them.
+    """
+    victim_id, _victim_token = await _mint_token("mcpvictim", is_admin=False)
+    _caller_id, caller_token = await _mint_token("mcpcallerid", is_admin=False)
+    theirs = await _plant_server(victim_id, "hid")
+    try:
+        async with started_app() as client:
+            tools = _answer(await client.post(
+                "/mcp", **_post("tools/list", token=caller_token)))["result"]["tools"]
+            assert {tool["name"] for tool in tools} == await _standalone_tool_names(), \
+                "/mcp is no longer the same surface as the stdio server"
+            for tool in tools:
+                properties = (tool.get("inputSchema") or {}).get("properties") or {}
+                clash = sorted(name for name in properties if name.lower() in IDENTITY_ARGUMENTS)
+                assert not clash, f"{tool['name']} publishes an identity argument: {clash}"
+
+            # The same claim as behaviour. `user_id` is not in `get_server`'s schema, and the SDK ignores
+            # a field it never published rather than passing it down, so naming the row's owner in
+            # `arguments` does not turn the caller into that owner: the answer is still #141's
+            # `404 Server not found`, exactly as it is without the argument. A stack that bound identity
+            # from a dependency instead of a header would answer this with the row.
+            err, text = _tool_result(await client.post(
+                "/mcp", **_post("tools/call", {"name": "get_server",
+                                               "arguments": {"server_id": theirs,
+                                                             "user_id": victim_id,
+                                                             "username": "bootstrap"}},
+                                token=caller_token)))
+            assert err, f"an identity argument made the caller its named account: {text[:200]!r}"
+            assert "router refused 404" in text and "Server not found" in text, \
+                f"the row was shown, or the refusal named no rule: {text[:200]!r}"
+    finally:
+        await _drop_server(theirs)
+
+
+async def test_a_write_on_a_foreign_row_is_refused_and_the_row_is_unchanged():
+    """A read refusal proves little; a write refusal has to prove the row is still there.
+
+    `revoke_client_key` on another account's key answers #141's `404 Key not found`, and the key must
+    still be live in its owner's list afterwards. A tool that authorised by checking the caller and then
+    wrote anyway, or that reported success on a refusal, is the failure this pins.
+    """
+    _owner_id, owner_token = await _mint_token("mcpkeyowner", is_admin=False)
+    _intruder_id, intruder_token = await _mint_token("mcpkeyintruder", is_admin=False)
+    async with started_app() as client:
+        minted = _tool_document(await client.post(
+            "/mcp", **_post("tools/call", {"name": "create_client_key",
+                                           "arguments": {"name": "foreign-write"}},
+                            token=owner_token)))
+        key_id = minted["id"]
+
+        err, text = _tool_result(await client.post(
+            "/mcp", **_post("tools/call", {"name": "revoke_client_key",
+                                           "arguments": {"key_id": key_id}},
+                            token=intruder_token)))
+        assert err, "one account revoked another account's client key"
+        assert "router refused 404" in text and "Key not found" in text, \
+            f"hiding the row, and naming the rule: {text[:200]!r}"
+
+        rows = _tool_rows(await client.post(
+            "/mcp", **_post("tools/call", {"name": "list_client_keys", "arguments": {}},
+                            token=owner_token)))
+        live = [row for row in rows if row["id"] == key_id]
+        assert live, f"the refused revocation still removed the row: {rows}"
+        assert live[0]["revoked_at"] is None, f"the refused revocation took effect: {live[0]}"
+
+
+async def test_four_concurrent_callers_act_as_their_own_account():
+    """Stateless mode exists so `CURRENT_CALLER` cannot outlive the request that set it (#1160).
+
+    Four calls in flight, two tokens each, interleaved on one endpoint object: each answer must be
+    scoped to the bearer that sent it. A contextvar set once per session, or reset outside the request,
+    answers one caller with another's rows — and a sequential test cannot see it.
+    """
+    a_id, a_token = await _mint_token("mcpconca", is_admin=False)
+    b_id, b_token = await _mint_token("mcpconcb", is_admin=False)
+    a_server = await _plant_server(a_id, "a")
+    b_server = await _plant_server(b_id, "b")
+    try:
+        async with started_app() as client:
+            tokens = (a_token, b_token, a_token, b_token)
+            responses = await asyncio.gather(*(client.post(
+                "/mcp", **_post("tools/call", {"name": "list_servers", "arguments": {}},
+                                token=token, id_=index + 1))
+                for index, token in enumerate(tokens)))
+            for token, response in zip(tokens, responses, strict=True):
+                expected, foreign = (a_server, b_server) if token == a_token else (b_server, a_server)
+                ids = {row["id"] for row in _tool_rows(response)}
+                assert expected in ids, f"a caller lost its own row: {sorted(ids)}"
+                assert foreign not in ids, f"a caller crossed to another account: {sorted(ids)}"
+    finally:
+        await _drop_server(a_server)
+        await _drop_server(b_server)
 
 
 async def test_the_endpoint_survives_a_restart_of_its_own_process():

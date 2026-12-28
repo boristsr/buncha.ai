@@ -94,6 +94,7 @@ PAGE_ROUTES = [
     ("post", "/keys/banana/revoke", "/keys", "key"),
     ("post", "/users/pending/banana/approve", "/users", "account"),
     ("post", "/virtual/banana/delete", "/virtual", "virtual model"),
+    ("post", "/peers/banana/delete", "/peers", "peer"),
     ("post", "/model-params/banana", "/model-params", "model parameter"),
     ("post", "/model-costs/banana", "/model-costs", "model cost"),
     ("post", "/tokens/banana/revoke", "/tokens", "session"),

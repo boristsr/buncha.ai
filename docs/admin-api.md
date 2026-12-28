@@ -1298,10 +1298,13 @@ shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{pe
 echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
 `DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
 code, and tombstones the server row its catalog lives in). A verified peer is therefore a server on the
-Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the narrowing rule
-applied: an administrator may pause and delete but may
+Servers page as well as a peer row here (#1177 part 3). `PATCH` takes `state` as `paused`,
+`active`, or `invited` — the last only to undo a pause on a peer that has never handshook,
+owner-only (#1204). Owner-or-admin, with the narrowing rule applied: an administrator may
+pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
-Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
+Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
+`GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin
 credential at all. To read **this router's own** instance id, public key and fingerprint beside the
 peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
 `GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md). Every route here is
@@ -1413,7 +1416,12 @@ failure is caught separately. Page equivalent: the **Notification channels** car
 A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
 opens that row (`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
 own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
-full id (#1186). [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
+full id (#1186). The catalog behind that row is read at the peer's **catalog door**
+(`GET /peering/v1/catalog`), not at its `/v1/models`, because a router's wire listing includes what it
+federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document). The door answers the
+inviting account's **own** hosted models, so a machine another account shared publicly is not exported
+to a peer without its owner's agreement (#1196).
+[`docs/peering.md`](peering.md) is the document for the whole model — identity, the
 handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
 why every peer must be reachable at a plain HTTPS address today.
 
@@ -1472,7 +1480,9 @@ route our models yet (#1198; **#1199** rules the credential that will, and at wh
 §8 of that document's first trust step is two operators comparing fingerprints on two screens, and
 until this route existed only the peer's half of that pair was readable from here. Router-wide (one
 identity per box, §2), gated by the same sign-in as `GET /peers`; the private half is not a field on
-the response model, which is the schema's answer rather than a docstring's.
+the response model, which is the schema's answer rather than a docstring's. The Peers page shows
+`instance_id`, `fingerprint` and `created_at` on it as well (#1206), read from the same helper as this
+route, so the console and the door cannot print two different fingerprints for one identity.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
@@ -2053,7 +2063,8 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
  "live_workers": 1,
  "leaders": [{"name": "health", "holder": "6f1c…", "pid": 41, "hostname": "router",
    "acquired_at": "2026-12-27T20:11:04Z", "heartbeat_at": "2026-12-27T20:19:44Z", "leading": true}],
- "multi_worker_supported": false}
+ "multi_worker_supported": false,
+ "settings_epoch": 7, "settings_applied_epoch": 7, "settings_reload_interval_s": 2.0}
 ```
 
 - `workers` is the registry: one row per process still heartbeating, aged out after 30 s of silence so a
@@ -2062,17 +2073,31 @@ curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
 - `leaders` has one row per fleet loop — `health`, `metrics`, `retention`, `notify`, `engine-keys`,
   `prewarm` — naming the worker currently entitled to run it and whether that worker is still refreshing
   its lease. `leading: false` means the holder's heartbeat has gone stale and the loop is up for grabs.
-  A loop that runs in *every* worker is #985 §2's duplication: N copies of each alert, N probes per
-  machine, and compaction contending with itself.
+  A loop that acts on the *fleet* in every worker is #985 §2's duplication: N copies of each alert, N
+  probes per machine, and compaction contending with itself. Two loops are the ruled exception, in the
+  next bullet and the one after: work on the process itself, which no lease can do on another worker's
+  behalf.
 - The request-log writer is deliberately absent from `leaders`. It drains this process's own queue, so
   parking it behind a lease would strand rows no other worker can flush. The notification queue is
   likewise still per-process, so a worker that is not leading `notify` queues events it cannot deliver
   itself — #1176's later stages share that queue; the lease only stops a delivered event being delivered
   twice.
+- The **settings tick** (#1176 stage 2) is the second exception, for the same reason: applying settings is
+  work on the process that has to obey them, so a worker standing by on a lease would be a worker ignoring
+  the rows it is serving. Every worker reads the stamp below on its own tick and re-reads the settings
+  document when it has moved — including the rows another worker deleted, which restore to their
+  env value there too.
 - `multi_worker_supported` is `false` while the singleton lease refuses a second process against this
   database (`docs/deployment.md` § *Multi-worker deployments are refused at startup*). It is stated rather
   than implied so a caller reading one leader row after a failed `uvicorn --workers 3` is told the second
   worker never started, instead of being shown a coordination state that looks healthy.
+- `settings_epoch` is the shared settings stamp and `settings_applied_epoch` is what **this** worker — the
+  one answering — has applied (#1176 stage 2). Together they answer the question a stale worker raises:
+  *"has my Save reached this process?"* `applied` behind `epoch` means it has not yet, and resolves within
+  `settings_reload_interval_s` (2 s, the cadence the registry heartbeat already keeps). `null` for the
+  stamp means the row is missing, so every worker reloads its settings every tick until
+  `alembic upgrade head` or a restart puts it back: slow, and the safe reading of a stamp that cannot be
+  asked.
 
 ### Analytics (`/analytics`)
 

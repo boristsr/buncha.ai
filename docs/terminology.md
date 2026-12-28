@@ -164,6 +164,10 @@ Deliberately **absent**: rulings for words the corpus never says (`rate limit`, 
 | locally hosted | 本地托管 | | the site's hero ruled it 2026-12-26 (`I18N.md`); the landing bullet draws the contrast with cloud-hosted engines |
 | starve / starved | 饿死 | | the site's published hero bullet writes 饿死 (2026-12-26) and the landing keeps that word; the Analytics tooltips already write 饥饿 — the scheduler register the product docs would want — and the site's `I18N.md` leaves the choice open, so the two registers coexist until the maintainer picks one, and neither is banned for the other's lines |
 | capacity | 容量 | 算力 | the shipped catalog answers 空闲容量 for *idle capacity* twice; the site's hero wrote 闲置算力, and the product keeps its own word — the guide is the primary source for both repos |
+| peer (another router) | 对等路由器 | 同伴 · 对端 | 对等 is what Chinese cloud networking writes for a peer connection — 阿里云, 天翼云 and 华为云 all head it 对等连接, and the etcd/Kubernetes Chinese literature gloss `Peer` as 对等 — so the machine is 对等路由器. 同伴 is social register and 对端 is the *far end* of a link (天翼云 writes 本端和对端 for the two sides of one connection), not the router someone invited — #1203 added the page |
+| peering code | 对等邀请码 | 对等代码 | the credential is an invite, not a wire secret (#1198's ruling): 邀请码 is what Chinese products print for a code you hand someone to open a relationship, and 代码 would read as source code |
+| handle (the model-id prefix) | 命名前缀 | 句柄 · 手柄 | what the field holds is the prefix of every public model id on that peer (`<handle>/<model>`, #207), so 前缀 says what the reader types; 句柄 is an in-memory handle and 手柄 a controller |
+| federation / federated | 联邦 | 联合 | 联邦学习 is the established Chinese word for a federation of independent machines, and this is the same shape between two routers rather than inside one cluster — #1203. One row for both spellings, the `resident / residency` shape: the inverse guard cannot let 联邦 answer two English words, and the adjective a Servers card prints on a peer's catalog row (#1205) is the same thing as the noun it names — 联邦对等路由器 for the row itself |
 
 A row's *Never write* is advice about **that** English word, not a locale-wide ban: 请求 is the ruling for
 `request` and the wrong answer for `call`. Locale-wide bans are the separate list below.
@@ -390,6 +394,7 @@ row that shows why a slash there has to mean a slash.
 | `Requests` | 请求 | | #533 decision 5; the page is not 请求数 |
 | `Settings` | 设置 | | universal |
 | `Servers` | 服务器 | | universal |
+| `Peers` | 对等路由器 | | the nav item and heading for the federation page (#1203): the *peer* row's word, ruled per id because a nav name is what a reader navigates by, and 对等路由器 is the shortest answer that says which machine it is |
 | `Keys` | 密钥 | | [kimi-key] |
 | `Models` | 模型列表 | | [bailian-list] |
 | `Costs` | 费用 | | [aliyun-billing] |
@@ -442,6 +447,7 @@ row that shows why a slash there has to mean a slash.
 | `Bare model ids` | 裸模型 ID | | the plural of the row above; Chinese does not mark the plural here, and both spellings print the same name |
 | `ID` | ID | | the bare column header is the name the ecosystem prints, so the answer is the source itself — the one identical-answer ruling #561 makes, declared in the brief's `name_ids` |
 | `Identity` | 身份 | | the Servers legend names an identity, a word rather than a column; the catalog already answers it 身份, and #561's 编号/标识符 word row is for prose only |
+| `This router's identity` | 本路由器的身份 | | #1206's heading on the Peers page, where §8's trust check needs the name of the key this box shows its peers. 身份 is the row above's answer and the possessive names the box, not a number: `identity` is the concept this id says, so #561's 编号/标识符 ruling for the noun `id` does not reach it, and Babel's fuzzy guess 本路由器的构建 (`This router's build`) is the wrong concept for the same reason |
 | `Identify a key` | 识别密钥 | | the verb, not a name-shaped id: #561's 编号/标识符 ruling is for the noun `id`, and the paste-a-key lookup names the act of working out which key a value is. 识别 is the mainland's own word for that act (人脸识别), and 密钥 is the ruled credential word |
 | `Identify` | 识别 | | the same verb as the form's button; the row above and this one are one ruling in two ids, and the fuzzy-match to 身份 — the `Identity` row's answer — is exactly the confusion they exist to prevent |
 | `Not idle` | 非空闲 | | the Analytics column: a model not free to push out; 空闲 is the ruled slot word (#533 decision 4b), and the negation reads 非空闲, which the catalog already answers |

@@ -249,6 +249,8 @@ async def _fresh_world() -> None:
     from buncha_ai.routing.prewarm import reset as reset_prewarm
     from buncha_ai.routing.residency import residency_planner
     from buncha_ai.routing.scheduler import scheduler_registry
+    from buncha_ai.settings_epoch import clear as clear_settings_epoch
+    from buncha_ai.settings_epoch import register_settings_write_hooks
     from buncha_ai.worker_lease import reset_local_leases
 
     init_log_queue()  # drop the previous module's buffered, unflushed rows
@@ -281,6 +283,11 @@ async def _fresh_world() -> None:
     # longer exist, and one test file's live client should not outlive it.
     await close_upstream_clients()
     register_upstream_write_hooks()  # #529: class-level and process-wide, same reason as #630's
+    # #1176 stage 2: the settings stamp's hooks are class-level too, and this process's belief in the
+    # shared row has to go with the schema — a test that starts after another module's lifespan must not
+    # think it has applied an epoch the new file's row does not hold.
+    clear_settings_epoch()
+    register_settings_write_hooks()
     reset_prewarm()  # #334: the pre-warm's decline memo is keyed by server id, and ids restart too
     reset_local_leases()  # #985: the workerlease row goes with the schema; drop the local holder map too
     await pin_table.load()  # reload from the just-wiped DB → empties the in-memory pin cache

@@ -12,7 +12,9 @@ operator can see who the other box provably is. A peer that has not handshaked h
 all, so it routes nothing.
 
 A federated model is reachable **only by its full id** (`<handle>/<model>`), never by a bare one
-(#1186's ruling, §4.2).
+(#1186's ruling, §4.2). Federation is **one hop deep**: a peer's catalog holds what that router hosts,
+never what it relays from a third one, so a model on this router's wire is somebody's machine that
+this router's operator agreed to federate (§4.3).
 
 Three things are **not** in stage 1, each in its own ticket:
 
@@ -58,11 +60,28 @@ possession of a key but not which instance that key belongs to, so a peer could 
 watched another give. The version is inside the message rather than in a header so a peer speaking an
 older shape cannot be read as having proved something under the newer one.
 
+The same key also signs a **read** (#1190):
+
+```
+buncha-ai/peer-catalog/1|<instance_id>|<unix_seconds>
+```
+
+A timestamp rather than a nonce, because a catalog pull is a poll: the health cycle asks every
+`health_check_interval_s` and there is no round trip in which to hand out a nonce. The accepted skew is
+120 seconds, which is a replay bound rather than a clock requirement — what a captured request buys an
+outsider is two minutes of a model list the verified peer was entitled to read anyway.
+
 ### 2.2 Revoking an identity
 
 Rotate the key. Nothing deletes the identity row: a missing row mints a fresh identity on the next
 boot, which every peer would read as this box becoming someone else. A rotation is only visible to a
 peer when that peer handshakes again — which is why it is a peering action and not a Settings toggle.
+
+**This is a rule for a lever that does not exist yet.** No route and no page rotates the identity key
+(#1195 decides what a rotation does to the instance id before anything is built), so `/peers` prints the
+fingerprint read-only and says plainly that it is fixed. A page with a rotate button beside a credential
+that does nothing would be the worse failure: an operator would believe a wrong trust had been undone
+when the key, and every peer's record of it, is unchanged.
 
 ### 2.3 The key is in the rotation census
 
@@ -81,7 +100,7 @@ rotation, and only an *identity* rotation changes what a peer holds.
 |---|---|
 | `handle` | The namespace root of every federated model id from that peer: `<handle>/<model>`. A slug, unique among live peers in both the byte-exact and the case-folded form (#677). |
 | `base_url` | Where their router answers. `https` only. |
-| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake. An operator chooses only `paused` and `active`, and `active` is accepted only for a peer that has already proved itself (`remote_instance_id` and `verified_at` both set): pausing is the operator's undo, and the handshake is the only way back into `active` for a peer that never proved a key. |
+| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake. An operator chooses `paused`, `active`, and — as the undo of a pause on a peer that has never proved a key — `invited`. `active` is accepted only where `remote_instance_id` and `verified_at` are both set, so a peer that never proved a key comes back out of a pause as the state it was in, never into the state the catalog trusts (#1204). Only a proved peer moves between `paused` and `active`. |
 | `peering_code_hash` | The code their side dials in with, stored only as its SHA-256 (#325's precedent). Shown once, 7-day window. |
 | `remote_code_enc` | The code **their** router minted for us, in #247's envelope. Our dial has to put it on the wire, so it is encrypted rather than hashed — the same reason a server's engine key is. Never echoed back. |
 | `remote_instance_id`, `remote_public_key`, `verified_at` | What their side proved, and when. Empty while nothing is proved. |
@@ -124,7 +143,7 @@ server named after the handle and pointed at the peer's own HTTPS address, marke
 | Field | Value | Why |
 |---|---|---|
 | `name` | the peer's handle | The namespace root of every federated id, so it is never editable. `Peer.handle` owns the name; the server row holds a copy. |
-| `connect_mode`, `engine_url` | `direct` at `Peer.base_url` | The ordinary paths do the catalog work: the health cycle probes `GET /v1/models` through the same transport as any engine, and `proxy.discovery` writes the `ServerModel` rows from that answer. |
+| `connect_mode`, `engine_url` | `direct` at `Peer.base_url` | The ordinary paths do the catalog work: the health cycle probes through the same transport as any engine, and `proxy.discovery` writes the `ServerModel` rows from that answer. It asks the **catalog door** (§4.3) rather than `GET /v1/models`. |
 | `allow_nested_router` | on | #139 refuses a server whose engine fingerprints as another buncha.ai, because an *accidental* nesting stacks queues and doubles health checks. A peer is the deliberate case, and the namespacing that made #139 refuse is here the feature. |
 | `max_concurrent` | `0` (unlimited, #697) | This router cannot know a remote fleet's admission shape; inventing a cap would throttle another organisation's capacity on a guess. |
 | `residency_enabled` | off | #439's hold defends a prefix on this machine's economics. A remote router does its own residency, and a hold here defends nothing measurable. |
@@ -154,8 +173,23 @@ sharing, and the engine-key field, which is where a peer's operator pastes the *
 peer's router accepts**. It refuses three edits, because the peer row owns those facts: a rename (the
 name is the handle), a re-point (the address is `Peer.base_url`), and a delete (a lone tombstone would
 leave an `active` peer with no catalog, and the boot sweep would bring the row back). Each answers
-`409` naming the peer's own route (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), since
-stage 1 has no peers page in the UI yet.
+`409` naming the peer's own door (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), which the **Peers
+page** (§9, #1203) offers as buttons on that peer's card — so the refusal names where the act does
+belong, not only where it is refused.
+
+**The card says it before refusing (#1205).** Those `409`s were the only way to discover the boundary:
+`/servers` is where an operator goes to stop a machine, and a peer's row offered a Name box, an Engine
+URL box and a Delete button that all refused. A row carrying `Server.peer_id` is now marked **federated
+peer** at the head of the card — a link to `/peers`, the page that owns the relationship — and the
+three refused controls are absent: Name and Engine URL render read-only, each with the sentence naming
+who owns that value, and the action row says a federation is removed on `/peers` instead of offering a
+delete. Availability, the label, sharing, concurrency and the engine key stay live, because those
+writes do apply.
+
+The guards remain the enforcement, unchanged: a hand-crafted `POST /admin/api/v1/servers/{id}` still
+answers `409` on those three fields, and `POST /servers/{id}/roll-name` — the no-JavaScript rename that
+would roll any generated-looking name, including a handle like `run-otter` — now refuses a peer's row
+with the same sentence as the other two doors. Hiding a control is presentation; the door is the rule.
 
 The two address guards (#284, #289) visit a peer's row like any other direct row: an SSRF rule
 governs every dial, and federation is not an exemption.
@@ -173,7 +207,59 @@ peer exclusion on its admission note as `peer_unnamed` (#341), so "nothing has t
 that has it was not named" are distinguishable. Widening the bare-id case is #1179's decision, not a
 default.
 
-## 5. The address rules
+## 4.3 The catalog door: what a router hosts, not what it relays
+
+`GET /peering/v1/catalog` answers a verified peer with the models this router **hosts**. It exists
+because #1177 scope item 6 rules that federation depth is 1, and the obvious source for a peer's
+catalog broke that on the first commit that shipped a peer row: `GET /v1/models` lists what its caller
+may request, and on a router that includes what it federates from somewhere else. A pulling A would
+store B's `c-box/mistral`, present it as `b-handle/c-box/mistral`, and A's users would spend C's
+capacity through two queues neither operator agreed to.
+
+The door answers the hosted half only:
+
+* **Own machines.** The set is the inviting account's **own** hosted capacity: this router's admission
+  envelope (`authorized_servers`, sharing hours and an active owner included), then narrowed to
+  `Server.peer_id IS NULL` so what this router federates is not handed on, **and** to
+  `Server.owner_id` equal to the peer's inviter (#1196). That second narrowing is consent, not
+  tidiness: `authorized_servers` is a read rule and includes machines another owner set
+  `share_scope == all`, so answering a peer from the raw envelope would route someone else's hardware
+  for an outside router under a handle its owner never controlled — #141's rule that no surface widens
+  who may use another account's object, applied to an outbound federation. An account that wants its
+  machine federated invites the peer itself; borrowing a machine is not a licence to export it.
+* **No pools.** A virtual profile is a routing construct whose members this router chooses; handing it
+  to a peer would advertise an id whose machines the peer cannot see and whose queue the peer could
+  steer.
+* **The listing shape stays OpenAI's**, with `context_length`, `capabilities`, `architecture` and
+  `reasoning_levels` filled from the stored rows, so the pulling side parses it with the code it
+  already has and does not re-probe a box it has no engine to probe. `catalog_format:
+  "peer-catalog/1"` says which shape the body is.
+
+Who is answered is decided in `peering/catalog.py::hosted_catalog`, and every refusal there becomes an
+HTTP status in `peering/routes.py` and nothing else:
+
+| Answer | When |
+|---|---|
+| `200` | A live peer whose handshake proved this instance id, and whose signature matches its recorded key inside the 120-second window (§2.1). |
+| `401` | No headers, an instance id this router has never verified, a stale timestamp, or a bad signature. All four answer the **same sentence** (`catalog.CATALOG_UNAUTHENTICATED`), so the door cannot be used to enumerate who is peered: a caller that probes an instance id with a stale stamp learns nothing it did not already guess (§7's rule for an unknown code, applied to a read). Which of the three failed is the log's `peer_catalog_refused` reason, not the body — an operator debugging their own peer's clock still gets the answer, and a stranger does not. |
+| `409` | This router's operator has **paused** the peer. The caller is the peer itself, so it is told the relationship is closed rather than debugging a signature. |
+| `503` | This router has no identity row to sign with, which means its database predates the boot pass that mints one. |
+
+The pulling side reads the door for any row with `Server.peer_id`, and **refuses the probe** when the
+door does not answer: no model rows, and the health loop degrades the row the way it degrades a machine
+that stopped answering. There is no fallback to `GET /v1/models`, because the only easier answer is the
+wrong one — a peer behind the release that added the door federates nothing until it is upgraded, and
+`discovery_peer_catalog_refused` in the log says so with that remedy. A router with no identity row
+refuses before dialling at all (`discovery_peer_identity_missing`), rather than reading a peer's answer
+as if it were its own.
+
+The two halves of a pause are **not** symmetric, which one router cannot show: pausing *our* peer row
+switches our pseudo-server off and takes the federated ids off `GET /v1/models`, but it does not close
+*their* door — an operator-forced `POST /admin/api/v1/servers/{id}/refresh` still reads that catalog,
+because the `409` above belongs to the router whose own operator paused. The door closes when the other
+side pauses, and then the pulling side fails closed with `discovery_peer_catalog_refused` rather than
+falling back. `tests/test_peering_live_federation.py` measures both halves, on two routers that are each
+other's peers over TLS, together with §8's fingerprint cross-check and the depth-1 rule above.
 
 A peer base URL is an outbound address this router will dial, so it is judged by the same guard a
 direct-mode engine URL is (#284), not by a looser rule for a friendlier object:
@@ -196,6 +282,7 @@ Ownership is enforced owner-or-admin (#141), with the narrowing rule applied to 
 | Rename the label | yes | yes |
 | Pause | yes | **yes** — pausing narrows |
 | Resume | yes — and only for a peer whose identity is verified | **no** — resuming widens (#141) |
+| Undo a pause on a never-verified peer (`state: invited`) | yes — it re-opens the handshake, it does not complete one (#1204) | **no** — resuming widens (#141) |
 | Re-point `base_url` | yes | **no** — it decides where someone's traffic goes |
 | Mint or rotate the peering code | yes | **no** — #822: no surface mints a credential as another account |
 | Paste the code their router minted | yes | **no** — it decides who this router trusts |
@@ -210,7 +297,10 @@ another account.
 `state` carries one further rule: `active` is the handshake's state (§3), so a `PATCH` that sets it on a
 peer with no `verified_at` answers `400` and leaves the row where it was. An unverified peer stays
 `invited` or `paused` until someone runs the handshake — no edit can put it into the state the catalog
-trusts.
+trusts. A paused invite is therefore not a dead end, which it was before #1204: the handshake is refused
+while paused (`409`, §7) and `active` is refused without a proof, so the only exit was `DELETE`, taking
+the invite with it. `state: invited` is that exit — the row returns to the state the pause took it from,
+owner-only, and the handshake can run again once the other side is up.
 
 ## 7. The peering code
 
@@ -291,8 +381,12 @@ routes no inference.
 appears on both halves of the exchange: it is the value two operators read aloud to each other to confirm
 they are looking at the same box. Each reads their own side from `GET /admin/api/v1/peering/identity`
 (#1193) and the other side's from their peer's row — before that route the fingerprint of *this* router
-was reported on no surface here, so the comparison had one half. §2.2's rotation is how a fingerprint
-confirmed wrongly gets undone.
+was reported on no surface here, so the comparison had one half. On the console both halves are on one
+page: `/peers` prints this router's instance id and fingerprint under **This router's identity** and the
+peer's on its card (#1206), and the page takes the first from the same helper the route answers from, so
+the two surfaces cannot show two strings for one identity. A fingerprint confirmed wrongly is undone by
+rotating the key (§2.2) — which is not built yet (#1195), so until it is, this key cannot be changed and
+the comparison is the only protection there is.
 
 **Starting it from this side** is `POST /admin/api/v1/peers/{peer_id}/handshake`, owner-only. It needs the
 code that router minted for us, pasted with `POST /admin/api/v1/peers/{peer_id}/remote-code` and stored in
@@ -323,9 +417,31 @@ three values it answers are already sent to every router that completes a handsh
 from `/peers/{peer_id}` for the mechanical reason too — a literal under that prefix would meet the id
 parser.
 
+The same relationship is managed on the **`/peers` page** (#1203): one read and seven writes, posted to
+`/peers` and `/peers/{peer_id}[/state|/rotate-code|/remote-code|/handshake|/delete]`. The door's single
+`PATCH` becomes two posts here — `/peers/{id}` for the label and address, `/peers/{id}/state` for pause
+and resume — so a card has one button per act rather than a form that sends three fields. It is not a
+second implementation: both doors call the same functions in `admin/peering.py` (`invite_peer`,
+`edit_peer`, `rotate_code`, `accept_remote_code`, `begin_handshake`, `revoke_peer`), so a card cannot
+offer a write its own route refuses and the two surfaces cannot tell two stories about the same row —
+the rule #660 and #755 set for every other page. The page renders §6's asymmetry rather than
+re-deciding it: an administrator looking at somebody else's peer sees its state, its fingerprint and its
+owner, and is offered only Pause and *Remove peer*. Pause is on every card, verified or not, because
+holding an invite whose other side is down is a thing an operator does (§6); a paused card of their own
+offers Resume when the identity is proved and *Return to invited* when it is not (#1204). One read is not a
+card: **This router's identity** prints this box's instance id, key fingerprint and the moment it was
+minted, from `own_identity` — the same helper `GET /admin/api/v1/peering/identity` answers from — because
+§8's cross-check needs both fingerprints on screens and this is the page an operator is already reading
+them on (#1206). It carries no control: rotation is not built (#1195). The page is gated on a signed-in
+session like every other page, and a suspended account is refused all seven writes, as
+`require_active_account` refuses them on the door.
+
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
-bearer, gated by the peering code alone. `tests/route_census.py` carries both as deliberately public, each
-with the reason it is allowed to answer a stranger.
+bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:
+no bearer and no code, gated instead by the caller's instance signature, because a catalog is pulled on
+every health cycle while a peering code is spent on one handshake and expires (#1190). All three carry a
+credential the handler reads itself, so `tests/route_census.py` classes them as credential doors rather
+than as routes that may answer a stranger — each of them answers `401` to one.
 
 `PeerOut` answers two questions together: what this side **asked for** (handle, address, state) and what
 the other side has **proven** (instance id, public key, fingerprint, `verified_at`). A peer with nothing

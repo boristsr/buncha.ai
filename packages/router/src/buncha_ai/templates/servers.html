@@ -205,6 +205,13 @@
         {# #194: `owned` says whose operating detail this viewer may read (owner or admin);
            `mine` says whose machine it is, which is the only test that may turn it on. #}
         {% set mine = s.owner_id == user.id %}
+        {# #1205: the one fact that says this row is not a machine — `Server.peer_id` is set only by
+           the handshake and cleared only with the peer (`peering/catalog.py`). It is the test for
+           every difference on this card, because the three guards that refuse a rename, a re-point and
+           a delete read the same column: a card that offers a write its own door refuses is #1203's
+           defect class, and here the refusal is not even a `409` an operator can act on — the act
+           belongs to `/peers`. #}
+        {% set federated = s.peer_id is not none %}
         {% set server_models = models.get(s.id, []) %}
         {% set live_models = server_models | rejectattr('deleted_at') | list %}
         <div class="server-head">
@@ -237,6 +244,15 @@
              suspension apart from a broken engine. Named to its owner and to an admin only (#206's
              read rule): a grantee needs the fact that the route is parked, not somebody's username. #}
           {% if parked_owners.get(s.id) %}<span class="status status-offline" title="{% if mine or admin_view %}{% trans name=parked_owners.get(s.id) %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account, and it is theirs: '{{ name }}'.{% endtrans %}{% else %}{% trans %}the account that owns this server is deactivated, so nothing routes here — this row is unchanged, its agent stays connected, and its models stay listed. A request for a model hosted only on this server answers 403 owner_disabled rather than 503, because retrying cannot fix it. Only an administrator can reactivate the account.{% endtrans %}{% endif %}">{% trans %}owner deactivated{% endtrans %}</span>{% endif %}
+          {# #1205: a peer's catalog row used to read as an ordinary machine, so an operator browsing
+             /servers to stop a machine found a Delete button on it and learned the boundary by being
+             refused. Provenance is the fact this badge carries, and it is a link because the page that
+             owns the relationship is elsewhere: pausing, re-pointing and removing a federation are
+             `/peers` acts, and #206's read rule is untouched — a grantee sees this the same way they
+             see the status chip, since it names the row's kind rather than its owner's choices. #}
+          {% if federated %}
+            <a class="tag tag-federated" href="/peers" title="{% trans trimmed %}Federated: this row is not a machine on this box. It is the catalog of a peer — another buncha.ai that has proved its identity here — so its models are that router's hardware. Pause it, re-point it or remove the federation on the Peers page, which owns the relationship.{% endtrans %}">{% trans %}federated peer{% endtrans %}</a>
+          {% endif %}
           {# #98: mode badge — visible without expanding the settings form. #206: it is part of how
              the owner runs the engine, so a grantee does not get it (their stats row reads
              "not shown to you" for the same reason). #}
@@ -480,6 +496,18 @@
 
               <fieldset class="settings-group">
                 <legend>{% trans %}Identity{% endtrans %}</legend>
+                {% if federated %}
+                  {# #1205: the handle is printed, not edited. `Peer.handle` is the namespace root of
+                     every federated id and the guard on both doors refuses any change to this row's
+                     name, so a box here would be a control that cannot succeed — the same #671 shape an
+                     admin's foreign card uses for an engine URL: greyed rather than absent, so the
+                     prefix clients address is still readable and copyable. No dice: filling a box that
+                     cannot save would be worse than not offering it. #}
+                  <label>{% trans %}Name{% endtrans %}
+                    <input value="{{ s.name }}" disabled>
+                  </label>
+                  <small class="hint span-all">{% trans name=s.name %}This is the peer's handle, and the prefix of every federated model id a client sends: <code>{{ name }}/&lt;model&gt;</code>. The Peers page owns it.{% endtrans %}</small>
+                {% else %}
                 <label for="server-name-{{ s.id }}">{% trans %}Name{% endtrans %}
                   <input id="server-name-{{ s.id }}" name="name" value="{{ s.name }}"
                          maxlength="{{ MAX_NAME_LEN }}"
@@ -504,6 +532,7 @@
                   {% trans name=s.name %}This box is the server's <strong>public-id prefix</strong>. Renaming it changes every model id clients already have: <code>{{ name }}/&lt;model&gt;</code> becomes <code><span data-new-name>the new name</span>/&lt;model&gt;</code>. Request-log history keeps the id each request was made with. Save to apply it.{% endtrans %}
                 </p>
                 <small class="hint span-all">{% trans name=s.name %}Type any slug you like, or roll a generated name with <em>Regenerate name</em> above — this box is the server's public-id prefix, <code>{{ name }}/&lt;model&gt;</code>.{% endtrans %}</small>
+                {% endif %}
                 {# #207: the label is decoration, so it is editable without the slug rule and
                    without a uniqueness check — and changing it never re-numbers a public id. #346:
                    this box now has its own regenerate button. It used to have none, which left the name clients
@@ -580,9 +609,21 @@
                      may not re-point someone else's engine, so the field is greyed rather than absent —
                      and it is never submitted, because `full_settings` above is what makes the handler
                      read this value at all. #}
+                  {% if federated %}
+                    {# #1205: the address is `Peer.base_url`, and re-pointing a federation is the
+                       Peers page's act: an edit here would send that peer's traffic somewhere its own
+                       row does not say, and the next patch of the peer would move it back
+                       (`peering/catalog.py::sync_peer_server`). Read-only, for the same #671 reason as
+                       the name above — an operator has to be able to see where a row dials. #}
+                    <label>{% trans %}Engine URL{% endtrans %}
+                      <input value="{{ s.engine_url }}" disabled>
+                    </label>
+                    <small class="hint">{% trans trimmed %}This is the peer's own address. Re-point the federation on the Peers page: moving it from this card would put that peer's traffic somewhere its own row does not say.{% endtrans %}</small>
+                  {% else %}
                   <label>{% trans %}Engine URL{% endtrans %}
                     <input name="engine_url" value="{{ s.engine_url }}"{% if not mine %} disabled{% endif %}>
                   </label>
+                  {% endif %}
                   {# #284: the same sentence as the card's badge, where the URL is actually editable —
                      an operator who decides to move to https:// can do it from here. Amber, not an
                      error flash: plain HTTP to a public engine is a legitimate choice, so the panel
@@ -1028,7 +1069,11 @@
                   <button type="submit" class="btn-secondary">{% trans %}Regenerate token{% endtrans %}</button>
                 </form>
               {% endif %}
-              {% if is_generated_name(s.name) %}
+              {# #1205: `not federated` — that fallback *commits* a rename on click, and a peer's row
+                 has no name to rename: `POST /servers/{id}/roll-name` now refuses it the way the
+                 settings form and the REST door do. The shape test alone was not enough, because a
+                 handle someone chose can look generated — `run-otter` is both. #}
+              {% if is_generated_name(s.name) and not federated %}
                 {# #220: Regenerate without JavaScript. The dice above fills the Name box so the
                    public-id change is visible before saving; that needs JS, so this posts the
                    rename itself and the flash says what moved. ui.js removes this form once the
@@ -1043,11 +1088,21 @@
               {# #150: params are edited on their own page, but the way there is this card's action row. #}
               <a class="btn-secondary" href="/model-params?server={{ s.id }}"
                  title="{% trans trimmed %}Per-model generation defaults for this server's models: the router fills them into a request only where the request left the field unset.{% endtrans %}">{% trans %}Model params{% endtrans %}</a>
+              {% if federated %}
+                {# #1205: where the destructive act went, and where it lives instead. A peer's row is
+                   not the relationship: `DELETE /admin/api/v1/peers/{id}` tombstones this row with the
+                   peer, destroys both peering codes and releases the handle, which is why a lone delete
+                   is refused rather than merely discouraged (#1177 §4.1) — the boot sweep would open a
+                   catalog for the peer again. The sentence names that, so an operator who came here to
+                   remove a federation is not left hunting for a button that is gone without a reason. #}
+                <span class="muted server-delete-note">{% trans trimmed %}A federation is removed on the Peers page, which tombstones this row with the peer and frees its handle. Deleting the row alone would leave the peer and its peering codes standing, so the guard refuses it.{% endtrans %}</span>
+              {% else %}
               <form method="post" action="/servers/{{ s.id }}/delete" class="inline server-delete"
                     data-confirm="{% trans name=s.name %}Delete server {{ name }}? Its metrics and history are kept.{% endtrans %}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <button type="submit" class="btn-danger">{% trans %}Delete server{% endtrans %}</button>
               </form>
+              {% endif %}
             </div>
           {% else %}
             <p class="muted">{% trans %}Shared server — settings, sharing, and deletion are managed by its owner.{% endtrans %}</p>

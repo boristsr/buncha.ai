@@ -53,7 +53,7 @@ ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
 # Every page that renders an admin UI, by the path a signed-in operator uses.
 PAGES = [
     "/", "/analytics", "/servers", "/models", "/requests", "/model-costs", "/virtual",
-    "/keys", "/tokens", "/settings", "/users", "/profile", "/model-params",
+    "/keys", "/tokens", "/settings", "/users", "/profile", "/model-params", "/peers",
 ]
 # The pages whose content is a table — the columns #219 says nobody could read on touch.
 TABLE_PAGES = ["/", "/analytics", "/servers", "/models", "/requests", "/model-costs",

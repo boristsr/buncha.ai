@@ -164,12 +164,27 @@ async def claim_worker_lease(
                 worker_id=worker_id, stale_after_s=stale_after_s, now=now, pid=pid,
                 hostname=hostname,
             )
+        # #1176 item 7: this sentence is the only place a second process learns *why* it is refused, and
+        # the reason is a moving list. Stage 1's leases and stage 2's settings stamp have already made
+        # part of the old list true, so a refusal that only says "one worker" now under-states what a
+        # worker shares — and an operator who reads the shared half as a licence to lift
+        # `uvicorn --workers` gets N queues, N slot counters and N times `max_concurrent` on one engine.
+        # Both halves are therefore stated here, with the full inventory in the document it points at.
         raise WorkerAlreadyRunningError(
             "This router supports one worker process per database: another worker is already "
             f"running ({_describe_holder(holder)}). Stop the other process — do not launch with "
             "uvicorn --workers / gunicorn pre-fork or run a second replica against the same "
             f"database. If that process crashed, its lease expires after {stale_after_s:g} s and "
-            "this worker can start then. See docs/deployment.md § Multi-worker deployments."
+            "this worker can start then. "
+            "What #1176 shares across workers today: the worker registry, one leader lease per fleet "
+            "loop (health, metrics, retention, notify, engine-keys, prewarm run in exactly one "
+            "worker), the settings document (a Save reaches every worker within 2 s), and #839's stamp "
+            "on admission's cached read-set. "
+            "What it does not share, and why this refusal stays: the fleet-wide queue and the slot "
+            "counters, so N workers would admit N × max_concurrent on one engine; the single-model "
+            "gate; warmth and residency; conversation and route-gap memory; connection pins' write "
+            "buffers; the per-process guard and limiter windows; and a tunnel agent's connection. "
+            "Full inventory: docs/deployment.md § Multi-worker deployments are refused at startup."
         )
 
 

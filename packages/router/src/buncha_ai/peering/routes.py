@@ -1,30 +1,39 @@
 """The door a peer's router dials: `/peering/v1` (#1177 stage 1).
 
-This is the only public peering surface, and it is public in the narrow sense: no admin bearer, no session
-cookie, no client key. The credential is the peering code the inviting router minted and showed once, so
-the two operators exchange a value out of band and their routers do the proving. Nothing on this door
-reads or writes anything beyond the one peer row that code belongs to, and it routes no inference — the
-catalog that would make a peer's models reachable is the next commit.
+This is the only public peering surface, and it is public in the narrow sense: no admin bearer, no
+session cookie, no client key. The handshake routes carry the peering code the inviting router minted
+and showed once, so the two operators exchange a value out of band and their routers do the proving;
+the catalog read carries the caller's **instance identity** instead, because a read happens on every
+health cycle and the peering code is a handshake credential that expires (#1190). Nothing here reads
+or writes beyond the one peer row the credential belongs to, and it routes no inference.
 
-The two routes are thin on purpose. `handshake.py` holds the rules (which code is usable, what a nonce is
-worth, what has to be true before a row says `active`); a refusal raised there becomes an HTTP status here
-and nothing else decides policy. That split is what lets the same rules be driven from a test without a
-network, and later from the tunnel path (#1178) without a second handshake implementation.
+The routes are thin on purpose. `handshake.py` holds the exchange rules (which code is usable, what a
+nonce is worth, what has to be true before a row says `active`) and `catalog.py` holds the read's rules
+(who is answered, and which models are this router's own); a refusal raised in either becomes an HTTP
+status here and nothing else decides policy. That split is what lets the same rules be driven from a
+test without a network, and later from the tunnel path (#1178) without a second implementation.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..db import session_scope
 from ..schemas.peering import ChallengeIn, ChallengeOut, HandshakeIn, HandshakeReply
+from .catalog import (
+    CATALOG_INSTANCE_HEADER,
+    CATALOG_SIGNATURE_HEADER,
+    CATALOG_TIMESTAMP_HEADER,
+    PeerCatalogRefusal,
+    hosted_catalog,
+)
 from .handshake import CHALLENGE_TTL, HandshakeRefusal, accept_handshake, issue_challenge
 from .identity import challenge_message, key_fingerprint, sign_challenge
 
 router = APIRouter(prefix="/peering/v1", tags=["peering"])
 
 
-def _refuse(exc: HandshakeRefusal) -> HTTPException:
+def _refuse(exc: HandshakeRefusal | PeerCatalogRefusal) -> HTTPException:
     """The refusal a caller answers with, and the reason the log counts on.
 
     The reason code goes to the log rather than the body: a peer's router needs the sentence to show its
@@ -88,3 +97,27 @@ async def peer_handshake(
         signature=signature,
         verified=row.state.value == "active",
     )
+
+
+@router.get("/catalog")
+async def peer_catalog(
+    request: Request,
+    db: AsyncSession = Depends(session_scope),
+) -> dict:
+    """Answer a verified peer with the models this router **hosts**, and nothing it relays (#1190).
+
+    Read with the caller's instance identity in three headers, not with the peering code: the code is
+    spent on the handshake and expires, while a peer reads its catalog on every health cycle for as long
+    as the relationship lasts. `catalog.py::hosted_catalog` decides who is answered and what is in the
+    answer; the door's cost is one hash comparison and one ed25519 verify, the same budget §8 states for
+    the other routes here — no key derivation and no engine call.
+    """
+    try:
+        return await hosted_catalog(
+            db,
+            request.headers.get(CATALOG_INSTANCE_HEADER, ""),
+            request.headers.get(CATALOG_TIMESTAMP_HEADER, ""),
+            request.headers.get(CATALOG_SIGNATURE_HEADER, ""),
+        )
+    except PeerCatalogRefusal as exc:
+        raise _refuse(exc) from exc

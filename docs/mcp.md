@@ -19,15 +19,17 @@ lacked or what to send instead, rather than a bare code, while a genuine crash (
 reached) stays a generic message with its traceback on the server. The tools cover servers, models, model
 prices, generation defaults, client keys,
 admin API tokens, virtual pools, peer federation (#1201), and the whole-config document — **45 tools**.
-The client also makes
-one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). Users,
+The client also makes one non-tool call, `GET /me`, to pick the config route for the credential's role
+(#336). That answer is remembered for the standalone package, whose credential cannot change
+mid-process; the router-hosted `/mcp` re-reads it on every config call, because one client there answers
+every caller (#1218). Users,
 pending sign-ups, invite codes, analytics, and the engine-key and session-epoch levers have no tool; use
 REST. Runtime settings and capability declarations/overlays round-trip through `export_config` /
 `import_config` (#297).
 
 ## On the router itself: `/mcp` (#1160)
 
-The router serves these same **44 tools at `/mcp` on its own port**, so a harness points at the instance
+The router serves these same **45 tools at `/mcp` on its own port**, so a harness points at the instance
 it already knows. One credential: the caller presents the router's own **admin API token**, and every
 tool is answered by this router's own routes **as that account** — the REST call is handed to the same
 ASGI app in process, with the caller's bearer and Host re-attached.
@@ -47,11 +49,36 @@ What that shape decides:
   self-only mint (#822), shown-once secrets (#431), the private-engine guard (#277): enforced by the
   routes, once, with no second policy here that could drift or be looser. Mint the token for a dedicated
   **operator** account and the endpoint grants exactly what that token grants, no more.
+* **The config route is chosen per call, not per process.** `RouterClient` remembers whether a credential
+  is an administrator's, to pick between `/config` and `/config/account` (#336) — right for the standalone
+  package, where one process holds one token for its whole life. Here one client answers every caller, so a
+  remembered role was whichever caller asked first: an admin's export came back `scoped` with no
+  `settings`, and an ordinary account's came back the admin route's `403` (#1218). The endpoint therefore
+  builds its client with `cache_role=False`, and the role comes from `GET /me` for the bearer on that
+  request — one in-process call per config tool, cheaper than holding a role cache keyed by somebody's
+  credential for the process's lifetime.
 * **The door is `get_current_user`** (`auth/deps.py`), the dependency the REST routes run, so token
   expiry (#60), the password-change retirement (#347), and the deleted-account rule (#292) apply. A
   session **cookie does not open `/mcp`** — only `Authorization: Bearer …` is read, so a page the
-  operator is browsing cannot become the credential an agent's tools act on. A request with no bearer,
-  or with one this router does not accept, gets `401` naming how to mint a token.
+  operator is browsing cannot become the credential an agent's tools act on. A **client key (`sk-lr-…`)
+  does not either**: it authenticates inference on `/v1` and has no `AdminApiToken` row behind it, so
+  inference does not buy configuration (#1214). A request with no bearer, or with one this router does not
+  accept, gets `401` naming how to mint a token; a token **retired by a password change** gets #347's own
+  sentence instead, because the caller holds a credential that exists and the actionable answer is
+  re-mint. An **expired** token is refused before `last_used_at` is written, so a credential that never
+  authenticated gains no use in its history. A **suspended** account keeps its reads here (#292): only
+  `deleted_at` means credential-inert, and checking `is_active` at this door would lock a suspended
+  operator out of the panel they need to read.
+* **Identity is in the header, never in an argument.** No published schema takes `token`,
+  `authorization`, `bearer`, `api_key`, `password`, `user_id`, `username`, `owner_id` or a cousin of
+  those (#1214): the bearer on the request is the only thing that names an account, so a tool call cannot
+  ask to be somebody else. That is the rule FastAPI 0.169's built-in `app.mcp()` gets wrong by default —
+  its own docs say a parameter declared with `Depends()` is published as an argument the client can
+  supply, and global dependencies do not apply to MCP tools — so the suite checks every published schema
+  for those names, and that a call putting another account's id in `arguments` still answers `404`.
+* **Two callers in flight do not cross.** `CURRENT_CALLER` is set for one request and reset when that
+  request ends, which is what stateless mode is for: four calls gathered at once with two tokens each are
+  answered as their own accounts, a fact no sequential test can prove.
 * **`POST` is the only verb.** Stateless mode gives a server-to-client request nowhere to land, so a GET
   would hold open a stream this router can never fill, and DELETE ends a session id the endpoint never
   issues; both are refused by the route, before any credential check or task is spent.
@@ -321,7 +348,8 @@ The tools wrap these admin endpoint groups, which scripts can also call directly
 - `GET` and `POST /admin/api/v1/config` — whole-config document with `?format=yaml`,
   `?acknowledge_posture=true`, `?restore=true`; admin-only on the route.
 - `GET` and `POST /admin/api/v1/config/account` — one account's rows (#336), no `settings`, no
-  `restore`. The MCP tools pick the route once from `GET /me` and report `scoped`.
+  `restore`. The MCP tools pick the route from `GET /me` and report `scoped` — once per credential in the
+  standalone package, and on every config call at `/mcp`, where one client answers every caller (#1218).
 
 ## Tests
 
@@ -330,8 +358,13 @@ lifecycle, config export/import counters, restore, scoped routes, price tools, g
 client keys, admin tokens, and virtual pools). See `tests/test_config_scoped.py` for scoped config
 tests.
 
-`tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's three refusals (no
-bearer, a token with no account behind it, a session cookie), `initialize` and `tools/list` over the
-streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows
-and not another account's, `POST` as the only verb, and the session manager across a nested startup and
-a restart of the same process.
+`tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's refusals — no bearer,
+a token with no account behind it, a session cookie, a client key, an expired token that also gains no
+`last_used_at`, a token retired by a password change answered with #347's sentence, and a deleted account,
+while a suspended one keeps its reads (#1214). It also pins `initialize` and `tools/list` over the
+streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows and
+not another account's, that no published schema carries an identity argument and a call sending one is
+still answered `404`, that a refused write leaves the foreign row live, four concurrent callers scoped to
+their own accounts (#1214), the config route re-read per caller so admin-first, ordinary-second and
+admin-third cannot poison each other (#1218), `POST` as the only verb, and the session manager across a
+nested startup and a restart of the same process.
