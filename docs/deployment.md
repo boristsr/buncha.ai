@@ -919,6 +919,13 @@ exits before `/readyz` becomes ready or any background loop starts. A singleton 
 deleted on clean shutdown. A crashed worker's heartbeat goes stale after 30 s and the next start may
 take over. There is no override.
 
+The refusal sentence names **both** halves of the reason, because the reason is a moving list (#1176
+item 7): what #1176 has already shared across workers — the registry, the six fleet-loop leases, the
+settings stamp, #839's admission-cache stamp — and what still forces one worker, which is the list below.
+An operator who read only the first half would lift `uvicorn --workers` and get N queues, N slot counters
+and N × `max_concurrent` on one engine; one who read only the second would keep waiting on work that is
+already done. `tests/test_worker_lease.py` fails if the sentence stops naming both.
+
 What breaks under N workers:
 
 * **Settings reach every worker within one tick (#1176 stage 2).** A saved setting or credential used to
@@ -955,11 +962,13 @@ What breaks under N workers:
   one; `:memory:` is a different empty database in each process.
 
 Keep one replica and use a front proxy or a single process for throughput; Path B/C multi-worker work
-is #1176, whose stage 1 has landed: a `workernode` registry naming every live process and a
+is #1176, whose first two stages have landed: a `workernode` registry naming every live process, a
 `leaderlease` row per fleet loop (`health`, `metrics`, `retention`, `notify`, `engine-keys`, `prewarm`),
-so those six run in exactly one worker however many are live, and `GET /admin/api/v1/workers` shows both
-(`docs/admin-api.md` § *Which workers are serving*). The guards and admission state above are why the
-boot refusal stays until that ticket's later stages give them a shared home. Two caches are bounded across
+so those six run in exactly one worker however many are live, and a `settingsepoch` stamp every worker
+follows on its own 2 s tick, so a Save is the settings of every worker and not only of the one that took
+the POST. `GET /admin/api/v1/workers` shows all of it (`docs/admin-api.md` § *Which workers are serving*).
+The guards and admission state above are why the boot refusal stays until that ticket's later stages give
+them a shared home. Two caches are bounded across
 processes already: admission's read-set since #839 (a `cacheepoch` row bumps in the same transaction and
 admission reads it before using a cached entry), and the settings object since #1176 stage 2
 (`settingsepoch` bumps the same way, and each worker's 2 s tick re-reads the document from it —
