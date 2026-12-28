@@ -37,6 +37,25 @@ class ConnectMode(str, enum.Enum):
     direct = "direct"
 
 
+class PeerState(str, enum.Enum):
+    """How far a federation with another router has got (#1177 stage 1).
+
+    ``invited`` — this side wrote the row and minted a peering code; the other router has not
+    proven itself, so nothing about its catalog is trusted yet.
+    ``pending`` — a handshake is under way: the challenge was issued, its signature has not been
+    verified. Separated from ``invited`` because an operator asking "did their router call me back?"
+    needs a third answer, not a guess between "no" and "halfway".
+    ``active`` — identity verified and the peer's catalog is being kept.
+    ``paused`` — an operator stopped federating with it without deleting the row, its peering code
+    or the key it proved. Same shape as a disabled server (#33): a cause the operator can undo.
+    """
+
+    invited = "invited"
+    pending = "pending"
+    active = "active"
+    paused = "paused"
+
+
 class ServerStatus(str, enum.Enum):
     offline = "offline"
     online = "online"
@@ -435,6 +454,97 @@ class Server(SQLModel, table=True):
     # Soft-delete tombstone (§16.8): keep the row + ServerMetrics so request/metric
     # history stays attributed. Secrets (tunnel token, upstream key) and the engine URL
     # are wiped on tombstone; the friendly name is kept.
+    deleted_at: datetime | None = Field(default=None, index=True)
+
+
+class Peer(SQLModel, table=True):
+    """Another router this one federates models with (#1177 stage 1).
+
+    A peer is a relationship, not a machine. This row is the only place both halves of it live: the
+    **handle** that namespaces every federated model id (``<handle>/<model>``), the identity the other
+    side proved, and — from the handshake commit onward — the pseudo-server its catalog is ingested
+    into and the tenant account its traffic arrives under.
+
+    The handle is owned *here*, and mirrored into the pseudo-server's ``Server.name``. That mirroring
+    is why a peer's pseudo-server name is never editable: two spellings of one namespace root would
+    resolve differently on the wire, and #129 §2.1's recommended storage is one owner per name rather
+    than two rows hoping to agree. The database enforces the collision with the fleet: creating the
+    pseudo-server puts the handle into ``server``'s active-name index, so a live server that already
+    answers to that name refuses the peer the same way it refuses a duplicate registration.
+
+    Identity is **stored, not asserted**. #129 §2.1 refuses a bare UUID claim — anyone can say they are
+    instance ``X`` — so what lands here is the public key a signed challenge was verified against, and
+    the instance id that signature covered. "One physical box is one peer" is then a database rule: the
+    partial unique index below refuses a second live row on the same verified instance, however many
+    handles someone points at it.
+
+    Stage 1 writes rows in ``invited`` state only: the peering code exists so the other side has
+    something to dial in with, and nothing here is trusted until its handshake lands.
+    """
+
+    __tablename__ = "peer"
+    __table_args__ = (
+        # The same active-scoped pair #1015 rules for account names (#677): the folded index refuses a
+        # second live case variant under a concurrent create, and the byte-exact one backstops it. A
+        # tombstoned handle is released, exactly as a deleted server releases its name.
+        Index(
+            "ix_peer_handle_active", "handle", unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+        Index(
+            "ix_peer_handle_fold_active", func.lower(column("handle")), unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+        ),
+        # One verified remote instance per live peer (#129 §2.1). Unverified rows carry NULL, which a
+        # unique index treats as distinct, so N invites can be open at once while no two of them may
+        # finish as the same box.
+        Index(
+            "ix_peer_instance_active", "remote_instance_id", unique=True,
+            sqlite_where=text("deleted_at IS NULL AND remote_instance_id IS NOT NULL"),
+        ),
+    )
+    id: int | None = Field(default=None, primary_key=True)
+    # The account that owns this peering. Every peer has an owner because the handle it reserves is a
+    # claim on the shared prefix namespace, and #141's owner-or-admin rule is what decides who may
+    # change it; the remote side gets its own synthetic tenant account at the handshake (#129 §3),
+    # which is a *different* account and deliberately not this one.
+    owner_id: int = Field(foreign_key="user.id", index=True)
+    handle: str
+    # Free-text label (#207's precedent): decoration beside the handle, never an addressing key.
+    display_name: str | None = None
+    # The peer's own public base URL, validated at save by the same SSRF guard a direct-mode server
+    # passes (#284) and restricted to `https` (#1177: direct HTTPS only, no NAT traversal — #1178).
+    base_url: str
+    state: PeerState = PeerState.invited
+    # SHA-256 of the peering code, shown once at create and never re-readable (#325's precedent: a
+    # credential that is hashed cannot leak through a page or an export). Rotating replaces the hash.
+    peering_code_hash: str | None = Field(default=None, unique=True, index=True, repr=False)
+    peering_code_expires_at: datetime | None = None
+    # The code *their* router minted for us, in #247's envelope rather than hashed. Hashing is right for
+    # a credential this router only checks — ours — and wrong for one it has to put on the wire, which is
+    # the same reason a server's engine key is encrypted and not digested. It joins the rotation census
+    # beside the identity key for that reason (#325's rule that the census covers every secret held).
+    remote_code_enc: str | None = Field(default=None, repr=False)
+    # The three columns the handshake fills. Empty means "not verified": no catalog, no pseudo-server,
+    # and no traffic, so a half-finished peering cannot route.
+    remote_instance_id: str | None = None
+    # The peer's ed25519 public key, base64. Public by nature, so it is stored in the clear: showing
+    # an operator which key their signature verified against must not need a decryption.
+    remote_public_key: str | None = None
+    verified_at: datetime | None = None
+    # The freshness anchor this router issued to that peer, and when (#1177 stage 1, part 2). Stored
+    # rather than kept in process memory because a peer's answer may reach any worker (#1176): a nonce
+    # held in one worker's dict is a refusal for a peer whose router was answered by another. Cleared
+    # when the answer verifies, so a nonce is spent and a re-handshake needs a fresh challenge.
+    challenge_nonce: str | None = Field(default=None, repr=False)
+    challenge_issued_at: datetime | None = None
+    # Why the last handshake failed, in the words the refusal used. An operator staring at a peer that
+    # has stayed `invited` needs the reason, and their router will not say it on our screen.
+    last_error: str | None = None
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime | None = None
+    # Tombstone (§16.8's rule): the row stays so a request log can still attribute federated traffic to
+    # the peer it came from, and the handle becomes reusable.
     deleted_at: datetime | None = Field(default=None, index=True)
 
 
@@ -1876,6 +1986,36 @@ class SessionEpoch(SQLModel, table=True):
     # no-op while any change to the variable signs everyone out.
     env_value: str | None = None
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+class InstanceIdentity(SQLModel, table=True):
+    """This router's own identity: an instance UUID and the ed25519 key that proves it (#1177 stage 1).
+
+    One row, always, minted at boot by `peering.identity.ensure_instance_identity`. It sits beside
+    `SessionEpoch` because it is the same kind of object — a fact about this instance that no reset of
+    the settings may erase — and for the same reason it is not a `Setting` row: `reset_runtime_settings()`
+    deletes every setting, and a router that lost its identity mid-life would silently become a *new*
+    peer to anyone who had already verified it.
+
+    The private half is stored in #247's envelope, which is what makes the rotation census in
+    `engine_key_migration.py` a true statement about every secret this router holds rather than one
+    with a row quietly left out. `public_key` is in the clear on purpose: it is public, and showing an
+    operator the fingerprint their peer verified must not need a decryption.
+
+    Revoking an identity means rotating the key — nothing here deletes the row, because a missing row
+    would mint a fresh identity on the next boot and every peer would read this instance as someone
+    else.
+    """
+
+    __tablename__ = "instanceidentity"
+    id: int = Field(default=1, primary_key=True)
+    instance_id: str = Field(unique=True)
+    public_key: str
+    private_key_enc: str = Field(repr=False)
+    created_at: datetime = Field(default_factory=utcnow)
+    # When the key was rotated, as distinct from when the instance was created: an operator asking
+    # "has this box's identity changed?" needs both answers, and one timestamp cannot carry them.
+    rotated_at: datetime | None = None
 
 
 class WorkerLease(SQLModel, table=True):

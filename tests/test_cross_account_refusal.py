@@ -37,6 +37,8 @@ from buncha_ai.models import (
     InviteCode,
     KeyPriority,
     NotifyChannel,
+    Peer,
+    PeerState,
     PendingSignup,
     RequestLog,
     Server,
@@ -50,6 +52,7 @@ from buncha_ai.models import (
     utcnow,
 )
 from buncha_ai.names import suggested_server_name
+from buncha_ai.peering.identity import ensure_instance_identity
 from buncha_ai.security import hash_password
 from cross_account_sweep import SWEEP
 
@@ -76,6 +79,7 @@ PARAMS: dict[str, str] = {
     "{key}": "setting_key",
     "{entry_id}": "blacklist_entry",
     "{channel_id}": "channel",
+    "{peer_id}": "peer",
 }
 
 
@@ -105,6 +109,11 @@ def _fixture() -> dict[str, object]:
     instructions print the tunnel token), so it is the row worth proving a stranger cannot read.
     """
     owner_id, stranger_id = _ensure_accounts()
+    # A booted router has an instance identity (#1177 stage 1), so the sweep drives that fact too:
+    # without it the owner's handshake row answers 503 "not minted yet", which is a statement about our
+    # boot state rather than about who may dial. Minting it here keeps that row's answer the one the
+    # route gives a real invite — "paste the code their router minted first".
+    asyncio.run(ensure_instance_identity())
     tag = uuid.uuid4().hex[:8]
 
     async def _go() -> dict[str, object]:
@@ -178,6 +187,12 @@ def _fixture() -> dict[str, object]:
             s.add(NotifyChannel(user_id=owner_id, provider="gotify", label="fixture",
                                 target_enc=encrypt_credential("http://127.0.0.1:9"),
                                 token_enc=encrypt_credential("fixture-app-token")))
+            # #1177 stage 1's peer invite. Its peering code is a shown-once credential, so the stranger
+            # must not read the row nor mint a replacement (#822), and the handle is a claim on the
+            # shared prefix namespace the stranger cannot take over.
+            s.add(Peer(owner_id=owner_id, handle=f"peer{tag}", base_url="https://127.0.0.1:8443",
+                       state=PeerState.invited, peering_code_hash=hash_token(f"peer-code-{tag}"),
+                       peering_code_expires_at=utcnow() + timedelta(days=1)))
             await s.commit()
             key = (await s.exec(select(ClientKey).where(ClientKey.name == f"key{tag}"))).first()
             token = (await s.exec(select(AdminApiToken).where(AdminApiToken.name == f"token{tag}"))).first()
@@ -197,6 +212,7 @@ def _fixture() -> dict[str, object]:
                 UserBlacklist.user_id == owner_id, UserBlacklist.server_id == server.id))).first()
             channel = (await s.exec(select(NotifyChannel).where(
                 NotifyChannel.user_id == owner_id))).first()
+            peer = (await s.exec(select(Peer).where(Peer.handle == f"peer{tag}"))).first()
             return {"server": server.id, "doomed": doomed_row.id, "server_name": name,
                     "engine_url": ENGINE_URL, "model": models["alpha"].id,
                     "copy_src": models["beta"].id, "gamma_name": "gamma",
@@ -209,7 +225,7 @@ def _fixture() -> dict[str, object]:
                     "page_profile_name": f"ppool{tag}",
                     "pending": pending.id, "invite": invite.code, "setting_key": "queue_wait_timeout_s",
                     "stranger": stranger_id, "owner": owner_id, "tag": tag,
-                    "blacklist_entry": blacklist.id, "channel": channel.id}
+                    "blacklist_entry": blacklist.id, "channel": channel.id, "peer": peer.id}
 
     return asyncio.run(_go())
 
@@ -239,6 +255,10 @@ WATCHED: dict[str, tuple[str, ...]] = {
     "blacklist_entry": (None,),
     # #683's channel, watched the same way: a stranger's refused delete must leave the row standing.
     "channel": (None,),
+    # #1177's peer invite. `peering_code_hash` is watched because minting a code for someone else's
+    # peer is the failure #822 refuses: a stranger's rotated code would let their router finish the
+    # handshake as this account's peer.
+    "peer": ("handle", "display_name", "base_url", "state", "peering_code_hash", "deleted_at"),
 }
 
 
@@ -258,7 +278,8 @@ def _read(ids: dict) -> dict:
                          "token": AdminApiToken, "page_token": AdminApiToken,
                          "profile": VirtualProfile, "page_profile": VirtualProfile,
                          "model": ServerModel, "page_model": ServerModel,
-                         "blacklist_entry": UserBlacklist, "channel": NotifyChannel}[key]
+                         "blacklist_entry": UserBlacklist, "channel": NotifyChannel,
+                         "peer": Peer}[key]
                 rows[key] = await s.get(model, row_id) if row_id is not None else None
             rows["edits"] = list((await s.exec(
                 select(ServerEdit).where(ServerEdit.server_id == ids["server"]))).all())

@@ -87,6 +87,13 @@ development guide: [`docs/development.md`](docs/development.md).
    reporter's own wording verbatim beside your rendering, never translate a backquoted literal, a refusal
    code, a model id or a credential, and never invent target-language wording for an English issue: English
    is the source of truth (#353). `python -m scripts.locale.terminology --print zh-Hans` prints the table.
+14. **Peering with another router:** [`docs/peering.md`](docs/peering.md) — what stage 1 (#1177) builds
+   and what it deliberately does not: identity is an ed25519 key rather than a claimed instance UUID
+   (#129 §2.1), a peer is a relationship and not a server, the handle is a claim on the shared prefix
+   namespace (#207), the door a peer's router dials is `/peering/v1` and carries the peering code rather
+   than any bearer credential (#1177 §8), and every peer must answer at a plain HTTPS URL because NAT
+   traversal is #1178's and scheduling honesty for a remote queue is #1179's. Read it before changing
+   `peering/` or `admin/peering.py`.
 
 ## Intent, and where it lives
 

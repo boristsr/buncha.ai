@@ -32,6 +32,7 @@ from .admin import model_capacity as admin_model_capacity
 from .admin import model_costs as admin_model_costs
 from .admin import model_params as admin_model_params
 from .admin import models_catalog as admin_models
+from .admin import peering as admin_peering
 from .admin import servers as admin_servers
 from .admin import users as admin_users
 from .admin import virtual as admin_virtual
@@ -56,6 +57,8 @@ from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
 from .notify.restart import snapshot_fleet_at_start
+from .peering import routes as peering_door
+from .peering.identity import ensure_instance_identity
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
 from .proxy.admission_cache import clear as clear_admission_cache
@@ -197,6 +200,12 @@ async def lifespan(app: FastAPI):
         # `create_all` has the table and no row, and an absent row is read as "trust nothing",
         # which is correct but misses every admission cache for the life of the instance.
         await ensure_shared_epoch_row(session)
+
+    # Peering identity (#1177 stage 1): mint this instance's UUID and ed25519 keypair on first boot.
+    # Before the worker lease, and before any invite can be answered, because the identity is what a
+    # handshake replies with — a router that minted it lazily inside a handshake would date its own
+    # identity from someone else's request.
+    await ensure_instance_identity()
 
     # Gotify provider (#111, #325): always on the bus, deciding per send whether it has a URL and a
     # token to use — so setting either on the Settings page takes effect on the next event instead of
@@ -567,6 +576,8 @@ def create_app() -> FastAPI:
     app.include_router(admin_model_params.router)  # per-model generation defaults (#150)
     app.include_router(admin_model_capabilities.router)  # declared capability tags (#64)
     app.include_router(admin_analytics.router)
+    app.include_router(peering_door.router)  # the door a peer's router dials (#1177 stage 1)
+    app.include_router(admin_peering.router)  # peer federation (#1177 stage 1)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():
