@@ -216,12 +216,13 @@ wheels = [
 
 [[package]]
 name = "buncha-ai"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/router" }
 dependencies = [
     { name = "aiosqlite" },
     { name = "alembic" },
     { name = "babel" },
+    { name = "buncha-ai-mcp" },
     { name = "cryptography" },
     { name = "email-validator" },
     { name = "fastapi" },
@@ -250,6 +251,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "alembic", specifier = ">=1.14" },
     { name = "babel", specifier = ">=2.16" },
+    { name = "buncha-ai-mcp", editable = "packages/mcp" },
     { name = "cryptography", specifier = ">=43" },
     { name = "email-validator", specifier = ">=2.2" },
     { name = "fastapi", specifier = ">=0.115" },
@@ -275,7 +277,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-cli"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/cli" }
 dependencies = [
     { name = "buncha-ai-mcp" },
@@ -290,7 +292,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-mcp"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/mcp" }
 dependencies = [
     { name = "httpx" },
@@ -305,7 +307,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/tunnel" }
 dependencies = [
     { name = "httpx" },
@@ -326,7 +328,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-workspace"
-version = "0.2.0"
+version = "0.2.1"
 source = { virtual = "." }
 dependencies = [
     { name = "buncha-ai" },

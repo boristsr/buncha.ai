@@ -12,7 +12,7 @@ with priorities and pooling built for friends and groups to share hardware.**
 - Virtual models: pool models and servers under one name so apps go to whatever is available
 - Powerful web UI: configure it all, usage analytics, leaderboards and more
 - User management: signup controls, invite codes, admin approval
-- Configure it with agents: a REST API, an MCP server, and a CLI (`buncha`)
+- Configure it with agents: a REST API, an MCP server at `/mcp`, and a CLI (`buncha`)
 - Up to 6× faster multi-agent workflows on single-concurrency servers
 - Owner Priority: your servers serve you first, you only share idle capacity
 - Key Priorities: background jobs don't starve your agents or chat bots
@@ -97,9 +97,12 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   codes are single-use by default (`max_uses = 1`) and can be created with more uses and a campaign
   name.
 - Full REST admin API (`/admin/api/v1`), JSON/YAML config export and import, first-boot seeding from
-  `config.yaml`, a bundled **MCP server** that exposes the admin API as agent tools
-  ([`docs/mcp.md`](docs/mcp.md)), and a **`buncha` command line** you install on your own machine to
-  sign in, manage keys and API tokens, and launch OpenCode, Pi or Codex against the router
+  `config.yaml`, and a bundled **MCP server** that exposes the admin API as agent tools
+  ([`docs/mcp.md`](docs/mcp.md)). The router serves those tools on its own port at **`/mcp`** (#1160),
+  authenticated with the caller's own admin API token, so a harness points at the instance it already
+  knows; the standalone `buncha-ai-mcp` process stays available when you want a separate MCP port and
+  inbound token (#272). A **`buncha` command line** installs on your own machine to sign in, manage
+  keys and API tokens, and launch OpenCode, Pi or Codex against the router
   ([`docs/cli.md`](docs/cli.md)).
 
 **Security and hygiene**

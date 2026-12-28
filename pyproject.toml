@@ -1,6 +1,6 @@
 [project]
 name = "buncha-ai-workspace"
-version = "0.2.0"
+version = "0.2.1"
 description = "Priority-aware, OpenAI-compatible LLM inference router (uv workspace root)."
 # AGPL-3.0-only (#1148): copyleft, and the network-use clause (§13) means a modified version offered
 # over a network must give its users the source. "only", not "or-later", so the terms are fixed at v3

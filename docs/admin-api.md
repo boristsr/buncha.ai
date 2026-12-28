@@ -30,7 +30,10 @@ The admin API answers errors as `{"detail": "..."}`, never the OpenAI envelope.
 
 If you would rather drive the router through **MCP tools** than raw HTTP calls, the router
 also ships an [MCP server](mcp.md) that wraps this exact API as agent tools — see
-[docs/mcp.md](mcp.md).
+[docs/mcp.md](mcp.md). It is served on this same port at **`POST /mcp`** (#1160) with the bearer this
+API takes, so a tool call is answered by the routes below as the caller's own account. `/mcp` is
+deliberately **not** in `/openapi.json`: it is not a REST route, and an agent that wants the tool list
+asks the server itself with `tools/list`.
 
 ---
 
@@ -1286,6 +1289,8 @@ account may use: `GET /admin/api/v1/config/account`,
 
 **Which build is answering** (admin only, #464) — `GET /admin/api/v1/build`.
 
+**Which workers are serving** (admin only, #1176) — `GET /admin/api/v1/workers`.
+
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
   full `sk-lr-…` secret, shown once). `privacy_mode` is a routing envelope: the key resolves **every**
@@ -1865,7 +1870,7 @@ Both are scoped like server CRUD: an admin sees every server, a normal user only
 
 `GET /admin/api/v1/build` answers the question every other surface leaves open: **which build of this
 router is answering**. It exists because the question used to be unanswerable from outside the host.
-`/openapi.json` reports the product version, which sits at `0.2.0` across pushes because a
+`/openapi.json` reports the product version, which sits at `0.2.1` across pushes because a
 release number is not a revision; `/healthz` answers `{"status":"ok"}`; and the one place the revision
 did live was an OCI label readable by `docker image inspect` — on the host, which a Coolify container
 does not give anyone. Dating a deploy meant reading the request ledger sideways, looking for a field only
@@ -1925,6 +1930,42 @@ Where the stamp comes from, and how to write your own: `docs/deployment.md` § *
 A Change Request's "version the box answers now" line quotes `commit_display` (or `image_version`) from
 this route, not the tag the platform was told to pull — a tag is what was asked for, the stamp is what
 is serving.
+
+### Which workers are serving (`/workers`) — admin only (#1176)
+
+`GET /admin/api/v1/workers` answers the two questions a multi-worker deployment is built on, without a
+shell on the box: **which processes are live**, and **which of them is allowed to run each fleet loop**.
+
+```bash
+curl -s -H "Authorization: Bearer $ADMIN_TOKEN" "$BASE/admin/api/v1/workers"
+```
+
+```json
+{"workers": [{"worker_id": "6f1c…", "pid": 41, "hostname": "router", "started_at": "2026-12-27T20:11:04Z",
+  "heartbeat_at": "2026-12-27T20:19:46Z"}],
+ "live_workers": 1,
+ "leaders": [{"name": "health", "holder": "6f1c…", "pid": 41, "hostname": "router",
+   "acquired_at": "2026-12-27T20:11:04Z", "heartbeat_at": "2026-12-27T20:19:44Z", "leading": true}],
+ "multi_worker_supported": false}
+```
+
+- `workers` is the registry: one row per process still heartbeating, aged out after 30 s of silence so a
+  process killed without a shutdown stops being counted. `live_workers` is what every per-worker budget
+  divides by once multi-worker is supported; today it is 1 for any router that booted.
+- `leaders` has one row per fleet loop — `health`, `metrics`, `retention`, `notify`, `engine-keys`,
+  `prewarm` — naming the worker currently entitled to run it and whether that worker is still refreshing
+  its lease. `leading: false` means the holder's heartbeat has gone stale and the loop is up for grabs.
+  A loop that runs in *every* worker is #985 §2's duplication: N copies of each alert, N probes per
+  machine, and compaction contending with itself.
+- The request-log writer is deliberately absent from `leaders`. It drains this process's own queue, so
+  parking it behind a lease would strand rows no other worker can flush. The notification queue is
+  likewise still per-process, so a worker that is not leading `notify` queues events it cannot deliver
+  itself — #1176's later stages share that queue; the lease only stops a delivered event being delivered
+  twice.
+- `multi_worker_supported` is `false` while the singleton lease refuses a second process against this
+  database (`docs/deployment.md` § *Multi-worker deployments are refused at startup*). It is stated rather
+  than implied so a caller reading one leader row after a failed `uvicorn --workers 3` is told the second
+  worker never started, instead of being shown a coordination state that looks healthy.
 
 ### Analytics (`/analytics`)
 

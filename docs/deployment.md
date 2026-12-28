@@ -623,7 +623,7 @@ so the router needs no front end of its own — deploy the plain HTTP router and
    becomes the build machine on a host nobody can log into, for an architecture that may not match.
    Add the registry under **Deploy → Private Container Registry**: username = the GitHub account
    owning the package, password = a **classic** personal access token with only `read:packages`. Name
-   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.0`), never `latest`, and confirm §5
+   an **explicit version tag** (`ghcr.io/OWNER/buncha-ai:v0.2.1`), never `latest`, and confirm §5
    that the registry has that tag. A token that cannot see a private package yields `unauthorized`,
    surfacing as a deploy that never starts.
 2. **Domain.** In *Domains*, add `https://router.example.com` and set **Internal port** to `8000`
@@ -904,10 +904,14 @@ What breaks under N workers:
 
 * **Settings and cached clients are per process.** A saved setting or credential takes effect only in
   the worker that handled the write; others keep stale values until restart.
-* **Background work runs N times.** Health checks, metrics snapshots, request-log writer, retention,
-  notification bus and pre-warm loop all repeat: alerts delivered N times, engines probed N times,
-  snapshots last-writer-wins; retention's `VACUUM`/checkpoint contends and can report
-  `database is locked`. Boot one-shots (bootstrap admin, config seed, schema check) repeat too.
+* **Background work would run N times — six of the seven loops are leader-guarded now (#1176 stage 1).**
+  Health checks, metrics snapshots, retention, the notification bus, the engine-key drain and pre-warm
+  each run only while their worker holds that loop's `leaderlease` row, so a second process cannot
+  deliver an alert twice, probe an engine twice, or contend with itself over `VACUUM`. The request-log
+  writer is deliberately not guarded: it drains this process's own queue, so parking it behind a lease
+  would strand rows no other worker can flush. The notification queue itself is still per-process, so
+  guarding its delivery is not the same as delivering a standby worker's queued events — that belongs
+  to a later stage of #1176. Boot one-shots (bootstrap admin, config seed, schema check) still repeat.
 * **Rate and security budgets multiply by N.** Failed sign-in, `/v1` limits, sign-up budgets,
   key-identify, password re-verification, notification storm limits, realtime socket caps and the
   Argon2 semaphore are per-process. Key-cache and parked-owner windows are per worker too.
@@ -920,9 +924,13 @@ What breaks under N workers:
   one; `:memory:` is a different empty database in each process.
 
 Keep one replica and use a front proxy or a single process for throughput; Path B/C multi-worker work
-is parked in #985. Admission's read-set cache is bounded across processes since #839 (a `cacheepoch`
-row bumps in the same transaction and admission reads it before using a cached entry); the guards
-above remain the reason one replica is supported.
+is #1176, whose stage 1 has landed: a `workernode` registry naming every live process and a
+`leaderlease` row per fleet loop (`health`, `metrics`, `retention`, `notify`, `engine-keys`, `prewarm`),
+so those six run in exactly one worker however many are live, and `GET /admin/api/v1/workers` shows both
+(`docs/admin-api.md` § *Which workers are serving*). The guards and admission state above are why the
+boot refusal stays until that ticket's later stages give them a shared home. Admission's read-set cache
+is bounded across processes since #839 (a `cacheepoch` row bumps in the same transaction and admission
+reads it before using a cached entry).
 
 **Upgrading onto the split secrets (#247)** changes no data: stored keys written before the split
 report the session-secret-derived key id and keep reading under it, and `sessionepoch` starts empty
@@ -1037,7 +1045,7 @@ Three surfaces answer "which build is this", and only one is specific:
 | Surface | What it says | Why |
 |---|---|---|
 | `GET /healthz`, `GET /readyz` | `{"status":"ok"}` / `{"status":"ready"}` — nothing else | an unauthenticated caller learns the router is up, not what is running |
-| `/openapi.json` → `info.version` | the **product** release number (`0.2.0`) | coarse on purpose: a schema version, not a revision |
+| `/openapi.json` → `info.version` | the **product** release number (`0.2.1`) | coarse on purpose: a schema version, not a revision |
 | `GET /admin/api/v1/build` | commit, image tag, Actions run, build time, and database Alembic revision | admin credential required |
 
 The split is deliberate: a public build string names the exact vulnerable build to an attacker before

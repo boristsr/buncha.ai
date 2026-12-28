@@ -19,14 +19,19 @@ from __future__ import annotations
 import sys
 from typing import IO
 
-USAGE = "usage: buncha-ai [run] | buncha-ai restore-preflight <backup.db>"
+USAGE = ("usage: buncha-ai [run] | buncha-ai restore-preflight <backup.db>"
+         " | buncha-ai top [options]")
 HELP = (
     "  run                     start the router (the default when no subcommand is given)\n"
     "  restore-preflight FILE  read-only check of a database backup before restoring it (#287):\n"
     "                          schema revision, engine-key readability, row counts, how far back\n"
     "                          the restore goes, and the stale -wal/-shm step. Exits non-zero when\n"
     "                          the file cannot be read, its schema is behind this build, or a stored\n"
-    "                          engine key is unreadable here."
+    "                          engine key is unreadable here.\n"
+    "  top                     realtime terminal dashboard of a live instance (#1159): polls the\n"
+    "                          same admin API the web dashboard polls and renders it with curses.\n"
+    "                          --once or a non-terminal stdout prints one snapshot instead; --json\n"
+    "                          prints the fetched payloads. Read-only; needs --base and a token."
 )
 
 
@@ -58,7 +63,13 @@ def dispatch(argv: list[str], out: IO[str] | None = None, err: IO[str] | None = 
         from .restore_preflight import preflight
 
         return preflight(argv[1:], out=stream)
+    if argv[0] == "top":
+        # Imported here like the other two: the dashboard's httpx/curses stack stays out of the
+        # server's start path, and `buncha_ai.cli` is only ever loaded by the console entry point.
+        from .top import main as top_main
+
+        return top_main(argv[1:])
     errors.write(f"buncha-ai: unknown subcommand '{argv[0]}'\n")
     errors.write(USAGE + "\n")
-    errors.write("  Available: run (default), restore-preflight. The router was not started.\n")
+    errors.write("  Available: run (default), restore-preflight, top. The router was not started.\n")
     return 2

@@ -1898,6 +1898,51 @@ class WorkerLease(SQLModel, table=True):
     heartbeat_at: datetime = Field(default_factory=utcnow)
 
 
+class WorkerNode(SQLModel, table=True):
+    """One row per live router process, heartbeated (#1176 stage 1).
+
+    `WorkerLease` above answers *may this process start*; this answers *how many are serving now*,
+    which is the question every per-worker budget and the shared queue backend has to ask before it
+    can divide anything. The two stay separate deliberately: the lease is a mutex with one row and a
+    takeover rule, and a registry that grows a row per worker cannot be that mutex without changing
+    what #985's guard means.
+
+    Rows expire by heartbeat rather than by a shutdown write: a process killed with SIGKILL leaves no
+    chance to delete its row, and a stale registry is the difference between "one worker, use the
+    in-process path" and "three workers, share" decided from rows nobody is refreshing.
+    """
+
+    __tablename__ = "workernode"
+    worker_id: str = Field(primary_key=True)
+    pid: int
+    hostname: str = ""
+    started_at: datetime = Field(default_factory=utcnow)
+    heartbeat_at: datetime = Field(default_factory=utcnow)
+
+
+class LeaderLease(SQLModel, table=True):
+    """Which live worker runs one named background loop (#1176 stage 1).
+
+    #985 §2: health probes, metrics snapshots, retention compaction, notification delivery,
+    engine-key migration and pre-warm each repeat in every worker today, so alerts arrive N times,
+    engines are probed N times, the dashboard shows whichever worker wrote its snapshot last, and
+    `VACUUM` contends with itself on the busy file. One row per loop name, held with a heartbeat and
+    taken over once its holder stops refreshing it, means exactly one worker does that work however
+    many are live.
+
+    Named rows rather than one lease: a loop that stalls must not stop the others, and an operator
+    asking "who is pre-warming my fleet" needs the answer per loop.
+    """
+
+    __tablename__ = "leaderlease"
+    name: str = Field(primary_key=True)
+    holder: str
+    pid: int
+    hostname: str = ""
+    acquired_at: datetime = Field(default_factory=utcnow)
+    heartbeat_at: datetime = Field(default_factory=utcnow)
+
+
 class CacheEpoch(SQLModel, table=True):
     """How many times a write has changed what admission answers (#839). One row, always.
 

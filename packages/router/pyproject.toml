@@ -1,6 +1,6 @@
 [project]
 name = "buncha-ai"
-version = "0.2.0"
+version = "0.2.1"
 description = "OpenAI-compatible LLM router: priority load balancing, WS tunnel, monitoring, SSR admin."
 # AGPL-3.0-only (#1148), with a copy of the root `LICENSE` beside it so the text travels in the wheel:
 # conveying object code has to convey the licence with it (§4, §6). A copy, not a symlink — uv refuses
@@ -60,7 +60,18 @@ dependencies = [
     "opentelemetry-sdk>=1.46.2",
     "opentelemetry-exporter-otlp-proto-http>=1.46.2",
     "opentelemetry-instrumentation-fastapi>=0.67b2",
+    # The MCP tool set the router serves at `/mcp` itself (#1160). `admin/mcp_endpoint.py` imports
+    # `build_server` and `RouterClient` from it, so it is a runtime dependency and not an extra: an
+    # image built without it cannot start, because the app factory reaches for it at import time. The
+    # standalone `buncha-ai-mcp` command still ships in its own package for anybody who wants the MCP
+    # server beside the router rather than inside it.
+    "buncha-ai-mcp",
 ]
+
+# Resolved from this workspace, not from an index: the router and the MCP package ship together at one
+# version, and a published copy would let an image mix two builds of the same tool set.
+[tool.uv.sources]
+buncha-ai-mcp = { workspace = true }
 
 [project.scripts]
 buncha-ai = "buncha_ai.main:run"

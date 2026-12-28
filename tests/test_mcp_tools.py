@@ -18,6 +18,12 @@ account-scoped pair when its token belongs to a normal account.
 #431 adds the admin API's own bearer credential — `list_admin_tokens`, `create_admin_token` with the
 30-day floor, `revoke_admin_token` — and the two things its ruling decided: the tool surface is the same
 whatever credential holds it, and a refusal reaches the agent as the router's own sentence, not a code.
+
+#1163 checks that last rule where an agent actually reads it: at the tool boundary and over the MCP wire.
+The tests above assert `RouterAPIError` around a `RouterClient` call, which the SDK's tool runner had
+already turned into `Error executing tool <name>` before anything reached a caller. #1167 extends the
+same check to the refusals this surface writes itself — `LocalRefusal`, six argument shapes refused
+before a route is dialled.
 """
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ from datetime import datetime, timedelta
 
 import httpx
 import pytest
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from sqlmodel import select
 
 from buncha_ai.admin.api import TOKEN_MINT_REFUSAL
@@ -57,7 +64,7 @@ from buncha_ai.models import (
 )
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.security import hash_password
-from buncha_ai_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
+from buncha_ai_mcp.client import ME_PATH, LocalRefusal, ModelRowNotFound, RouterAPIError, RouterClient
 from buncha_ai_mcp.server import INSTRUCTIONS, build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -2354,3 +2361,134 @@ async def test_every_tool_says_what_a_caller_without_rights_gets():
         f"these tools can be refused and their description does not say how: {silent}")
     assert set(_NO_RIGHTS_REFUSAL) <= {t.name for t in await mcp.list_tools()}, (
         "the exempt list names a tool that no longer exists")
+
+
+# ------------------------------------------- the refusal an agent actually reads (#1163)
+
+
+async def test_a_route_refusal_is_an_anticipated_tool_failure_not_a_crash():
+    """#1163: the branch the SDK's tool runner takes decides what the caller reads.
+
+    The runner answers a `ToolError` with the tool result carrying its message, and anything else as
+    a crash — `Error executing tool <name>`, the exception's own text kept on the server. A
+    `RouterAPIError` was a crash, so #431's Q2 ruling (*the refusal must arrive verbatim, rule
+    sentence included*) held only in process: the tests above assert `RouterAPIError` around a
+    `RouterClient` call and never cross the boundary an agent actually stands on. An inactive account
+    minting a key is refused `403` by the route (#292), and that sentence is what has to survive here.
+    """
+    username = f"mcp-refusal-{uuid.uuid4().hex[:8]}"
+    async with account_client(username, is_active=False) as (_, rc):
+        mcp = build_server(rc)
+        with pytest.raises(ToolError) as caught:
+            await mcp.call_tool("create_client_key", {"name": "mcp-deactivated-mint"})
+        assert not isinstance(caught.value, UnexpectedToolError), (
+            "a crash carries only the tool name, and the route's sentence stays in the server log")
+        text = str(caught.value)
+        assert "deactivated" in text, f"the route's sentence is missing: {text!r}"
+        assert "403" in text, "and who refused it"
+        assert "create_client_key" in text, "the SDK names the tool ahead of the sentence"
+
+
+async def test_a_refused_tools_call_answers_the_wire_with_the_route_s_sentence():
+    """The same refusal read from the end of a real MCP request rather than a Python call.
+
+    Every test above stops at the client, which is exactly why the logged failure stayed invisible.
+    This drives the SDK's own streamable-HTTP app in one process, stateless and JSON-framed — the
+    shape the router serves these tools in at `/mcp` (#1160) — so the string asserted below is the
+    one an agent's harness puts in front of a model.
+    """
+    username = f"mcp-refusal-wire-{uuid.uuid4().hex[:8]}"
+    async with account_client(username, is_active=False) as (_, rc):
+        mcp_app = build_server(rc).streamable_http_app(json_response=True, stateless_http=True)
+        async with mcp_app.router.lifespan_context(mcp_app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=mcp_app),
+                base_url="http://127.0.0.1:8000",
+                timeout=10.0,
+            ) as caller:
+                answer = await caller.post(
+                    "/mcp",
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": "create_client_key",
+                                     "arguments": {"name": "mcp-deactivated-mint"}}},
+                    headers={"content-type": "application/json", "accept": "application/json",
+                             "mcp-protocol-version": "2025-06-18"},
+                )
+
+    assert answer.status_code == 200, "a refused call is a completed call, not a failed request"
+    payload = answer.json()["result"]
+    assert payload["isError"] is True
+    text = payload["content"][0]["text"]
+    assert "deactivated" in text, f"the agent read: {text!r}"
+    assert "create_client_key" in text
+
+
+async def test_an_unexpected_failure_is_still_reported_as_a_crash():
+    """The two branches stay two: #1163 reframes refusals, not bugs.
+
+    A client that cannot reach a router at all is not a route refusing anything. The SDK's crash
+    branch is the one that logs a traceback at ERROR, and carrying its text to the caller would say
+    "the router refused" about a machine that never answered while the operator's log lost the stack.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))  # no base URL: the request cannot be sent
+    with pytest.raises(UnexpectedToolError):
+        await mcp.call_tool("get_server", {"server_id": 1})
+
+
+async def test_the_surface_s_own_refusals_are_carried_as_well():
+    """#1167: six refusals are written here rather than by a route, and they are the fixable ones.
+
+    A mint past the ceiling, a price call naming no price, a pool edit naming no field, a config
+    document sent as the format its own `format` says it is not. Each sentence names what to send
+    instead and says nothing was written, so a caller that reads only `Error executing tool <name>`
+    sends the same call again. These are `LocalRefusal`, which #1163's boundary carries the way it
+    carries a route's sentence, and all four refuse before any route is dialled — a refusal here
+    cannot half-apply anything.
+    """
+    async with admin_client() as rc:
+        mcp = build_server(rc)
+        cases = {
+            # #431's ceiling: the refusal has to name 30, or the retry guesses another big number.
+            "create_admin_token": ({"name": "mcp-floor", "expires_in_days": 90}, "30"),
+            # Names no price: the sentence points at a field, or at the tool that clears one.
+            "set_model_cost": ({"server_id": 1, "model": "any-model"}, "clear_model_cost"),
+            # Names nothing to change.
+            "update_virtual_profile": ({"profile_id": 1}, "pass at least one of"),
+            # YAML asked for, an object sent.
+            "import_config": ({"document": {"servers": []}, "format": "yaml"}, "as text"),
+        }
+        for name, (arguments, needle) in cases.items():
+            with pytest.raises(ToolError) as caught:
+                await mcp.call_tool(name, arguments)
+            assert not isinstance(caught.value, UnexpectedToolError), (
+                f"{name}: a crash carries only the tool name, and this refusal exists to be read")
+            text = str(caught.value)
+            assert needle in text, f"{name} said: {text!r}"
+            assert "nothing" in text.lower() or "instead" in text.lower(), (
+                f"{name}'s sentence does not say what to do next: {text!r}")
+
+        assert issubclass(LocalRefusal, ValueError), (
+            "a caller of RouterClient keeps catching these as ValueError — the floor test above does")
+
+
+async def test_wrapping_the_bodies_leaves_the_published_schema_and_description_alone():
+    """Every tool body is now wrapped, so the wrapper must publish what it wrapped.
+
+    Registration builds the input schema from the function's signature and the description from its
+    docstring. A wrapper that hid either would advertise 36 tools whose arguments no caller could
+    name, while every in-process call still worked — so this is checked on the published surface, on
+    a tool with defaults, nullable fields and an optional schedule.
+    """
+    mcp = build_server(RouterClient(httpx.AsyncClient()))
+    published = {t.name: t for t in await mcp.list_tools()}
+
+    create = published["create_server"]
+    properties = create.input_schema["properties"]
+    assert {"name", "display_name", "connect_mode", "engine_url", "max_concurrent",
+            "share_windows", "single_model_mode"} <= set(properties), (
+        f"the published schema lost create_server's parameters: {sorted(properties)}")
+    assert properties["connect_mode"].get("default") == "tunnel"
+    assert "default" in properties["max_concurrent"], "a defaulted parameter lost its default"
+    assert "shown-once" in (create.description or ""), "the docstring is still the description"
+
+    assert all(t.description for t in published.values()), "a wrapped tool lost its description"

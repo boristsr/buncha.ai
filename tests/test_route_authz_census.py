@@ -37,7 +37,7 @@ def test_the_census_sees_the_whole_app_not_just_the_top_level():
     rows = routes()
     assert len(rows) > 150, f"only {len(rows)} routes found — the walk is not reaching the sub-routers"
     prefixes = {r["path"].split("/")[1] for r in rows if len(r["path"].split("/")) > 1}
-    for expected in ("admin", "v1", "servers", "settings", "analytics", "tunnel", "static"):
+    for expected in ("admin", "v1", "servers", "settings", "analytics", "tunnel", "static", "mcp"):
         assert expected in prefixes, f"no /{expected} routes in the census"
 
 
