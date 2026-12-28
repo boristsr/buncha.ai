@@ -651,6 +651,10 @@ def _peer_router_stub(monkeypatch) -> tuple[list[str], list[str]]:
     and the credential decryption are the real ones and only the socket is replaced. The answer
     carries the #139 router fingerprint on purpose: `/openapi.json` advertising `/admin/api/v1/*` is
     the conclusive signal, so a peer row is probed exactly like a machine an operator mis-wired.
+
+    The catalog is read at `/peering/v1/catalog`, not at `/v1/models` (#1190): the wire listing on a
+    router answers what its callers may request, which includes what it federates from elsewhere. Both
+    doors answer here so a pull that read the wrong one still shows up in `dials`.
     """
     dials: list[str] = []
     auth: list[str] = []
@@ -658,7 +662,7 @@ def _peer_router_stub(monkeypatch) -> tuple[list[str], list[str]]:
     async def handler(request: httpx.Request) -> httpx.Response:
         dials.append(f"{request.method} {request.url.path}")
         auth.append(request.headers.get("authorization", ""))
-        if request.url.path == "/v1/models":
+        if request.url.path in ("/v1/models", "/peering/v1/catalog"):
             return httpx.Response(200, json={"data": [
                 {"id": "box-a/llama-3", "owned_by": "llama.cpp"},
                 {"id": "box-b/qwen-3", "owned_by": "vllm"},
@@ -718,6 +722,8 @@ def test_the_ordinary_discovery_cycle_is_what_fills_a_peer_row(monkeypatch):
         "their ids are stored verbatim, so the public id on our wire is <handle>/<their id>")
     assert any(header == "Bearer sk-theirs" for header in auth), (
         "the credential the operator pasted is what dials the peer's door")
+    assert "GET /peering/v1/catalog" in dials, (
+        "the catalog itself is read at the identity-gated door, not at the wire listing (#1190)")
     assert "GET /openapi.json" in dials, "the row was fingerprinted, so #139's nesting check really ran"
     assert row.engine_type == EngineType.llm_router.value, (
         "the answer behind a peer address is detected as another buncha.ai, and kept anyway")

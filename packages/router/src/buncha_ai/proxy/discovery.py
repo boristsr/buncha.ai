@@ -47,6 +47,12 @@ from ..models import (
     utcnow,
 )
 from ..notify import ServerStatusChanged, emit, restart
+from ..peering.catalog import (
+    CATALOG_PATH,
+    PEER_CATALOG_UNANSWERED,
+    catalog_request_headers,
+)
+from ..peering.identity import load_identity
 from ..reasoning import SOURCE_DECLARED, levels_from_template_caps, levels_json, parse_levels
 from ..routing.metrics import metrics_registry
 from ..routing.scheduler import scheduler_registry
@@ -501,6 +507,20 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         cached_engine = server.engine_type
         # #233: the stored verdict is also what decides whether a re-derivation *moved* the engine.
         cached_version = server.engine_version
+        # A peer's catalog is read at the identity-gated door, so this router has to be able to prove
+        # itself (#1190). The headers are built here, beside that proof, and the probe is refused
+        # before dialling when it cannot sign: the boot pass mints an identity, so reaching here
+        # without one means the database is older than that pass, and a probe that cannot say who is
+        # asking would read a peer's answer as if it were this machine's own.
+        peer_catalog_headers: dict[str, str] | None = None
+        if server.peer_id is not None:
+            peer_identity = await load_identity(session)
+            if peer_identity is None:
+                log.warning("discovery_peer_identity_missing", server_id=server_id,
+                            hint="this router has no peering identity, so it cannot ask a peer for "
+                                 "its catalog; restart to mint one (#1177 §2)")
+                return False
+            peer_catalog_headers = catalog_request_headers(peer_identity)
         need_fingerprint = force_reprobe or cached_engine in (None, EngineType.unknown.value)
         cached_rows = (
             await session.exec(select(ServerModel).where(ServerModel.server_id == server_id))
@@ -582,7 +602,14 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
     # (or the native read could not answer), which is what leaves stored statuses alone below.
     load_states: dict[str, str] | None = None
     try:
-        resp = await read_bounded(client, "GET", "/v1/models")
+        # A peer's catalog is read at `/peering/v1/catalog`, not at `/v1/models` (#1190): the wire
+        # listing answers what a caller may request, which on a router includes what it federates from
+        # somebody else, and ingesting that would make federation depth 2. The identity headers prove
+        # who is asking, so the answer is the peer relationship's own and not a public read.
+        if server.peer_id is not None:
+            resp = await read_bounded(client, "GET", CATALOG_PATH, headers=peer_catalog_headers)
+        else:
+            resp = await read_bounded(client, "GET", "/v1/models")
         body_ok = resp.status_code == 200
         if body_ok:
             entries = resp.json().get("data", [])
@@ -747,6 +774,14 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # refuses the server exactly as it did before this branch existed. The engine's own list always
         # outranks this: the branch cannot run on a cycle where `GET /v1/models` answered, and a later
         # cycle that does answer tombstones anything it no longer lists (#88).
+        # #1190: a peer whose catalog door did not answer is a failed probe, not an engine with no
+        # models. Nothing is ingested and nothing is inferred from another door: the alternative is
+        # reading `GET /v1/models`, whose answer on a router includes the ids it federates from a third
+        # one, which is the depth-2 state the door exists to prevent.
+        if not body_ok and server.peer_id is not None:
+            log.warning("discovery_peer_catalog_refused", server_id=server_id,
+                        status=resp.status_code, hint=PEER_CATALOG_UNANSWERED)
+            return False
         inferred: InferredModels | None = None
         if not body_ok and not refused_nested and _models_route_absent(resp.status_code):
             inferred = await infer_advertised_models(client, effective_engine, probe)
