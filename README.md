@@ -88,6 +88,10 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
 **Admin and monitoring**
 - Server-rendered admin panel (Jinja2, no JS framework): dashboard, servers, peers, keys, users,
   virtual models, model costs, analytics, and settings.
+- A federated peer's catalog row is marked **federated peer** on the Servers page and edited on the
+  Peers page: its name is the peer's handle, its address is the peer's own URL, and removing the
+  federation is a Peers-page act, so the machine card prints those two values read-only and offers
+  no delete.
 - Every user can register servers and client keys and see their own analytics: request volume,
   per-key / per-server / per-model usage, latency and error breakdowns, and cache and warm-model
   effectiveness.

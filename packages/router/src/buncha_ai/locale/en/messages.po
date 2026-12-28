@@ -7041,6 +7041,22 @@ msgstr "owner deactivated"
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
+"Federated: this row is not a machine on this box. It is the catalog of a "
+"peer — another buncha.ai that has proved its identity here — so its models "
+"are that router's hardware. Pause it, re-point it or remove the federation "
+"on the Peers page, which owns the relationship."
+msgstr ""
+"Federated: this row is not a machine on this box. It is the catalog of a "
+"peer — another buncha.ai that has proved its identity here — so its models "
+"are that router's hardware. Pause it, re-point it or remove the federation "
+"on the Peers page, which owns the relationship."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid "federated peer"
+msgstr "federated peer"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
 "Single-model mode: this server only runs concurrent requests for one model;"
 " requests for other models queue until the served model drains."
 msgstr ""
@@ -7361,6 +7377,15 @@ msgid "Identity"
 msgstr "Identity"
 
 #: packages/router/src/buncha_ai/templates/servers.html
+#, python-format
+msgid ""
+"This is the peer's handle, and the prefix of every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page owns it."
+msgstr ""
+"This is the peer's handle, and the prefix of every federated model id a "
+"client sends: <code>%(name)s/&lt;model&gt;</code>. The Peers page owns it."
+
+#: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
 "Roll a fresh generated name into this box. Nothing changes until you save. "
 "This name is the server's public-id prefix, so saving a new one changes "
@@ -7470,6 +7495,16 @@ msgid ""
 msgstr ""
 "The greyed fields below are shown so you can read how this server is "
 "configured; only its owner can change them."
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"This is the peer's own address. Re-point the federation on the Peers page: "
+"moving it from this card would put that peer's traffic somewhere its own "
+"row does not say."
+msgstr ""
+"This is the peer's own address. Re-point the federation on the Peers page: "
+"moving it from this card would put that peer's traffic somewhere its own "
+"row does not say."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid ""
@@ -8109,6 +8144,16 @@ msgstr ""
 #: packages/router/src/buncha_ai/templates/servers.html
 msgid "Model params"
 msgstr "Model params"
+
+#: packages/router/src/buncha_ai/templates/servers.html
+msgid ""
+"A federation is removed on the Peers page, which tombstones this row with "
+"the peer and frees its handle. Deleting the row alone would leave the peer "
+"and its peering codes standing, so the guard refuses it."
+msgstr ""
+"A federation is removed on the Peers page, which tombstones this row with "
+"the peer and frees its handle. Deleting the row alone would leave the peer "
+"and its peering codes standing, so the guard refuses it."
 
 #: packages/router/src/buncha_ai/templates/servers.html
 #, python-format

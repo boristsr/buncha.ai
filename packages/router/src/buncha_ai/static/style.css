@@ -16,6 +16,8 @@
   --accent-rgb: 79,140,255;    /* rgba tints derived from --accent */
   --warn: #ffb347;             /* degraded text */
   --virtual: #a78bfa;          /* virtual-model marking (#760): a violet no state family uses */
+  --federated: #22b8cf;        /* a peer's catalog row (#1205): cyan, free of the red/amber/green state
+                                    families and of the violet #760 spends on virtual models */
   --well: #0b0d11;             /* input/code wells: darker than the card */
   --cmd-fg: #d7e0ff;           /* mono text inside the wells */
   --overlay-rgb: 255,255,255;  /* hover/chip fills on top of surfaces */
@@ -44,6 +46,7 @@
     --accent-rgb: 36,86,179;
     --warn: #8a5a09;
     --virtual: #6d28d9;
+    --federated: #0e7490;
     --well: #eef1f5;
     --cmd-fg: #24405f;
     --overlay-rgb: 23,29,38;
@@ -70,6 +73,7 @@
   --accent-rgb: 36,86,179;
   --warn: #8a5a09;
   --virtual: #6d28d9;
+  --federated: #0e7490;
   --well: #eef1f5;
   --cmd-fg: #24405f;
   --overlay-rgb: 23,29,38;
@@ -377,6 +381,18 @@ button.link { background: none; color: var(--fg); padding: 0; font-weight: 400; 
   width: 0.8em; height: 0.8em; margin-right: 0.28em;
   vertical-align: -0.1em; flex: none;
 }
+/* #1205: a peer's catalog row on `/servers`. Cyan is the third hue this project rules — the
+   red/amber/green/grey families all mean a health verdict or a sharing decision (#687), and #760
+   spends violet on virtual models — so a row's *provenance* gets a colour no verdict owns. Quiet
+   rather than loud: the chip says where the row came from, not that something is wrong. */
+.tag-federated { background: rgba(34, 184, 207, 0.16); color: var(--federated); }
+/* The chip is a link, because the page that owns the relationship is `/peers`. A chip is not body
+   text, so it takes no underline until it is hovered or focused — and the focus ring is the same
+   2px outline `a.bar-col` uses (#585), because hiding the keyboard path to the page that can pause
+   a federation is how an operator finds out by accident. */
+a.tag { text-decoration: none; }
+a.tag:hover { text-decoration: underline; }
+a.tag:focus-visible { outline: 2px solid var(--federated); outline-offset: 2px; }
 /* #813: the language marker beside the current-language name in the topbar summary. The flag is 4:3
    inside a square icon box (the viewBox insets it at y=2..14), so this box is a touch wider than
    `.roll-icon`'s square to keep the flag at a readable height beside the name. */

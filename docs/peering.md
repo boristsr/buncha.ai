@@ -177,6 +177,20 @@ leave an `active` peer with no catalog, and the boot sweep would bring the row b
 page** (§9, #1203) offers as buttons on that peer's card — so the refusal names where the act does
 belong, not only where it is refused.
 
+**The card says it before refusing (#1205).** Those `409`s were the only way to discover the boundary:
+`/servers` is where an operator goes to stop a machine, and a peer's row offered a Name box, an Engine
+URL box and a Delete button that all refused. A row carrying `Server.peer_id` is now marked **federated
+peer** at the head of the card — a link to `/peers`, the page that owns the relationship — and the
+three refused controls are absent: Name and Engine URL render read-only, each with the sentence naming
+who owns that value, and the action row says a federation is removed on `/peers` instead of offering a
+delete. Availability, the label, sharing, concurrency and the engine key stay live, because those
+writes do apply.
+
+The guards remain the enforcement, unchanged: a hand-crafted `POST /admin/api/v1/servers/{id}` still
+answers `409` on those three fields, and `POST /servers/{id}/roll-name` — the no-JavaScript rename that
+would roll any generated-looking name, including a handle like `run-otter` — now refuses a peer's row
+with the same sentence as the other two doors. Hiding a control is presentation; the door is the rule.
+
 The two address guards (#284, #289) visit a peer's row like any other direct row: an SSRF rule
 governs every dial, and federation is not an exemption.
 

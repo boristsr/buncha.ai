@@ -109,6 +109,7 @@ from ..notify import ProbeNotification, UserRegistrationPending, emit, get_manag
 from ..notify.channels import channel_out, prepare_channel, rows_for, test_channel
 from ..notify.providers import gotify_url_problems
 from ..peering.catalog import (
+    FEDERATED_ROW_RENAME,
     cut_peer_queue,
     federated_address_refusal,
     federated_delete_refusal,
@@ -4133,7 +4134,18 @@ async def servers_update(
     # framework's JSON. The card writes replace semantics for every field it renders, so a blank Name
     # is not "leave the slug alone" — the fallback that used to read it that way flashed
     # **"Server updated."** over a name that had not changed (#660's quiet success).
-    name_form, name_error = _form_word("name", name)
+    # #1205: a peer's catalog card has no Name box to fill — its name is the peer's handle, and the
+    # guard below refuses any change to it — so an omitted or blank `name` on that row is inert and
+    # keeps the handle. This is #243 A's rule for a field the card does not render live, not the
+    # `or server.name` fallback #755 deleted: that one swallowed a *cleared* box on a row which did
+    # render it, and flashed "Server updated." over an edit that had not happened. Here there is no
+    # box, so a blank reaches this line only from a hand-crafted POST — and it cannot widen anything:
+    # a POST naming a different slug still meets `federated_rename_refusal`, and a POST naming nothing
+    # writes no name at all.
+    if server.peer_id is not None and not (name or "").strip():
+        name_form, name_error = server.name, None
+    else:
+        name_form, name_error = _form_word("name", name)
     node_word, node_error = _form_word("node_type", node_type)
     scope_word, scope_error = _form_word("share_scope", share_scope)
     for blank_error in (name_error, node_error, scope_error):
@@ -4500,6 +4512,16 @@ async def servers_roll_name(
     server = await _owned_server(server_id, user, db)
     if server is None:
         return await _redirect(request, "/servers", category="error", message="Server not found.")
+    if server.peer_id is not None:
+        # #1205: this row's name is the peer's handle, the namespace root of every federated id
+        # (docs/peering.md §4), so there is no generated name it could roll to. The Servers card no
+        # longer offers this button for such a row, and a hand-crafted POST must not move a
+        # federation's namespace root either — `POST /admin/api/v1/servers/{id}` already refuses a
+        # renamed peer row through `federated_rename_refusal`, so this door answers the same sentence
+        # rather than being the one path that lets the rename through. Checked before the generated-shape
+        # test below: that sentence points an operator at the Name box, which a peer's card does not
+        # render, so it would send them looking for a control that is deliberately absent.
+        return await _redirect(request, "/servers", category="error", message=FEDERATED_ROW_RENAME)
     if not is_generated_name(server.name):
         return await _redirect(
             request, "/servers", category="error",
