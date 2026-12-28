@@ -274,7 +274,9 @@ invalidates the previous token.
    peer row as `remote_instance_id`, `remote_public_key` and `remote_key_fingerprint`, so two operators
    reading the same string are looking at the same box; trust on first use means both screens, or
    nothing was checked (`docs/peering.md` §8). Their operator needs the same eight tools — if their router
-   has no MCP surface, that half is one `curl` on `GET /admin/api/v1/peers/{id}`.
+   has no MCP surface, that half is one `curl` on `GET /admin/api/v1/peers/{id}`. Our **own** side of the
+   string is not in a peer row: `GET /admin/api/v1/peering/identity` (#1193) answers this router's
+   instance id, public key and fingerprint, and no MCP tool wraps it yet, so that one read is a `curl`.
 5. `list_models()` → the peer's ids appear as `<handle>/<their-id>`, and #1186 makes that full spelling
    the only one that reaches their machines: a bare `llama-3` never lands on another organisation's
    hardware.
