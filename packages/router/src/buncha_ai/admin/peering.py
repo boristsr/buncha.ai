@@ -22,11 +22,6 @@ Three rules the routes hold:
   #822 rule that no surface mints a credential as another account, applied to a peering code. An
   administrator may pause and delete, which narrows, and may not resume, which widens (#141).
   ``active`` is the handshake's state, so a resume is accepted only for a peer that has already
-* **An owner re-points, an administrator pauses.** Changing a peer's base URL or minting its peering
-  code decides *where this router's traffic and trust go*, so it is the owner's act alone — the
-  #822 rule that no surface mints a credential as another account, applied to a peering code. An
-  administrator may pause and delete, which narrows, and may not resume, which widens (#141).
-  ``active`` is the handshake's state, so a resume is accepted only for a peer that has already
   proved its key: an edit cannot move an unverified row into the state the catalog trusts (§3).
 
 `invite_peer`, `edit_peer`, `revoke_peer`, `live_peer`, `peer_view` and the hint sentences are the

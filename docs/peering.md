@@ -160,8 +160,9 @@ sharing, and the engine-key field, which is where a peer's operator pastes the *
 peer's router accepts**. It refuses three edits, because the peer row owns those facts: a rename (the
 name is the handle), a re-point (the address is `Peer.base_url`), and a delete (a lone tombstone would
 leave an `active` peer with no catalog, and the boot sweep would bring the row back). Each answers
-`409` naming the peer's own route (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), since
-stage 1 has no peers page in the UI yet.
+`409` naming the peer's own door (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), which the **Peers
+page** (§9, #1203) offers as buttons on that peer's card — so the refusal names where the act does
+belong, not only where it is refused.
 
 The two address guards (#284, #289) visit a peer's row like any other direct row: an SSRF rule
 governs every dial, and federation is not an exemption.
