@@ -1435,7 +1435,8 @@ why every peer must be reachable at a plain HTTPS address today.
   (`remote_instance_id` and `verified_at`), so resuming an invite that never handshook answers `400`
   and leaves the row `paused` — the handshake is the only path into `active`. The peer's server row
   follows this write: a pause takes it out of rotation and releases work waiting on it (#406), a resume
-  puts it back, a re-point moves its dial target, and a new label is copied onto it.
+  puts it back — creating the row if an upgraded database left this peer without one — a re-point moves
+  its dial target, and a new label is copied onto it.
 - `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
   working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
   handshake.

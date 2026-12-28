@@ -209,7 +209,7 @@ async def accept_handshake(
     # naming problem, not the peer's fault, so it is remembered on the row and answered 409: delete or
     # rename the machine holding the name, then handshake again.
     try:
-        await ensure_peer_server(db, row)
+        await ensure_peer_server(db, row, enabled=True)
     except PeerCatalogConflict as exc:
         raise await _remember_failure(db, row, "catalog_name_taken", str(exc), status=409) from exc
 
@@ -330,7 +330,7 @@ async def dial_peer(db: AsyncSession, peer: Peer, identity: InstanceIdentity) ->
     # commit the caller makes writes a peer that has somewhere to publish its models, never a peer that
     # is `active` with no row under its handle.
     try:
-        await ensure_peer_server(db, peer)
+        await ensure_peer_server(db, peer, enabled=True)
     except PeerCatalogConflict as exc:
         raise await _refuse_dial(db, peer, "catalog_name_taken", str(exc), 409) from exc
 

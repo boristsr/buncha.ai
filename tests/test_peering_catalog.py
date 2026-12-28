@@ -43,6 +43,7 @@ from buncha_ai.models import (
     ServerStatus,
     ShareScope,
     User,
+    utcnow,
 )
 from buncha_ai.peering.catalog import (
     PeerCatalogConflict,
@@ -290,6 +291,96 @@ def test_a_peer_verified_before_the_catalog_shipped_gets_one_at_boot():
     assert len([s for s in _all_servers() if s.peer_id is not None]) == 1
 
 
+def test_a_paused_peer_from_before_the_catalog_shipped_is_opened_disabled():
+    """The upgrade gap #1189's review found: a verified peer that was paused never got a row.
+
+    The boot sweep used to ask only for `state == active`, and `PATCH state: active` followed a row that
+    existed and created none, so this peer came back `active` with nowhere to route — the invariant
+    `docs/peering.md` §4.1 states, broken on a real upgraded database.
+    """
+    _clear()
+    peer_id, _code = _invite(handle="paused-upgrade")
+    _prove_paused(peer_id)
+    assert _peer_server(peer_id) is None
+
+    assert _sweep() == 1, "a verified peer is repaired whatever its state: a resume needs a row to follow"
+    server = _peer_server(peer_id)
+    assert server is not None and server.name == "paused-upgrade"
+    assert server.enabled is False, (
+        "opening a catalog is not the same act as putting a relationship back in rotation")
+
+    with _admin() as client:
+        resumed = client.patch(f"/admin/api/v1/peers/{peer_id}", json={"state": "active"})
+        assert resumed.status_code == 200, resumed.text
+    assert _peer_server(peer_id).enabled is True
+
+
+def test_resuming_a_verified_peer_with_no_row_creates_one():
+    """The repair on the route itself: a running router never re-runs the boot sweep."""
+    _clear()
+    peer_id, _code = _invite(handle="resumed-without-row")
+    _prove_paused(peer_id)
+    assert _peer_server(peer_id) is None
+
+    with _admin() as client:
+        resumed = client.patch(f"/admin/api/v1/peers/{peer_id}", json={"state": "active"})
+        assert resumed.status_code == 200, resumed.text
+
+    server = _peer_server(peer_id)
+    assert server is not None, "an `active` peer must have somewhere to route, sweep or no sweep"
+    assert server.enabled is True and server.engine_url == PEER_URL
+
+
+def test_a_paused_peer_cannot_re_verify_and_its_resume_is_what_switches_the_catalog_on():
+    """A peer paused after verification stays out of rotation until its own operator resumes it.
+
+    The handshake refuses a paused peer on both doors (#141: an outside party holding the peering code
+    must not widen a relationship this router's owner narrowed), so re-verification is not the way back
+    in — and it is not needed, because `PATCH state: active` follows the row that already exists.
+    """
+    _clear()
+    peer_id, code = _invite(handle="reverified")
+    with _admin() as client:
+        _verify_through_the_door(client, peer_id, code)
+        assert _peer_server(peer_id).enabled is True
+
+        paused = client.patch(f"/admin/api/v1/peers/{peer_id}", json={"state": "paused"})
+        assert paused.status_code == 200, paused.text
+        assert _peer_server(peer_id).enabled is False
+
+        refused = client.post("/peering/v1/challenge", json={"code": code})
+        assert refused.status_code == 409, refused.text
+        assert "paused" in refused.json()["detail"].lower()
+        assert _peer_server(peer_id).enabled is False, (
+            "a refusal changes nothing: the row the operator switched off stays off")
+
+        back = client.patch(f"/admin/api/v1/peers/{peer_id}", json={"state": "active"})
+        assert back.status_code == 200, back.text
+
+    assert _peer_server(peer_id).enabled is True
+
+
+def test_a_re_handshake_does_not_undo_the_operators_switch_on_the_row():
+    """Verification puts a *new* catalog in rotation; it does not override an existing switch.
+
+    The Servers card owns `enabled` on this row like on any machine (#33). A peer that re-handshakes
+    after its operator rotated its identity therefore must not switch itself back into rotation over an
+    operator's own decision — that would be the outside party widening a relationship (#141).
+    """
+    _clear()
+    peer_id, code = _invite(handle="switched-off")
+    with _admin() as client:
+        _verify_through_the_door(client, peer_id, code)
+        server = _peer_server(peer_id)
+
+        off = client.patch(f"/admin/api/v1/servers/{server.id}", json={"enabled": False})
+        assert off.status_code == 200, off.text
+
+        _verify_through_the_door(client, peer_id, code)
+
+    assert _peer_server(peer_id).enabled is False
+
+
 def test_a_name_already_held_by_a_machine_stops_the_catalog_not_the_boot():
     """The collision the guard cannot prevent: a machine that took the handle before it checked peers."""
     _clear()
@@ -334,6 +425,26 @@ def test_the_boot_sweep_skips_a_peer_whose_handle_is_taken():
     asyncio.run(_activate_without_a_row())
     assert _sweep() == 0
     assert _peer_server(peer_id) is None
+
+
+def _prove_paused(peer_id: int) -> None:
+    """Write a proof and pause the row, the way a peer verified before part 3 would look.
+
+    Direct, because no route produces this state: part 2's handshake always made a peer `active`, and
+    part 3's row is exactly what this database never got.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            peer = await session.get(Peer, peer_id)
+            assert peer is not None
+            peer.remote_instance_id = f"instance-{peer_id}"
+            peer.remote_public_key = b64encode(b"\x02" * 32).decode("ascii")
+            peer.verified_at = utcnow()
+            peer.state = PeerState.paused
+            session.add(peer)
+            await session.commit()
+
+    asyncio.run(_go())
 
 
 def _sweep() -> int:

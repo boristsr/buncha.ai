@@ -35,7 +35,9 @@ server named after the peer's handle and pointed at the peer's own HTTPS address
 it off (and cuts the queue, #406), a resume switches it back, a re-point moves the address, and a
 delete tombstones it through the same path as any server (§16.8), so request history keeps its
 attribution. An unverified peer has no row at all: `docs/peering.md` §3's rule that nothing routes
-until a key is proved is enforced by there being nothing to route.
+until a key is proved is enforced by there being nothing to route. A verified peer that predates this
+module is repaired at boot by `open_missing_catalogs()`, switched off when it is paused; resuming such
+a peer creates its row too, because a running router does not re-run that sweep.
 
 **The one thing that can stop it.** A live server already answering to the handle — only possible
 for a row created before the namespace guard checked peers (§4), or under a concurrent create —
@@ -133,15 +135,24 @@ async def peer_server_row(db: AsyncSession, peer_id: int) -> Server | None:
     ).first()
 
 
-async def ensure_peer_server(db: AsyncSession, peer: Peer) -> Server:
+async def ensure_peer_server(db: AsyncSession, peer: Peer, *, enabled: bool = True) -> Server:
     """Create or repair the verified peer's pseudo-server, in the caller's session.
 
     The write rides the caller's transaction: a handshake that commits the proof commits the row too,
     so there is no window in which a peer is ``active`` with nothing to route, and no window in which
     a row exists for a peer whose proof did not land.
 
+    ``enabled`` is the **caller's** verdict on whether this row may carry traffic now, not a read of
+    ``Peer.state``: the handshake claims the namespace before it writes the proof (§4), so the state in
+    the caller's session is still ``invited`` or ``pending`` at this moment and a row built from it
+    would open switched off. The handshake passes ``True`` because verification is what puts a
+    federation in rotation; the boot sweep passes the peer's own state, so a paused peer's catalog opens
+    dark and its resume is what switches it on.
+
     Repair covers a re-point: ``Peer.base_url`` is the address, so the row's dial target follows it.
-    The name is not repaired — it is the peer's handle, and a peer's handle is not editable.
+    The name is not repaired — it is the peer's handle, and a peer's handle is not editable. An existing
+    row's ``enabled`` is left alone: pause and resume own that flag (`set_peer_server_state`), and a
+    switch the operator made on the Servers card is theirs to undo, not something a re-handshake moves.
     """
     server = await peer_server_row(db, peer.id or 0)
     if server is None:
@@ -156,6 +167,10 @@ async def ensure_peer_server(db: AsyncSession, peer: Peer) -> Server:
             display_name=peer.display_name,
             connect_mode=ConnectMode.direct,
             engine_url=peer.base_url,
+            # Switched on only if the caller's act says so. The boot sweep opens a paused peer's
+            # catalog dark (§ below): a relationship the operator paused must not be in rotation just
+            # because its row now exists.
+            enabled=enabled,
             # The remote box is a router, not an engine: #139's override is what lets discovery keep
             # its models instead of tombstoning them as an accidental nesting.
             allow_nested_router=True,
@@ -249,9 +264,14 @@ async def open_missing_catalogs() -> int:
     sweep is what makes an upgraded database reach the state `docs/peering.md` describes rather than
     leaving a peer ``active`` with nothing in it.
 
+    It sweeps **verified** peers, not only ``active`` ones. A peer verified before part 3 and then
+    paused would otherwise stay catalog-less through its resume: `set_peer_server_state` follows a row
+    that exists and creates none, so a resumed peer would be ``active`` with nowhere to route. Each row
+    is opened with ``enabled`` from the peer's own state, so a paused peer's catalog is dark and
+    opening it is not the same act as putting a relationship back in rotation.
+
     A collision is logged and skipped, not raised: booting is not the moment to refuse a federation
-    because someone else's machine holds the name, and the peer's card is where that shows up once
-    the route reports it.
+    because someone else's machine holds the name, and the peer's route reports it to the operator.
     """
     opened = 0
     async with get_session_factory()() as session:
@@ -259,7 +279,6 @@ async def open_missing_catalogs() -> int:
             await session.exec(
                 select(Peer).where(
                     Peer.deleted_at.is_(None),
-                    Peer.state == PeerState.active,
                     Peer.remote_instance_id.is_not(None),
                 )
             )
@@ -268,7 +287,7 @@ async def open_missing_catalogs() -> int:
             if await peer_server_row(session, peer.id or 0) is not None:
                 continue  # already catalogued: the sweep repairs, it does not re-write what exists
             try:
-                await ensure_peer_server(session, peer)
+                await ensure_peer_server(session, peer, enabled=peer.state is PeerState.active)
             except PeerCatalogConflict as exc:
                 log.warning("peer_catalog_name_taken", peer_id=peer.id, handle=peer.handle,
                             detail=str(exc))

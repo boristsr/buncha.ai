@@ -132,13 +132,20 @@ server named after the handle and pointed at the peer's own HTTPS address, marke
 Because the peer's router namespaces its own ids, a federated id is **two prefixes deep** for a
 buncha.ai peer: their `box-a/llama-3` arrives here as `<handle>/box-a/llama-3`.
 
-**Lifecycle.** The handshake creates the row, in the same commit as the proof — there is no window in
-which a peer is `active` with nothing to route. Pausing the peer switches the row off and cuts its
-queue the way a disable does (#406); resuming puts it back; re-pointing the peer moves the address;
-deleting the peer tombstones the row through the ordinary server path (§16.8), so request history
-keeps its attribution while the handle is released for reuse. A peer verified before this commit
-shipped is repaired at boot by `open_missing_catalogs()`, which logs a name collision rather than
-refusing to start.
+**Lifecycle.** The handshake creates the row switched on, in the same commit as the proof — there is no
+window in which a peer is `active` with nothing to route. Pausing the peer switches the row off and cuts
+its queue the way a disable does (#406); resuming puts it back; re-pointing the peer moves the address;
+deleting the peer tombstones the row through the ordinary server path (§16.8), so request history keeps
+its attribution while the handle is released for reuse. A peer verified before this commit shipped is
+repaired at boot by `open_missing_catalogs()`, which sweeps **every verified peer** regardless of state
+— a paused one gets its row switched off, because opening a catalog is not the same act as putting a
+relationship back in rotation — and logs a name collision rather than refusing to start. Resuming a
+verified peer that still has no row creates it, since a running router does not re-run that sweep.
+
+Verification switches on a row it **creates**, never one that already exists: `enabled` is the peer's
+state and the card's availability switch (#33), and a paused peer is refused at both doors — the
+challenge it answers (§8) and the dial route an operator clicks (§9) — so a party holding the peering
+code cannot put a paused or switched-off federation back into rotation on its own (#141).
 
 **What the Servers card owns, and does not.** The card keeps its ordinary controls — availability,
 sharing, and the engine-key field, which is where a peer's operator pastes the **client key that the

@@ -41,7 +41,9 @@ from ..db import session_scope
 from ..models import Peer, PeerState, User, utcnow
 from ..names import SLUG_HINT, is_slug
 from ..peering.catalog import (
+    PeerCatalogConflict,
     cut_peer_queue,
+    ensure_peer_server,
     remove_peer_server,
     set_peer_server_state,
     sync_peer_server,
@@ -271,7 +273,17 @@ async def update_peer(
     # a re-point or a renamed label is copied onto it. `moved` says the switch actually flipped, so an
     # echoed `state` (#243) does not cut a queue that was never waiting on anything.
     server, moved = await set_peer_server_state(db, row)
-    if server is not None:
+    if server is None and row.state is PeerState.active:
+        # Repair, the half `set_peer_server_state` cannot do because it follows a row that exists: a
+        # peer verified before part 3 shipped, paused, and resumed here has a proved identity and no
+        # row of its own. A running router does not re-run the boot sweep, so this is the other door
+        # to the invariant "an `active` peer always has somewhere to route". The row is created
+        # switched on, because this write is what resumed it, so no queue cut is owed.
+        try:
+            server = await ensure_peer_server(db, row)
+        except PeerCatalogConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+    elif server is not None:
         await sync_peer_server(db, row, server)
     # Read before the commit: the commit expires the object, and an async session cannot lazy-load it
     # here. The cut is the queue's side of the switch, so it happens once the write has landed.
