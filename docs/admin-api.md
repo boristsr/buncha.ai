@@ -1412,7 +1412,9 @@ opens that row (`docs/peering.md` §4.1): a `direct` server named after the hand
 own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
 full id (#1186). The catalog behind that row is read at the peer's **catalog door**
 (`GET /peering/v1/catalog`), not at its `/v1/models`, because a router's wire listing includes what it
-federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document).
+federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document). The door answers the
+inviting account's **own** hosted models, so a machine another account shared publicly is not exported
+to a peer without its owner's agreement (#1196).
 [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
 handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
 why every peer must be reachable at a plain HTTPS address today.

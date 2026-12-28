@@ -197,9 +197,15 @@ capacity through two queues neither operator agreed to.
 
 The door answers the hosted half only:
 
-* **Own machines.** The set is built from this router's own admission envelope — the same
-  `authorized_servers` a request would pass, sharing hours and privacy mode included — filtered to
-  `Server.peer_id IS NULL`, so what this router federates is not handed on.
+* **Own machines.** The set is the inviting account's **own** hosted capacity: this router's admission
+  envelope (`authorized_servers`, sharing hours and an active owner included), then narrowed to
+  `Server.peer_id IS NULL` so what this router federates is not handed on, **and** to
+  `Server.owner_id` equal to the peer's inviter (#1196). That second narrowing is consent, not
+  tidiness: `authorized_servers` is a read rule and includes machines another owner set
+  `share_scope == all`, so answering a peer from the raw envelope would route someone else's hardware
+  for an outside router under a handle its owner never controlled — #141's rule that no surface widens
+  who may use another account's object, applied to an outbound federation. An account that wants its
+  machine federated invites the peer itself; borrowing a machine is not a licence to export it.
 * **No pools.** A virtual profile is a routing construct whose members this router chooses; handing it
   to a peer would advertise an id whose machines the peer cannot see and whose queue the peer could
   steer.
