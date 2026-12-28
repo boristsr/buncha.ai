@@ -45,6 +45,7 @@ from buncha_ai.models import (
     Server,
     ServerModel,
     ServerStatus,
+    ShareScope,
     User,
     VirtualProfile,
     utcnow,
@@ -59,6 +60,7 @@ from buncha_ai.peering.identity import CATALOG_SKEW, catalog_request_message, ch
 from buncha_ai.proxy import transport, upstream_clients
 from buncha_ai.proxy.discovery import discover_server
 from buncha_ai.proxy.protocols import OPENAI
+from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
 ADMIN_PASS = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_PASSWORD"]
@@ -434,3 +436,68 @@ def test_a_peer_whose_door_does_not_answer_ingests_nothing(monkeypatch) -> None:
     assert asyncio.run(discover_server(server.id or 0)) is False
     assert _stored_ids(server.id or 0) == [], (
         "a peer without the door federates nothing until it is upgraded")
+
+
+# ------------------------------------------------------------------------ whose machines
+
+def _other_account(username: str) -> int:
+    async def _go() -> int:
+        async with get_session_factory()() as session:
+            existing = (await session.exec(select(User).where(User.username == username))).first()
+            if existing is not None:
+                return existing.id
+            row = User(username=username, password_hash=hash_password("borrower-pass-1"),
+                       is_admin=False)
+            session.add(row)
+            await session.commit()
+            return row.id
+
+    return asyncio.run(_go())
+
+
+def _server_of(owner_id: int, name: str, model_id: str, scope: ShareScope) -> None:
+    """A machine that answers, owned by someone, at a given share scope."""
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            server = Server(owner_id=owner_id, name=name, connect_mode=ConnectMode.direct,
+                            engine_url="http://127.0.0.1:59998", status=ServerStatus.online,
+                            share_scope=scope)
+            session.add(server)
+            await session.commit()
+            await session.refresh(server)
+            session.add(ServerModel(server_id=server.id, model_id=model_id))
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def test_a_machine_another_account_shared_publicly_is_not_federated() -> None:
+    """`share_scope == all` grants use on *this* router's wire. It is not a licence to export.
+
+    The door was answering the request envelope, and that envelope deliberately carries publicly
+    shared machines, so inviting a peer published another account's hardware to an outside router
+    under a handle its owner never controlled — #141's rule that no surface widens who may use
+    someone else's object, applied outbound (#1196).
+    """
+    _clear()
+    remote = _peer_connected("partner")
+    _host_models()
+    _server_of(_other_account("lender"), "lenders-box", "their-model", ShareScope.all)
+
+    ids = _door_ids(_door(remote).json())
+    assert ids == [HOSTED_PUBLIC], (
+        "a peer carries what its inviter owns, not what its inviter is allowed to borrow")
+    assert "lenders-box" not in json.dumps(_door(remote).json())
+
+
+def test_the_inviter_can_federate_its_own_shared_machine() -> None:
+    """The filter is about who owns the machine, not about who may request it.
+
+    A server this account shares with everyone is still its own to federate; keeping it listed is
+    what stops the fix from turning into a second sharing rule nobody asked for.
+    """
+    _clear()
+    remote = _peer_connected("partner")
+    _server_of(_admin_id(), "our-public-box", "shared-model", ShareScope.all)
+
+    assert _door_ids(_door(remote).json()) == ["our-public-box/shared-model"]

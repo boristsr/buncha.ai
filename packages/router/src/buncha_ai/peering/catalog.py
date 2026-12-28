@@ -394,12 +394,14 @@ async def hosted_catalog(db: AsyncSession, instance_id: str, timestamp: str,
       door does not say which, for the same reason §7 keeps an unknown peering code from being mapped.
     * **State.** A paused relationship answers `409`. The party holding the credential is the peer
       itself, and it needs to know our operator stopped federating.
-    * **Hosting.** The set is what this router's own account may route right now — the same
-      `authorized_servers` envelope a request would pass, sharing hours and privacy mode included — with
-      the federated rows taken out (`Server.peer_id IS NULL`), and with a virtual profile left out
-      because a pool is a routing construct rather than a model on a machine of ours. Reusing that
-      envelope is the point: the catalog is what this router can actually serve, not a second list that
-      could disagree with its own admission rules.
+    * **Hosting.** The set is the inviting account's **own hosted machines** — `authorized_servers` for
+      that account, live status, an active owner and its own blacklist included, then narrowed to
+      `Server.peer_id IS NULL` and `Server.owner_id == peer.owner_id`. Reusing that envelope is the
+      point, because the catalog is what this router can actually serve rather than a second list that
+      could disagree with its admission rules; the owner filter is what keeps it an *outbound* answer,
+      since the envelope also carries machines another owner shared publicly and those are not this
+      inviter's to hand to an outsider (#141, #1196). A virtual profile is left out because a pool is a
+      routing construct rather than a model on a machine of ours.
 
     The entry shape is the OpenAI listing's, so the pulling side parses it with the same code it uses
     for `/v1/models` and `context_length`, `capabilities` and `reasoning_levels` arrive filled rather
@@ -429,7 +431,14 @@ async def hosted_catalog(db: AsyncSession, instance_id: str, timestamp: str,
 
     principal = KeyPrincipal(key_id=None, user_id=peer.owner_id, priority=None,
                              privacy_mode=False, is_admin=False)
-    hosted = [s for s in await authorized_servers(db, principal) if s.peer_id is None]
+    # Two filters, and the second is the consent one (#1196). `authorized_servers` is a **read** rule:
+    # it answers which machines this account may request, and it deliberately includes machines another
+    # owner set `share_scope == all`. Reused as an outbound answer that becomes a write nobody agreed
+    # to — another account's hardware routing for an outside router under a handle its owner does not
+    # control — which is #141's narrowing rule pointed the other way. A peer therefore carries what its
+    # inviter **owns**, and an account that wants its own machine federated invites the peer itself.
+    hosted = [s for s in await authorized_servers(db, principal)
+              if s.peer_id is None and s.owner_id == peer.owner_id]
     data: list[dict] = []
     for entry in await advertised_entries(db, hosted, peer.owner_id, OPENAI):
         if entry.is_profile:
