@@ -78,7 +78,7 @@ rotation, and only an *identity* rotation changes what a peer holds.
 |---|---|
 | `handle` | The namespace root of every federated model id from that peer: `<handle>/<model>`. A slug, unique among live peers in both the byte-exact and the case-folded form (#677). |
 | `base_url` | Where their router answers. `https` only. |
-| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake; an operator chooses only `paused` and `active`. |
+| `state` | `invited` → `pending` → `active`, or `paused`. The first three belong to the handshake. An operator chooses only `paused` and `active`, and `active` is accepted only for a peer that has already proved itself (`remote_instance_id` and `verified_at` both set): pausing is the operator's undo, and the handshake is the only way back into `active` for a peer that never proved a key. |
 | `peering_code_hash` | The code their side dials in with, stored only as its SHA-256 (#325's precedent). Shown once, 7-day window. |
 | `remote_code_enc` | The code **their** router minted for us, in #247's envelope. Our dial has to put it on the wire, so it is encrypted rather than hashed — the same reason a server's engine key is. Never echoed back. |
 | `remote_instance_id`, `remote_public_key`, `verified_at` | What their side proved, and when. Empty while nothing is proved. |
@@ -128,7 +128,7 @@ Ownership is enforced owner-or-admin (#141), with the narrowing rule applied to 
 | List, read | own peers | every peer |
 | Rename the label | yes | yes |
 | Pause | yes | **yes** — pausing narrows |
-| Resume | yes | **no** — resuming widens (#141) |
+| Resume | yes — and only for a peer whose identity is verified | **no** — resuming widens (#141) |
 | Re-point `base_url` | yes | **no** — it decides where someone's traffic goes |
 | Mint or rotate the peering code | yes | **no** — #822: no surface mints a credential as another account |
 | Paste the code their router minted | yes | **no** — it decides who this router trusts |
@@ -137,6 +137,11 @@ Ownership is enforced owner-or-admin (#141), with the narrowing rule applied to 
 
 A foreign peer and a missing peer answer the same `404`, so an id walk cannot learn which peers exist on
 another account.
+
+`state` carries one further rule: `active` is the handshake's state (§3), so a `PATCH` that sets it on a
+peer with no `verified_at` answers `400` and leaves the row where it was. An unverified peer stays
+`invited` or `paused` until someone runs the handshake — no edit can put it into the state the catalog
+trusts.
 
 ## 7. The peering code
 

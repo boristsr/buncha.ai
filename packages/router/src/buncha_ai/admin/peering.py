@@ -20,6 +20,8 @@ Three rules the routes hold:
   code decides *where this router's traffic and trust go*, so it is the owner's act alone — the
   #822 rule that no surface mints a credential as another account, applied to a peering code. An
   administrator may pause and delete, which narrows, and may not resume, which widens (#141).
+  ``active`` is the handshake's state, so a resume is accepted only for a peer that has already
+  proved its key: an edit cannot move an unverified row into the state the catalog trusts (§3).
 """
 from __future__ import annotations
 
@@ -72,6 +74,13 @@ NOT_OWNER_REPOINT = (
 )
 STATE_HINT = (
     "Only 'paused' and 'active' can be set here; 'invited' and 'pending' belong to the handshake"
+)
+# §3's invariant stated as a refusal. `active` means "identity verified", and only the handshake can
+# produce that proof, so an edit cannot put an unverified peer there — which would otherwise let a
+# paused invite be resumed into a peer whose catalog is trusted with no key behind it.
+NOT_VERIFIED = (
+    "This peer has not verified its identity yet, so it cannot be made active: start the handshake, "
+    "which is what proves the other router's key"
 )
 # The two handshake writes, both owner-only for #141's widening rule and #822's: storing the other
 # router's code and dialing it out with this router's identity decide *who this router trusts*, so an
@@ -239,7 +248,9 @@ async def update_peer(
 
     An echoed field is not an edit (#243): ``None`` leaves each one alone. ``state`` accepts only the
     two states an operator can choose — pausing narrows and may be done by an administrator, resuming
-    widens and is the owner's own act (#141).
+    widens and is the owner's own act (#141). Resuming additionally requires a peer that has already
+    proved its identity: ``active`` is the handshake's state (§3), so an unverified row cannot be
+    edited into it and stays ``paused`` until the operator runs the handshake.
     """
     row = await _live_peer(db, peer_id, user)
     mine = row.owner_id == user.id
@@ -249,6 +260,8 @@ async def update_peer(
         elif body.state is PeerState.active:
             if not mine:
                 raise HTTPException(403, NOT_OWNER_REPOINT)
+            if row.remote_instance_id is None or row.verified_at is None:
+                raise HTTPException(400, NOT_VERIFIED)
         else:
             raise HTTPException(400, STATE_HINT)
         row.state = body.state

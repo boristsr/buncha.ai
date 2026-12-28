@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from base64 import b64encode
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
@@ -22,7 +23,7 @@ from sqlmodel import select
 from buncha_ai.auth.tokens import hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import ConnectMode, Peer, Server, ServerStatus, User, utcnow
+from buncha_ai.models import ConnectMode, Peer, PeerState, Server, ServerStatus, User, utcnow
 from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -84,6 +85,26 @@ def _clear() -> None:
         async with get_session_factory()() as session:
             await session.exec(Peer.__table__.delete())
             await session.exec(Server.__table__.delete())
+            await session.commit()
+
+    asyncio.run(_go())
+
+
+def _verify(peer_id: int) -> None:
+    """Put a proof on the row the way the handshake would, so a test can ask about the state rule.
+
+    The exchange itself is `tests/test_peering_handshake.py`. What the PATCH rules need is a peer with
+    `remote_instance_id` and `verified_at` set — i.e. one whose key has been checked — without each
+    test having to run a stub router to get one.
+    """
+    async def _go() -> None:
+        async with get_session_factory()() as session:
+            row = await session.get(Peer, peer_id)
+            assert row is not None
+            row.remote_instance_id = "peer-instance-1"
+            row.remote_public_key = b64encode(b"\x00" * 32).decode("ascii")
+            row.verified_at = utcnow()
+            session.add(row)
             await session.commit()
 
     asyncio.run(_go())
@@ -206,6 +227,9 @@ def test_pausing_is_narrowing_and_resuming_is_the_owner_s_alone():
         paused = owner.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "paused"})
         assert paused.status_code == 200 and paused.json()["state"] == "paused"
 
+    # A proof on the row, so this test is about who may resume rather than whether the peer was proved.
+    _verify(created["id"])
+
     with _admin() as admin_client:
         # An administrator can see it and pause it (#141's narrowing), but cannot widen it back.
         assert admin_client.get(f"/admin/api/v1/peers/{created['id']}").status_code == 200
@@ -223,6 +247,36 @@ def test_pausing_is_narrowing_and_resuming_is_the_owner_s_alone():
             "the handshake owns those states, not an edit")
         back = owner.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "active"})
         assert back.status_code == 200 and back.json()["state"] == "active"
+
+
+def test_a_peer_that_has_not_proved_itself_cannot_be_edited_into_active():
+    """§3's invariant: `active` means the handshake verified a key, so a PATCH cannot invent that.
+
+    This is the hole the review found — resuming an invite that never handshook put the row in the
+    state part 3's catalog will trust with no identity behind it. The pause stays the operator's own
+    undo; coming back out of it needs the proof, and the refusal leaves the row where it was.
+    """
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "unproved", "base_url": PEER_URL}).json()
+        assert created["state"] == "invited"
+        assert client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"state": "paused"}).status_code == 200
+
+        refused = client.patch(f"/admin/api/v1/peers/{created['id']}", json={"state": "active"})
+        assert refused.status_code == 400, refused.text
+        assert "handshake" in refused.json()["detail"]
+
+    row = _rows()[0]
+    assert row.state is PeerState.paused, "the refusal moved the row anyway"
+    assert row.remote_instance_id is None and row.verified_at is None
+
+    # And the resume the state means, once the proof exists.
+    _verify(row.id)
+    with _admin() as client:
+        resumed = client.patch(f"/admin/api/v1/peers/{row.id}", json={"state": "active"})
+        assert resumed.status_code == 200 and resumed.json()["state"] == "active"
 
 
 def test_an_echoed_field_is_not_an_edit():

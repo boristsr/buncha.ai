@@ -1421,7 +1421,9 @@ traversal is separate, which is why every peer must be reachable at a plain HTTP
   `last_error` holds the sentence the last handshake failed on.
 - `PATCH /peers/{peer_id}` `{display_name?, base_url?, state?}` — an absent field changes nothing
   (#243). `state` accepts only `paused` and `active`; `invited` and `pending` belong to the handshake
-  (`400` for any other).
+  (`400` for any other). `active` further requires a peer that has proved its identity
+  (`remote_instance_id` and `verified_at`), so resuming an invite that never handshook answers `400`
+  and leaves the row `paused` — the handshake is the only path into `active`.
 - `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
   working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
   handshake.
