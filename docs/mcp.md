@@ -59,8 +59,25 @@ What that shape decides:
 * **The door is `get_current_user`** (`auth/deps.py`), the dependency the REST routes run, so token
   expiry (#60), the password-change retirement (#347), and the deleted-account rule (#292) apply. A
   session **cookie does not open `/mcp`** — only `Authorization: Bearer …` is read, so a page the
-  operator is browsing cannot become the credential an agent's tools act on. A request with no bearer,
-  or with one this router does not accept, gets `401` naming how to mint a token.
+  operator is browsing cannot become the credential an agent's tools act on. A **client key (`sk-lr-…`)
+  does not either**: it authenticates inference on `/v1` and has no `AdminApiToken` row behind it, so
+  inference does not buy configuration (#1214). A request with no bearer, or with one this router does not
+  accept, gets `401` naming how to mint a token; a token **retired by a password change** gets #347's own
+  sentence instead, because the caller holds a credential that exists and the actionable answer is
+  re-mint. An **expired** token is refused before `last_used_at` is written, so a credential that never
+  authenticated gains no use in its history. A **suspended** account keeps its reads here (#292): only
+  `deleted_at` means credential-inert, and checking `is_active` at this door would lock a suspended
+  operator out of the panel they need to read.
+* **Identity is in the header, never in an argument.** No published schema takes `token`,
+  `authorization`, `bearer`, `api_key`, `password`, `user_id`, `username`, `owner_id` or a cousin of
+  those (#1214): the bearer on the request is the only thing that names an account, so a tool call cannot
+  ask to be somebody else. That is the rule FastAPI 0.169's built-in `app.mcp()` gets wrong by default —
+  its own docs say a parameter declared with `Depends()` is published as an argument the client can
+  supply, and global dependencies do not apply to MCP tools — so the suite checks every published schema
+  for those names, and that a call putting another account's id in `arguments` still answers `404`.
+* **Two callers in flight do not cross.** `CURRENT_CALLER` is set for one request and reset when that
+  request ends, which is what stateless mode is for: four calls gathered at once with two tokens each are
+  answered as their own accounts, a fact no sequential test can prove.
 * **`POST` is the only verb.** Stateless mode gives a server-to-client request nowhere to land, so a GET
   would hold open a stream this router can never fill, and DELETE ends a session id the endpoint never
   issues; both are refused by the route, before any credential check or task is spent.
@@ -299,9 +316,13 @@ lifecycle, config export/import counters, restore, scoped routes, price tools, g
 client keys, admin tokens, and virtual pools). See `tests/test_config_scoped.py` for scoped config
 tests.
 
-`tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's three refusals (no
-bearer, a token with no account behind it, a session cookie), `initialize` and `tools/list` over the
-streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows
-and not another account's, the config route re-read per caller so admin-first, ordinary-second and
+`tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's refusals — no bearer,
+a token with no account behind it, a session cookie, a client key, an expired token that also gains no
+`last_used_at`, a token retired by a password change answered with #347's sentence, and a deleted account,
+while a suspended one keeps its reads (#1214). It also pins `initialize` and `tools/list` over the
+streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows and
+not another account's, that no published schema carries an identity argument and a call sending one is
+still answered `404`, that a refused write leaves the foreign row live, four concurrent callers scoped to
+their own accounts (#1214), the config route re-read per caller so admin-first, ordinary-second and
 admin-third cannot poison each other (#1218), `POST` as the only verb, and the session manager across a
 nested startup and a restart of the same process.
