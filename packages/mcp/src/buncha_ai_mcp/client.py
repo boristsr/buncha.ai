@@ -113,11 +113,17 @@ class LocalRefusal(ValueError):
 
 
 class RouterClient:
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, cache_role: bool = True) -> None:
         self._client = client
         # Which bulk-config route this credential should use, resolved once (#336). `None` means
         # "not asked yet"; the config tools ask on their first call.
         self._is_admin: bool | None = None
+        # #1218: whether that answer may be remembered. `True` is this package's own shape — one
+        # credential per process, so a role cannot change while the token stays the same. The
+        # router-hosted `/mcp` is not that shape: it builds **one** client for the process and
+        # substitutes a different bearer per request, so a remembered role is whichever caller asked
+        # first, answering every later one. That caller passes `False`.
+        self._cache_role = cache_role
 
     @classmethod
     def from_env(cls) -> RouterClient:
@@ -191,13 +197,23 @@ class RouterClient:
         Bulk config lives on two routes: the admin pair, which answers the whole fleet, and the scoped
         pair beside it that answers one account's rows and no settings at all. The MCP tools keep one
         signature each (#336 item 5), so the client picks the route from the credential it was
-        configured with rather than from a parameter an agent could guess. The answer is read once from
-        `GET /admin/api/v1/me` and remembered: a role cannot change while the token stays the same, and
-        probing per call would be a request per import.
+        configured with rather than from a parameter an agent could guess.
+
+        The answer comes from `GET /admin/api/v1/me`, and whether it is remembered is the `cache_role`
+        argument. Remembering it is right for this package: one credential per process, so a role cannot
+        change while the token stays the same, and probing per call would be a request per import. It is
+        wrong for the router-hosted `/mcp`, which shares one client across callers (#1218): there a
+        remembered role is whichever caller asked first, so an admin's later export is answered the
+        scoped document and an ordinary account's later export is sent to the admin-only route and
+        refused. Re-reading costs one in-process `GET /me` per config call, which is cheaper than
+        holding a role cache keyed by somebody's credential for the process's lifetime.
         """
-        if self._is_admin is None:
-            self._is_admin = bool((await self.whoami()).get("is_admin"))
-        return self._is_admin
+        if self._is_admin is not None and self._cache_role:
+            return self._is_admin
+        is_admin = bool((await self.whoami()).get("is_admin"))
+        if self._cache_role:
+            self._is_admin = is_admin
+        return is_admin
 
     async def _config_path(self) -> str:
         """`/config` for an admin token, `/config/account` for any other account's."""

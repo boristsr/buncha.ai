@@ -19,7 +19,9 @@ lacked or what to send instead, rather than a bare code, while a genuine crash (
 reached) stays a generic message with its traceback on the server. The tools cover servers, models, model
 prices, generation defaults, client keys,
 admin API tokens, virtual pools, and the whole-config document — **36 tools**. The client also makes
-one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). Users,
+one non-tool call, `GET /me`, to pick the config route for the credential's role (#336). That answer is
+remembered for the standalone package, whose credential cannot change mid-process; the router-hosted
+`/mcp` re-reads it on every config call, because one client there answers every caller (#1218). Users,
 pending sign-ups, invite codes, analytics, and the engine-key and session-epoch levers have no tool; use
 REST. Runtime settings and capability declarations/overlays round-trip through `export_config` /
 `import_config` (#297).
@@ -46,6 +48,14 @@ What that shape decides:
   self-only mint (#822), shown-once secrets (#431), the private-engine guard (#277): enforced by the
   routes, once, with no second policy here that could drift or be looser. Mint the token for a dedicated
   **operator** account and the endpoint grants exactly what that token grants, no more.
+* **The config route is chosen per call, not per process.** `RouterClient` remembers whether a credential
+  is an administrator's, to pick between `/config` and `/config/account` (#336) — right for the standalone
+  package, where one process holds one token for its whole life. Here one client answers every caller, so a
+  remembered role was whichever caller asked first: an admin's export came back `scoped` with no
+  `settings`, and an ordinary account's came back the admin route's `403` (#1218). The endpoint therefore
+  builds its client with `cache_role=False`, and the role comes from `GET /me` for the bearer on that
+  request — one in-process call per config tool, cheaper than holding a role cache keyed by somebody's
+  credential for the process's lifetime.
 * **The door is `get_current_user`** (`auth/deps.py`), the dependency the REST routes run, so token
   expiry (#60), the password-change retirement (#347), and the deleted-account rule (#292) apply. A
   session **cookie does not open `/mcp`** — only `Authorization: Bearer …` is read, so a page the
@@ -279,7 +289,8 @@ The tools wrap these admin endpoint groups, which scripts can also call directly
 - `GET` and `POST /admin/api/v1/config` — whole-config document with `?format=yaml`,
   `?acknowledge_posture=true`, `?restore=true`; admin-only on the route.
 - `GET` and `POST /admin/api/v1/config/account` — one account's rows (#336), no `settings`, no
-  `restore`. The MCP tools pick the route once from `GET /me` and report `scoped`.
+  `restore`. The MCP tools pick the route from `GET /me` and report `scoped` — once per credential in the
+  standalone package, and on every config call at `/mcp`, where one client answers every caller (#1218).
 
 ## Tests
 
@@ -291,5 +302,6 @@ tests.
 `tests/test_mcp_endpoint.py` exercises the router-hosted `/mcp` (#1160): the door's three refusals (no
 bearer, a token with no account behind it, a session cookie), `initialize` and `tools/list` over the
 streamed answer, a tool call carrying the caller's own credential so an ordinary account sees its rows
-and not another account's, `POST` as the only verb, and the session manager across a nested startup and
-a restart of the same process.
+and not another account's, the config route re-read per caller so admin-first, ordinary-second and
+admin-third cannot poison each other (#1218), `POST` as the only verb, and the session manager across a
+nested startup and a restart of the same process.

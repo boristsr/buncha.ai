@@ -269,6 +269,84 @@ async def test_a_tool_runs_as_the_account_that_presented_the_token():
         await _drop_server(theirs)
 
 
+async def _server_name(server_id: int) -> str:
+    async with get_session_factory()() as session:
+        server = await session.get(Server, server_id)
+        assert server is not None
+        return server.name
+
+
+def _tool_document(response: httpx.Response) -> dict[str, Any]:
+    """The object a `tools/call` returned, parsed rather than searched as text.
+
+    The SDK answers a dict result as JSON text (and, on the versions that carry it, a
+    `structuredContent` copy of the same object). Reading the object is what lets this file assert on
+    *which keys came back* — the distinction #336 draws between a whole-fleet document and a scoped one
+    is a key's presence, not a substring.
+    """
+    err, text = _tool_result(response)
+    assert not err, text
+    structured = (_answer(response).get("result") or {}).get("structuredContent")
+    return structured if isinstance(structured, dict) else json.loads(text)
+
+
+async def test_an_ordinary_accounts_export_covers_only_its_own_rows():
+    """#1218: the config route is chosen by the caller, not once per process.
+
+    `RouterClient` remembers whether its credential is an administrator's (#336), which is correct for
+    the standalone package — one process, one `BUNCHA_AI_ADMIN_TOKEN` — and wrong for the hosted
+    endpoint, which builds one client for the process and substitutes a different bearer per request.
+    The remembered role was then whichever caller asked first, in both directions: an ordinary account
+    exporting first answered an admin's later call with one account's rows and no `settings` at all, and
+    an admin exporting first answered an ordinary account with the admin route's `403` — nothing leaked,
+    because the route still enforced the caller's own bearer, but the tool returned a refusal the
+    caller could not act on.
+
+    Admin first, ordinary second, admin third in one process is the order that shows both halves and
+    proves neither caller poisons the other.
+    """
+    _admin_id, admin_token = await _mint_token("mcpadminrole", is_admin=True)
+    caller_id, caller_token = await _mint_token("mpccallerrole", is_admin=False)
+    other_id, _ = await _mint_token("mcpotherrole", is_admin=False)
+    mine = await _plant_server(caller_id, "own")
+    theirs = await _plant_server(other_id, "for")
+    mine_name, theirs_name = await _server_name(mine), await _server_name(theirs)
+    try:
+        async with started_app() as client:
+            admin_first = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=admin_token)))
+            assert admin_first.get("scoped") is not True
+            assert "settings" in admin_first, "an admin's document carries the instance section (#336)"
+            names = {row["name"] for row in admin_first["servers"]}
+            assert {mine_name, theirs_name} <= names, f"the fleet document omitted rows: {names}"
+
+            ordinary = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=caller_token)))
+            assert ordinary.get("scoped") is True, (
+                "the caller after an admin was answered with the fleet document: "
+                f"{sorted(ordinary)}"
+            )
+            assert "settings" not in ordinary, "instance settings are admin-only"
+            names = {row["name"] for row in ordinary["servers"]}
+            assert mine_name in names and theirs_name not in names, (
+                f"a scoped export crossed accounts: {names}"
+            )
+
+            # Third call, same admin as the first: the ordinary answer in between must not have moved
+            # the role the other way either.
+            admin_again = _tool_document(await client.post(
+                "/mcp", **_post("tools/call", {"name": "export_config", "arguments": {}},
+                                token=admin_token)))
+            assert admin_again.get("scoped") is not True and "settings" in admin_again, (
+                f"an ordinary caller changed what an admin is answered with: {sorted(admin_again)}"
+            )
+    finally:
+        await _drop_server(mine)
+        await _drop_server(theirs)
+
+
 async def test_the_endpoint_survives_a_restart_of_its_own_process():
     """Two startups, each answering: the session manager is rebuilt, not reused.
 
