@@ -36,8 +36,10 @@ name: publish images
 # the image a deployment pulls. Keeping every pull-request trigger off this file is what keeps that grant
 # unreachable from outside, whatever the other workflow is asked to run.
 #
-# A **release tag** is the auditable one (cut only from `main`, #933/#943). A **push to a branch**
-# publishes that branch's own tag family: `dev` publishes `:dev`, `main` publishes `:latest`, and the
+# A **release tag** is the auditable one (cut only from `main`, #933/#943), and it publishes `vX.Y.Z`,
+# `vX.Y` and `stable` (#1187): the moving tag a release owns is `stable`, so `latest` has exactly one
+# writer — the gated `main` line — and neither side silently re-points the other's tag.
+# A **push to a branch** publishes that branch's own tag family: `dev` publishes `:dev`, `main` publishes `:latest`, and the
 # previous `main` build is tagged `:prevstable` before the new one is pushed: the alternative was measured and is worse — an instance used for
 # testing has nothing newer than the last release to pull, so a fix that landed ten commits ago is invisible
 # to it for as long as nobody feels the ceremony of cutting a tag.
@@ -100,8 +102,8 @@ jobs:
           # moving. Nothing here deletes the old packages: they are the fallback every known puller needs
           # before they have moved, and the only thing that makes the rename safe is telling those people the
           # new names first. A new package also starts **empty**, so a tag copied from the old package's
-          # history is a `manifest unknown` pull (#594), and `latest` does not exist there until the next
-          # `v*` tag reaches this mirror.
+          # history is a `manifest unknown` pull (#594), and `stable` does not exist there until the next
+          # `v*` tag reaches this mirror (`latest` arrives with the next push to `main`).
           - name: buncha-ai
             file: Dockerfile.router
           - name: buncha-ai-tunnel
@@ -186,12 +188,17 @@ jobs:
           # was actually observed.) An attribute this action does not know is a silent
           # no-op, so the tag list is the only check that says whether a tag-spelling fix worked.
           #
-          # `prefix` is on the two semver entries only, so the `latest` entry keeps its name: a prefixed
-          # `latest` would be a tag nobody types.
+          # `prefix` is on the two semver entries only, so the `stable` entry keeps its name: a prefixed
+          # `stable` would be a tag nobody types.
+          #
+          # The moving entry is `stable`, not `latest` (#1187). `latest` belongs to the gated `main` line
+          # alone (#943), so a release no longer competes with every push to `main` for one name: before
+          # this, the next merge after a release silently re-pointed `latest` at a non-release build, and
+          # the quickstarts' `:latest` meant "some gated main commit" rather than "the latest release".
           tags: |
             type=semver,pattern={{version}},prefix=v
             type=semver,pattern={{major}}.{{minor}},prefix=v
-            type=raw,value=latest
+            type=raw,value=stable
 
       # The release half of the same guard the branch path has had since #525, and for the same reason:
       # every attribute on a `tags:` entry can be silently wrong. `type=semver` does not recognise
@@ -225,7 +232,7 @@ jobs:
           checks = {
               f"the release tag {tag}": lambda t: t == tag,
               f"the minor tag v{minor}": lambda t: t == f"v{minor}",
-              "the moving tag latest": lambda t: t == "latest",
+              "the moving tag stable": lambda t: t == "stable",
           }
           bad = [f"{what}: none of {names}" for what, ok in checks.items() if not any(ok(t) for t in names)]
           if bad:
@@ -334,7 +341,8 @@ jobs:
       # provenance pointer is none of them. Nothing is commented *inside* a `labels: |` block — block scalars
       # have no comment syntax, so a `#` line there is content and reaches the action as a label entry.
       #
-      # A `dev` push never publishes `latest`; only a gated `main` push or a release tag moves `latest`.
+      # A `dev` push never publishes `latest`; only a gated `main` push moves `latest` — a release tag
+      # moves `stable` instead (#1187), which is what keeps the two from competing for one name.
       - name: Remember the previous main build as prevstable
         if: github.ref_type != 'tag' && github.ref_name == 'main'
         env:
@@ -579,15 +587,15 @@ jobs:
           # dependency graph out of the build job's. The test that compares the two is the anti-drift.
           FAMILY_BY_BRANCH = {"dev": "dev", "main": "latest"}
 
-          # Which spellings of this run's tags prove the push landed. The release triple is what every document
-          # and compose file names; on a branch the moving tag proves the family moved and `<family>-<sha>` is the
+          # Which spellings of this run's tags prove the push landed. The release triple (`vX.Y.Z`,
+          # `vX.Y`, `stable`) is what every document and compose file names; on a branch the moving tag proves the family moved and `<family>-<sha>` is the
           # immutable handle, the name to point a rollback at. The `<family>-<stamp>` tag is deliberately not
           # required: demanding it would put a second copy of metadata-action's date template in this file, and a
           # guard that is wrong about a date is worse than a guard that asks one question fewer.
           if os.environ["REF_TYPE"] == "tag":
               release = os.environ["REF_NAME"]
               minor = ".".join(release.removeprefix("v").split(".")[:2])
-              wanted = [release, f"v{minor}", "latest"]
+              wanted = [release, f"v{minor}", "stable"]
           else:
               family = FAMILY_BY_BRANCH.get(os.environ["REF_NAME"])
               if family is None:

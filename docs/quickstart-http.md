@@ -45,7 +45,7 @@ docker run -d --name buncha-ai --restart unless-stopped \
   -p 8000:8000 \
   -v buncha-ai-data:/data \
   --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 ```
 
 Three things worth knowing about that command:
@@ -59,6 +59,12 @@ Three things worth knowing about that command:
   set `BUNCHA_AI_PORT` in `buncha.env`: it changes the container-side listen port too, and the
   mapping goes dead while the container still reports up (a known trap, #1100).
 
+**Why `:stable`?** It moves only when a release is cut, so it names the latest *release*.
+`:latest` moves on every merge to `main` (PR-gated and checks-passed, but between releases), and
+`:dev` is the ungated pre-release line; a version tag like `:v0.2.1` is the fully pinned form.
+The channel table is [`deployment.md`](deployment.md) §5. (`stable` appears in the registry with
+the first release cut after #1187 — until then pull the newest version tag instead.)
+
 The first run downloads the image (about 400 MB, usually under a minute).
 
 **Prefer Compose?** Same run, declared in a file. Write `compose.yaml` next to `buncha.env`:
@@ -66,7 +72,7 @@ The first run downloads the image (about 400 MB, usually under a minute).
 ```yaml
 services:
   router:
-    image: ghcr.io/boristsr/buncha-ai:latest
+    image: ghcr.io/boristsr/buncha-ai:stable
     container_name: buncha-ai
     restart: unless-stopped
     ports:
@@ -125,15 +131,16 @@ curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8000/healthz    # → 
 ## Upgrading later
 
 ```bash
-docker pull ghcr.io/boristsr/buncha-ai:latest
+docker pull ghcr.io/boristsr/buncha-ai:stable
 docker rm -f buncha-ai
 # then re-run the docker run from step 2
 ```
 
 The database lives in the `buncha-ai-data` volume and survives; the entrypoint applies any new
 migrations at startup. Compose users: `docker compose pull && docker compose up -d` does the
-same three steps. For a production box, pin a version tag instead of `latest` —
-[`deployment.md`](deployment.md) §5 shows how to see which tags the registry actually has.
+same three steps. For a box that must never move on its own, pin a version tag (`:v0.2.1`)
+instead of `stable` — [`deployment.md`](deployment.md) §5 shows how to see which tags the
+registry actually has.
 
 ## What next
 

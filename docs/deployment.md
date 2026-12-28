@@ -15,8 +15,9 @@ value decides. Read it before changing a security setting.
 ## 1. Build the images
 
 Most deployments need nothing here: GitHub Actions publishes both images to GHCR from a release tag
-(cutting the tag is the release) and from branch pushes as tag families — `:dev` for `dev`, `:latest`
-for `main`, `:prevstable` for the previous `main` build (§4, §5, `.github/workflows/images.yml`).
+(cutting the tag is the release — it publishes `vX.Y.Z`, `vX.Y` and `stable`, #1187) and from branch
+pushes as tag families — `:dev` for `dev`, `:latest` for `main`, `:prevstable` for the previous
+`main` build (§4, §5, `.github/workflows/images.yml`).
 Build locally only when developing the image or when a deployment cannot reach the registry.
 
 Both images build from the repo root with the same uv workspace:
@@ -683,7 +684,7 @@ release.
 
 ```bash
 # Builds Dockerfile.router and Dockerfile.tunnel for linux/amd64 and linux/arm64, and pushes
-# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-tunnel at vX.Y.Z, vX.Y and latest.
+# ghcr.io/OWNER/buncha-ai and ghcr.io/OWNER/buncha-ai-tunnel at vX.Y.Z, vX.Y and stable.
 git tag vX.Y.Z && git push github vX.Y.Z
 ```
 
@@ -715,7 +716,22 @@ curl -s -H "Authorization: Bearer <classic read:packages token>" \
   https://ghcr.io/v2/<owner>/buncha-ai/tags/list
 ```
 
-Release tags publish `vX.Y.Z`, `vX.Y` and `latest` (since #423 fixed the `v` prefix). The publish run
+Release tags publish `vX.Y.Z`, `vX.Y` and `stable` (since #423 fixed the `v` prefix; the moving entry
+became `stable` in #1187 — while a release also moved `latest`, the next merge to `main` silently
+re-pointed it at a non-release build, so the two channels could not both name one tag). The moving
+channels, and who moves them:
+
+| Tag | Moves when | Use it for |
+|---|---|---|
+| `stable` | a `v*` release is cut | users and the quickstarts: the latest release, and nothing between releases ever lands here |
+| `latest` | a gated `main` push | test boxes that want fixes days before a release; PR + `checks / gates`, admin bypass off |
+| `dev` | a `dev` push | the ungated bleeding edge |
+
+A version tag (`vX.Y.Z`) is the pinned form of a release, and `vX.Y` tracks its minor line. `stable`
+exists only from the first release cut after #1187 — until then the registry's newest release tag is
+the closest thing, and the tag-list check below is the witness.
+
+The publish run
 itself verifies both packages' tags after the matrix and fails loudly if only one image landed — a
 red **the registry has both packages** job means half-published, not rolled back; re-run the named
 package/leg. It prefers the repository secret `PACKAGE_READ_TOKEN` (a classic `read:packages` token),
@@ -742,7 +758,10 @@ the agent can be newer than the router that minted the command, so the tunnel pr
 compatible across that gap, and "which build is that GPU box running" is not answerable from the
 command alone. Both are fixable without a redeploy because `tunnel_image` is runtime-editable
 (*Tunnel command & deployment*): pin it for answerability, or point it at your own registry (with a
-host; a reference without one means Docker Hub). The old default,
+host; a reference without one means Docker Hub). Since #1187 the release-owned moving tag is
+`stable`, and one publish run writes the router and the agent together — a deployment that wants the
+agent to move only with releases can set `tunnel_image` to `:stable` and the pair stays
+version-matched. The old default,
 `example-owner/llm-router-agent:latest`, was a Docker Hub name never published under any spelling; a
 command built from it failed its pull and looked like the inference host's fault (#418). The router prints:
 

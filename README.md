@@ -131,13 +131,17 @@ chmod 600 buncha.env
 docker volume create buncha-ai-data
 docker run -d --name buncha-ai --restart unless-stopped \
   -p 8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 timeout 150 bash -c 'until docker inspect -f "{{.State.Health.Status}}" buncha-ai 2>/dev/null | grep -q healthy; do sleep 2; done'
 docker logs buncha-ai 2>&1 | grep -A6 "First-boot bootstrap"   # the one-time admin password
 ```
 
 Sign in at `http://localhost:8000` — or `http://<machine's-IP>:8000` from another machine — as
 `admin` with that password. Port 8000 taken? Change the *left* side of `-p 8000:8000`.
+`:stable` is the latest *release* — it moves only when a release is cut (`:latest` is the gated
+`main` line and `:dev` the pre-release one; channel table:
+[`docs/deployment.md`](docs/deployment.md) §5). It first appears with the release cut after #1187 —
+until then, pull the newest version tag (`:v0.2.1` at the time of writing).
 **More detailed quickstart:** [`docs/quickstart-http.md`](docs/quickstart-http.md) — the full
 guide, Compose variant included.
 
@@ -157,7 +161,7 @@ chmod 600 buncha.env
 docker volume create buncha-ai-data
 docker run -d --name buncha-ai --restart unless-stopped \
   -p 127.0.0.1:8000:8000 -v buncha-ai-data:/data --env-file buncha.env \
-  ghcr.io/boristsr/buncha-ai:latest
+  ghcr.io/boristsr/buncha-ai:stable
 cat > Caddyfile <<EOF
 router.example.com {
     reverse_proxy 127.0.0.1:8000
