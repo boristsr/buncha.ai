@@ -21,7 +21,9 @@ whatever credential holds it, and a refusal reaches the agent as the router's ow
 
 #1163 checks that last rule where an agent actually reads it: at the tool boundary and over the MCP wire.
 The tests above assert `RouterAPIError` around a `RouterClient` call, which the SDK's tool runner had
-already turned into `Error executing tool <name>` before anything reached a caller.
+already turned into `Error executing tool <name>` before anything reached a caller. #1167 extends the
+same check to the refusals this surface writes itself — `LocalRefusal`, six argument shapes refused
+before a route is dialled.
 """
 from __future__ import annotations
 
@@ -62,7 +64,7 @@ from buncha_ai.models import (
 )
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.security import hash_password
-from buncha_ai_mcp.client import ME_PATH, ModelRowNotFound, RouterAPIError, RouterClient
+from buncha_ai_mcp.client import ME_PATH, LocalRefusal, ModelRowNotFound, RouterAPIError, RouterClient
 from buncha_ai_mcp.server import INSTRUCTIONS, build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -2431,6 +2433,42 @@ async def test_an_unexpected_failure_is_still_reported_as_a_crash():
     mcp = build_server(RouterClient(httpx.AsyncClient()))  # no base URL: the request cannot be sent
     with pytest.raises(UnexpectedToolError):
         await mcp.call_tool("get_server", {"server_id": 1})
+
+
+async def test_the_surface_s_own_refusals_are_carried_as_well():
+    """#1167: six refusals are written here rather than by a route, and they are the fixable ones.
+
+    A mint past the ceiling, a price call naming no price, a pool edit naming no field, a config
+    document sent as the format its own `format` says it is not. Each sentence names what to send
+    instead and says nothing was written, so a caller that reads only `Error executing tool <name>`
+    sends the same call again. These are `LocalRefusal`, which #1163's boundary carries the way it
+    carries a route's sentence, and all four refuse before any route is dialled — a refusal here
+    cannot half-apply anything.
+    """
+    async with admin_client() as rc:
+        mcp = build_server(rc)
+        cases = {
+            # #431's ceiling: the refusal has to name 30, or the retry guesses another big number.
+            "create_admin_token": ({"name": "mcp-floor", "expires_in_days": 90}, "30"),
+            # Names no price: the sentence points at a field, or at the tool that clears one.
+            "set_model_cost": ({"server_id": 1, "model": "any-model"}, "clear_model_cost"),
+            # Names nothing to change.
+            "update_virtual_profile": ({"profile_id": 1}, "pass at least one of"),
+            # YAML asked for, an object sent.
+            "import_config": ({"document": {"servers": []}, "format": "yaml"}, "as text"),
+        }
+        for name, (arguments, needle) in cases.items():
+            with pytest.raises(ToolError) as caught:
+                await mcp.call_tool(name, arguments)
+            assert not isinstance(caught.value, UnexpectedToolError), (
+                f"{name}: a crash carries only the tool name, and this refusal exists to be read")
+            text = str(caught.value)
+            assert needle in text, f"{name} said: {text!r}"
+            assert "nothing" in text.lower() or "instead" in text.lower(), (
+                f"{name}'s sentence does not say what to do next: {text!r}")
+
+        assert issubclass(LocalRefusal, ValueError), (
+            "a caller of RouterClient keeps catching these as ValueError — the floor test above does")
 
 
 async def test_wrapping_the_bodies_leaves_the_published_schema_and_description_alone():
