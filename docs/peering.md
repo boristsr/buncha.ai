@@ -167,8 +167,9 @@ sharing, and the engine-key field, which is where a peer's operator pastes the *
 peer's router accepts**. It refuses three edits, because the peer row owns those facts: a rename (the
 name is the handle), a re-point (the address is `Peer.base_url`), and a delete (a lone tombstone would
 leave an `active` peer with no catalog, and the boot sweep would bring the row back). Each answers
-`409` naming the peer's own route (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), since
-stage 1 has no peers page in the UI yet.
+`409` naming the peer's own door (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), which the **Peers
+page** (§9, #1203) offers as buttons on that peer's card — so the refusal names where the act does
+belong, not only where it is refused.
 
 The two address guards (#284, #289) visit a peer's row like any other direct row: an SSRF rule
 governs every dial, and federation is not an exemption.
@@ -378,6 +379,19 @@ rather than about a peer row: one identity per router (§2), readable by any sig
 three values it answers are already sent to every router that completes a handshake here. It sits apart
 from `/peers/{peer_id}` for the mechanical reason too — a literal under that prefix would meet the id
 parser.
+
+The same relationship is managed on the **`/peers` page** (#1203): one read and seven writes, posted to
+`/peers` and `/peers/{peer_id}[/state|/rotate-code|/remote-code|/handshake|/delete]`. The door's single
+`PATCH` becomes two posts here — `/peers/{id}` for the label and address, `/peers/{id}/state` for pause
+and resume — so a card has one button per act rather than a form that sends three fields. It is not a
+second implementation: both doors call the same functions in `admin/peering.py` (`invite_peer`,
+`edit_peer`, `rotate_code`, `accept_remote_code`, `begin_handshake`, `revoke_peer`), so a card cannot
+offer a write its own route refuses and the two surfaces cannot tell two stories about the same row —
+the rule #660 and #755 set for every other page. The page renders §6's asymmetry rather than
+re-deciding it: an administrator looking at somebody else's peer sees its state, its fingerprint and its
+owner, and is offered only Pause and *Remove peer*. The page is gated on a signed-in session like every
+other page, and a suspended account is refused all seven writes, as `require_active_account` refuses
+them on the door.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `GET /peering/v1/catalog` (§4.3) is the same door's read half:

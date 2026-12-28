@@ -193,6 +193,12 @@ def _fixture() -> dict[str, object]:
             s.add(Peer(owner_id=owner_id, handle=f"peer{tag}", base_url="https://127.0.0.1:8443",
                        state=PeerState.invited, peering_code_hash=hash_token(f"peer-code-{tag}"),
                        peering_code_expires_at=utcnow() + timedelta(days=1)))
+            # #1203's page rows get their own invite: the REST block above ends by tombstoning `peer{tag}`,
+            # and a page driven on a row the earlier half deleted would answer the stranger's question for
+            # the wrong reason (the same rule `page_server` and `page_key` exist for).
+            s.add(Peer(owner_id=owner_id, handle=f"ppeer{tag}", base_url="https://127.0.0.1:8443",
+                       state=PeerState.invited, peering_code_hash=hash_token(f"ppeer-code-{tag}"),
+                       peering_code_expires_at=utcnow() + timedelta(days=1)))
             await s.commit()
             key = (await s.exec(select(ClientKey).where(ClientKey.name == f"key{tag}"))).first()
             token = (await s.exec(select(AdminApiToken).where(AdminApiToken.name == f"token{tag}"))).first()
@@ -213,6 +219,7 @@ def _fixture() -> dict[str, object]:
             channel = (await s.exec(select(NotifyChannel).where(
                 NotifyChannel.user_id == owner_id))).first()
             peer = (await s.exec(select(Peer).where(Peer.handle == f"peer{tag}"))).first()
+            page_peer = (await s.exec(select(Peer).where(Peer.handle == f"ppeer{tag}"))).first()
             return {"server": server.id, "doomed": doomed_row.id, "server_name": name,
                     "engine_url": ENGINE_URL, "model": models["alpha"].id,
                     "copy_src": models["beta"].id, "gamma_name": "gamma",
@@ -225,7 +232,8 @@ def _fixture() -> dict[str, object]:
                     "page_profile_name": f"ppool{tag}",
                     "pending": pending.id, "invite": invite.code, "setting_key": "queue_wait_timeout_s",
                     "stranger": stranger_id, "owner": owner_id, "tag": tag,
-                    "blacklist_entry": blacklist.id, "channel": channel.id, "peer": peer.id}
+                    "blacklist_entry": blacklist.id, "channel": channel.id, "peer": peer.id,
+                    "page_peer": page_peer.id}
 
     return asyncio.run(_go())
 
@@ -259,6 +267,11 @@ WATCHED: dict[str, tuple[str, ...]] = {
     # peer is the failure #822 refuses: a stranger's rotated code would let their router finish the
     # handshake as this account's peer.
     "peer": ("handle", "display_name", "base_url", "state", "peering_code_hash", "deleted_at"),
+    # #1203's page rows drive their own invite. `remote_code_enc` joins the watch here because the page
+    # is the surface where an operator pastes the other router's code: a stranger's refused paste must
+    # leave the stored envelope alone, not overwrite whose secret this row holds.
+    "page_peer": ("handle", "display_name", "base_url", "state", "peering_code_hash",
+                  "remote_code_enc", "deleted_at"),
 }
 
 
@@ -279,7 +292,7 @@ def _read(ids: dict) -> dict:
                          "profile": VirtualProfile, "page_profile": VirtualProfile,
                          "model": ServerModel, "page_model": ServerModel,
                          "blacklist_entry": UserBlacklist, "channel": NotifyChannel,
-                         "peer": Peer}[key]
+                         "peer": Peer, "page_peer": Peer}[key]
                 rows[key] = await s.get(model, row_id) if row_id is not None else None
             rows["edits"] = list((await s.exec(
                 select(ServerEdit).where(ServerEdit.server_id == ids["server"]))).all())

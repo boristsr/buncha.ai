@@ -107,8 +107,10 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "`admin/web.py` builds the period sentence (\"in the last 24 hours\") as a Python string (#543)"),
     ),
     "servers.html": (
-        Gap("capability probe hint", ("span.tag", "p.hint"), 110,
-            "the probe-never-ran explanation is assembled in `admin/web.py` (#543)"),
+        Gap("capability probe hint", ("span.tag", "p.hint"), 210,
+            "the probe-never-ran explanation is assembled in `admin/web.py` (#543). #1203's fixture grew "
+            "this ceiling by one card: a verified peer's catalog row is a server row, so the Servers page "
+            "prints the same Python hint for the machine another account federates with."),
         Gap("name field hint", ("input[title]", "small.hint"), 45,
             "`names.SLUG_HINT` is a Python string shown in the field's tooltip (#543; #814 moved it "
             "out of the hint line — the line is one sentence under the one-line ruling)"),
@@ -123,6 +125,16 @@ PAGE_GAPS: Final[dict[str, tuple[Gap, ...]]] = {
             "the capability hints in `capabilities.CAPABILITY_FIELDS` (#543)"),
         Gap("parameter labels", ("span.params-label",), 25,
             "the same dictionaries' field labels (#543)"),
+    ),
+    # #1203: the Peers page prints two sentences it cannot supply itself, because the REST door owns them:
+    # a handle that is not a slug and a plain-HTTP address are refused in `admin/peering.py`'s words, and a
+    # page that reworded either would say one thing and enforce another (#660's rule). Both show twice —
+    # under the invite field and in the card's tooltip — which is why the measurement is larger than the
+    # two sentences look.
+    "peers.html": (
+        Gap("handle and address hints", ("input[title]", "small.hint"), 90,
+            "`peering.HANDLE_HINT` and `peering.HTTPS_HINT` are Python strings shown on the invite form "
+            "and in the card's address tooltip (#1203, #543)"),
     ),
     "keys.html": (
         # 2026-12-12, #710: measured 278 on the fixture world after the Waiting column's header tooltip

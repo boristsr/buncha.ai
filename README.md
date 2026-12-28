@@ -86,8 +86,8 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   multipart and binary bodies are forwarded byte-for-byte.
 
 **Admin and monitoring**
-- Server-rendered admin panel (Jinja2, no JS framework): dashboard, servers, keys, users, virtual
-  models, model costs, analytics, and settings.
+- Server-rendered admin panel (Jinja2, no JS framework): dashboard, servers, peers, keys, users,
+  virtual models, model costs, analytics, and settings.
 - Every user can register servers and client keys and see their own analytics: request volume,
   per-key / per-server / per-model usage, latency and error breakdowns, and cache and warm-model
   effectiveness.

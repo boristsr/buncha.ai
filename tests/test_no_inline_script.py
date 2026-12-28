@@ -78,7 +78,7 @@ STATIC_DIR = (pathlib.Path(__file__).resolve().parents[1]
 # The pages that need a session. `/` is the dashboard, taken signed in: it is the page with a nav
 # drawer, a table and a graph, which is what `base.js` drives.
 ADMIN_PAGES = ("/", "/servers", "/keys", "/tokens", "/models", "/model-params", "/model-costs",
-               "/virtual", "/analytics", "/requests", "/settings", "/users", "/profile")
+               "/virtual", "/analytics", "/requests", "/settings", "/users", "/profile", "/peers")
 # A page whose confirmation or copy button this ticket moved, and which needs a row to exist.
 KEY_CONFIG_PAGE = "/keys/{id}/config"
 SERVER_EDITS_PAGE = "/servers/{id}/edits"

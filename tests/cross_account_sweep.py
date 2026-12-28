@@ -228,6 +228,32 @@ SWEEP: list[dict] = [
     {"method": "POST", "path": "/servers/{server_id}/delete", "kind": "page",
      "owner": 303, "stranger": (303, "redirect"), "body": {},
      "overrides": {"{server_id}": "page_doomed"}},
+    # #1203: the Peers page's own posts. The REST block above already tombstoned its invite, so these
+    # drive the page fixture's peer. Three of them decide where this router's traffic and trust go —
+    # re-pointing, minting the invite code (#822), storing the other router's secret — and the last row
+    # deletes the relationship, so it stays last.
+    {"method": "POST", "path": "/peers/{peer_id}", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"display_name": "STRANGER LABEL"},
+     "overrides": {"{peer_id}": "page_peer"}},
+    {"method": "POST", "path": "/peers/{peer_id}/remote-code", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"code": "peer-code-from-their-router"},
+     "overrides": {"{peer_id}": "page_peer"}},
+    # Regenerating the invite code re-renders the page with the new value, the same way the server
+    # card's regenerate does (#243): 200 is the success, and only a refusal bounces.
+    {"method": "POST", "path": "/peers/{peer_id}/rotate-code", "kind": "page",
+     "owner": 200, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{peer_id}": "page_peer"}},
+    # The fixture peer has never handshook, so its own dial is refused before a socket opens — the
+    # owner's flash is the route's honest answer, not a refusal of the owner.
+    {"method": "POST", "path": "/peers/{peer_id}/handshake", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{peer_id}": "page_peer"}, "owner_flash_ok": True},
+    {"method": "POST", "path": "/peers/{peer_id}/state", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {"state": "paused"},
+     "overrides": {"{peer_id}": "page_peer"}},
+    {"method": "POST", "path": "/peers/{peer_id}/delete", "kind": "page",
+     "owner": 303, "stranger": (303, "redirect"), "body": {},
+     "overrides": {"{peer_id}": "page_peer"}},
 
     # --- pages only an administrator may drive (role refusal, not ownership) ------------------
     # `owner_role_refusal` marks these: the sweep's owner is an ordinary account, so its own attempt

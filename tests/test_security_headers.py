@@ -141,7 +141,8 @@ def test_script_is_this_routers_own_and_nothing_else():
     """
     with TestClient(main_module.app) as c:
         for path in ("/", "/login", "/signup", "/servers", "/settings", "/users", "/models", "/keys",
-                     "/tokens", "/requests", "/analytics", "/virtual", "/profile", "/openapi.json",
+                     "/tokens", "/requests", "/analytics", "/virtual", "/profile", "/peers",
+                     "/openapi.json",
                      "/no-such-page", "/static/ui.js"):
             policy = c.get(path).headers[CSP_HEADER]
             assert _sources(policy, "script-src") == ["'self'"], f"{path}: {policy}"

@@ -178,9 +178,10 @@ def _page_id_routes() -> list[tuple[str, str, list[str]]]:
 def test_no_page_route_turns_an_unstorable_id_into_a_500():
     """The page door had the same crash: `/requests/999…`, `/keys/999…/config`, `/servers/999…/edits`."""
     routes = _page_id_routes()
-    # 29 since #1071 added `POST /models/{row_id}/context`, which takes `RowId` like the other 28:
+    # 35 since #1203 added the six writes of the Peers page (`/peers/{peer_id}`, then `state`,
+    # `rotate-code`, `remote-code`, `handshake` and `delete`), each taking `RowId` like the other 29:
     # a new route belongs in this net by using the bound, and only then does the count go up here.
-    assert len(routes) == 29, (
+    assert len(routes) == 35, (
         f"#776 counted 24 SSR routes with an id in the path; the document now says {len(routes)}. "
         "A new one needs the bound — see admin/row_id.py."
     )

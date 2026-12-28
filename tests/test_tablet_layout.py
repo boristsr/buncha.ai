@@ -231,19 +231,22 @@ def test_a_checkbox_label_row_wraps_instead_of_squeezing_its_words():
     assert rule, "no label.checkbox rule to check"
     assert "flex-wrap: wrap" in rule[0], "the checkbox row can only shrink again"
     # The fix is the wrap, not a looser word-break rule. These are the machine-named id break sites —
-    # a long value cell, a model id in the picker, a pool's model id (#916) — where breaking a long id
+    # a long value cell, a model id in the picker, a pool's model id (#916), and since #1203 a peer's
+    # address and its identity facts (instance id and key fingerprint) — where breaking a long id
     # mid-token is the point, and none of them is the checkbox row.
     #
     # Counted as the rules that declare it rather than as occurrences of the text: #916 documented its
     # `.pool-model` rule in a stylesheet comment that quotes the property, and a count that read the
     # prose as a declaration would have been red for a comment and green for a real loosening of the
-    # checkbox row. Naming the three selectors rather than a bare number says which site moved.
+    # checkbox row. Naming the selectors rather than a bare number says which site moved.
     breakers = sorted(
         selector.strip().splitlines()[-1].strip()
         for selector, body in re.findall(r"([^{}]+)\{([^}]*)\}", css)
         if "overflow-wrap: anywhere" in body
     )
-    assert breakers == [".model-select label", ".pool-model", "table.data.kv td"], (
+    assert breakers == [
+        ".model-select label", ".peer-address", ".peer-facts dd", ".pool-model", "table.data.kv td",
+    ], (
         f"the machine-id word-break sites moved: {breakers}"
     )
     assert not any("label.checkbox" in selector for selector in breakers)
