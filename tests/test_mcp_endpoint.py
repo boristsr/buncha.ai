@@ -483,9 +483,15 @@ async def test_an_ordinary_accounts_export_covers_only_its_own_rows():
 
 IDENTITY_ARGUMENTS = frozenset({
     "token", "authorization", "auth", "bearer", "api_key", "access_token", "admin_token",
-    "credentials", "session", "session_cookie", "cookie", "password", "user", "user_id",
-    "username", "owner", "owner_id", "as_user", "impersonate",
+    "credentials", "session", "session_cookie", "cookie", "password", "key", "secret",
+    "user", "user_id", "username", "owner", "owner_id", "as_user", "impersonate",
 })
+# `key` and `secret` are in this list because they name a *credential*, not a row: #793's
+# `POST /keys/identify` takes a pasted key over REST and no MCP tool does, so nothing publishes them
+# today. They are guarded anyway — a future tool that took a credential as an argument would hand a
+# caller a way to act as whoever minted it, and this list is the only thing standing in front of that.
+# `key_id` and `token_id` are deliberately not a match: an id selects a row the caller's own scope has
+# already been narrowed by #141, and is not a secret.
 
 
 async def _standalone_tool_names() -> set[str]:
