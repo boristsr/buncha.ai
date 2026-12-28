@@ -51,10 +51,11 @@ INSTRUCTIONS = (
     "credential's own account — no parameter exists to mint as somebody else — and it must name "
     "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
     "operator rule, and a refusal there mints nothing. "
-    "Peering (#1177 stage 1) is six tools about another router: create_peer invites and shows the "
-    "peering code once, store_peer_code keeps the code their router minted for us, handshake_peer "
-    "dials them and records the identity they proved, list_peers and get_peer read the relationship, "
-    "and delete_peer revokes it. Their models arrive namespaced as <handle>/…, and #1186 rules that "
+    "Peering (#1177 stage 1) is eight tools about another router: create_peer invites and shows the "
+    "peering code once, rotate_peer_code replaces it, store_peer_code keeps the code their router minted "
+    "for us, handshake_peer dials them and records the identity they proved, list_peers and get_peer read "
+    "the relationship, update_peer relabels, re-points or pauses it, and delete_peer revokes it. Their "
+    "models arrive namespaced as <handle>/…, and #1186 rules that "
     "full id as the only spelling that reaches another organisation's machines. The peering code "
     "invites and nothing more: our /v1 refuses it, because a peer has no client key here (#1198), so "
     "stage 1 pulls a peer's models and does not yet serve it ours. "
@@ -1179,8 +1180,9 @@ def build_server(client: RouterClient) -> MCPServer:
 
         An empty value is refused **before any call** — storing nothing would leave the handshake to fail
         later with a sentence about a missing code. Rights are owner-or-admin, with a foreign peer `404`
-        and an administrator's write to a foreign peer `403` (#141); a paused peer answers `409`, because
-        pasting a code into a relationship that is switched off is not the act that resumes it.
+        and an administrator's write to a foreign peer `403` (#141). A `paused` peer accepts the paste and
+        answers `200`: storing their code does not resume anything, and the pause is what makes the *next*
+        call of `handshake_peer` answer `409`.
         """
         return await client.store_peer_code(peer_id, code)
 
@@ -1215,9 +1217,9 @@ def build_server(client: RouterClient) -> MCPServer:
 
         **Rights:** owner or administrator (`404` for a foreign peer, which hides rather than confirms,
         #141). Deleting is narrowing, so an administrator may do it on a peer it does not own (#141's
-        rule). Re-deleting answers `204` again; reading the id afterwards answers `404`, and editing it is
-        refused. If the intent was "stop federating for now", `update_peer(state="paused")` is the
-        reversible half.
+        rule). **Not idempotent:** a second delete answers `404`, because the tombstone is hidden exactly
+        as another account's row is — reading and editing the id afterwards answer `404` as well. If the
+        intent was "stop federating for now", `update_peer(state="paused")` is the reversible half.
         """
         return await client.delete_peer(peer_id)
 

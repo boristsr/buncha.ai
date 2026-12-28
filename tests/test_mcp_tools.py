@@ -2297,7 +2297,8 @@ async def test_the_token_tools_carry_the_rules_the_routes_enforce():
     assert "you are calling with" in revoked, "the one revocation that ends the caller's own task"
 
 
-_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+_NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                 "eight": 8, "nine": 9, "ten": 10}
 
 
 async def test_the_instructions_count_the_shown_once_tools_correctly():
@@ -2320,6 +2321,29 @@ async def test_the_instructions_count_the_shown_once_tools_correctly():
 
     registered = {t.name for t in await build_server(RouterClient(httpx.AsyncClient())).list_tools()}
     assert set(names) <= registered, f"the instructions name tools that do not exist: {set(names) - registered}"
+
+
+async def test_the_instructions_count_the_peering_tools_correctly():
+    """#1202's review: `INSTRUCTIONS` said six peering tools while the surface registered eight.
+
+    The same failure #431 hit with the shown-once sentence, in a second sentence this guard did not
+    read: the number stayed written while the list grew, so an agent that trusts it never discovers
+    `update_peer` or `rotate_peer_code` and reaches for REST. The stated count is checked against the
+    peer tools that actually exist, and every one of them has to be named in the sentence.
+    """
+    sentence = re.search(r"Peering \(#1177 stage 1\) is (\w+) tools about another router: (.*?)\. ",
+                         INSTRUCTIONS)
+    assert sentence, "the peering sentence has to keep the shape this guard can read"
+
+    registered = {t.name for t in await build_server(RouterClient(httpx.AsyncClient())).list_tools()}
+    peer_tools = {name for name in registered if "peer" in name}
+
+    stated = _NUMBER_WORDS.get(sentence.group(1))
+    assert stated == len(peer_tools), (
+        f"the instructions say {sentence.group(1)} peering tools and the surface has "
+        f"{len(peer_tools)}: {sorted(peer_tools)}")
+    unnamed = {name for name in peer_tools if name not in sentence.group(2)}
+    assert not unnamed, f"the instructions never name these peering tools: {sorted(unnamed)}"
 
 
 async def test_the_tool_surface_is_the_same_whatever_the_credential():
@@ -2693,6 +2717,11 @@ async def test_a_federation_round_trips_through_the_mcp_surface():
         with pytest.raises(RouterAPIError) as gone:
             await admin.get_peer(peer_id)
         assert gone.value.status_code == 404, "a tombstoned peer is hidden, not described"
+        # A second delete answers that same `404` and not a second `204`: the tombstone is hidden the
+        # way another account's row is, so the tool description must not call it idempotent.
+        with pytest.raises(RouterAPIError) as again:
+            await admin.delete_peer(peer_id)
+        assert again.value.status_code == 404, "deleting twice is a 404, not a second removal"
 
         # The handle is free again: the collision guard that protected it must not outlive the peer.
         assert (await admin.create_peer(handle, "https://127.0.0.1:8443"))["id"] != peer_id

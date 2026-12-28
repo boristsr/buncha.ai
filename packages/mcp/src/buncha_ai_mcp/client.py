@@ -839,7 +839,9 @@ class RouterClient:
         The response is the ordinary peer row: `remote_code_present: true` and no secret in it.
 
         An empty code is refused here, before the call, because a stored empty value would fail the
-        handshake later with a sentence about a missing code. A peer is refused `409` while paused.
+        handshake later with a sentence about a missing code. Storing one while the peer is `paused` is
+        accepted: the paste is not what resumes a federation, `update_peer(state="active")` is, and a
+        paused peer's own dial answers `409`.
         """
         if not code.strip():
             raise LocalRefusal(
@@ -879,8 +881,10 @@ class RouterClient:
         federated ids out of the wire — a dead federation must not route under a handle that is free
         again.
 
-        Owner or administrator (#141); a foreign peer is `404`. Idempotent: re-deleting answers `204`
-        again, where reading the id answers `404` and editing it is refused.
+        Owner or administrator (#141); a foreign peer is `404`. A second delete answers `404` too: the
+        row is tombstoned, and a tombstone is hidden the same way another account's peer is, so this is
+        not an idempotent `204`. If the intent was "stop federating for now", `update_peer` with
+        `state="paused"` is the reversible half.
         """
         await self._call("DELETE", f"{PEERS_PATH}/{peer_id}")
 

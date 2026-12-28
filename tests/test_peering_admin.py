@@ -389,6 +389,11 @@ def test_deleting_releases_the_handle_and_destroys_the_code():
                               json={"handle": "gone", "base_url": PEER_URL}).json()
         assert client.delete(f"/admin/api/v1/peers/{created['id']}").status_code == 204
         assert client.get(f"/admin/api/v1/peers/{created['id']}").status_code == 404
+        # A tombstone is hidden, not idempotent (#1202's review): the second DELETE answers `404` like
+        # a read of it, so a caller cannot mistake "already gone" for "I removed it just now".
+        assert client.delete(f"/admin/api/v1/peers/{created['id']}").status_code == 404
+        assert client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"display_name": "ghost"}).status_code == 404
         again = client.post("/admin/api/v1/peers", json={"handle": "gone", "base_url": PEER_URL})
         assert again.status_code == 201, "a tombstoned handle is reusable, as a deleted server's is"
 
@@ -396,6 +401,69 @@ def test_deleting_releases_the_handle_and_destroys_the_code():
     tombstoned = next(row for row in rows if row.id == created["id"])
     assert tombstoned.deleted_at is not None
     assert tombstoned.peering_code_hash is None, "a dead relationship must not still be dialable"
+
+
+def test_a_trailing_slash_on_the_stored_address_is_an_echo_not_a_repoint():
+    """#243's echoed-field rule, applied to the spelling an operator pastes (#1202's review).
+
+    The stored address has no trailing slash — `create_peer` strips one — so a raw comparison made
+    `https://box/` look like a *different* address. An administrator renaming a foreign peer while
+    echoing its URL back was therefore refused `403` for a write that changed nothing, and the echo
+    also stamped `updated_at` and re-ran the address guard. The two questions are different: an echo
+    writes nothing, a re-point is the owner's alone.
+    """
+    _clear()
+    _account(OTHER_USER, OTHER_PASS)
+    with _signed_in(OTHER_USER, OTHER_PASS) as owner:
+        created = owner.post("/admin/api/v1/peers",
+                             json={"handle": "slash", "base_url": PEER_URL,
+                                   "display_name": "Their Box"}).json()
+        assert created["base_url"] == PEER_URL
+
+    with _admin() as admin_client:
+        renamed = admin_client.patch(f"/admin/api/v1/peers/{created['id']}",
+                                     json={"display_name": "Renamed",
+                                           "base_url": f"{PEER_URL}/"})
+        assert renamed.status_code == 200, (
+            f"an admin's rename was refused for echoing the address with a slash: {renamed.text}")
+        assert renamed.json()["base_url"] == PEER_URL
+        assert renamed.json()["display_name"] == "Renamed"
+
+        # A different address is still a re-point even with the slash, and still the owner's alone.
+        assert admin_client.patch(f"/admin/api/v1/peers/{created['id']}",
+                                  json={"base_url": "https://127.0.0.1:9443/"}).status_code == 403
+
+    with _signed_in(OTHER_USER, OTHER_PASS) as owner:
+        moved = owner.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"base_url": "https://127.0.0.1:9443/"})
+        assert moved.status_code == 200
+        assert moved.json()["base_url"] == "https://127.0.0.1:9443"
+
+
+def test_a_paused_peer_still_accepts_their_code():
+    """The pause stops the dial, not the paste (#1202's review of the MCP descriptions).
+
+    An operator holding an invite whose other side is down can still put their code in while the
+    relationship is paused — that is exactly the window in which the paste happens. The refusal they
+    meet is the handshake's `409` (§3), which names the undo. Refusing the paste too would strand the
+    code outside the only state that can use it.
+    """
+    _clear()
+    with _admin() as client:
+        created = client.post("/admin/api/v1/peers",
+                              json={"handle": "held", "base_url": PEER_URL}).json()
+        assert client.patch(f"/admin/api/v1/peers/{created['id']}",
+                            json={"state": "paused"}).status_code == 200
+
+        stored = client.post(f"/admin/api/v1/peers/{created['id']}/remote-code",
+                             json={"code": "pc_live_deadbeefdeadbeefdeadbeef"})
+        assert stored.status_code == 200, stored.text
+        assert stored.json()["remote_code_present"] is True
+        assert stored.json()["state"] == "paused", "storing their code resumed the relationship"
+        assert "pc_live_deadbeef" not in stored.text, "the pasted code is never echoed"
+
+        dial = client.post(f"/admin/api/v1/peers/{created['id']}/handshake")
+        assert dial.status_code == 409, "the pause is the handshake's refusal, not the paste's"
 
 
 def test_an_anonymous_caller_gets_no_peer_list():

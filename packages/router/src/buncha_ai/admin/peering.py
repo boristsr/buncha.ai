@@ -258,13 +258,18 @@ async def update_peer(
         else:
             raise HTTPException(400, STATE_HINT)
         row.state = body.state
-    if body.base_url is not None and body.base_url != row.base_url:
+    # A trailing slash is not part of the address — `create_peer` strips one, so the stored value never
+    # has it (#1177 §3). Comparing the stripped spelling is what makes an echo an echo (#243): an
+    # administrator renaming a foreign peer's label used to be refused `403` for re-sending its URL with
+    # a slash on the end, because the raw strings differed while the address did not.
+    repointed = body.base_url.rstrip("/") if body.base_url is not None else None
+    if repointed is not None and repointed != row.base_url:
         if not mine:
             raise HTTPException(403, NOT_OWNER_REPOINT)
-        problem = await _address_error(body.base_url)
+        problem = await _address_error(repointed)
         if problem is not None:
             raise HTTPException(400, problem)
-        row.base_url = body.base_url.rstrip("/")
+        row.base_url = repointed
     if body.display_name is not None:
         row.display_name = body.display_name
     row.updated_at = utcnow()
