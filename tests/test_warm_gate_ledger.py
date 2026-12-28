@@ -383,7 +383,9 @@ FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # #691's blacklist was written off `e6a2b4c8d173` while `f3b6d8a2c4e1` and `b4e7d2a9c6f1` landed on
 # devnext, so the merge re-parents it onto the stream lever — the fork this pin exists to catch, resolved
 # by moving the branch's revision rather than by forking the chain.
-HEAD_REVISION = PEER_SERVER_LINK_REVISION
+SETTINGS_EPOCH_REVISION = "a7d3e5b8c2f4"
+SETTINGS_EPOCH_REVISION_FILE = "a7d3e5b8c2f4_settings_epoch.py"
+HEAD_REVISION = SETTINGS_EPOCH_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

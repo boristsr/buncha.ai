@@ -921,16 +921,28 @@ take over. There is no override.
 
 What breaks under N workers:
 
-* **Settings and cached clients are per process.** A saved setting or credential takes effect only in
-  the worker that handled the write; others keep stale values until restart.
+* **Settings reach every worker within one tick (#1176 stage 2).** A saved setting or credential used to
+  take effect only in the worker that handled the write, and #529's revision counter — the thing that
+  retires an outbound client built from an old timeout — was per-process too, so an engine credential, a
+  timeout and a log level were true in one process and not in the other with no ceiling on how long that
+  lasted. A write to `setting` now bumps a one-row `settingsepoch` stamp (official migration
+  `a7d3e5b8c2f4_settings_epoch`) **inside its own transaction**, and every worker compares that stamp
+  with what it has applied on its own 2 s tick, re-reading the whole document when they differ: the rows
+  another worker wrote, and the rows it deleted, which restore to their env value here as they do on the
+  process that reset them. #208's pair rule, #277's private-engine
+  guard and #529's revision are re-applied by that reload, so a security knob cannot be off in one process
+  and on in the next for longer than the tick.
 * **Background work would run N times — six of the seven loops are leader-guarded now (#1176 stage 1).**
   Health checks, metrics snapshots, retention, the notification bus, the engine-key drain and pre-warm
   each run only while their worker holds that loop's `leaderlease` row, so a second process cannot
   deliver an alert twice, probe an engine twice, or contend with itself over `VACUUM`. The request-log
   writer is deliberately not guarded: it drains this process's own queue, so parking it behind a lease
-  would strand rows no other worker can flush. The notification queue itself is still per-process, so
-  guarding its delivery is not the same as delivering a standby worker's queued events — that belongs
-  to a later stage of #1176. Boot one-shots (bootstrap admin, config seed, schema check) still repeat.
+  would strand rows no other worker can flush. The settings tick (#1176 stage 2) is unguarded for the same
+  reason — applying settings is work on the process that has to obey them, so a worker standing by on a
+  lease would be a worker ignoring the rows it is serving. The notification queue itself is still
+  per-process, so guarding its delivery is not the same as delivering a standby worker's queued events —
+  that belongs to a later stage of #1176. Boot one-shots (bootstrap admin, config seed, schema check)
+  still repeat.
 * **Rate and security budgets multiply by N.** Failed sign-in, `/v1` limits, sign-up budgets,
   key-identify, password re-verification, notification storm limits, realtime socket caps and the
   Argon2 semaphore are per-process. Key-cache and parked-owner windows are per worker too.
@@ -947,9 +959,11 @@ is #1176, whose stage 1 has landed: a `workernode` registry naming every live pr
 `leaderlease` row per fleet loop (`health`, `metrics`, `retention`, `notify`, `engine-keys`, `prewarm`),
 so those six run in exactly one worker however many are live, and `GET /admin/api/v1/workers` shows both
 (`docs/admin-api.md` § *Which workers are serving*). The guards and admission state above are why the
-boot refusal stays until that ticket's later stages give them a shared home. Admission's read-set cache
-is bounded across processes since #839 (a `cacheepoch` row bumps in the same transaction and admission
-reads it before using a cached entry).
+boot refusal stays until that ticket's later stages give them a shared home. Two caches are bounded across
+processes already: admission's read-set since #839 (a `cacheepoch` row bumps in the same transaction and
+admission reads it before using a cached entry), and the settings object since #1176 stage 2
+(`settingsepoch` bumps the same way, and each worker's 2 s tick re-reads the document from it —
+`settings_epoch.py`, `tests/test_settings_epoch.py`).
 
 **Upgrading onto the split secrets (#247)** changes no data: stored keys written before the split
 report the session-secret-derived key id and keep reading under it, and `sessionepoch` starts empty

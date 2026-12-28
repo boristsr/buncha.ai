@@ -2118,6 +2118,32 @@ class CacheEpoch(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utcnow)
 
 
+class SettingEpoch(SQLModel, table=True):
+    """How many times a write has changed this instance's settings (#1176 stage 2). One row, always.
+
+    #985 §1 measured the bound this replaces: a saved setting or credential took effect only in the
+    worker that handled the write, because every write door in `settings_runtime` moves *this*
+    process's cached `Settings` instance and no other process has a way to learn about it. This row is
+    that way. A write to `setting` bumps it **inside its own transaction** — see
+    `settings_epoch.py`, which is #839's mechanism applied to settings — so the bump is visible exactly
+    where the write is and never before, and a rolled-back transaction takes its bump with it.
+
+    A single integer, not one entry per setting: a reload re-reads the whole document anyway, and the
+    question a worker asks is "has anything I applied stopped being true", not "which key moved". It is
+    also why the bound is flat in worker count — N workers read one row on their own tick rather than
+    notifying each other.
+
+    Not a `Setting` row, for the same reason #247's and #839's epochs beside it are not:
+    `reset_runtime_settings()` deletes every `Setting` row, and the stamp that says that happened has
+    to survive the act it is stamping.
+    """
+
+    __tablename__ = "settingsepoch"
+    id: int = Field(default=1, primary_key=True)
+    epoch: int = 0
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
 class PendingSignup(SQLModel, table=True):
     """Signup without an invite code (§10.4): a request an admin approves on the Users page."""
 

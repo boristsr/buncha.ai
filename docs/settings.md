@@ -25,6 +25,12 @@ of which two are startup state that nothing configures and one is a retired name
 stored value still folds at boot. The registry and `config.Settings` are the truth;
 `tests/test_settings_reference.py` fails if these tables stop matching either of them.
 
+"Runtime-editable" means **no restart**, and since #1176 stage 2 it also means *no other process left
+behind*: a write bumps the shared settings stamp, and every worker re-reads this document from it within
+2 s, including the keys a write deleted (`settings_epoch.py`, and
+`docs/deployment.md` § *Multi-worker deployments are refused at startup*). #985's boot guard means a
+router answers from one worker today, so that ceiling is groundwork rather than a live lag.
+
 The tables mark a few things rather than explaining them at length:
 
 * **`deliberate default`** — tuning constants with researched values (warm-guard timings, score
