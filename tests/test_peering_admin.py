@@ -15,6 +15,7 @@ Three rules the routes hold, each tested against the case it exists for rather t
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from base64 import b64encode
 from datetime import timedelta
@@ -25,7 +26,17 @@ from sqlmodel import select
 from buncha_ai.auth.tokens import hash_token
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
-from buncha_ai.models import ConnectMode, Peer, PeerState, Server, ServerStatus, User, utcnow
+from buncha_ai.models import (
+    ConnectMode,
+    InstanceIdentity,
+    Peer,
+    PeerState,
+    Server,
+    ServerStatus,
+    User,
+    utcnow,
+)
+from buncha_ai.peering.identity import key_fingerprint
 from buncha_ai.security import hash_password
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -402,3 +413,102 @@ def test_an_anonymous_caller_gets_no_peer_list():
     _clear()
     with TestClient(app) as client:
         assert client.get("/admin/api/v1/peers").status_code == 401
+
+
+# ------------------------------------------------------------------ this router's own identity (#1193)
+
+def _identity_route(client: TestClient) -> dict:
+    response = client.get("/admin/api/v1/peering/identity")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _stored_private_half() -> str:
+    async def _go() -> str:
+        async with get_session_factory()() as session:
+            row = await session.get(InstanceIdentity, 1)
+            assert row is not None
+            return row.private_key_enc
+
+    return asyncio.run(_go())
+
+
+def test_the_operator_reads_the_identity_the_peer_sees():
+    """§8's two-screen comparison is now possible: both screens answer the same three values.
+
+    Before this route an operator had the peer's fingerprint and nothing of their own to set beside
+    it, so the document's trust-on-first-use step had no first half. Asserting equality against the
+    challenge reply is the ticket: it says the read describes the key that actually signed, rather
+    than a shape that merely looks like an identity.
+    """
+    _clear()
+    with _admin() as client:
+        code = client.post("/admin/api/v1/peers",
+                           json={"handle": "box-b", "base_url": PEER_URL}).json()["peering_code"]
+        theirs = client.post("/peering/v1/challenge", json={"code": code}).json()
+        ours = _identity_route(client)
+
+    assert ours["instance_id"] == theirs["instance_id"]
+    assert ours["public_key"] == theirs["public_key"]
+    assert ours["fingerprint"] == theirs["fingerprint"]
+    assert ours["fingerprint"] == key_fingerprint(ours["public_key"]), (
+        "the fingerprint is derived from the key on every read, so it cannot disagree with it (§2)")
+
+
+def test_the_identity_route_answers_no_secret():
+    """The response has four fields and the stored envelope is not among them.
+
+    The private half is absent from `InstanceIdentityOut`, which is the schema's answer rather than a
+    docstring's, and this checks the serialized body rather than the model so a field added later that
+    leaks it — even a derived one — is caught here.
+    """
+    _clear()
+    with _admin() as client:
+        body = _identity_route(client)
+
+    assert set(body) == {"instance_id", "public_key", "fingerprint", "created_at"}
+    assert _stored_private_half() not in json.dumps(body)
+
+
+def test_any_signed_in_account_reads_the_same_box_identity():
+    """One identity per box (§2), so this read is router-wide rather than owner-scoped.
+
+    A normal account's peers see this key, and the values are already sent to any router that
+    completes a handshake, which is why the gate is a sign-in rather than administrator-only.
+    """
+    _clear()
+    _account(OTHER_USER, OTHER_PASS)
+    with _admin() as admin_client, _signed_in(OTHER_USER, OTHER_PASS) as user_client:
+        assert _identity_route(admin_client) == _identity_route(user_client)
+
+
+def test_an_anonymous_caller_reads_no_identity():
+    """Public to a peer's router is not public to a stranger: the read sits behind the sign-in."""
+    _clear()
+    with TestClient(app) as client:
+        assert client.get("/admin/api/v1/peering/identity").status_code == 401
+
+def test_the_peering_code_is_an_invite_secret_not_a_wire_credential():
+    """§7's rule made mechanical: an invite secret cannot buy inference (#1198).
+
+    The code is `peer-…`, and `/v1` resolves a bearer against `clientkey`, where a peer has no row.
+    A federation credential is #1177 scope item 5 and is not built (#1199 rules which one it is),
+    so this asserts the door stays shut rather than what it will answer. If a later change made the
+    peering code usable at `/v1`, inference would be open to anyone holding a paste that expires in
+    a week and is not scoped to a tenant account — which is why this is a guard, not a photograph.
+    """
+    _clear()
+    with _admin() as client:
+        code = client.post("/admin/api/v1/peers",
+                           json={"handle": "inbound", "base_url": PEER_URL}).json()["peering_code"]
+        assert code.startswith("peer-"), "the invite secret is its own token kind, not an `sk-lr-` key"
+
+        listing = client.get("/v1/models", headers={"Authorization": f"Bearer {code}"})
+        assert listing.status_code == 401
+        assert listing.json()["error"]["code"] == "invalid_api_key"
+
+        completion = client.post("/v1/chat/completions",
+                                 headers={"Authorization": f"Bearer {code}"},
+                                 json={"model": "inbound/any",
+                                       "messages": [{"role": "user", "content": "hi"}]})
+        assert completion.status_code == 401
