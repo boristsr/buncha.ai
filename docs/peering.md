@@ -37,7 +37,9 @@ Identity is therefore an **ed25519 keypair**:
 - minted once, at boot, into `instanceidentity` (one row);
 - the **private half** stored in #247's envelope, the same encryption as every other stored credential;
 - the **public half** in the clear, because it is public and an operator must be able to read the
-  fingerprint their peer verified without decrypting anything;
+  fingerprint their peer verified without decrypting anything — that read is
+  `GET /admin/api/v1/peering/identity` (#1193), which answers the instance id, the public key, the
+  fingerprint, and when the box became itself;
 - the instance **UUID is whatever that key signs** — a label the key vouches for, not the identity
   itself.
 
@@ -271,7 +273,10 @@ routes no inference.
 
 **Trust on first use.** Nothing here knows the other router's key beforehand, which is why the fingerprint
 appears on both halves of the exchange: it is the value two operators read aloud to each other to confirm
-they are looking at the same box. §2.2's rotation is how a fingerprint confirmed wrongly gets undone.
+they are looking at the same box. Each reads their own side from `GET /admin/api/v1/peering/identity`
+(#1193) and the other side's from their peer's row — before that route the fingerprint of *this* router
+was reported on no surface here, so the comparison had one half. §2.2's rotation is how a fingerprint
+confirmed wrongly gets undone.
 
 **Starting it from this side** is `POST /admin/api/v1/peers/{peer_id}/handshake`, owner-only. It needs the
 code that router minted for us, pasted with `POST /admin/api/v1/peers/{peer_id}/remote-code` and stored in
@@ -292,6 +297,12 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `POST /admin/api/v1/peers/{peer_id}/remote-code`, `POST /admin/api/v1/peers/{peer_id}/handshake`,
 `DELETE /admin/api/v1/peers/{peer_id}` — that surface is under the admin bearer or session auth, and
 `docs/admin-api.md` §5 lists it with the rest.
+
+`GET /admin/api/v1/peering/identity` (#1193) is on its own prefix because it is a fact about this box
+rather than about a peer row: one identity per router (§2), readable by any signed-in account, since the
+three values it answers are already sent to every router that completes a handshake here. It sits apart
+from `/peers/{peer_id}` for the mechanical reason too — a literal under that prefix would meet the id
+parser.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `tests/route_census.py` carries both as deliberately public, each

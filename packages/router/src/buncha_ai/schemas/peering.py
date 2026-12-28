@@ -15,6 +15,25 @@ from ..models import PeerState
 from ..names import MAX_NAME_LEN
 
 
+class InstanceIdentityOut(BaseModel):
+    """This router's own identity, read from this side (#1193).
+
+    `docs/peering.md` §8 tells both operators to compare fingerprints on two screens before trusting a
+    peer, and until this route existed only the peer's side of that pair was readable: the values below
+    are what a peer receives from `POST /peering/v1/challenge`, so without them an operator has the other
+    box's fingerprint and nothing of their own to set beside it.
+
+    The **private half is not a field here**. It is not this route's answer to give, and leaving it out of
+    the model is what makes that a fact of the schema rather than a promise in a docstring.
+    """
+
+    instance_id: str
+    public_key: str
+    # Derived from the key on every read, so it cannot disagree with the key it describes (§2's rule).
+    fingerprint: str
+    created_at: datetime
+
+
 class PeerCreate(BaseModel):
     """Invite a peer. The handle is the namespace root, so it carries the same ceiling as every other
     typed prefix name (#957, #1014) and is slug-checked in the handler, where the refusal can say why."""
