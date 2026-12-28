@@ -586,6 +586,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_analytics.router)
     app.include_router(peering_door.router)  # the door a peer's router dials (#1177 stage 1)
     app.include_router(admin_peering.router)  # peer federation (#1177 stage 1)
+    app.include_router(admin_peering.identity_router)  # this router's own identity (#1193)
     app.include_router(admin_web.router)  # SSR pages (mounted last: "/" catch-all)
 
     if STATIC_DIR.exists():
