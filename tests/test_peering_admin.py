@@ -487,3 +487,28 @@ def test_an_anonymous_caller_reads_no_identity():
     _clear()
     with TestClient(app) as client:
         assert client.get("/admin/api/v1/peering/identity").status_code == 401
+
+def test_the_peering_code_is_an_invite_secret_not_a_wire_credential():
+    """§7's rule made mechanical: an invite secret cannot buy inference (#1198).
+
+    The code is `peer-…`, and `/v1` resolves a bearer against `clientkey`, where a peer has no row.
+    A federation credential is #1177 scope item 5 and is not built (#1199 rules which one it is),
+    so this asserts the door stays shut rather than what it will answer. If a later change made the
+    peering code usable at `/v1`, inference would be open to anyone holding a paste that expires in
+    a week and is not scoped to a tenant account — which is why this is a guard, not a photograph.
+    """
+    _clear()
+    with _admin() as client:
+        code = client.post("/admin/api/v1/peers",
+                           json={"handle": "inbound", "base_url": PEER_URL}).json()["peering_code"]
+        assert code.startswith("peer-"), "the invite secret is its own token kind, not an `sk-lr-` key"
+
+        listing = client.get("/v1/models", headers={"Authorization": f"Bearer {code}"})
+        assert listing.status_code == 401
+        assert listing.json()["error"]["code"] == "invalid_api_key"
+
+        completion = client.post("/v1/chat/completions",
+                                 headers={"Authorization": f"Bearer {code}"},
+                                 json={"model": "inbound/any",
+                                       "messages": [{"role": "user", "content": "hi"}]})
+        assert completion.status_code == 401

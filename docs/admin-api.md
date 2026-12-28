@@ -1407,11 +1407,15 @@ failure is caught separately. Page equivalent: the **Notification channels** car
 ### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
 
 A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
-opens that row (§`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
+opens that row (`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
 own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
 full id (#1186). [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
 handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
 why every peer must be reachable at a plain HTTPS address today.
+
+The peering code is an **invite secret, not a wire credential**: `/v1` resolves a bearer among this
+router's client keys and a peer has none there, so a peer holding our code is refused `401` and cannot
+route our models yet (#1198; **#1199** rules the credential that will, and at what queue priority).
 
 - `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
 - `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
