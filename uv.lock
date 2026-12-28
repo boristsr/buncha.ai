@@ -215,7 +215,7 @@ wheels = [
 
 [[package]]
 name = "buncha-ai"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/router" }
 dependencies = [
     { name = "aiosqlite" },
@@ -276,7 +276,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-mcp"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/mcp" }
 dependencies = [
     { name = "httpx" },
@@ -291,7 +291,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-tunnel"
-version = "0.2.0"
+version = "0.2.1"
 source = { editable = "packages/tunnel" }
 dependencies = [
     { name = "httpx" },
@@ -312,7 +312,7 @@ requires-dist = [
 
 [[package]]
 name = "buncha-ai-workspace"
-version = "0.2.0"
+version = "0.2.1"
 source = { virtual = "." }
 dependencies = [
     { name = "buncha-ai" },

@@ -36,9 +36,10 @@ check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 	@echo "✔ all checks passed"
 
 # The GitHub repository is a mirror, not a second place to work (#418): `origin` stays Gitea, and the
-# history that leaves this machine is the history reviewed here. **Branches only** — never tags —
-# because a **release** tag is a deliberate act and this repository carries at least one stray tag
-# (`clusterA-old`) that must not reach the mirror by accident.
+# history that leaves this machine is the history reviewed here. **Only `main` and `dev`** are mirrored —
+# feature branches stay on Gitea, and no `--prune` is used so a GitHub-only branch cannot be deleted by
+# accident. **No tags** — a **release** tag is a deliberate act and this repository carries at least one
+# stray tag (`clusterA-old`) that must not reach the mirror by accident.
 #
 # Do not read that as "mirroring builds nothing". Gitea runs no Actions runner, so the mirror is the
 # only place `images.yml` can run, and #420 made it trigger on **two** things: a `v*` tag publishes a
@@ -50,5 +51,6 @@ check: lint typecheck tycheck test ## Full gate: lint + mypy + ty + tests
 #
 # Cut a release with `git tag vX.Y.Z && git push github vX.Y.Z` — the tag has to reach the **mirror**,
 # because a tag pushed only to `origin` builds nothing and says nothing about why.
-mirror: ## Push every branch to the GitHub mirror (#418)
-	@git push github --all --prune
+mirror: ## Push main and dev to the GitHub mirror (#418)
+	@git fetch origin
+	@git push github origin/main:refs/heads/main origin/dev:refs/heads/dev

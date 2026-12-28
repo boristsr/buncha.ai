@@ -40,11 +40,12 @@ services:
     # This package also started **empty**: renaming the images with the product (#582) created it rather than
     # moving the old one, because GHCR has no rename operation. `0.1.1` was never published under this name, so
     # a tag copied from the old package's history answers `manifest unknown` after a successful login — the same
-    # refusal shape as #423, from a different cause. The tag below is the first release this package will carry.
+    # refusal shape as #423, from a different cause. The tag below is a release this package carries;
+    # name the newest one the registry actually lists.
     # Deploying before that release exists means using a tag that does: `buncha-ai:dev-<sha>` for a test box, or
     # `latest`, and changing the line when the release lands. Ask the registry which tags it has
     # (docs/deployment.md §5) — a push that went green in your own terminal is not the witness.
-    image: ghcr.io/OWNER/buncha-ai:v0.2.0
+    image: ghcr.io/OWNER/buncha-ai:v0.2.1
     restart: unless-stopped
     # Each `${NAME}` below becomes an editable variable in Coolify's Environment Variables page for the
     # service, and Coolify passes the value it holds into the container. `${NAME:?}` additionally marks

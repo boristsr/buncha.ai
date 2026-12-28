@@ -757,7 +757,13 @@ def test_the_ticket_adds_no_setting_and_no_notification_switch():
     # whether the quick set should police these.
     # #954 moves both again, to (148, 123): one runtime field on the guards card, the bound on the
     # three doors that ask a signed-in account for its password again — one of which is this route.
-    assert (fields, runtime) == (148, 123)
+    # #1023's sign-up expiry takes it to (149, 124): one runtime field beside #452's budget, the age a
+    # pending signup request reaches before the retention job drops it. #1039's two container caps take
+    # it to (151, 126): `tunnel_cpus` and `tunnel_memory_limit`, both on the Tunnel command card, stamped
+    # into the docker command an operator pastes onto an inference host. Neither ticket touched this pair,
+    # for the structural reason named above: this line is in the slow set, and the quick-set guards that
+    # recompute both counts moved while it did not.
+    assert (fields, runtime) == (151, 126)
     assert "account_deleted" not in _EVENT_FLAGS
 
 

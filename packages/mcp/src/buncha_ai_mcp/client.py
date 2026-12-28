@@ -94,6 +94,24 @@ class ModelRowNotFound(RuntimeError):
     """
 
 
+class LocalRefusal(ValueError):
+    """A refusal this surface wrote itself, before any route was called (#1167).
+
+    Six argument shapes are refused without dialling a route: a price call naming no price, a token
+    mint naming no expiry or naming one past #431's 30-day ceiling, a pool edit naming no field, and
+    a config document sent as the format its own ``format`` says it is not. Each sentence says what to
+    send instead and that nothing was written, which is what #431's Q2 rules a refusal must carry —
+    so this class exists to be *carried*: the MCP boundary turns it into a `ToolError` the caller
+    reads, rather than the SDK's crash branch, which answers `Error executing tool <name>` and keeps
+    the sentence in the server log.
+
+    It subclasses `ValueError` because that is what these sites already raise and what a caller of
+    `RouterClient` catches today. A `ValueError` from a defect stays a plain `ValueError` and is still
+    reported as a crash, with its traceback — the split that keeps an intended refusal from being
+    mistaken for a bug.
+    """
+
+
 class RouterClient:
     def __init__(self, client: httpx.AsyncClient) -> None:
         self._client = client
@@ -323,7 +341,7 @@ class RouterClient:
         }
         kept = {k: v for k, v in payload.items() if v is not None}
         if not kept:
-            raise ValueError(
+            raise LocalRefusal(
                 "set_model_cost with no price changes nothing; pass the field you mean to set "
                 "(cost_in_per_mtok / cost_out_per_mtok / cost_cached_in_per_mtok), or call "
                 "clear_model_cost to remove them all"
@@ -564,14 +582,14 @@ class RouterClient:
         `name` is empty or over 80 characters.
         """
         if expires_in_days is None:
-            raise ValueError(
+            raise LocalRefusal(
                 "create_admin_token needs expires_in_days: this surface mints no credential that "
                 f"outlives {MCP_TOKEN_MAX_EXPIRY_DAYS} days, and omitting the figure used to mean "
                 "'never expires'. Pass a whole number of days from 1 to "
                 f"{MCP_TOKEN_MAX_EXPIRY_DAYS}; nothing was minted."
             )
         if expires_in_days > MCP_TOKEN_MAX_EXPIRY_DAYS:
-            raise ValueError(
+            raise LocalRefusal(
                 f"create_admin_token refuses {expires_in_days} days: an MCP-minted admin token may "
                 f"live at most {MCP_TOKEN_MAX_EXPIRY_DAYS} days (#431's floor). Mint one now and re-mint "
                 "it when it expires rather than carrying a permanent credential, or have a human mint "
@@ -674,7 +692,7 @@ class RouterClient:
             "share_user_ids": share_user_ids, "params": params,
         }.items() if v is not None}
         if not payload:
-            raise ValueError(
+            raise LocalRefusal(
                 "update_virtual_profile with no field changes nothing; pass at least one of "
                 "strategy / entries / share_scope / share_user_ids / params"
             )
@@ -757,7 +775,7 @@ class RouterClient:
             params["restore"] = True
         if fmt == "yaml":
             if not isinstance(document, str):
-                raise ValueError(
+                raise LocalRefusal(
                     "a yaml config document must be sent as text; pass format='json' with the "
                     "exported object instead"
                 )
@@ -766,7 +784,7 @@ class RouterClient:
             body: dict[str, Any] | None = None
         else:
             if isinstance(document, str):
-                raise ValueError(
+                raise LocalRefusal(
                     "a json config document must be the exported object, not a string; pass it "
                     "directly, or use format='yaml' for YAML text"
                 )

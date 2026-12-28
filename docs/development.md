@@ -50,10 +50,12 @@ The same commands are wrapped by the root **Makefile** (run from the repo root):
 Bare `make` prints the target list. **`make check` is the gate before committing** — it runs the
 whole suite, not the quick set.
 
-`make mirror` is not part of any gate: it pushes every branch to the GitHub mirror (#418), and never
-pushes tags, because a **release** tag is a deliberate act and stray tags must not reach the mirror
-by accident. The mirror is not only a copy: Gitea runs no Actions runner, so the mirror is the only
-place `images.yml` can run. Since #420 it triggers on a `v*` tag **or** a push to `dev` (or `main`),
+`make mirror` is not part of any gate: it fetches Gitea and pushes only the two shipping branches,
+`main` and `dev`, to the GitHub mirror (#418), never with `--all` or `--prune` so feature branches and
+GitHub-only branches are left alone. It never pushes tags, because a **release** tag is a deliberate act
+and stray tags must not reach the mirror by accident. The mirror is not only a copy: Gitea runs no
+Actions runner, so the mirror is the only place `images.yml` can run. Since #420 it triggers on a `v*`
+tag **or** a push to `dev` (or `main`),
 publishing the `dev` / `latest` image families the deployed router pulls (`docs/deployment.md` §5).
 A mirror left behind therefore means no image exists for current code — #653 measured 28 commits
 and 3 migrations with no build.
@@ -67,9 +69,12 @@ checkout rather than a path gap.
 The router entry point is `buncha_ai.main:run` (`[project.scripts] buncha-ai`); the app object is
 `buncha_ai.main:app` (what `TestClient` imports). `run` is a dispatcher (#287): with no arguments it
 starts the server; `buncha-ai restore-preflight <backup.db>` runs the read-only restore check
-packaged beside it. It is a subcommand, not a script in `scripts/`, because `Dockerfile.router`
-ships only the virtualenv, Alembic scripts and entrypoint. An operator inside a container has no
-repo checkout, and the check needs the same secret resolution as `engine_keys.py`.
+packaged beside it; `buncha-ai top` (#1159) renders a realtime terminal dashboard of a live
+instance — the same picture the web dashboard shows, polled from the same admin API, with
+`--once`/`--json` for scripts and a non-terminal stdout. They are subcommands, not scripts in
+`scripts/`, because `Dockerfile.router` ships only the virtualenv, Alembic scripts and entrypoint.
+An operator inside a container has no repo checkout, and the check needs the same secret
+resolution as `engine_keys.py`.
 
 ### Lint & type-check
 
@@ -402,6 +407,11 @@ starts to feel wrong, re-measure with `uv run pytest -q --durations=0` and re-ta
   never collide. Start those servers with `tests/live_uvicorn.py`:
   `live = await live_uvicorn.start(app)`, connect to `live.port`, then `await live_uvicorn.stop(live)`;
   a test that never reads the number unpacks `server, task, _ = await live_uvicorn.start(app)`.
+  `stop` also takes back the SIGINT/SIGTERM handler uvicorn installed for that server. Left behind, it
+  points at a stopped server whose `should_exit` is `True` — and `sse_starlette` reads exactly that as "the
+  server is shutting down", cancelling every streamed answer that follows into headers with an empty body
+  (#1165). Two overlapping servers leak it without any cancellation: the second captures the first's
+  handler and hands it back when it stops.
   **Do not pick a port yourself**: binding `0`, reading the number, closing the socket and handing
   that number to uvicorn leaves a window another process can take. The failure is not "address in
   use" — uvicorn raises `SystemExit` inside its task, cancelling the loop's other awaits, so the

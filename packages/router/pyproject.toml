@@ -1,6 +1,6 @@
 [project]
 name = "buncha-ai"
-version = "0.2.0"
+version = "0.2.1"
 description = "OpenAI-compatible LLM router: priority load balancing, WS tunnel, monitoring, SSR admin."
 # AGPL-3.0-only (#1148), with a copy of the root `LICENSE` beside it so the text travels in the wheel:
 # conveying object code has to convey the licence with it (§4, §6). A copy, not a symlink — uv refuses

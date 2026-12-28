@@ -717,3 +717,28 @@ def test_the_registry_read_offers_the_run_token_first_and_records_the_trade():
     # And the trade is still the only optional secret in the file. A second one is a different decision.
     secrets_used = set(re.findall(r"secrets\.[A-Z_]+", PUBLISH.read_text(encoding="utf-8")))
     assert secrets_used == {"secrets.GITHUB_TOKEN", "secrets.PACKAGE_READ_TOKEN"}, secrets_used
+
+
+# --------------------------------------------------------------- the mirror is main and dev only ----
+
+def test_the_mirror_target_pushes_only_main_and_dev_and_never_prunes():
+    """#418's mirror must not publish feature branches or delete branches on GitHub by accident.
+
+    `git push github --all --prune` pushed every local branch and pruned every GitHub-only branch.
+    The target is an explicit allow-list of the two shipping branches, and it never prunes.
+    """
+    text = (REPO / "Makefile").read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^mirror:[^\n]*\n((?:\t[^\n]*\n?)+)", text)
+    assert match, "the Makefile has no `mirror` target"
+    lines = [line.strip().lstrip("@") for line in match.group(1).splitlines()
+             if line.strip() and not line.strip().startswith("#")]
+    joined = " ".join(lines)
+    assert "git fetch origin" in joined, "mirror must fetch Gitea before pushing its refs"
+    push = [line for line in lines if line.startswith("git push github")]
+    assert len(push) == 1, f"mirror must be one explicit GitHub push: {lines}"
+    command = push[0]
+    assert "origin/main:refs/heads/main" in command, command
+    assert "origin/dev:refs/heads/dev" in command, command
+    assert set(re.findall(r":refs/heads/([A-Za-z0-9_.-]+)", command)) == {"main", "dev"}, command
+    for forbidden in ("--all", "--prune", "--mirror", "*"):
+        assert forbidden not in joined, f"mirror must not use {forbidden!r}: {lines}"

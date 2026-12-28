@@ -20,6 +20,7 @@ from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_admin, require_user
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.tokens import generate_admin_token, hash_token
+from ..coordination import leader_snapshot, live_workers
 from ..db import session_scope
 from ..engine_key_migration import drain_stored_keys, key_usage, pending_count
 from ..engine_keys import active_key_id
@@ -29,11 +30,13 @@ from ..routing.displacement import pin_writes_held
 from ..routing.pins import pin_table
 from ..schemas.admin import (
     BuildInfo,
+    CoordinationOut,
     DatabaseCompactOut,
     EngineKeyReencrypt,
     EngineKeyStatus,
     InviteCreate,
     InviteOut,
+    LeaderOut,
     MeOut,
     PinEntryOut,
     PinsCleared,
@@ -44,6 +47,7 @@ from ..schemas.admin import (
     TokenCreate,
     TokenCreated,
     TokenOut,
+    WorkerNodeOut,
 )
 from ..security import new_invite_code
 from ..settings_runtime import (
@@ -57,6 +61,7 @@ from ..settings_runtime import (
     mask_secret_map,
     masked_secret_keys,
 )
+from ..worker_lease import MULTI_WORKER_SUPPORTED
 from .body_guard import MAX_ADMIN_BODY_BYTES, body_too_large, human_body_limit
 from .config_io import (
     ConfigRefusal,
@@ -131,6 +136,36 @@ async def build_info(
     never serves this at all, which is itself the answer to "which build did that box run".
     """
     return BuildInfo(**await buildinfo.as_dict(db))
+
+
+# --------------------------------------------------------------------------- worker coordination (#1176)
+@router.get("/workers", response_model=CoordinationOut)
+async def workers(admin: User = Depends(require_admin)) -> CoordinationOut:
+    """Which processes are serving this database, and who is allowed to run each fleet loop.
+
+    The read that makes the multi-worker groundwork checkable without a shell: `workers` is the
+    registry of processes still heartbeating (pid, host, when each started), and `leaders` is one row
+    per fleet loop naming the worker currently entitled to run it — health probes, metrics snapshots,
+    retention, notifications, the engine-key drain and pre-warm (#985 §2's duplicated work).
+
+    **Administrators only**, for the same reason as `/build`: a pid and a hostname are inventory about
+    someone's machine, and the caller who has not earned a credential has no need of it.
+
+    `multi_worker_supported` is False while #985's guard refuses a second process against this
+    database. It is reported rather than implied because this route shows what is *built*, and an
+    operator reading three leader rows after a failed `uvicorn --workers 3` needs the answer that says
+    the second worker never started.
+    """
+    nodes = await live_workers()
+    return CoordinationOut(
+        workers=[WorkerNodeOut(
+            worker_id=node.worker_id, pid=node.pid, hostname=node.hostname,
+            started_at=node.started_at, heartbeat_at=node.heartbeat_at,
+        ) for node in nodes],
+        live_workers=len(nodes),
+        leaders=[LeaderOut(**entry) for entry in await leader_snapshot()],
+        multi_worker_supported=MULTI_WORKER_SUPPORTED,
+    )
 
 
 # --------------------------------------------------------------------------- admin API tokens

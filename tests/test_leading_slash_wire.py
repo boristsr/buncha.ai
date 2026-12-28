@@ -54,6 +54,13 @@ def _engine_app() -> FastAPI:
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
 
+    @engine_app.post("/v1/moderations")
+    async def _moderations(request: Request):
+        body = await request.json()
+        _SEEN.setdefault(request.url.port, []).append(body)
+        return {"id": "mod-1171", "object": "moderation", "model": body.get("model"),
+                "results": [{"flagged": False, "categories": [], "category_scores": {}}]}
+
     return engine_app
 
 
@@ -139,6 +146,48 @@ def test_a_leading_slash_request_resolves_rewrites_the_body_and_keeps_residency(
             assert all(r.model_resolved == model for r in rows)
             # The slash and non-slash spellings share one conversation identity (residency).
             assert rows[0].conversation_id == rows[2].conversation_id
+        finally:
+            _SEEN.clear()
+            await live_uvicorn.stop(engine, router)
+
+    asyncio.run(_go())
+
+
+def test_a_model_that_resolves_to_nothing_reaches_the_engine_as_the_caller_wrote_it():
+    """#1171: on the route-only path nothing resolves, so the model rewrite has no id to write.
+
+    #981 keeps the caller's spelling in `raw_requested` so the body can be rewritten to the concrete
+    id the engine hosts. An endpoint that names no model never resolves one, and the rewrite used to
+    write that absence anyway: `/v1/moderations` carrying `"model": "omni-moderation-latest"` arrived
+    as `"model": null`, so an engine that requires the field refused a request its caller had written
+    correctly. The rewrite needs an id; without one the caller's name travels untouched.
+
+    The rewrite above this test still runs: `test_a_leading_slash_request_resolves_rewrites_the_body_and_keeps_residency`
+    asserts the engine receives the concrete id, so #497's award-to-a-different-machine rule is
+    guarded on the same helper this change narrows.
+    """
+    async def _go():
+        await _ensure_tables()
+        engine = await live_uvicorn.start(_engine_app())
+        engine_port = engine.port
+        router = await live_uvicorn.start(app)
+        router_port = router.port
+        try:
+            admin = await _admin_id()
+            await _seed_server(admin, engine_port)
+            key = await _mint_key(admin)
+            _SEEN.clear()
+            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{router_port}",
+                                         headers={"Authorization": f"Bearer {key}"}) as client:
+                r = await client.post("/v1/moderations",
+                                      json={"model": "omni-moderation-latest", "input": "hi"})
+                assert r.status_code == 200, r.text
+                assert r.json()["model"] == "omni-moderation-latest"
+            sent = _SEEN[engine_port]
+            assert len(sent) == 1
+            assert sent[0]["model"] == "omni-moderation-latest", \
+                "nothing resolved, so the caller's own model must reach the engine untouched"
+            assert sent[0]["input"] == "hi"
         finally:
             _SEEN.clear()
             await live_uvicorn.stop(engine, router)
