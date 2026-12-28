@@ -164,6 +164,16 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          # `latest=false` switches off the action's default `flavor: latest=auto`, which generates a
+          # `latest` tag for every `type=semver` entry (the action's "Latest tag" docs: auto mode fires
+          # for `type=ref,event=tag`, `type=semver,pattern=...`, `type=pep440,pattern=...` and
+          # `type=match,pattern=...`). Without it the #1187 split does not hold in the registry: a `v*`
+          # tag would publish `vX.Y.Z`, `vX.Y` and `stable` — and `latest`, which belongs to the gated
+          # `main` line alone (#943). The implicit tag is invisible in the `tags:` list below, which is
+          # why the guard under this step also asserts `latest` is absent from the resolved names.
+          # The raw `stable` entry is unaffected by flavor; only the implicit `latest` goes.
+          flavor: |
+            latest=false
           labels: |
             org.opencontainers.image.title=${{ matrix.name }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -214,6 +224,11 @@ jobs:
       # needs a credential for a package this job only holds `packages: write` for, and a guard that fails
       # *after* a successful push leaves a half-published release across two matrix legs. That half is on
       # its own ticket; this step costs nothing and catches the spelling class exactly.
+      #
+      # The guard has two halves (#1187): presence — the three claimed names exist — and absence — `latest`
+      # does not exist. Absence catches what presence cannot: the action's default `flavor: latest=auto`
+      # adds `latest` to every `type=semver` entry implicitly, a default that lives outside the `tags:`
+      # list entirely, so no source reading of the entries can see it and only the resolved output can.
       - name: The release tags are the three this step claims
         if: github.ref_type == 'tag'
         env:
@@ -241,6 +256,17 @@ jobs:
               print("  attribute name publishes the old spelling and passes. The attribute is `prefix`.")
               for line in bad:
                   print(f"  {line}")
+              sys.exit(1)
+          # The absence half of the same claim (#1187): `latest` belongs to the gated `main` line alone
+          # (#943), so it must not appear in a release's resolved tags. The action's default
+          # `flavor: latest=auto` generates it for every `type=semver` entry unless the step sets
+          # `latest=false` — a default invisible in the step's `tags:` source, which is why this check
+          # reads the resolved output. Failing here, before the build, means a future metadata or
+          # default change goes red instead of half-publishing a release across two matrix legs.
+          if "latest" in names:
+              print("::error::the release moved `latest`: #1187 gave the moving release tag the name")
+              print("  `stable` so `latest` has exactly one writer, the gated `main` line (#943). The")
+              print("  metadata step is missing `flavor: latest=false`, or another entry added the tag.")
               sys.exit(1)
           print(f"release {version}: " + ", ".join(sorted(names)))
           PY

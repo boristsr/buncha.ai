@@ -533,6 +533,11 @@ def test_a_release_publishes_the_v_prefixed_tag_and_stable():
     silently re-pointed it at a non-release build — so "the latest release" and "the latest gated
     build" could not both name the same tag, and the quickstarts' `:latest` shipped main commits to
     users who read it as "the release".
+
+    The last assertion is the implicit half of the same split (#1187 review): the action's default
+    `flavor: latest=auto` generates a `latest` tag for every `type=semver` entry, and that default
+    lives outside the `tags:` list this test parses — so the declared entries above can be exactly
+    right while the release still moves `latest` through the back door.
     """
     entries = tag_entries("meta-release")
     semver = [e for e in entries if e["type"] == "semver"]
@@ -547,6 +552,13 @@ def test_a_release_publishes_the_v_prefixed_tag_and_stable():
         "a release tag moves `latest` again: #1187 gave the moving release tag the name `stable` so "
         "`latest` has exactly one writer, the gated `main` line (#943) — a release that re-points it "
         "hands the quickstarts' tag to whatever merges to `main` next")
+    step = next(s for s in steps(workflow(PUBLISH)) if s.get("id") == "meta-release")
+    flavor = (step.get("with") or {}).get("flavor") or ""
+    assert "latest=false" in flavor, (
+        "the release metadata step does not set `flavor: latest=false`: the action's default "
+        "`latest=auto` generates `latest` for every `type=semver` entry, so the release would move "
+        "`latest` again — the tag #1187 gave to the gated `main` line alone (#943) — through a path "
+        "the `tags:` entries cannot show")
 
 
 def test_both_publish_paths_guard_the_tags_they_claim():
