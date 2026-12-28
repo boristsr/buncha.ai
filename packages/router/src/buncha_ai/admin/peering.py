@@ -52,6 +52,7 @@ from ..peering.handshake import HandshakeRefusal, dial_peer, store_remote_code
 from ..peering.identity import key_fingerprint, load_identity
 from ..proxy.ssrf import validate_engine_url
 from ..schemas.peering import (
+    InstanceIdentityOut,
     PeerCreate,
     PeerCreated,
     PeerOut,
@@ -63,6 +64,10 @@ from .name_checks import server_name_taken
 from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1/peers", tags=["peering"])
+
+# Router-wide peering facts, kept apart from `/peers`: this row is not a peer, and a path under
+# `/peers/…` would collide with `GET /peers/{peer_id}`'s id parsing (#1193).
+identity_router = APIRouter(prefix="/admin/api/v1/peering", tags=["peering"])
 
 # How long an invite stays open. Two operators on two machines are the slow path here — one of them
 # usually pastes the code the day the other sent it — and a code that never expires is a credential
@@ -401,3 +406,36 @@ async def start_handshake(
     await db.commit()
     await db.refresh(row)
     return _peer_out(row)
+
+
+# ------------------------------------------------------------------ this router's own identity (#1193)
+
+@identity_router.get("/identity", response_model=InstanceIdentityOut)
+async def read_instance_identity(
+    user: User = Depends(require_user),
+    db: AsyncSession = Depends(session_scope),
+) -> InstanceIdentityOut:
+    """What this router is to the peers it talks to: instance id, public key, fingerprint.
+
+    `docs/peering.md` §8's trust-on-first-use step is two operators comparing fingerprints on two
+    screens. Before this route only one of those screens existed: the same three values leave this
+    machine in a challenge or handshake reply, but no surface here reported them to the operator who
+    minted them. Reading them grants nothing new — any router that completes a handshake with us already
+    receives them — so the gate is the same `require_user` the peer list uses rather than
+    administrator-only.
+
+    Router-wide rather than per account, because there is one identity per box (§2). A second account
+    reading it sees the same key its own peers see.
+    """
+    row = await load_identity(db)
+    if row is None:
+        # A database older than the boot pass that mints the row, or a deleted singleton. The remedy is
+        # the one `discovery_peer_identity_missing` gives in the log, and it is worth saying here because
+        # an operator with no identity has no federation at all, not one broken peer.
+        raise HTTPException(404, "This router has no peering identity row. Restart it to mint one.")
+    return InstanceIdentityOut(
+        instance_id=row.instance_id,
+        public_key=row.public_key,
+        fingerprint=key_fingerprint(row.public_key),
+        created_at=row.created_at,
+    )

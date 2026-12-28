@@ -1301,9 +1301,11 @@ code, and tombstones the server row its catalog lives in). A verified peer is th
 Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the narrowing rule
 applied: an administrator may pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
-Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and `GET /peering/v1/catalog`
-(#1190, the hosted-models read its health cycle polls), which carry no admin credential at all. See
-[`docs/peering.md`](peering.md).
+Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
+`GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin
+credential at all. To read **this router's own** instance id, public key and fingerprint beside the
+peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
+`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md).
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
@@ -1406,7 +1408,7 @@ failure is caught separately. Page equivalent: the **Notification channels** car
 ### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
 
 A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
-opens that row (§`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
+opens that row (`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
 own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
 full id (#1186). The catalog behind that row is read at the peer's **catalog door**
 (`GET /peering/v1/catalog`), not at its `/v1/models`, because a router's wire listing includes what it
@@ -1414,6 +1416,10 @@ federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document).
 [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
 handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
 why every peer must be reachable at a plain HTTPS address today.
+
+The peering code is an **invite secret, not a wire credential**: `/v1` resolves a bearer among this
+router's client keys and a peer has none there, so a peer holding our code is refused `401` and cannot
+route our models yet (#1198; **#1199** rules the credential that will, and at what queue priority).
 
 - `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
 - `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
@@ -1460,6 +1466,13 @@ why every peer must be reachable at a plain HTTPS address today.
   still be dialable in either direction. An outstanding nonce goes with them, and so does the peer's
   server row: tombstoned through the ordinary server path (§16.8), which drops its model rows, share
   grants and dial credential while request history keeps its attribution.
+
+**Own identity** (`/peering/identity`, #1193) — `GET /peering/identity` answers `instance_id`,
+`public_key`, `fingerprint` and `created_at`: what a peer sees when it handshakes with this box.
+§8 of that document's first trust step is two operators comparing fingerprints on two screens, and
+until this route existed only the peer's half of that pair was readable from here. Router-wide (one
+identity per box, §2), gated by the same sign-in as `GET /peers`; the private half is not a field on
+the response model, which is the schema's answer rather than a docstring's.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
