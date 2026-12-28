@@ -248,20 +248,22 @@ async def test_a_tool_runs_as_the_account_that_presented_the_token():
             assert theirs not in ids, f"MCP showed a row the caller does not own: {rows}"
 
             # The same tool, the same token, two rows: the caller's own answers and the other account's
-            # does not, so what stopped it is this router's ownership rule (#141) reached through this
-            # endpoint rather than a wider credential the endpoint holds. The SDK reports a route refusal
-            # as a failed tool call, not as the route's sentence, so what is pinned here is which row
-            # answers and not the wording of the refusal.
+            # does not. #141 answers a row outside the caller's scope with `404 Server not found` rather
+            # than a 403, so the refusal hides the row instead of confirming it exists. #1163's wrapper
+            # turns that into a `ToolError`, so the failed call carries the route's own sentence and the
+            # caller's harness can read which rule answered rather than seeing a bare "tool failed".
             err, text = _tool_result(await client.post(
                 "/mcp", **_post("tools/call", {"name": "get_server",
                                                "arguments": {"server_id": mine}},
                                 token=caller_token)))
             assert not err, text
-            err, _ = _tool_result(await client.post(
+            err, refused = _tool_result(await client.post(
                 "/mcp", **_post("tools/call", {"name": "get_server",
                                                "arguments": {"server_id": theirs}},
                                 token=caller_token)))
             assert err, "the endpoint answered a tool call about a row its caller does not own"
+            assert "router refused 404" in refused and "Server not found" in refused, \
+                f"hiding, not confirming, and the sentence the caller reads: {refused!r}"
     finally:
         await _drop_server(mine)
         await _drop_server(theirs)

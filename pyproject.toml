@@ -12,6 +12,10 @@ dependencies = [
     "buncha-ai",
     "buncha-ai-tunnel",
     "buncha-ai-mcp",
+    # #977: the CLI. Installed here so the workspace's own tests and console-script guard can import
+    # it; a user who wants only the CLI installs `buncha-ai-cli`, which pulls the shared API client
+    # and nothing of the router's.
+    "buncha-ai-cli",
 ]
 
 # Supply-chain window: never resolve a package that was published less than three days ago, so a
@@ -29,12 +33,13 @@ exclude-newer = "3 days"
 build-constraint-dependencies = ["hatchling>=1.27.0"]
 
 [tool.uv.workspace]
-members = ["packages/router", "packages/tunnel", "packages/mcp"]
+members = ["packages/router", "packages/tunnel", "packages/mcp", "packages/cli"]
 
 [tool.uv.sources]
 buncha-ai = { workspace = true }
 buncha-ai-tunnel = { workspace = true }
 buncha-ai-mcp = { workspace = true }
+buncha-ai-cli = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -73,7 +78,8 @@ addopts = "--strict-markers"
 line-length = 120
 target-version = "py314"
 # First-party roots so isort/known-first-party resolves workspace packages correctly.
-src = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src", "tests"]
+src = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src", "packages/cli/src",
+       "tests"]
 
 [tool.ruff.lint]
 # Curated rule set: real-bug / correctness families, not formatting churn.
@@ -95,7 +101,7 @@ ignore = ["E501", "B008", "RUF001", "RUF002", "SIM105", "UP042"]
 [tool.mypy]
 python_version = "3.14"
 plugins = ["pydantic.mypy"]
-files = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src"]
+files = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src", "packages/cli/src"]
 # Pragmatic strictness: validate bodies of untyped defs and catch real issues,
 # without demanding a full annotation on every FastAPI/SQLModel handler up front.
 check_untyped_defs = true
@@ -128,7 +134,7 @@ disable_error_code = ["arg-type", "union-attr", "attr-defined", "call-overload",
 # --- ty (Astral's Rust-based type checker) ---
 # Same check surface as mypy's `files` list, so `uv run ty check` (no args) runs the parity gate.
 [tool.ty.src]
-include = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src"]
+include = ["packages/router/src", "packages/tunnel/src", "packages/mcp/src", "packages/cli/src"]
 
 # Baseline parity with the mypy override above: the same SQLModel noise surfaces in ty under
 # different rule names (arg-type→invalid-argument-type, union-attr/attr-defined→missing-attribute,

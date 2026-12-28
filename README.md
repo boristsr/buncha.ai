@@ -12,7 +12,7 @@ with priorities and pooling built for friends and groups to share hardware.**
 - Virtual models: pool models and servers under one name so apps go to whatever is available
 - Powerful web UI: configure it all, usage analytics, leaderboards and more
 - User management: signup controls, invite codes, admin approval
-- Configure it with agents: a REST API and an MCP server, served on the router itself at `/mcp`
+- Configure it with agents: a REST API, an MCP server at `/mcp`, and a CLI (`buncha`)
 - Up to 6× faster multi-agent workflows on single-concurrency servers
 - Owner Priority: your servers serve you first, you only share idle capacity
 - Key Priorities: background jobs don't starve your agents or chat bots
@@ -101,7 +101,9 @@ fails over before the first byte, keeps prompt caches hot, and does not assume a
   ([`docs/mcp.md`](docs/mcp.md)). The router serves those tools on its own port at **`/mcp`** (#1160),
   authenticated with the caller's own admin API token, so a harness points at the instance it already
   knows; the standalone `buncha-ai-mcp` process stays available when you want a separate MCP port and
-  inbound token (#272).
+  inbound token (#272). A **`buncha` command line** installs on your own machine to sign in, manage
+  keys and API tokens, and launch OpenCode, Pi or Codex against the router
+  ([`docs/cli.md`](docs/cli.md)).
 
 **Security and hygiene**
 - argon2id passwords; client keys, tunnel tokens, and admin API tokens stored only as hashes;
@@ -215,7 +217,7 @@ or `data/config.yaml` on first boot.
 Python 3.14 · FastAPI · SQLModel + Pydantic · SQLite (WAL) + Alembic · Jinja2 SSR · uv workspace.
 
 ```
-pyproject.toml            # uv workspace root (members: packages/router, packages/tunnel, packages/mcp)
+pyproject.toml            # uv workspace root (members: packages/router, packages/tunnel, packages/mcp, packages/cli)
 Dockerfile.router         # router image (multi-stage uv build, non-root, healthcheck)
 Dockerfile.tunnel         # tunnel agent image
 docker-compose.yml        # the buncha service; TLS belongs to whatever you put in front
@@ -226,6 +228,8 @@ packages/
   tunnel/                 # inference-server agent (importable as buncha_ai_tunnel)
   mcp/                    # MCP server wrapping the admin API as agent tools
     src/buncha_ai_mcp/    #   36 agent tools + a REST client for the admin API
+  cli/                    # the `buncha` command line (importable as buncha_ai_cli) — installs on a
+    src/buncha_ai_cli/    #   user's machine, not on the server, on the MCP package's API client
 tests/
 data/                     # SQLite (WAL) + config.yaml (gitignored)
 ```
@@ -238,6 +242,7 @@ data/                     # SQLite (WAL) + config.yaml (gitignored)
 - Authentication model: [`docs/authentication.md`](docs/authentication.md)
 - Admin REST API: [`docs/admin-api.md`](docs/admin-api.md)
 - MCP server: [`docs/mcp.md`](docs/mcp.md)
+- The `buncha` command line: [`docs/cli.md`](docs/cli.md)
 - Agent entry point: [`AGENTS.md`](AGENTS.md)
 - Anthropic Messages API (`/v1/messages`): [`docs/anthropic.md`](docs/anthropic.md)
 - Adding engines, protocols, and strategies: [`docs/extensibility.md`](docs/extensibility.md)
