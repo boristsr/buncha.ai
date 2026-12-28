@@ -147,6 +147,8 @@ async def start(
     host: str = "127.0.0.1",
     lifespan: str = "on",
     log_level: str = "warning",
+    ssl_certfile: str | None = None,
+    ssl_keyfile: str | None = None,
 ) -> Live:
     """Serve `app` on a kernel-chosen port, and return it with that port (#935).
 
@@ -156,8 +158,14 @@ async def start(
 
     Pass `lifespan="off"` for a bare app with no startup/shutdown events, exactly as uvicorn means it, and
     `log_level` when the test reads uvicorn's own access log and needs it turned up to see the line.
+
+    `ssl_certfile` / `ssl_keyfile` serve the same port over TLS. They exist for #1212: a peer's address is
+    HTTPS-only (`docs/peering.md` §5), so a federation between two routers cannot be observed on plain
+    HTTP, and a test that skips TLS is not testing the dial the deployment makes — the certificate
+    handshake, the hostname check and the trust store are all inside it.
     """
     config = uvicorn.Config(app, host=host, port=0, log_level=log_level, lifespan=lifespan,
+                            ssl_certfile=ssl_certfile, ssl_keyfile=ssl_keyfile,
                             **UVICORN_LAUNCH)
     server = uvicorn.Server(config)
     _record_signals(server)
