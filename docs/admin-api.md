@@ -1302,7 +1302,11 @@ Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the
 applied: an administrator may pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
 Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
-credential at all. See [`docs/peering.md`](peering.md).
+credential at all. See [`docs/peering.md`](peering.md). Every route here is also an MCP tool (#1201) —
+`list_peers`, `get_peer`, `create_peer`, `update_peer`, `rotate_peer_code`, `store_peer_code`,
+`handshake_peer`, `delete_peer` — so an agent holding one admin token can invite a router, paste its
+code, run the handshake and revoke the relationship without leaving the MCP surface
+([`docs/mcp.md`](mcp.md)). The peering code appears only in the create and rotate answers there too.
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the

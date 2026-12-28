@@ -22,8 +22,13 @@ whatever credential holds it, and a refusal reaches the agent as the router's ow
 #1163 checks that last rule where an agent actually reads it: at the tool boundary and over the MCP wire.
 The tests above assert `RouterAPIError` around a `RouterClient` call, which the SDK's tool runner had
 already turned into `Error executing tool <name>` before anything reached a caller. #1167 extends the
-same check to the refusals this surface writes itself — `LocalRefusal`, six argument shapes refused
+same check to the refusals this surface writes itself — `LocalRefusal`, eight argument shapes refused
 before a route is dialled.
+
+#1201 adds peer federation (#1177 stage 1): eight tools over the six peer routes, so an agent holding
+one admin token can invite another router, paste its code, run the handshake and revoke the
+relationship. The two things that make that safe are asserted here — the peering code appears in exactly
+one response and nowhere else, and the rights around a peer are asymmetric in the direction #141 rules.
 """
 from __future__ import annotations
 
@@ -34,6 +39,7 @@ import uuid
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -64,7 +70,14 @@ from buncha_ai.models import (
 )
 from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.security import hash_password
-from buncha_ai_mcp.client import ME_PATH, LocalRefusal, ModelRowNotFound, RouterAPIError, RouterClient
+from buncha_ai_mcp.client import (
+    ME_PATH,
+    PEERS_PATH,
+    LocalRefusal,
+    ModelRowNotFound,
+    RouterAPIError,
+    RouterClient,
+)
 from buncha_ai_mcp.server import INSTRUCTIONS, build_server
 
 ADMIN_USER = os.environ["BUNCHA_AI_BOOTSTRAP_ADMIN_USERNAME"]
@@ -135,6 +148,9 @@ async def test_mcp_server_exposes_expected_tools():
         "export_config", "import_config",
         # #464: which build is answering — one tool, one admin-only route, nothing to parameterise.
         "get_build",
+        # #1201: the six peer routes, so a federation is configurable from one credential.
+        "list_peers", "get_peer", "create_peer", "update_peer", "rotate_peer_code",
+        "store_peer_code", "handshake_peer", "delete_peer",
     }
     assert required <= names, f"missing tools: {required - names}"
 
@@ -2338,6 +2354,8 @@ _NO_RIGHTS_REFUSAL: dict[str, str] = {
     "list_models": "the catalog answers this credential's view of the fleet",
     "list_param_fields": "the field contract is the same for every active account; its 400s are about "
                          "values an agent sent, never about who sent them",
+    "list_peers": "the listing answers what this account invited (#141), and an admin's wider read is "
+                  "a superset rather than a refusal",
     "list_servers": "the listing answers what this token can manage",
 }
 
@@ -2436,13 +2454,14 @@ async def test_an_unexpected_failure_is_still_reported_as_a_crash():
 
 
 async def test_the_surface_s_own_refusals_are_carried_as_well():
-    """#1167: six refusals are written here rather than by a route, and they are the fixable ones.
+    """#1167: the refusals this surface writes itself are the fixable ones.
 
     A mint past the ceiling, a price call naming no price, a pool edit naming no field, a config
-    document sent as the format its own `format` says it is not. Each sentence names what to send
+    document sent as the format its own `format` says it is not, and #1201's two peer shapes — an edit
+    naming nothing to change and a code paste that is empty. Each sentence names what to send
     instead and says nothing was written, so a caller that reads only `Error executing tool <name>`
     sends the same call again. These are `LocalRefusal`, which #1163's boundary carries the way it
-    carries a route's sentence, and all four refuse before any route is dialled — a refusal here
+    carries a route's sentence, and all six refuse before any route is dialled — a refusal here
     cannot half-apply anything.
     """
     async with admin_client() as rc:
@@ -2456,6 +2475,10 @@ async def test_the_surface_s_own_refusals_are_carried_as_well():
             "update_virtual_profile": ({"profile_id": 1}, "pass at least one of"),
             # YAML asked for, an object sent.
             "import_config": ({"document": {"servers": []}, "format": "yaml"}, "as text"),
+            # #1201, same two shapes on the peer surface: an edit with nothing in it writes nothing,
+            # and an empty paste would leave the handshake to fail later with a stranger's sentence.
+            "update_peer": ({"peer_id": 1}, "pass at least one of"),
+            "store_peer_code": ({"peer_id": 1, "code": "   "}, "empty value"),
         }
         for name, (arguments, needle) in cases.items():
             with pytest.raises(ToolError) as caught:
@@ -2475,7 +2498,7 @@ async def test_wrapping_the_bodies_leaves_the_published_schema_and_description_a
     """Every tool body is now wrapped, so the wrapper must publish what it wrapped.
 
     Registration builds the input schema from the function's signature and the description from its
-    docstring. A wrapper that hid either would advertise 36 tools whose arguments no caller could
+    docstring. A wrapper that hid either would advertise every tool with arguments no caller could
     name, while every in-process call still worked — so this is checked on the published surface, on
     a tool with defaults, nullable fields and an optional schedule.
     """
@@ -2492,3 +2515,184 @@ async def test_wrapping_the_bodies_leaves_the_published_schema_and_description_a
     assert "shown-once" in (create.description or ""), "the docstring is still the description"
 
     assert all(t.description for t in published.values()), "a wrapped tool lost its description"
+
+
+def _peer_row(peer_id: int = 7, **extra: Any) -> dict[str, Any]:
+    """A `PeerOut` body for the recording transport: the shape the routes answer, with holes filled.
+
+    The peer tools are mostly *not* parameterised, so what a recording transport can prove is the
+    address each tool dials. This keeps the read bodies realistic rather than empty, because two of
+    the assertions below are about what a response must not contain.
+    """
+    row = {
+        "id": peer_id,
+        "handle": "lab-b",
+        "display_name": None,
+        "base_url": "https://127.0.0.1:8443",
+        "state": "invited",
+        "created_at": "2026-12-28T00:00:00Z",
+        "updated_at": None,
+        "deleted": False,
+        "peering_code_present": True,
+        "peering_code_expires_at": "2027-01-04T00:00:00Z",
+        "remote_code_present": False,
+        "remote_instance_id": None,
+        "remote_public_key": None,
+        "remote_key_fingerprint": None,
+        "verified_at": None,
+        "challenge_pending": False,
+        "last_error": None,
+    }
+    row.update(extra)
+    return row
+
+
+async def test_the_peer_tools_dial_the_routes_the_rest_guide_documents():
+    """#1201's acceptance rule on the peer group: one documented route each, and nothing extra sent.
+
+    Four of the eight take no optional argument at all, so the only contract here is the address and
+    the verb — and a tool that quietly drifted onto a neighbouring route would still "work" against a
+    stub. Two refusals are written locally and are asserted to dial nothing, which is the property
+    #1167 exists for: a call this surface refuses cannot half-apply anything.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        path, method = request.url.path, request.method
+        if method == "DELETE":
+            return httpx.Response(204)
+        if path == PEERS_PATH and method == "GET":
+            return httpx.Response(200, json=[_peer_row()])
+        if path == PEERS_PATH and method == "POST":
+            return httpx.Response(201, json=_peer_row(peering_code="peer-invite-once"))
+        if path.endswith("/remote-code"):
+            return httpx.Response(200, json=_peer_row(remote_code_present=True))
+        return httpx.Response(200, json=_peer_row())
+
+    rc = _recording_client(handler)
+    try:
+        await rc.list_peers()
+        await rc.get_peer(7)
+        await rc.create_peer("lab-b", "https://127.0.0.1:8443", display_name="Lab B")
+        await rc.create_peer("lab-c", "https://127.0.0.1:8443")
+        await rc.update_peer(7, state="paused")
+        await rc.rotate_peer_code(7)
+        await rc.store_peer_code(7, "peer-from-them")
+        await rc.handshake_peer(7)
+        await rc.delete_peer(7)
+    finally:
+        await rc.aclose()
+
+    traced = [(c.method, c.url.path, dict(json.loads(c.content)) if c.content else None) for c in calls]
+    assert traced == [
+        ("GET", PEERS_PATH, None),
+        ("GET", f"{PEERS_PATH}/7", None),
+        ("POST", PEERS_PATH, {"handle": "lab-b", "base_url": "https://127.0.0.1:8443",
+                              "display_name": "Lab B"}),
+        # An unlabelled invite sends two fields, not a null: `display_name` is the route's own
+        # "leave it alone" signal (#243), and writing null would clear an existing label.
+        ("POST", PEERS_PATH, {"handle": "lab-c", "base_url": "https://127.0.0.1:8443"}),
+        ("PATCH", f"{PEERS_PATH}/7", {"state": "paused"}),
+        ("POST", f"{PEERS_PATH}/7/rotate-code", None),
+        ("POST", f"{PEERS_PATH}/7/remote-code", {"code": "peer-from-them"}),
+        ("POST", f"{PEERS_PATH}/7/handshake", None),
+        ("DELETE", f"{PEERS_PATH}/7", None),
+    ]
+
+
+async def test_a_peer_edit_with_nothing_in_it_dials_nothing():
+    """#1201: `update_peer()` is partial, so a call naming no field is a no-op the route would still bill.
+
+    `PATCH` with `{}` writes `updated_at` and answers 200. Against a live router that is a row touched
+    for nothing and a listing that now sorts differently; refusing it here is cheaper than explaining
+    the difference later, and it is the same rule `update_virtual_profile` already enforces.
+    """
+    calls: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, json=_peer_row())
+
+    rc = _recording_client(handler)
+    try:
+        with pytest.raises(LocalRefusal) as caught:
+            await rc.update_peer(7)
+        assert "nothing" in str(caught.value).lower()
+        assert calls == []
+        # Whitespace is not a code either: it would store a secret the handshake cannot dial.
+        with pytest.raises(LocalRefusal):
+            await rc.store_peer_code(7, "   ")
+        assert calls == []
+    finally:
+        await rc.aclose()
+
+
+async def test_a_federation_round_trips_through_the_mcp_surface():
+    """#1201's acceptance item: invite → paste → read → pause → revoke, on one credential, in process.
+
+    Three properties are checked rather than the happy path alone:
+    * **the peering code exists in exactly one answer.** `create_peer` returns it; the listing, the
+      single read, and everything after it carry presence flags only. A listing that leaked it would
+      turn "audit who may federate" into a secret dump.
+    * **the rights are asymmetric in #141's direction.** An administrator may pause a peer it does not
+      own (narrowing), and is refused the two writes that widen — resuming and minting a code.
+    * **delete releases the handle.** The tombstone keeps the row for attribution; the namespace root
+      it held must become free, or #207's collision guard would refuse a federation that replaced one.
+    """
+    handle = f"lab-{uuid.uuid4().hex[:8]}"
+    peer_id: int | None = None
+
+    async with account_client(f"mcp-peer-{uuid.uuid4().hex[:8]}") as (_, owner):
+        created = await owner.create_peer(handle, "https://127.0.0.1:8443")
+        peer_id = created["id"]
+        code = created["peering_code"]
+        assert code.startswith("peer-"), "an invite secret is its own kind, not a client key (#1198)"
+        assert created["state"] == "invited" and created["verified_at"] is None
+
+        listed = await owner.list_peers()
+        row = next(p for p in listed if p["id"] == peer_id)
+        assert row["peering_code_present"] is True and row["peering_code_expires_at"]
+        assert "peering_code" not in row, "the listing is an audit, not a secret dump"
+        assert code not in json.dumps(listed)
+        assert code not in json.dumps(await owner.get_peer(peer_id))
+
+        stored = await owner.store_peer_code(peer_id, "peer-theirs-code")
+        assert stored["remote_code_present"] is True
+        assert "peer-theirs-code" not in json.dumps(stored), "the pasted code is never echoed back"
+
+        # §3 through the tool surface: an invite that never handshook cannot be edited into `active`.
+        paused = await owner.update_peer(peer_id, state="paused")
+        assert paused["state"] == "paused"
+        with pytest.raises(RouterAPIError) as resume:
+            await owner.update_peer(peer_id, state="active")
+        assert resume.value.status_code == 400 and "handshake" in str(resume.value)
+
+        # A paused peer cannot be dialled either, so the order an operator has to learn is one refusal
+        # rather than a handshake that silently dials a relationship they switched off.
+        with pytest.raises(RouterAPIError) as dial:
+            await owner.handshake_peer(peer_id)
+        assert dial.value.status_code == 409 and "paused" in str(dial.value)
+
+    assert peer_id is not None
+
+    async with admin_client() as admin:
+        seen = [p for p in await admin.list_peers() if p["id"] == peer_id]
+        assert len(seen) == 1 and seen[0]["handle"] == handle, "an admin's listing is the wider read"
+
+        assert (await admin.update_peer(peer_id, state="paused"))["state"] == "paused", (
+            "pausing is narrowing (#141), so it is the one write an admin holds here")
+        with pytest.raises(RouterAPIError) as widen:
+            await admin.update_peer(peer_id, state="active")
+        assert widen.value.status_code == 403, "resuming decides where this router's traffic goes"
+        with pytest.raises(RouterAPIError) as mint:
+            await admin.rotate_peer_code(peer_id)
+        assert mint.value.status_code == 403, "minting a code decides who may prove into it (#822)"
+
+        assert await admin.delete_peer(peer_id) is None
+        with pytest.raises(RouterAPIError) as gone:
+            await admin.get_peer(peer_id)
+        assert gone.value.status_code == 404, "a tombstoned peer is hidden, not described"
+
+        # The handle is free again: the collision guard that protected it must not outlive the peer.
+        assert (await admin.create_peer(handle, "https://127.0.0.1:8443"))["id"] != peer_id

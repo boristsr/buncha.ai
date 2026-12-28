@@ -291,7 +291,10 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `PATCH /admin/api/v1/peers/{peer_id}`, `POST /admin/api/v1/peers/{peer_id}/rotate-code`,
 `POST /admin/api/v1/peers/{peer_id}/remote-code`, `POST /admin/api/v1/peers/{peer_id}/handshake`,
 `DELETE /admin/api/v1/peers/{peer_id}` — that surface is under the admin bearer or session auth, and
-`docs/admin-api.md` §5 lists it with the rest.
+`docs/admin-api.md` §5 lists it with the rest. The same eight calls exist as MCP tools (#1201), so an
+agent with one admin token runs the whole flow; the code still appears only in the create and rotate
+answers, and the tool descriptions carry #141's asymmetry so an agent reads which permission it lacks
+before it dials.
 
 `POST /peering/v1/challenge` and `POST /peering/v1/handshake` are the door the other side dials (§8): no
 bearer, gated by the peering code alone. `tests/route_census.py` carries both as deliberately public, each
