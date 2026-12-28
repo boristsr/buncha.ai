@@ -360,6 +360,19 @@ class PeerCatalogRefusal(Exception):
         self.message = message
 
 
+# Every caller that fails to prove itself gets this one sentence, and nothing else (#1192 review).
+#
+# Three things are wrong in three different ways behind it — no peer answers to that instance id, the
+# stamp is outside the replay window, the signature does not match the key that peer published — and a
+# body that named which would let anyone with a client dial the door with a stale timestamp and read
+# back whether this router has verified a given instance id. That is a map of the peer table, and §4.3
+# promises the door cannot be used to build one, for the same reason §7 refuses to map an unknown
+# peering code to a reason. The distinction is not thrown away: it is the `reason` field, which
+# `peering/routes.py` writes to the log, so an operator debugging their own peer's clock still learns
+# which half failed. Only the wire answer is deliberately blunt.
+CATALOG_UNAUTHENTICATED = "This caller did not prove it is a peer this router has verified."
+
+
 def catalog_request_headers(identity: InstanceIdentity) -> dict[str, str]:
     """The headers that say *this router* is asking, for a peer's catalog door (#1190).
 
@@ -390,8 +403,10 @@ async def hosted_catalog(db: AsyncSession, instance_id: str, timestamp: str,
 
     * **Identity.** The signature is checked against the `remote_public_key` the handshake recorded for
       the peer claiming that instance id, so a stranger with a captured header cannot read a fleet.
-      An instance nobody has verified, a stale timestamp, and a bad signature all answer `401`: the
-      door does not say which, for the same reason §7 keeps an unknown peering code from being mapped.
+      An instance nobody has verified, a stale timestamp, and a bad signature all answer `401` with the
+      same sentence (`CATALOG_UNAUTHENTICATED`): the door does not say which half failed, for the same
+      reason §7 keeps an unknown peering code from being mapped — a differing body would make the door
+      an oracle for which instance ids this router has verified. Which one failed is the log's.
     * **State.** A paused relationship answers `409`. The party holding the credential is the peer
       itself, and it needs to know our operator stopped federating.
     * **Hosting.** The set is what this router's own account may route right now — the same
@@ -407,17 +422,20 @@ async def hosted_catalog(db: AsyncSession, instance_id: str, timestamp: str,
     """
     peer = await _peer_by_instance(db, instance_id)
     if peer is None:
-        raise PeerCatalogRefusal(401, "peer_unknown",
-                                 "This router has no verified peer answering to that instance id.")
+        log.warning("peer_catalog_refused", reason="peer_unknown",
+                    instance_claimed=instance_id[:64])
+        raise PeerCatalogRefusal(401, "peer_unknown", CATALOG_UNAUTHENTICATED)
     if not _stamp_is_live(timestamp):
-        raise PeerCatalogRefusal(401, "request_stale",
-                                 "That catalog request is too old to accept. Check its clock, or "
-                                 "rotate its peering identity if it has just moved.")
+        log.warning("peer_catalog_refused", reason="request_stale", peer_id=peer.id,
+                    handle=peer.handle)
+        raise PeerCatalogRefusal(401, "request_stale", CATALOG_UNAUTHENTICATED)
     try:
         verify_challenge(peer.remote_public_key or "",
                          catalog_request_message(instance_id, timestamp), signature)
     except PeerIdentityError as exc:
-        raise PeerCatalogRefusal(401, "signature_invalid", str(exc)) from exc
+        log.warning("peer_catalog_refused", reason="signature_invalid", peer_id=peer.id,
+                    handle=peer.handle)
+        raise PeerCatalogRefusal(401, "signature_invalid", CATALOG_UNAUTHENTICATED) from exc
     if peer.state is PeerState.paused:
         raise PeerCatalogRefusal(409, "peer_paused",
                                  "This router's operator has paused the peer. Resume it to federate.")
