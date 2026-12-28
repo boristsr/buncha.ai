@@ -1301,8 +1301,9 @@ code, and tombstones the server row its catalog lives in). A verified peer is th
 Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the narrowing rule
 applied: an administrator may pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
-Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
-credential at all. See [`docs/peering.md`](peering.md).
+Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and `GET /peering/v1/catalog`
+(#1190, the hosted-models read its health cycle polls), which carry no admin credential at all. See
+[`docs/peering.md`](peering.md).
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
@@ -1407,7 +1408,10 @@ failure is caught separately. Page equivalent: the **Notification channels** car
 A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
 opens that row (§`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
 own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
-full id (#1186). [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
+full id (#1186). The catalog behind that row is read at the peer's **catalog door**
+(`GET /peering/v1/catalog`), not at its `/v1/models`, because a router's wire listing includes what it
+federates from elsewhere and depth must stay 1 (#1190, §4.3 of that document).
+[`docs/peering.md`](peering.md) is the document for the whole model — identity, the
 handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
 why every peer must be reachable at a plain HTTPS address today.
 
