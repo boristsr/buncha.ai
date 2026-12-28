@@ -206,7 +206,7 @@ REVIEW_BUDGETS: dict[str, int] = {
     # card instead, which is #1203's rule that a control never offers a write its route refuses. 256 KB =
     # 262,144 leaves ~7.2 KB.
     #
-    # #1205 made that card **smaller**: 254,953 bytes before it, 254,126 after (−827). A federated row
+    # #1205 made that card **smaller**: 254,953 bytes before it, 254,126 after (-827). A federated row
     # loses the Name box with its dice, the public-id warning, the no-JavaScript roll-name fallback, the
     # Engine URL input and the Delete form, and gains one chip plus the three sentences naming who owns
     # each of those values instead. The budget stays at 256 KB, and the number is quoted because a page
