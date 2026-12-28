@@ -160,7 +160,9 @@ sharing, and the engine-key field, which is where a peer's operator pastes the *
 peer's router accepts**. It refuses three edits, because the peer row owns those facts: a rename (the
 name is the handle), a re-point (the address is `Peer.base_url`), and a delete (a lone tombstone would
 leave an `active` peer with no catalog, and the boot sweep would bring the row back). Each answers
-`409` naming the peer's own route (`PATCH` or `DELETE /admin/api/v1/peers/{id}`).
+`409` naming the peer's own door (`PATCH` or `DELETE /admin/api/v1/peers/{id}`), which the **Peers
+page** (§9, #1203) offers as buttons on that peer's card — so the refusal names where the act does
+belong, not only where it is refused.
 
 **The card says it before refusing (#1205).** Those `409`s were the only way to discover the boundary:
 `/servers` is where an operator goes to stop a machine, and a peer's row offered a Name box, an Engine
