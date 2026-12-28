@@ -341,7 +341,7 @@ override is permanent. — #255
 
 ## Also binding, catalogued in `routing.md` §11
 
-Ten decisions that shape what the router records, stores, and defends, rather than the queue order a
+Eleven decisions that shape what the router records, stores, and defends, rather than the queue order a
 `SPEC-*` id proves. They get no `SPEC-*` id because an id carries a queue-behaviour proof, and these have
 none: they are guarded by their own implementation tests.
 
@@ -353,6 +353,11 @@ none: they are guarded by their own implementation tests.
 - **A virtual model never widens a key's privacy envelope**: a private key resolves a pool's entries
   against its own servers only and is refused when none of them serves a listed model, so naming a pool
   is not a route to another account's hardware. — #712
+- **A federated model is asked for by its full id**: a peer's models are candidates only for a request
+  that named `<handle>/`, so a bare model id never reaches another organisation's machines and naming a
+  virtual pool cannot federate implicitly. Full-id-only is a first step, not a ruling against bare-id
+  federation — widening it is #1179's, once this router can schedule a remote queue honestly. — #1186,
+  #1177
 - **Conversation residency does not reach the stateless single-shot endpoints**: a speech, image,
   embedding or structured-decision request answers once and forgets, so it carries no conversation
   identity and no residency hold is ever asked of it, and the exemption is reopened only by evidence that

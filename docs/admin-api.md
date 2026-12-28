@@ -1297,7 +1297,9 @@ shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{pe
 `POST /admin/api/v1/peers/{peer_id}/remote-code` (stores the code *their* router minted for us; never
 echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
 `DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
-code). Owner-or-admin, with the narrowing rule applied: an administrator may pause and delete but may
+code, and tombstones the server row its catalog lives in). A verified peer is therefore a server on the
+Servers page as well as a peer row here (#1177 part 3). Owner-or-admin, with the narrowing rule
+applied: an administrator may pause and delete but may
 not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
 Their side dials `POST /peering/v1/challenge` and `POST /peering/v1/handshake`, which carry no admin
 credential at all. See [`docs/peering.md`](peering.md).
@@ -1402,17 +1404,22 @@ failure is caught separately. Page equivalent: the **Notification channels** car
 
 ### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
 
-A peer is a **relationship with another router**, not a server. Stage 1 opens it and mints the code the
-other side dials in with; nothing here routes a request yet. [`docs/peering.md`](peering.md) is the
-document for the whole model — identity, the handshake, and what stage 2 adds (#1179) — and #1178's NAT
-traversal is separate, which is why every peer must be reachable at a plain HTTPS address today.
+A peer is a **relationship with another router**, and its catalog lives in a server row. Verification
+opens that row (§`docs/peering.md` §4.1): a `direct` server named after the handle, dialing the peer's
+own HTTPS address, whose models arrive namespaced as `<handle>/…` and are routable **only** under that
+full id (#1186). [`docs/peering.md`](peering.md) is the document for the whole model — identity, the
+handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traversal is separate, which is
+why every peer must be reachable at a plain HTTPS address today.
 
 - `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
 - `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
   `peering_code` **once**. The row is `state: invited`, and an invited peer routes nothing.
   `handle` must be a slug and must not shadow a live server name, a live username (folded, #677), or
   another live peer — `<handle>/<model>` shares the prefix namespace that eligibility resolves
-  server-first (#207), so a conflict answers `409`. `base_url` must be `https` and must pass the same
+  server-first (#207), so a conflict answers `409`. It answers the other way too: a server
+  registration, a rename, a name the router invents, and a new account username each refuse a handle a
+  live peer holds, so the window between inviting and verifying cannot be filled by another machine.
+  `base_url` must be `https` and must pass the same
   SSRF guard a direct-mode engine URL faces (#284, #275); a trailing `/` is stripped.
 - `GET /peers/{peer_id}` — one peer. `PeerOut` answers what this side asked for (handle, address,
   state) and what the other side has proven (`remote_instance_id`, `remote_public_key`,
@@ -1426,7 +1433,10 @@ traversal is separate, which is why every peer must be reachable at a plain HTTP
   (#243). `state` accepts only `paused` and `active`; `invited` and `pending` belong to the handshake
   (`400` for any other). `active` further requires a peer that has proved its identity
   (`remote_instance_id` and `verified_at`), so resuming an invite that never handshook answers `400`
-  and leaves the row `paused` — the handshake is the only path into `active`.
+  and leaves the row `paused` — the handshake is the only path into `active`. The peer's server row
+  follows this write: a pause takes it out of rotation and releases work waiting on it (#406), a resume
+  puts it back — creating the row if an upgraded database left this peer without one — a re-point moves
+  its dial target, and a new label is copied onto it.
 - `POST /peers/{peer_id}/rotate-code` → `PeerCreated` with the new code shown once. The old code stops
   working immediately: its hash is overwritten, so a paste of a superseded code cannot complete a
   handshake.
@@ -1438,10 +1448,14 @@ traversal is separate, which is why every peer must be reachable at a plain HTTP
   verify what they sign back, and record it. Needs `remote-code` pasted first (`400` without it), and
   re-checks the address at dial time rather than trusting the invite's value (#284). A refusal leaves the
   state where it was and writes `last_error`: `502` when their router refused or did not answer, `400`
-  when our own address is what was refused. Owner only.
+  when our own address is what was refused, `409` when a live server already answers to the handle and
+  the peer therefore has no namespace to publish under. A verified answer opens the peer's server row in
+  the same commit as the proof, so an `active` peer always has somewhere to route. Owner only.
 - `DELETE /peers/{peer_id}` (`204`) — tombstones. The handle becomes reusable, as a deleted server's
   name is, and both peering codes are destroyed rather than left stored: a dead relationship must not
-  still be dialable in either direction. An outstanding nonce goes with them.
+  still be dialable in either direction. An outstanding nonce goes with them, and so does the peer's
+  server row: tombstoned through the ordinary server path (§16.8), which drops its model rows, share
+  grants and dial credential while request history keeps its attribution.
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
@@ -1450,6 +1464,15 @@ it with this router's identity — those five are the owner's alone, for #822's 
 mints a credential as another account, and because who this router trusts is not an administrator's call
 to make for someone else. A stranger's refused write leaves the row standing, which
 `test_cross_account_refusal.py` now checks for these six routes.
+
+**The peer's server row** is an ordinary card on the Servers page, and most of that card's controls
+work on it: availability, sharing, priority, and the engine-key field, which is where the peer's
+client key goes — the credential the peer's own router accepts on its `/v1` door. Three writes are
+refused with `409`, because the `peer` row owns those facts and two spellings of one namespace root
+would resolve differently on the wire: renaming the row, re-pointing its address, and deleting it on
+its own (a lone tombstone would leave an `active` peer with no catalog, and the boot repair would bring
+the row back). Each refusal names the peer's own route instead. The two engine-address guards (#284, #289) visit
+a peer's row like any other direct row: federation is not an SSRF exemption.
 
 **This router's own identity** is minted at boot into `instanceidentity` — an instance UUID and the
 ed25519 key that proves it (#129 §2.1: a UUID alone is a claim). Its private half rides #247's envelope,
@@ -2114,7 +2137,7 @@ All under `/admin/api/v1/analytics/`. Non-admins see only their own scope; admin
   `expired` (#925) or `known`. A refusal row carries `admission_note` (#341): ordered, deduplicated
   `server_id:reason` pairs (reasons include `capability(flags)` #64, `route(source)` #327/#330,
   `gap_memory` #233, `load_failed` #312, `swap_cooldown` #333, `availability` #99, `protocol` #192,
-  `not_advertised`, `offline` / `offline(disabled)` #938, `owner_parked` #292, `not_shared`,
+  `not_advertised`, `peer_unnamed` #1186, `offline` / `offline(disabled)` #938, `owner_parked` #292, `not_shared`,
   `queue_full` #314, `warming` #103, `queue_timeout`, `server_offline`, `client_cancelled` #169/#322),
   cut past 240 characters with `(+N more)`; servers are named by id. A served row carries
   `queue_full_skipped_ids` (#609, masked on another account's row), and a depth refusal carries

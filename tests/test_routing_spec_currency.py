@@ -55,6 +55,11 @@ IDLESS_POLICIES = (
     # which machines a caller may ever reach, so it has no queue behaviour to prove either. Its proof
     # is `tests/test_private_key_virtual_model.py`.
     "* A virtual model does not widen a key's privacy envelope (#712, ruled by the maintainer",
+    # #1186's ruling of 2026-12-28: whether a bare model id may resolve to a federated peer's machines is
+    # a rule about which machines a caller may ever reach, like #712's above, so there is no queue
+    # behaviour to prove. Its proof is `tests/test_peering_catalog.py` — a bare id is served only from the
+    # local box with `peer_unnamed` on the refusal note, and the full `<handle>/…` id resolves to the peer.
+    "* A peer's federated models are reachable only under their full `<handle>/` id (#1186, ruled by the",
     # #690's ruling of 2026-12-13: exempting the stateless single-shot endpoints from conversation
     # residency is a rule about which requests the mechanism is ever asked of, not about how a queue
     # orders them, so it has no queue behaviour to prove. Its proof is

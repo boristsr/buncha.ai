@@ -133,18 +133,23 @@ removes the host for later rules.
    produces `403 owner_disabled` (no `Retry-After`), not retryable `model_unavailable`. A model with
    another genuinely retryable host still answers `503`. The tunnel gate reads the connection alone;
    an agent-reported build never decides routing (#626). The guard is `tests/test_agent_build_report.py`.
-3. **A model row exists** on the server for that id.
-4. **Availability mode** (#99): `disabled` advertises nothing; allow/block lists filter ids. A
+3. **Federation gate** (#1177 part 3, #1186). A server whose catalog came from a peer
+   (`Server.peer_id`) is a candidate only for a request that named its `<handle>/` prefix. A bare id
+   never reaches another organisation's machines, and a virtual pool cannot federate implicitly
+   because a profile's members resolve through this clause. Excluded hosts record `peer_unnamed`, so a
+   refusal distinguishes "nothing has this model" from "the peer that has it was not named".
+4. **A model row exists** on the server for that id.
+5. **Availability mode** (#99): `disabled` advertises nothing; allow/block lists filter ids. A
    blocked id is `404`, not `503`.
-5. **Capability demand** (#64): a host answering `false` for a needed flag is excluded. If every host
+6. **Capability demand** (#64): a host answering `false` for a needed flag is excluded. If every host
    of a resolvable model refuses, the router answers `400 capability_not_supported`, a null-server
    row because it is the router's decision.
-6. **Route knowledge** (#327, #330): a stored verdict of absent from a **trusted source** removes the
+7. **Route knowledge** (#327, #330): a stored verdict of absent from a **trusted source** removes the
    host from candidacy. Deliberate non-exclusions: `unmeasured`, `native-read`, and paths outside the
    battery registry (chat floor, `/v1/messages`, realtime). An unkeyed probe is trustworthy (#319),
    and the battery requires `unsupported` plus an agreeing probe-control `404` (#310). **A caller
    naming the machine is exempt** (`<server>/<model>`); a profile member carrying `server/` is not.
-7. **Sorting**: capability penalty first (reported flag beats silent), then warmth, then server id.
+8. **Sorting**: capability penalty first (reported flag beats silent), then warmth, then server id.
 
 **Empty-list refusal precedence** — retryable outranks pointless outranks unrelated:
 `503 model_unavailable` (+ `Retry-After` from offline backoff or soonest trip, with `tripped` in the
@@ -156,7 +161,9 @@ wording in [`docs/api.md`](api.md)).
 Other exclusions: policy-guard servers are disabled rows (#277 save-time private-address guard;
 #289 standing address check on the health cadence, disabling under its own guard cause until a person
 re-enables it — a lookup failure is an outage, not a violation); nested routers are refused unless
-`allow_nested_router` (#139, #296); tombstoned servers/models (#168, #88) are excluded by queries, and
+`allow_nested_router` (#139, #296) — a peer's server row sets it on purpose, because the box behind a
+peer address really is another router and the namespacing is the feature rather than the accident
+(#1177 §4.1); tombstoned servers/models (#168, #88) are excluded by queries, and
 a discovery cycle finishing after deletion writes nothing (#973).
 
 **Admission cache (#630).** `proxy/admission_cache.py` reads live `Server` rows, the caller's
@@ -708,8 +715,8 @@ maintainer looks for what waits on them.
 Each rule carries the `SPEC-*` id it shares with
 [`routing-principles.md`](routing-principles.md) (the ruled wording) and
 [`routing-spec.md`](routing-spec.md) (its status, proof and measurements), so a red corpus test, a live
-guard verdict and a ticket all name the same rule (#474). Twelve rules below are decisions with no queue
-behaviour to prove, so they get no id and are catalogued that way in the principles file — the eight
+guard verdict and a ticket all name the same rule (#474). Thirteen rules below are decisions with no queue
+behaviour to prove, so they get no id and are catalogued that way in the principles file — the nine
 newest of them are #504's ruling of 2026-12-13 on whether the router judges a thinking level it is about
 to forward, #573's ruling of the same day on whether the router ever asks whether a request fits the
 machine it is about to send it to, #542's ruling of the same day on where the candidate-side reads get
@@ -717,7 +724,8 @@ widened first and how the caching that remains stays event-driven, #434's ruling
 turn a machine's stream-to-upstream lever on and what a family has to do to get it on by default, #690's of
 the same day on which endpoints conversation residency reaches, #712's of the same day on what a virtual
 model may not do to a private key, #630's of the same day on what may leave admission answering from a
-cached read-set, and #980's of 2026-12-23 on why the router exposes no mid-stream reasoning control. The five
+cached read-set, #980's of 2026-12-23 on why the router exposes no mid-stream reasoning control, and
+#1186's of 2026-12-28 on whether a bare model id may reach a federated peer's machines. The five
 objectives at the end of this section are the tie-breakers those rules trade between.
 
 * **SPEC-E1.** Warm tier beats score — a warm node always beats an eligible cold one.
@@ -963,6 +971,17 @@ objectives at the end of this section are the tie-breakers those rules trade bet
   flag, or be shared to explicitly — and #748 is what will make switching the flag off an explicit,
   warned edit rather than a recreate. #691's blacklist composes inside this envelope: private key
   first, then the blacklist, then what the model lists.
+* A peer's federated models are reachable only under their full `<handle>/` id (#1186, ruled by the
+  maintainer 2026-12-28: *"Route only the full id for now, but that may change in future"*). A server row
+  marked `Server.peer_id` is a candidate only for a request that named that prefix, so a bare `llama-3`
+  keeps meaning "a local box that has it" and a request that reaches another organisation's machines is
+  one that asked to. A virtual pool cannot federate implicitly either, because a profile's members
+  resolve through the same clause. The refusal is distinguishable rather than silent: an excluded peer is
+  recorded as `peer_unnamed` (#341), so "nothing has this model" and "the peer that has it was not named"
+  are two different answers. This is a rule about which machines a caller may ever reach, like #712's
+  above, so it has no queue behaviour to prove; its proof is `tests/test_peering_catalog.py`. Widening it
+  is #1179's decision, because a bare id federating would put a remote queue in this router's scheduling
+  before that queue is honest about itself.
 * Conversation residency does not reach the stateless single-shot endpoints (#690, extended to
   embeddings and the structured-decision doors by #984, ruled by the maintainer 2026-12-23). Speech,
   image, embedding and decision requests answer one request and forget it, so they carry no conversation

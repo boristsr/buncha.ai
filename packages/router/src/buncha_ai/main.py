@@ -58,6 +58,7 @@ from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
 from .notify.restart import snapshot_fleet_at_start
 from .peering import routes as peering_door
+from .peering.catalog import open_missing_catalogs
 from .peering.identity import ensure_instance_identity
 from .proxy import realtime as proxy_realtime
 from .proxy import router as proxy_router
@@ -206,6 +207,13 @@ async def lifespan(app: FastAPI):
     # handshake replies with — a router that minted it lazily inside a handshake would date its own
     # identity from someone else's request.
     await ensure_instance_identity()
+
+    # The pseudo-server a peer's catalog lives in (#1177 stage 1, part 3). A peer verified before that
+    # commit shipped has a proved identity and no row of its own, and nothing else creates one: the
+    # handshake is the only other caller and it does not re-run by itself. This sweep is what makes an
+    # upgraded database reach the state `docs/peering.md` describes instead of leaving a peer `active`
+    # with no namespace under it.
+    await open_missing_catalogs()
 
     # Gotify provider (#111, #325): always on the bus, deciding per send whether it has a URL and a
     # token to use — so setting either on the Settings page takes effect on the next event instead of
