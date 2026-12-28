@@ -39,6 +39,7 @@ TOKENS_PATH = "/admin/api/v1/tokens"
 # delete. Without these tools that flow has no agent path at all, which is how the configure-a-server
 # skill stops short of a federation.
 PEERS_PATH = "/admin/api/v1/peers"
+PEERING_IDENTITY_PATH = "/admin/api/v1/peering/identity"
 # #431's floor: no admin API token minted **through MCP** may outlive this many days. `None` was
 # legal over REST and still is — a human's long-lived service credential is theirs to carry,
 # knowingly — but the repo's own operator rule is that an agent-facing token is "scoped and
@@ -887,6 +888,27 @@ class RouterClient:
         `state="paused"` is the reversible half.
         """
         await self._call("DELETE", f"{PEERS_PATH}/{peer_id}")
+
+    async def get_peering_identity(self) -> dict[str, Any]:
+        """What this router *is* to the peers it talks to (#1193): instance id, key, fingerprint.
+
+        A peer row answers what **their** router proved to us. This answers the other half, and it is
+        the only place that half exists: the three values below are what a challenger receives from
+        `POST /peering/v1/challenge`, so §8's trust-on-first-use check — two operators comparing one
+        fingerprint on two screens — has an MCP reader on both screens now.
+
+        **The private half is not a field on this answer.** It is not this route's to give, and leaving
+        it out of the model is what makes that a fact of the schema rather than a promise in a
+        docstring. One identity per box, minted at first boot and not rotatable yet (#1195), so a peer
+        that was told this fingerprint once refuses the box if the key ever changes.
+
+        Readable by any signed-in account, because these values already travel to every router that
+        completes a handshake here. A token with no account behind it is `401`, and a box with no
+        identity row — a database older than the boot pass that mints one — is `404` naming the remedy,
+        which is a restart rather than a peer to fix.
+        """
+        data: dict[str, Any] = await self._call("GET", PEERING_IDENTITY_PATH)
+        return data
 
     # ---- whole-config document (#297) ------------------------------------------------------
     async def export_config(self, fmt: str = "json") -> Any:

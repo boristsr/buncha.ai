@@ -995,6 +995,21 @@ def test_the_tools_table_names_no_tool_the_server_does_not_register() -> None:
     assert invented == [], f"documented MCP tools that do not exist: {invented}"
 
 
+def test_the_guide_states_the_tool_count_that_exists() -> None:
+    """The number an agent plans around has to add up, as #431's shown-once sentence does.
+
+    `docs/mcp.md` states "**N tools**" twice — in the intro and at `/mcp` — and both were still reading
+    36 for a surface of 44 until #1202 changed them by hand. The table guards names, so nothing noticed;
+    #431 wrote exactly this guard for the instructions' count after getting it wrong there (#431's defect
+    class is a count left standing while the list grew).
+    """
+    text = MCP_GUIDE.read_text(encoding="utf-8")
+    stated = [int(match.group(1)) for match in re.finditer(r"\*\*(\d+) tools\*\*", text)]
+    assert stated, "the guide stopped stating how many tools it documents"
+    count = len(registered_tools())
+    assert set(stated) == {count}, f"the guide says {stated} tools and the server registers {count}"
+
+
 def test_a_naive_name_search_reports_documented_tools_as_missing() -> None:
     """The signature trap: the table writes `list_servers(deleted="active")`, not `list_servers`."""
     text = MCP_GUIDE.read_text(encoding="utf-8")

@@ -51,10 +51,12 @@ INSTRUCTIONS = (
     "credential's own account — no parameter exists to mint as somebody else — and it must name "
     "expires_in_days, never more than 30: an agent's credential is time-boxed by the project's own "
     "operator rule, and a refusal there mints nothing. "
-    "Peering (#1177 stage 1) is eight tools about another router: create_peer invites and shows the "
+    "Peering (#1177 stage 1) is nine tools about another router: create_peer invites and shows the "
     "peering code once, rotate_peer_code replaces it, store_peer_code keeps the code their router minted "
     "for us, handshake_peer dials them and records the identity they proved, list_peers and get_peer read "
-    "the relationship, update_peer relabels, re-points or pauses it, and delete_peer revokes it. Their "
+    "the relationship, update_peer relabels, re-points or pauses it, delete_peer revokes it, and "
+    "get_peering_identity answers this box's own instance id, key and fingerprint — the half of the "
+    "§8 cross-check a peer row cannot carry. Their "
     "models arrive namespaced as <handle>/…, and #1186 rules that "
     "full id as the only spelling that reaches another organisation's machines. The peering code "
     "invites and nothing more: our /v1 refuses it, because a peer has no client key here (#1198), so "
@@ -1222,6 +1224,31 @@ def build_server(client: RouterClient) -> MCPServer:
         intent was "stop federating for now", `update_peer(state="paused")` is the reversible half.
         """
         return await client.delete_peer(peer_id)
+
+    @tool()
+    async def get_peering_identity() -> dict[str, Any]:
+        """What this router *is* to the peers it talks to: instance id, public key, fingerprint (#1193).
+
+        These are the three values a peer receives from `POST /peering/v1/challenge`, so they are the
+        half of `docs/peering.md` §8 that only this side can read. §8's trust-on-first-use step is two
+        operators comparing **one** fingerprint on two screens — before this tool, one of those screens
+        was a shell. Call it first, and give the other operator the fingerprint beside your address; then
+        read `remote_key_fingerprint` on the peer row and confirm the two strings match.
+
+        **The private half is not a field on this answer.** It cannot be read here, over MCP, on the
+        page or through any route — it is left out of the response model rather than withheld, so a
+        caller cannot be talked into asking for it.
+
+        One identity per box, minted at first boot, **not rotatable yet** (#1195): a peer that was told
+        this fingerprint once refuses this router if the key ever changes, so a re-minted box is a new
+        federation rather than a repair of an old one.
+
+        **Rights:** any signed-in account may read it, because these values already leave this machine to
+        every router that completes a handshake — reading it grants nothing new. A token with no account
+        behind it is `401`, and a box with no identity row is `404` telling you to restart it, which is a
+        broken box rather than a broken peer.
+        """
+        return await client.get_peering_identity()
 
     @tool()
     async def export_config(format: str = "json") -> Any:

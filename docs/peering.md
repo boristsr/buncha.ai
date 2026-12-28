@@ -312,10 +312,10 @@ are the ones where a wrong answer is cheap to try and the work behind it is argo
 `PATCH /admin/api/v1/peers/{peer_id}`, `POST /admin/api/v1/peers/{peer_id}/rotate-code`,
 `POST /admin/api/v1/peers/{peer_id}/remote-code`, `POST /admin/api/v1/peers/{peer_id}/handshake`,
 `DELETE /admin/api/v1/peers/{peer_id}` — that surface is under the admin bearer or session auth, and
-`docs/admin-api.md` §5 lists it with the rest. The same eight calls exist as MCP tools (#1201), so an
-agent with one admin token runs the whole flow; the code still appears only in the create and rotate
-answers, and the tool descriptions carry #141's asymmetry so an agent reads which permission it lacks
-before it dials.
+`docs/admin-api.md` §5 lists it with the rest. The same eight calls, plus `GET /admin/api/v1/peering/identity`,
+exist as **nine MCP tools** (#1201), so an agent with one admin token runs the whole flow including the
+read of its own fingerprint; the code still appears only in the create and rotate answers, and the tool
+descriptions carry #141's asymmetry so an agent reads which permission it lacks before it dials.
 
 `GET /admin/api/v1/peering/identity` (#1193) is on its own prefix because it is a fact about this box
 rather than about a peer row: one identity per router (§2), readable by any signed-in account, since the

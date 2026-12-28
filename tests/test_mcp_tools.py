@@ -25,10 +25,12 @@ already turned into `Error executing tool <name>` before anything reached a call
 same check to the refusals this surface writes itself — `LocalRefusal`, eight argument shapes refused
 before a route is dialled.
 
-#1201 adds peer federation (#1177 stage 1): eight tools over the six peer routes, so an agent holding
-one admin token can invite another router, paste its code, run the handshake and revoke the
-relationship. The two things that make that safe are asserted here — the peering code appears in exactly
-one response and nowhere else, and the rights around a peer are asymmetric in the direction #141 rules.
+#1201 adds peer federation (#1177 stage 1): nine tools — eight over the peer routes and one over this
+router's own identity (#1193) — so an agent holding one admin token can invite another router, paste its
+code, run the handshake, revoke the relationship, and read the fingerprint §8 asks two operators to
+compare without leaving the surface. The two things that make that safe are asserted here — the peering
+code appears in exactly one response and nowhere else, and the rights around a peer are asymmetric in
+the direction #141 rules.
 """
 from __future__ import annotations
 
@@ -72,6 +74,7 @@ from buncha_ai.notify.manager import NotificationManager
 from buncha_ai.security import hash_password
 from buncha_ai_mcp.client import (
     ME_PATH,
+    PEERING_IDENTITY_PATH,
     PEERS_PATH,
     LocalRefusal,
     ModelRowNotFound,
@@ -151,6 +154,9 @@ async def test_mcp_server_exposes_expected_tools():
         # #1201: the six peer routes, so a federation is configurable from one credential.
         "list_peers", "get_peer", "create_peer", "update_peer", "rotate_peer_code",
         "store_peer_code", "handshake_peer", "delete_peer",
+        # #1201's ninth: §8's cross-check needs both fingerprints, and a peer row carries only the
+        # other side's — this box's own was readable only over REST until it was wrapped.
+        "get_peering_identity",
     }
     assert required <= names, f"missing tools: {required - names}"
 
@@ -2574,7 +2580,7 @@ def _peer_row(peer_id: int = 7, **extra: Any) -> dict[str, Any]:
 async def test_the_peer_tools_dial_the_routes_the_rest_guide_documents():
     """#1201's acceptance rule on the peer group: one documented route each, and nothing extra sent.
 
-    Four of the eight take no optional argument at all, so the only contract here is the address and
+    Five of the nine take no optional argument at all, so the only contract here is the address and
     the verb — and a tool that quietly drifted onto a neighbouring route would still "work" against a
     stub. Two refusals are written locally and are asserted to dial nothing, which is the property
     #1167 exists for: a call this surface refuses cannot half-apply anything.
@@ -2586,6 +2592,10 @@ async def test_the_peer_tools_dial_the_routes_the_rest_guide_documents():
         path, method = request.url.path, request.method
         if method == "DELETE":
             return httpx.Response(204)
+        if path == PEERING_IDENTITY_PATH:
+            return httpx.Response(200, json={"instance_id": "box-a", "public_key": "k",
+                                             "fingerprint": "00:11:22:33:44:55:66:77",
+                                             "created_at": "2026-12-01T00:00:00Z"})
         if path == PEERS_PATH and method == "GET":
             return httpx.Response(200, json=[_peer_row()])
         if path == PEERS_PATH and method == "POST":
@@ -2605,6 +2615,7 @@ async def test_the_peer_tools_dial_the_routes_the_rest_guide_documents():
         await rc.store_peer_code(7, "peer-from-them")
         await rc.handshake_peer(7)
         await rc.delete_peer(7)
+        await rc.get_peering_identity()
     finally:
         await rc.aclose()
 
@@ -2622,6 +2633,7 @@ async def test_the_peer_tools_dial_the_routes_the_rest_guide_documents():
         ("POST", f"{PEERS_PATH}/7/remote-code", {"code": "peer-from-them"}),
         ("POST", f"{PEERS_PATH}/7/handshake", None),
         ("DELETE", f"{PEERS_PATH}/7", None),
+        ("GET", PEERING_IDENTITY_PATH, None),
     ]
 
 
@@ -2725,3 +2737,27 @@ async def test_a_federation_round_trips_through_the_mcp_surface():
 
         # The handle is free again: the collision guard that protected it must not outlive the peer.
         assert (await admin.create_peer(handle, "https://127.0.0.1:8443"))["id"] != peer_id
+
+
+async def test_the_peering_identity_answer_is_the_public_half_and_nothing_more():
+    """#1201's ninth tool: §8 needs this box's fingerprint, and the field list is what keeps it safe.
+
+    The route answers three derived values and `created_at`; the private half is not a field on its
+    model, so the property worth locking is the **exact key set** of the answer an agent receives. A
+    test that only asserted "no private key mentioned" would pass a future field that names it
+    indirectly, and the whole point of leaving it out of the schema is that no caller can be talked into
+    asking.
+
+    Asserted twice, from two accounts: one identity per box (§2) means a second account reads the same
+    fingerprint its own peers will, which is why the gate is a sign-in rather than an administrator.
+    """
+    async with admin_client() as rc:
+        identity = await rc.get_peering_identity()
+        assert set(identity) == {"instance_id", "public_key", "fingerprint", "created_at"}, identity
+        assert identity["instance_id"] and identity["public_key"]
+        assert identity["fingerprint"].count(":") == 7, (
+            "eight bytes of the key, colon-separated — the string two operators read aloud")
+
+        async with account_client("mcp-identity-reader") as (_, reader):
+            assert (await reader.get_peering_identity())["fingerprint"] == identity["fingerprint"], (
+                "one identity per router, not one per account")

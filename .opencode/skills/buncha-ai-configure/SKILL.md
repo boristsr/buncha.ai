@@ -8,7 +8,8 @@ description: Configure a remote buncha.ai instance from a base URL and one admin
 This skill walks an agent from **"I have a router base URL and one admin token"** to
 **"a live, routable inference server on a remote host serving OpenAI-compatible traffic."**
 The inference engine is almost always on a *different* machine than the router, so the flow
-assumes a remote host throughout.
+assumes a remote host throughout. A last section federates with **another buncha.ai** (#1177, #1201):
+invite a peer by handle and its models become routable as `<handle>/<model>`.
 
 Two equivalent surfaces exist. Pick one:
 
@@ -218,6 +219,53 @@ bite: `list_servers` and `list_client_keys` default to `deleted="active"` while 
 behind them default to `all`, so a tool call and a `curl` of the same URL disagree unless you pass
 `?deleted=all` (`docs/mcp.md`).
 
+## Federate with another router (#1177 stage 1, #1201)
+
+A peer is another buncha.ai, invited by a **handle** that becomes the prefix of every federated model
+id it contributes (`lab-b/<their-id>`). Two operators each complete their own half — an agent holds one
+credential and can only ever write **this** router's side. `docs/peering.md` is the model; this is the
+order, with the REST door and its MCP tool named together.
+
+1. `GET /admin/api/v1/peering/identity` / `get_peering_identity()` — this box's `instance_id`,
+   `public_key` and **`fingerprint`**. Send the fingerprint to the other operator beside the code in
+   step 2: `docs/peering.md` §8's trust step is both of them reading one string on two screens, and a
+   peer row carries only what *their* side proved.
+2. `POST /admin/api/v1/peers` `{"handle":"lab-b","base_url":"https://router-b.example"}` /
+   `create_peer(handle, base_url)` → capture the shown-once **`peering_code`** and send it to them. The
+   handle is a claim on the shared id namespace, so check `GET /servers` and the usernames first: a
+   spelling a live server name, username or peer already holds is `409` (#207, folded so `GPU1` and
+   `gpu1` are one name). `base_url` must be plain HTTPS and passes the engine-URL guard — no credentials
+   in the URL (#284, #275).
+3. They paste your code into their router, which dials `POST /peering/v1/challenge` on yours. Read it
+   back with `GET /peers/{id}` / `get_peer(id)`: `challenge_pending: true`, `state: pending`.
+4. `POST /peers/{id}/remote-code` `{"code":"…"}` / `store_peer_code(id, code)` — the code **their**
+   router minted for you, which our own dial carries. Never echoed back; the answer says
+   `remote_code_present`. A lost code on either side is rotated (`POST /peers/{id}/rotate-code` /
+   `rotate_peer_code(id)`, shown once), never recovered.
+5. `POST /peers/{id}/handshake` / `handshake_peer(id)` — one call runs both legs. On success the peer is
+   `active`, the server row its catalog lives in is created switched on in the same commit, and their
+   models arrive namespaced as `<handle>/…`.
+6. `GET /admin/api/v1/model-catalog` / `list_models()` — the federated ids appear beside your own. #1186
+   rules that full spelling as the only one reaching their machines: a bare `llama-3` never lands on
+   another organisation's hardware.
+
+**Read `last_error` before retrying.** A failed dial changes no state and leaves their router's own
+sentence on the row. The refusals worth recognising: `400` when no code from them is stored yet ("paste
+one first" — step 4 was skipped), `409` while the peer is `paused`, `400` when the address is what the
+guard refused, `502` when their door answered badly.
+
+**Rights, and they are asymmetric.** Minting a code, pasting theirs, dialing, resuming and re-pointing
+are the **owner's** — an administrator who is not the owner gets `403`, because each decides who this
+router trusts or where its traffic goes (#141, #822). Pausing and deleting are narrowing, so an
+administrator may do them. `update_peer(id, state="paused")` takes a federation out of rotation
+reversibly; `DELETE /peers/{id}` / `delete_peer(id)` ends it, destroys both codes and releases the
+handle — which breaks every client already sending `<handle>/…`, and a peer recreated under that name is
+a *different* router to them.
+
+**One direction only today.** These calls pull a peer's catalog onto this router; the peering code is an
+invite secret and this router's `/v1` refuses it, so a peer cannot route *your* models yet (#1198). The
+credential that would change that is ruled on #1199.
+
 ## Common server operations
 
 | Action | Endpoint |
@@ -294,4 +342,7 @@ see golden rule 5.
 6. Gate with `enable`/`disable`, rotate with `regenerate-token`, remove with `DELETE`.
 7. Prefer `POST /config` (additive) for bulk/declarative setup — admin token only; with an
    operator token use the per-object calls.
-8. Treat every `*_token` / `key` / `docker_command` as shown-once — store it at creation.
+8. Treat every `*_token` / `key` / `docker_command` / `peering_code` as shown-once — store it at creation.
+9. To federate: read `GET /peering/identity` first and send its fingerprint beside the invite code, then
+   paste their code and `POST /peers/{id}/handshake`. On a failure, read `last_error` and say it to the
+   other operator instead of retrying it.
