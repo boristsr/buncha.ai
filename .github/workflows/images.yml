@@ -691,10 +691,19 @@ jobs:
 
 
           def next_link(link):
-              """The `rel=\"next\"` URL of an OCI list response, or None."""
+              """The `rel="next"` URL of an OCI list response, absolute, or None.
+
+              GHCR answers with a **path** — `/v2/<owner>/<pkg>/tags/list?last=<tag>&n=0` — and
+              `urllib.request` refuses a URL with no scheme. Passing the header's value straight back is
+              what made every publish run red once a package had enough tags to paginate (#1233): the guard
+              died in `tag_list` with `ValueError: unknown url type: '/v2/boristsr/buncha-ai/tags/list…'`
+              on a run where both images had in fact published. Resolving against the registry origin is
+              the shape the spec allows (a `Link` target may be relative) and it leaves an absolute link
+              untouched, so the guard works on either answer.
+              """
               for part in link.split(","):
                   if 'rel="next"' in part:
-                      return part.split(";")[0].strip().strip("<>")
+                      return urllib.parse.urljoin("https://ghcr.io", part.split(";")[0].strip().strip("<>"))
               return None
 
 
