@@ -291,6 +291,11 @@ h1 { font-size: 1.5rem; margin-top: 0; }
    the `<h2>`, and N cards under one h2 stacked flush without a rule of their own. */
 .card-list { display: flex; flex-direction: column; gap: 1rem; }
 label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.9rem; }
+/* #1229: the rule above outranks the UA's `[hidden] { display: none }` — author styles beat UA
+   styles whatever the specificity — so a `hidden` label needs the explicit rule, the same way
+   `.warn-box[hidden]` needed one for #710. `profile.js` hides the channel form's app-token field
+   with the attribute while the provider is Discord. */
+label[hidden] { display: none; }
 .hint { color: var(--muted); font-size: 0.78rem; }
 /* Inline per-field validation message (signup #28): shown under the field it belongs to. */
 .field-error { color: var(--error); font-size: 0.78rem; }
