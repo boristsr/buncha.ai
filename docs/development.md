@@ -141,10 +141,16 @@ which is the grant that files an alert and nothing else, so the trigger a strang
 secret. That is also why it runs where prguard (#911) cannot. One honest limit: GitHub gives a fork's pull
 request a read-only token, so the analyzer uploads on pushes, the nightly, a manual run, and this
 repository's own pull requests, and on a fork's it analyzes without uploading — otherwise every fork
-pull request reads as a broken scanner rather than a clean one. `tests/test_codeql_workflow.py` pins the
-branch lists, the absent `pull_request_target`, the grants, the no-upload-on-fork expression, and that
-each matrix language really has source files to analyze, because a scanner fails by reporting nothing, and
-a run that reports nothing is green.
+pull request reads as a broken scanner rather than a clean one. Two input names here are load-bearing and
+both are easy to write wrongly: `upload` takes the action's own `always`/`never` literals rather than a
+boolean, because `analyze` reads the string `"false"` as `failure-only` and still posts a debugging SARIF
+on a failed run; and the results go where `analyze`'s `output` input points, inside the checkout, because
+`sarif-output` is the action's *output* and GitHub ignores an unknown `with:` key, which would leave a
+fork's only copy of the analysis in `../results` where nothing can read it.
+`tests/test_codeql_workflow.py` pins the branch lists, the absent `pull_request_target`, the grants, the
+no-upload-on-fork expression and its literals, the result path, and that each matrix language really has
+source files to analyze — because a scanner fails by reporting nothing, and a run that reports nothing is
+green.
 
 **The lockfile is the pin, enforced by two commands.** The file holds no version number for the
 three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a

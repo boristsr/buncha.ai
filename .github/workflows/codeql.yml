@@ -85,13 +85,23 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: none
 
-      # The upload half is conditional in a way that is easy to get wrong, so it is spelled out rather
-      # than inherited. GitHub runs a fork's pull request with a **read-only** token: an upload attempt
-      # there is not a scan that found nothing, it is a 403 that turns the job red and teaches whoever
-      # reads the run that the scanner is broken. So the analyzer uploads on the events where the token can
-      # write — a push, the nightly, a manual run, and a pull request from this repository's own branches
-      # (which is what Dependabot opens) — and on a fork's pull request it still runs the analysis, writes
-      # the SARIF into the workspace, and uploads nothing.
+      # The upload half is conditional in two ways that are each easy to get wrong, so both are spelled out
+      # rather than inherited. GitHub runs a fork's pull request with a **read-only** token: an upload
+      # attempt there is not a scan that found nothing, it is a 403 that turns the job red and teaches
+      # whoever reads the run that the scanner is broken. So the analyzer uploads on the events where the
+      # token can write — a push, the nightly, a manual run, and a pull request from this repository's own
+      # branches (which is what Dependabot opens) — and on a fork's pull request it still runs the
+      # analysis, writes the SARIF inside the checkout, and uploads nothing.
+      #
+      # The two ways: `upload` is not a boolean. `analyze` takes `always` | `failure-only` | `never`, and
+      # its own `getUploadValue` maps the string `"false"` — which is what a GitHub expression returning
+      # boolean `false` arrives as — to `failure-only`, not `never`. `failure-only` still uploads a
+      # debugging SARIF when the run fails, so a boolean would leave the fork's failed run making exactly
+      # the 403 this guard exists to prevent. The expression therefore yields the literals.
+      #
+      # And the path input is `output`, not `sarif-output`: `sarif-output` is the action's *output*, and an
+      # unknown input key is silently ignored, which would put the results in the default `../results` —
+      # outside the checkout, where nothing in this job can read them.
       #
       # The consequence, stated because it is the honest one: a fork's pull request is scanned when its
       # change reaches `main`, not before the merge. The thing that gates a fork's pull request today is
@@ -103,5 +113,5 @@ jobs:
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
-          sarif-output: ${{ github.workspace }}/sarif
-          upload: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          output: ${{ github.workspace }}/sarif
+          upload: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'always' || 'never' }}

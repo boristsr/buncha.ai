@@ -17,7 +17,12 @@ check:
   not run in Actions at all.
 - **the upload that a fork cannot make.** GitHub gives a fork's pull request a read-only token, so an
   unconditional upload is not "the scan found nothing", it is a 403 that reads as a broken scanner. The
-  analyzer's `upload` input must be the expression that turns the upload off exactly there.
+  analyzer's `upload` input must be the expression that turns the upload off exactly there, and it must
+  yield the action's own `always`/`never` literals: `analyze` reads the string `"false"` as
+  `failure-only`, which still posts a debugging SARIF on a failed run.
+- **the path input, not the path output.** `analyze` writes SARIF where its `output` input says.
+  `sarif-output` is what the action *reports*, and GitHub ignores an unknown `with:` key, so naming it
+  would write into `../results` outside the checkout and the run would report 0 findings like a clean one.
 - **a matrix entry that scans nothing.** `javascript` over a tree with no tracked `.js` file would parse,
   run, and answer "0 alerts" forever. That is the same failure `tests/test_codeowners.py` was written
   about — a pattern whose path does not exist protects nothing — so the languages are checked against the
@@ -203,12 +208,23 @@ def test_every_action_is_a_known_owner_pinned_to_a_commit() -> None:
 # --------------------------------------------------------------------------- the two easy lies
 
 def test_a_fork_pull_request_does_not_attempt_the_upload() -> None:
-    """A fork's pull request gets a read-only token: the upload is a 403 that reads as a broken scanner."""
+    """A fork's pull request gets a read-only token: the upload is a 403 that reads as a broken scanner.
+
+    `upload` is not a boolean. `analyze` takes `always` | `failure-only` | `never`, and its own
+    `getUploadValue` reads the string `"false"` — what a GitHub expression returning boolean `false`
+    arrives as — as `failure-only`, which still posts a debugging SARIF when the run fails. So the
+    expression has to yield the literals, and this asserts the literals are there rather than merely that
+    the condition mentions a pull request.
+    """
     analyze = step_with(SCAN_DOC, "analyze", "github/codeql-action/analyze")
     upload = str(analyze.get("with", {}).get("upload") or "")
     assert upload, "the analyze step uploads unconditionally, so every fork pull request goes red"
     assert "pull_request" in upload and "head.repo.full_name" in upload, (
         f"the upload condition {upload!r} does not turn the upload off for a fork's pull request"
+    )
+    assert "'always'" in upload and "'never'" in upload, (
+        f"the upload input {upload!r} yields a boolean: 'false' reaches getUploadValue as failure-only, "
+        "so a fork's failed run still attempts the upload it was supposed to skip"
     )
 
 
@@ -218,8 +234,24 @@ def test_the_scan_declares_that_this_repository_builds_nothing() -> None:
         "the analyzer is left to guess a build mode; this repository has no build step, and a Python "
         "database that silently stops seeing generated code still reports 0 alerts"
     )
-    assert step_with(SCAN_DOC, "analyze", "github/codeql-action/analyze").get("with", {}).get("sarif-output"), (
-        "a fork's run analyzes with nowhere to put the result, so the analysis is work nobody can read"
+
+
+def test_the_results_are_written_where_the_job_can_reach_them() -> None:
+    """`output` is the input; `sarif-output` is the action's output, and a wrong key is ignored.
+
+    GitHub silently accepts an unknown `with:` key, so naming the output instead of the input leaves the
+    SARIF in the action's default `../results` — outside the checkout. On a fork's run, where nothing is
+    uploaded, that directory is the only copy of the analysis, and a run that analyzes into a place nobody
+    can read reports 0 findings exactly like a run that found none.
+    """
+    given = step_with(SCAN_DOC, "analyze", "github/codeql-action/analyze").get("with") or {}
+    assert "sarif-output" not in given, (
+        "`sarif-output` is an output of analyze, not an input: as a key here GitHub ignores it and the "
+        "results go to the default ../results, outside the workspace"
+    )
+    assert str(given.get("output") or ""), "the analyze step leaves the SARIF path at the action's default"
+    assert "github.workspace" in str(given["output"]), (
+        f"{given['output']!r} is not inside the checkout, so the fork-run copy is unreachable"
     )
 
 
