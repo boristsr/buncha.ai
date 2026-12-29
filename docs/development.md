@@ -131,6 +131,21 @@ this repo goes public on GitHub), so a push to `origin dev` reaches Gitea only; 
 the ref GitHub gates, the same property `images.yml` needs to publish. Pre-go-live, a gate therefore
 fires after the merge (or after `make mirror`), the short window the ruling accepted.
 
+**The shipped code is scanned separately** (`.github/workflows/codeql.yml`, #914 item 3): CodeQL over
+Python and the console's own browser scripts, on a push to `main`, on a pull request against it, and on a
+nightly clock of its own. It is a different question from the gate above — the gate asks whether the change
+is well-formed and tested, the scanner asks whether the tree lets a request field reach a server-side dial
+or a path built from a parameter — and it answers it whether or not anyone reviewed the change. The job
+holds no credential: it takes `contents: read` at workflow level and `security-events: write` on the job,
+which is the grant that files an alert and nothing else, so the trigger a stranger can fire cannot reach a
+secret. That is also why it runs where prguard (#911) cannot. One honest limit: GitHub gives a fork's pull
+request a read-only token, so the analyzer uploads on pushes, the nightly, a manual run, and this
+repository's own pull requests, and on a fork's it analyzes without uploading — otherwise every fork
+pull request reads as a broken scanner rather than a clean one. `tests/test_codeql_workflow.py` pins the
+branch lists, the absent `pull_request_target`, the grants, the no-upload-on-fork expression, and that
+each matrix language really has source files to analyze, because a scanner fails by reporting nothing, and
+a run that reports nothing is green.
+
 **The lockfile is the pin, enforced by two commands.** The file holds no version number for the
 three tools — `pyproject.toml` sets floors, `uv.lock` resolves them, CI obeys the resolution — so a
 new ruff rule reaches the gate only through a commit that updates the lock. `uv sync --frozen`
