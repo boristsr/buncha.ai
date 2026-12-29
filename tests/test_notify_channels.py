@@ -769,6 +769,24 @@ def test_the_profile_page_lists_channels_masked() -> None:
         assert "1234567890" not in page
 
 
+def test_the_profile_page_lists_the_channel_on_an_ordinary_load() -> None:
+    """#1228: the row itself, not just the section's heading.
+
+    The five handlers that rendered the page outside `_profile_render` each forgot `channels`, so a
+    GET answered every account that had channels with the empty branch — the listing, and with it
+    the per-channel Test button, was reachable only from the POST that added a channel. The label
+    is deliberately unlike the form's "my phone" placeholder, which is how the old suite passed
+    while the row was missing: a placeholder match is not a row.
+    """
+    user_id = _create_user(f"nch-visit-{uuid.uuid4().hex[:8]}")
+    _add(user_id, label="the one and only desk phone")
+    with TestClient(app) as client:
+        _login(client, username_of(user_id))
+        page = client.get("/profile").text
+        assert "the one and only desk phone" in page
+        assert "No channels of your own yet" not in page
+
+
 def test_the_profile_page_renders_for_an_account_with_no_channels() -> None:
     """The section's variables must exist on both branches — a missing one takes the page down."""
     user_id = _create_user(f"nch-empty-{uuid.uuid4().hex[:8]}")
@@ -783,13 +801,15 @@ def test_adding_from_the_page_stores_a_channel_and_says_so() -> None:
     user_id = _create_user(f"nch-form-{uuid.uuid4().hex[:8]}")
     with TestClient(app) as client:
         _login(client, username_of(user_id))
+        # A label unlike the form's "my phone" placeholder (#1228): the old assertion matched the
+        # placeholder and so passed with no row on the page.
         r = client.post("/profile/channels",
-                        data={"provider": "discord", "label": "my phone", "target": WEBHOOK,
+                        data={"provider": "discord", "label": "the desk phone", "target": WEBHOOK,
                               "token": "", "csrf_token": _csrf(client)},
                         follow_redirects=False)
         assert r.status_code == 303 and "/profile#channels" in r.headers["location"]
         page = client.get("/profile").text
-        assert "my phone" in page
+        assert "the desk phone" in page
         assert "a-very-secret-token" not in page
 
 

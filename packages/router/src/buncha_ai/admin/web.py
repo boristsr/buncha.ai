@@ -1427,18 +1427,17 @@ async def profile(request: Request, user: User | None = Depends(get_current_user
     # #288: an administrator can stop this account's tokens and keys without touching its password,
     # so the account has to be able to read that it happened — the notification is not a surface a
     # user who switched channels off can come back to, and the sign-out means they land here first.
-    revoked = await latest_revolutions(db, [user.id] if user.id is not None else [])
+    # The computation itself lives in `_profile_render`, which every render of this page goes
+    # through (#1228).
     # #294: the erasure control is on this page, so so is the constraint that can stop it. A sole
     # administrator is told that here rather than after submitting, and everyone else sees the
-    # consequence written out before the button that fires it.
-    return render(request, "profile.html", user=user, errors=[],
-                  revoked=revoked.get(user.id),
-                  can_erase=await _has_other_admin(db, user),
-                  erase_consequence=SELF_DELETE_CONSEQUENCE,
-                  erase_refusal=LAST_ADMIN_SELF_REFUSAL,
-                  locale_options=i18n.locale_options(),
-                  default_locale=get_settings().ui_locale,
-                  **await _blacklist_view(db, user))
+    # consequence written out before the button that fires it. The copy it hands the page travels
+    # in `_profile_render` like the rest of the shape.
+    # #1228: through the one render shape, so the account's channels arrive with it. The five
+    # duplicate calls this replaces each carried a seventh argument the page needed — `channels`
+    # was the one they all forgot, and the page answered every ordinary visit with the empty
+    # branch however many channels the account had stored.
+    return await _profile_render(request, user, db, errors=[])
 
 
 @router.post("/profile/locale")
@@ -1472,14 +1471,7 @@ async def profile_locale(
     else:
         stored = None
     if errors:
-        return render(request, "profile.html", user=user, errors=errors, status_code=422,
-                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
-                      can_erase=await _has_other_admin(db, user),
-                      erase_consequence=SELF_DELETE_CONSEQUENCE,
-                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
-                      locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale,
-                      **await _blacklist_view(db, user))
+        return await _profile_render(request, user, db, errors=errors, status_code=422)
 
     user.locale = stored
     db.add(user)
@@ -1573,14 +1565,7 @@ async def profile_password(
     elif new_raw != confirm_password:
         errors.append("New passwords do not match.")
     if errors:
-        return render(request, "profile.html", user=user, errors=errors, status_code=422,
-                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
-                      can_erase=await _has_other_admin(db, user),
-                      erase_consequence=SELF_DELETE_CONSEQUENCE,
-                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
-                      locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale,
-                      **await _blacklist_view(db, user))
+        return await _profile_render(request, user, db, errors=errors, status_code=422)
 
     user.password_hash = await hash_password_async(new_raw)
     # #276: the change is also the revocation. Every browser that signed in before this moment is
@@ -2725,14 +2710,7 @@ async def profile_blacklist_add(
             added_name = owner_match.username
 
     if errors:
-        return render(request, "profile.html", user=user, errors=errors, status_code=422,
-                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
-                      can_erase=await _has_other_admin(db, user),
-                      erase_consequence=SELF_DELETE_CONSEQUENCE,
-                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
-                      locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale,
-                      **await _blacklist_view(db, user))
+        return await _profile_render(request, user, db, errors=errors, status_code=422)
 
     db.add(row)
     await db.commit()
@@ -2777,16 +2755,11 @@ async def profile_blacklist_remove(
     if wanted is not None and SQLITE_INT_MIN <= wanted <= SQLITE_INT_MAX:
         row = await db.get(UserBlacklist, wanted)
     if row is None or row.user_id != user.id:
-        return render(request, "profile.html", user=user,
-                      errors=["That blacklist entry is not yours, or it no longer exists."],
-                      status_code=422,
-                      revoked=(await latest_revolutions(db, [user.id] if user.id is not None else [])).get(user.id),
-                      can_erase=await _has_other_admin(db, user),
-                      erase_consequence=SELF_DELETE_CONSEQUENCE,
-                      erase_refusal=LAST_ADMIN_SELF_REFUSAL,
-                      locale_options=i18n.locale_options(),
-                      default_locale=get_settings().ui_locale,
-                      **await _blacklist_view(db, user))
+        return await _profile_render(
+            request, user, db,
+            errors=["That blacklist entry is not yours, or it no longer exists."],
+            status_code=422,
+        )
 
     await db.delete(row)
     await db.commit()
@@ -2803,12 +2776,14 @@ async def _profile_render(
     errors: list[str],
     status_code: int = 200,
 ):
-    """The profile page with this account's channels on it, for the three channel handlers.
+    """The profile page with this account's channels on it — the page's one render shape.
 
     Extracted rather than copied three times: the page's render shape already carries arguments from
     three other tickets, and a seventh that every new handler has to repeat correctly is how a section
-    ends up missing from one of them. The older handlers keep their own calls — this ticket does not
-    touch them.
+    ends up missing from one of them. That is not a hypothetical — #1228 found exactly that failure:
+    the five handlers that kept their own calls each forgot `channels`, so the page answered every
+    ordinary visit with the empty branch however many channels the account had stored. Every render
+    of `profile.html` goes through here now, and a new argument belongs here once, not five times.
     """
     return render(
         request, "profile.html", user=user, errors=errors, status_code=status_code,
