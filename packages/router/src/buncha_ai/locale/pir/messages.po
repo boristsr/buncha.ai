@@ -5428,17 +5428,19 @@ msgstr "Yer destination map"
 msgid "App token"
 msgstr "App's secret booty"
 
-# authored-by: scripts/locale/author.py
+# by hand — #1229 re-worded the English half of this entry ("the form asks
+# for no token"); the pirate answer keeps the merge's own match clause for
+# clause and re-authors the changed one, which is what the fuzzy flag asked.
 #: packages/router/src/buncha_ai/templates/profile.html
 msgid ""
 "A <strong>Discord</strong> webhook needs only the URL — that URL "
 "<em>is</em> the secret, so it is stored encrypted and never shown again, "
-"and the token box stays empty. A <strong>Gotify</strong> channel needs the "
-"server's base URL here and its app token in the box above."
+"and the form asks for no token. A <strong>Gotify</strong> channel needs the"
+" server's base URL here and its app token in the box above."
 msgstr ""
 "A <strong>Discord</strong> webhook needs naught but the URL — that URL "
 "<em>be</em> the secret, so it be kept under lock and key and never shown "
-"again, and the token box stays empty. A <strong>Gotify</strong> channel "
+"again, and the form asks for no token. A <strong>Gotify</strong> channel "
 "needs the server's base URL here and its app token in the box above."
 
 # authored-by: scripts/locale/author.py
