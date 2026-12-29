@@ -3020,6 +3020,7 @@ msgstr "Forge a key"
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/servers.html
+#: packages/router/src/buncha_ai/templates/settings.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Name"
@@ -5284,6 +5285,7 @@ msgid "What it excludes"
 msgstr "What it bars"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Remove"
 msgstr "Scuttle"
 
@@ -5369,21 +5371,25 @@ msgstr ""
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Provider"
 msgstr "The Merchant"
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target"
 msgstr "Mark"
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Added"
 msgstr "Brought aboard"
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Test"
 msgstr "Trial run"
 
@@ -5398,6 +5404,7 @@ msgstr ""
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Send a test"
 msgstr "Send a signal"
 
@@ -5420,11 +5427,13 @@ msgstr "me blower"
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target URL"
 msgstr "Yer destination map"
 
 # authored-by: scripts/locale/author.py
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "App token"
 msgstr "App's secret booty"
 
@@ -5432,6 +5441,7 @@ msgstr "App's secret booty"
 # for no token"); the pirate answer keeps the merge's own match clause for
 # clause and re-authors the changed one, which is what the fuzzy flag asked.
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
 "A <strong>Discord</strong> webhook needs only the URL — that URL "
 "<em>is</em> the secret, so it is stored encrypted and never shown again, "
@@ -9358,6 +9368,59 @@ msgstr ""
 "an event, and it does not check the per-event switches, only that the "
 "channel itself carries traffic. Press it after every change to the URL or "
 "the token, arrr."
+
+# by hand — #1230: new copy for the Settings page's deployment-channels card.
+# The merge matched the shared words ("Provider", "Remove", "Send a test") to
+# the profile card's authored answers; these six were left to a hand. The
+# catalog keeps "deployment" and "administrator" untranslated (#683's card
+# already does), and "alerts" answers as "shouts" as it does there.
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Deployment channels"
+msgstr "The deployment's own channels"
+
+# by hand — #1230
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Channels the deployment itself watches: every event reaches them, the way "
+"it reaches the Gotify address above — which stays exactly as it is. Only "
+"administrators manage this list; it never appears on an account's profile "
+"page."
+msgstr ""
+"Channels the deployment itself keeps watch with: every event reaches them, "
+"the way it reaches the Gotify address above — which stays exactly as it "
+"be. Only administrators manage this list; it never appears on an account's "
+"profile page."
+
+# by hand — #1230: the merge fuzzy-matched this settings line-wrap to the
+# profile card's identical sentence; the authored answer carries over clause
+# for clause, and dropping the fuzzy flag is what the match asked for.
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"This channel's stored address or token can no\n"
+"                        longer be read — remove it and add it again."
+msgstr ""
+"This channel's kept address or token can be read by no eye no longer — "
+"scuttle it and add it anew."
+
+# by hand — #1230
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"No deployment channels yet. Until one is added, events reach\n"
+"            only the Gotify address and the log above."
+msgstr ""
+"No deployment channels yet. 'Til one be added, events reach only the "
+"Gotify address and the log above."
+
+# by hand — #1230
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "team alerts"
+msgstr "crew shouts"
+
+# by hand — #1230: the merge fuzzy-matched this button to "Add a channel",
+# which drops the one word that tells it from the account card's button.
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Add deployment channel"
+msgstr "Add a deployment channel"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Show advanced settings"

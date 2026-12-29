@@ -2960,6 +2960,23 @@ async def _own_channel(db: AsyncSession, raw_id: str, user_id: int) -> NotifyCha
     return row if row is not None and row.user_id == user_id else None
 
 
+async def _deployment_channel(db: AsyncSession, raw_id: str) -> NotifyChannel | None:
+    """The deployment's channel `raw_id` names, or None for every way it can fail (#1230).
+
+    The mirror of `_own_channel` with the sentinel inverted: only a row with `user_id IS NULL` is the
+    deployment's, and an account's channel id answers the same "not the deployment's" sentence an
+    unknown id does — the Settings card's remedy is one sentence for all of them.
+    """
+    try:
+        wanted = int(raw_id.strip())
+    except ValueError:
+        return None
+    if not SQLITE_INT_MIN <= wanted <= SQLITE_INT_MAX:
+        return None
+    row = await db.get(NotifyChannel, wanted)
+    return row if row is not None and row.user_id is None else None
+
+
 # --------------------------------------------------------------------------- request log (§11)
 MAX_TEXT_MATCH_LEN = 128
 """The `q` box's bound (#764), and why a filter box has one at all.
@@ -7206,6 +7223,11 @@ async def settings_page(
     # panel has to say so where the operator is looking at the field.
     saved_gotify_url = str(getattr(settings, "notify_gotify_url", "") or "")
     notify_gotify_problems = gotify_url_problems(saved_gotify_url) if saved_gotify_url else ()
+    # #1230: the deployment's own channels, through the one outward shape a channel has — masked
+    # target, no token. The settings page is admin-gated above, which is the audience these rows have:
+    # a sentinel row is the deployment's, not any account's, so it is listed where the deployment is
+    # managed and nowhere else.
+    deployment_channels = [channel_out(row) for row in await rows_for(db, None)]
     # #451, ruled 2026-12-13 option 1: `allow_private_engine_urls` stays on by default, so the control that
     # keeps a stranger off the operator's private network is registration itself. The warning is shown where
     # the risk is created — public signup on, while the dial flag is on — and only there: with signup closed
@@ -7243,6 +7265,7 @@ async def settings_page(
         ungrouped=ungrouped,
         notify_toggles=notify_toggles, notify_setup=notify_setup,
         notify_gotify_problems=notify_gotify_problems,
+        deployment_channels=deployment_channels,
         signup_dials_private_network=signup_dials_private_network,
         auto_approve_on=bool(getattr(settings, "signup_auto_approve", False)),
         ip_allowlist_field=_field("ip_allowlist"),
@@ -7407,6 +7430,126 @@ async def settings_notify_test(
         summary = f"{summary}. Each provider took the probe, so the channels are wired."
         category = "success"
     return await _redirect(request, "/settings", category=category, message=summary)
+
+
+@router.post("/settings/deployment-channels")
+async def settings_deployment_channel_add(
+    request: Request,
+    provider: str = Form(default=""),
+    label: str = Form(default=""),
+    target: str = Form(default=""),
+    # Text, like every field on this page: an empty box posts empty, and the rules below decide
+    # whether that is a refusal. A Gotify app token lives here; a Discord form leaves it blank.
+    token: str = Form(default=""),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Add one deployment-wide notification channel (#1230).
+
+    The rules are `notify/channels.prepare_channel`'s with `user_id=None` — the same ones the REST
+    door runs — so the page cannot accept a target the API would refuse. Admin-gated like the rest of
+    this page: a sentinel row is the deployment's, and there is no owner to attach it to.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+
+    try:
+        row = await prepare_channel(
+            db,
+            user_id=None,
+            provider=provider.strip().lower(),
+            label=label,
+            target=target,
+            token=token,
+        )
+    except ValueError as exc:  # ChannelRefusal; the wording names what to fix
+        return await _redirect(
+            request, "/settings", category="error", message=str(exc),
+        )
+
+    db.add(row)
+    await db.commit()
+    return await _redirect(
+        request, "/settings", category="success",
+        message=(
+            f"Deployment channel \"{row.label}\" added. Every event reaches it now, beside the "
+            "Gotify address above — *Send a test* beside it confirms the provider answered."
+        ),
+    )
+
+
+@router.post("/settings/deployment-channels/test")
+async def settings_deployment_channel_test(
+    request: Request,
+    # Text rather than `int` (#778's rule for numeric form fields): the framework's parse would answer
+    # a malformed value with JSON on a page that came from a form.
+    channel_id: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Send one test notification to one of the deployment's channels (#1230, #390's rule).
+
+    The send is the answer: the outcome is what the provider returned, read through the same
+    `deliver` a real event travels. An account's channel id gets the same sentence an unknown id
+    does — this card is the deployment's, and it says nothing about anyone else's rows.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+
+    row = await _deployment_channel(db, channel_id)
+    if row is None:
+        return await _redirect(
+            request, "/settings", category="error",
+            message="That deployment channel no longer exists, or is an account's own.",
+        )
+    outcome, detail = await test_channel(row)
+    if outcome == "sent":
+        return await _redirect(
+            request, "/settings", category="success",
+            message=f"Test sent to \"{row.label}\": the provider answered.",
+        )
+    category = "warn" if outcome == "skipped" else "error"
+    return await _redirect(
+        request, "/settings", category=category,
+        message=f"Test to \"{row.label}\" did not go: {detail}.",
+    )
+
+
+@router.post("/settings/deployment-channels/remove")
+async def settings_deployment_channel_remove(
+    request: Request,
+    channel_id: str = Form(...),
+    csrf_token: str = Form(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(session_scope),
+):
+    """Remove one of the deployment's channels (#1230).
+
+    The row is deleted, not disabled: nothing keys off a channel row, so there is no history a
+    tombstone would protect. An account's channel id gets the same sentence an unknown id does —
+    this card is the deployment's, and #683's owner-only rule keeps everybody else's rows out of it.
+    """
+    if (resp := await _require_admin_page(request, user)) is not None:
+        return resp
+    validate_csrf(request, csrf_token)
+
+    row = await _deployment_channel(db, channel_id)
+    if row is None:
+        return await _redirect(
+            request, "/settings", category="error",
+            message="That deployment channel no longer exists, or is an account's own.",
+        )
+    label = row.label
+    await db.delete(row)
+    await db.commit()
+    return await _redirect(
+        request, "/settings", category="success",
+        message=f"Deployment channel \"{label}\" removed. Nothing is delivered there any more.",
+    )
 
 
 @router.post("/settings/reset")

@@ -3008,6 +3008,7 @@ msgstr "Create a key"
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/servers.html
+#: packages/router/src/buncha_ai/templates/settings.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Name"
@@ -5162,6 +5163,7 @@ msgid "What it excludes"
 msgstr "What it excludes"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Remove"
 msgstr "Remove"
 
@@ -5244,18 +5246,22 @@ msgstr ""
 "remove a channel on this list — not an administrator."
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Provider"
 msgstr "Provider"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target"
 msgstr "Target"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Added"
 msgstr "Added"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Test"
 msgstr "Test"
 
@@ -5268,6 +5274,7 @@ msgstr ""
 "                  read — remove it and add it again."
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Send a test"
 msgstr "Send a test"
 
@@ -5288,14 +5295,17 @@ msgid "my phone"
 msgstr "my phone"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target URL"
 msgstr "Target URL"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "App token"
 msgstr "App token"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
 "A <strong>Discord</strong> webhook needs only the URL — that URL "
 "<em>is</em> the secret, so it is stored encrypted and never shown again, "
@@ -9175,6 +9185,46 @@ msgstr ""
 "for an event, and it does not check the per-event switches, only that the "
 "channel itself carries traffic. Press it after every change to the URL or "
 "the token."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Deployment channels"
+msgstr "Deployment channels"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Channels the deployment itself watches: every event reaches them, the way "
+"it reaches the Gotify address above — which stays exactly as it is. Only "
+"administrators manage this list; it never appears on an account's profile "
+"page."
+msgstr ""
+"Channels the deployment itself watches: every event reaches them, the way "
+"it reaches the Gotify address above — which stays exactly as it is. Only "
+"administrators manage this list; it never appears on an account's profile "
+"page."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"This channel's stored address or token can no\n"
+"                        longer be read — remove it and add it again."
+msgstr ""
+"This channel's stored address or token can no\n"
+"                        longer be read — remove it and add it again."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"No deployment channels yet. Until one is added, events reach\n"
+"            only the Gotify address and the log above."
+msgstr ""
+"No deployment channels yet. Until one is added, events reach\n"
+"            only the Gotify address and the log above."
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "team alerts"
+msgstr "team alerts"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "Add deployment channel"
+msgstr "Add deployment channel"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Show advanced settings"
