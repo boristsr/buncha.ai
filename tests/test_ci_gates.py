@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import re
 import textwrap
+import urllib.request
 from pathlib import Path
 
 import yaml
@@ -677,6 +678,44 @@ def test_the_registry_guard_reads_the_registry_and_not_the_action():
     for env_name in ("OWNER", "REF_TYPE", "REF_NAME", "SHA"):
         assert env_name in (step.get("env") or {}), (
             f"{env_name} is missing, so the guard cannot derive the tag names this ref publishes")
+
+
+def test_the_pagination_link_is_resolved_to_the_registry_origin() -> None:
+    """#1233: GHCR's `Link` header is a path, and `urllib.request` refuses a URL with no scheme.
+
+    Run 52410145684 (`publish images`, push `main`) built and pushed both images and then died in the guard
+    that is supposed to say the release is whole:
+
+    ```
+    ValueError: unknown url type: '/v2/boristsr/buncha-ai/tags/list?last=dev-b35fc2f&n=0'
+    ```
+
+    That is `rel="next"` handed straight back to `get`. It stayed green for as long as a package's tags fit
+    one page; `:dev` and `dev-<sha>` tags accumulate on every push, so once a package crosses the page
+    boundary the guard throws on every run. The failure mode is worth naming: the guard's answer becomes a
+    traceback, which is indistinguishable from a release that genuinely lost a package — the one thing
+    #625 exists to detect.
+
+    The guard's own `next_link` is executed here rather than grep'd, because the bug is in what the function
+    returns and not in whether a line is present.
+    """
+    script = guard_script()
+    start, end = script.index("def next_link"), script.index("def tag_list")
+    namespace: dict = {}
+    # The guard's own function, executed: the assertion is about what it returns, not about a line existing.
+    exec(f"import urllib.parse\n{script[start:end]}", namespace)
+
+    relative = namespace["next_link"](
+        '</v2/boristsr/buncha-ai/tags/list?last=dev-b35fc2f&n=0>; rel="next", <https://ghcr.io/x>; rel="last"'
+    )
+    assert relative == "https://ghcr.io/v2/boristsr/buncha-ai/tags/list?last=dev-b35fc2f&n=0", (
+        f"a relative `Link` came back as {relative!r}: urllib refuses it, so the guard cannot read the "
+        "second page of any package whose tags paginate")
+    urllib.request.Request(relative)  # the call that raised the ValueError in the run
+
+    absolute = namespace["next_link"]('<https://ghcr.io/v2/x/tags/list?n=100>; rel="next"')
+    assert absolute == "https://ghcr.io/v2/x/tags/list?n=100", f"an absolute link was rewritten to {absolute!r}"
+    assert namespace["next_link"]("") is None, "an unpaginated response must end the walk, not loop"
 
 
 def test_the_guard_script_is_python_and_the_family_copy_matches_the_build_job():
