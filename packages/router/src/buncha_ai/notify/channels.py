@@ -39,6 +39,15 @@ reserved bands) is refused whatever the switch says. Every account target is che
 path resolves it again and checks the answer before opening the connection (#1011's DNS-rebinding
 half): a moved or failing lookup is recorded and refused rather than silently delivered or dropped.
 The operator's own `notify_gotify_url` remains #955's separate matter.
+
+**The sentinel rows (#1230, ruled 2026-12-29 in comment 39436).** A `NotifyChannel` row with
+`user_id IS NULL` is the deployment's own channel: administrator-managed from the Settings page,
+reached by **every** event the way the router-wide settings channel is, and an extra recipient
+beside it rather than a replacement (#683 Q2 — the settings' Gotify keeps firing exactly as today).
+#683's owner-only rule holds structurally on these rows rather than by convention: every
+account-facing query filters `WHERE user_id = ?`, and SQL never matches NULL against `= ?`, so a
+sentinel cannot appear in anyone's list and the owner-only API's `row.user_id != user_id` check
+answers 404 for a sentinel exactly as it does for another account's row.
 """
 from __future__ import annotations
 
@@ -78,6 +87,11 @@ LABEL_MAX_CHARS = 80
 # the bus loop. Ten is far past the two or three a person actually uses (phone, watch, a team channel)
 # and short enough that the duplicate check below is never a table scan.
 MAX_CHANNELS_PER_USER = 10
+
+# #1230: the same ceiling for the deployment's own sentinel rows (`user_id IS NULL`), for the same
+# reason pointed at a different kind of row — every event reaches every deployment channel, so an
+# unbounded list would make one fleet-wide event cost an unbounded number of outbound posts.
+MAX_DEPLOYMENT_CHANNELS = 10
 
 # #683 Q1: the events that may reach an account's own channels, and how the account is found in the
 # payload. Anything absent here reaches **only** the router-wide channel.
@@ -205,7 +219,7 @@ class ChannelRefusal(ValueError):
 async def prepare_channel(
     db: AsyncSession,
     *,
-    user_id: int,
+    user_id: int | None,
     provider: str,
     label: str,
     target: str,
@@ -217,15 +231,20 @@ async def prepare_channel(
     would refuse is a page that lets an account configure a channel that reaches nobody, and #390's
     lesson is that a silent acceptance is worse than a loud refusal.
 
+    `user_id=None` builds a deployment-wide channel (#1230, the sentinel row): the same rules, the
+    same encryption, the deployment's own ceiling and duplicate list instead of the account's. The
+    refusal wording says which list was checked, so an operator told "already one of the deployment's
+    channels" is not sent looking at their profile page.
+
     Refusals, all as :class:`ChannelRefusal`:
 
     * the target is not a usable URL, does not resolve, or resolves into the always-blocked set;
     * the provider is not one this router can speak;
-    * the account already holds `MAX_CHANNELS_PER_USER` rows;
+    * the account (or, for `user_id=None`, the deployment) already holds its ceiling of rows;
     * the same provider and target are already stored.
 
-    The duplicate check compares decrypted targets, so it reads this account's own rows only, and is
-    bounded by the cap above — never a table scan.
+    The duplicate check compares decrypted targets, so it reads this account's own rows only (or the
+    deployment's sentinel rows), and is bounded by the cap above — never a table scan.
     """
     if provider not in PROVIDERS:
         raise ChannelRefusal(
@@ -246,10 +265,13 @@ async def prepare_channel(
     except ValueError as exc:
         raise ChannelRefusal(str(exc)) from exc
 
+    deployment = user_id is None
     rows = await rows_for(db, user_id)
-    if len(rows) >= MAX_CHANNELS_PER_USER:
+    cap = MAX_DEPLOYMENT_CHANNELS if deployment else MAX_CHANNELS_PER_USER
+    if len(rows) >= cap:
+        who = "the deployment" if deployment else "an account"
         raise ChannelRefusal(
-            f"an account may have at most {MAX_CHANNELS_PER_USER} channels — remove one you no longer use",
+            f"{who} may have at most {cap} channels — remove one you no longer use",
             status=409,
         )
     for row in rows:
@@ -260,7 +282,8 @@ async def prepare_channel(
         except Exception:  # an unreadable row duplicates nothing, and must not block a save
             continue
         if stored.rstrip("/") == url.rstrip("/"):
-            raise ChannelRefusal(f"that {provider} target is already one of your channels", status=409)
+            where = "the deployment's channels" if deployment else "your channels"
+            raise ChannelRefusal(f"that {provider} target is already one of {where}", status=409)
 
     return NotifyChannel(
         user_id=user_id,
@@ -271,13 +294,17 @@ async def prepare_channel(
     )
 
 
-async def rows_for(db: AsyncSession, user_id: int) -> list[NotifyChannel]:
-    """This account's channels, oldest first — the order they were added is the order to read them."""
-    found = await db.exec(
-        select(NotifyChannel)
-        .where(NotifyChannel.user_id == user_id)
-        .order_by(NotifyChannel.created_at, NotifyChannel.id)
+async def rows_for(db: AsyncSession, user_id: int | None) -> list[NotifyChannel]:
+    """These rows' channels, oldest first — the order they were added is the order to read them.
+
+    `user_id=None` is the deployment's own sentinel (#1230): `WHERE user_id IS NULL`, which is also
+    why no account-facing caller can ever see a sentinel row — SQL never matches NULL against `= ?`.
+    """
+    stmt = select(NotifyChannel).order_by(NotifyChannel.created_at, NotifyChannel.id)
+    stmt = stmt.where(
+        NotifyChannel.user_id.is_(None) if user_id is None else NotifyChannel.user_id == user_id
     )
+    found = await db.exec(stmt)
     return list(found.all())
 
 
@@ -443,6 +470,61 @@ async def channels_for(user_ids: tuple[int, ...]) -> list[NotifyChannel]:
         return list(rows.all())
 
 
+async def deployment_channels() -> list[NotifyChannel]:
+    """The deployment's own channels — the sentinel rows (#1230), oldest first.
+
+    `WHERE user_id IS NULL`, the same clause every account-facing query deliberately cannot match:
+    a sentinel row is not anybody's channel, so it appears in nobody's list and here only.
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        rows = await session.exec(
+            select(NotifyChannel)
+            .where(NotifyChannel.user_id.is_(None))
+            .order_by(NotifyChannel.created_at, NotifyChannel.id)
+        )
+        return list(rows.all())
+
+
+async def _fan_out(
+    rows: list[NotifyChannel],
+    event: NotifyEvent,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    source: str,
+) -> None:
+    """Deliver one event to every row, each failure caught on its own.
+
+    The two bus providers share this so their counting and logging cannot drift: a dead channel must
+    not silence the same event's other recipients, which is the reason the router-wide and account
+    channels coexist at all. `source` says which provider the counts came from, because one deployment
+    can have both kinds of row and the log line is where an operator tells them apart.
+    """
+    if not rows:
+        return
+    log = get_logger("notify")
+    sent = skipped = failed = 0
+    for row in rows:
+        try:
+            delivered = await deliver(row, event, transport=transport)
+        except Exception as exc:  # one dead channel must not silence the others
+            failed += 1
+            log.warning(
+                "notify_channel_error", channel_id=row.id, provider=row.provider,
+                notify_event=event.event_name, error=str(exc),
+            )
+        else:
+            if delivered:
+                sent += 1
+            else:
+                skipped += 1
+    if sent or skipped or failed:
+        log.info(
+            "notify_channel_delivery", notify_event=event.event_name, source=source,
+            channels=len(rows), sent=sent, skipped=skipped, failed=failed,
+        )
+
+
 class AccountChannelsProvider:
     """The bus's one account-facing provider (#683): fan one event out to the accounts it is about.
 
@@ -483,30 +565,47 @@ class AccountChannelsProvider:
         ids = await owner_ids(event)
         if not ids:
             return
-        rows = await channels_for(ids)
-        if not rows:
-            return
-        log = get_logger("notify")
-        sent = skipped = failed = 0
-        for row in rows:
-            try:
-                delivered = await deliver(row, event, transport=self._transport)
-            except Exception as exc:  # one dead channel must not silence the others
-                failed += 1
-                log.warning(
-                    "notify_channel_error", channel_id=row.id, provider=row.provider,
-                    notify_event=event.event_name, error=str(exc),
-                )
-            else:
-                if delivered:
-                    sent += 1
-                else:
-                    skipped += 1
-        if sent or skipped or failed:
-            log.info(
-                "notify_channel_delivery", notify_event=event.event_name,
-                channels=len(rows), sent=sent, skipped=skipped, failed=failed,
-            )
+        await _fan_out(
+            await channels_for(ids), event, transport=self._transport, source=self.name,
+        )
+
+
+class DeploymentChannelsProvider:
+    """The bus's deployment-facing provider (#1230): every event reaches every deployment channel.
+
+    Registered unconditionally beside :class:`AccountChannelsProvider`, and it addresses no account:
+    the deployment's own channel contract is "receives everything", and #1230 adds recipients to that
+    contract rather than narrowing it — the router-wide settings channel keeps firing exactly as it
+    did (#683 Q2), and these sentinel rows are extra destinations beside it. An installation with no
+    sentinel rows pays one empty query per event and sends nothing, so a first deployment channel
+    needs no restart, which is #325's argument applied one door later.
+
+    One provider rather than one per channel, for the same reason as the account provider: the bus's
+    per-minute guard counts *events* and not rows.
+    """
+
+    name = "deployment_channels"
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+
+    def probe(self) -> ProbeNotApplicable:
+        """Why this provider does not answer the router-wide *Send a test* button (#390).
+
+        Each deployment channel carries its own button on the Settings page instead, which reaches
+        `test_channel` and dials the row it names — the same per-channel affordance accounts have.
+        `n/a` rather than a skip reason, for the #390 reason pointed this way: a skip would read as
+        *something here is misconfigured* on every deployment that has not added a channel yet, and
+        send an operator hunting for a broken channel that does not exist.
+        """
+        return ProbeNotApplicable(
+            "deployment channels carry their own per-channel test buttons on the Settings page"
+        )
+
+    async def send(self, event: NotifyEvent) -> None:
+        await _fan_out(
+            await deployment_channels(), event, transport=self._transport, source=self.name,
+        )
 
 
 async def test_channel(
@@ -555,20 +654,29 @@ def maybe_register_account_channels(manager: NotificationManager) -> None:
     manager.register(AccountChannelsProvider())
 
 
+def maybe_register_deployment_channels(manager: NotificationManager) -> None:
+    """Put the deployment-facing provider on the bus (#1230). Always registered, like both above."""
+    manager.register(DeploymentChannelsProvider())
+
+
 __all__ = [
     "LABEL_MAX_CHARS",
     "MAX_CHANNELS_PER_USER",
+    "MAX_DEPLOYMENT_CHANNELS",
     "PROVIDERS",
     "AccountChannelsProvider",
     "ChannelRefusal",
+    "DeploymentChannelsProvider",
     "NotificationDeliveryRefused",
     "channel_out",
     "channels_for",
     "decrypt_channel_target",
     "deliver",
+    "deployment_channels",
     "discord_body",
     "masked_target",
     "maybe_register_account_channels",
+    "maybe_register_deployment_channels",
     "owner_ids",
     "prepare_channel",
     "rows_for",

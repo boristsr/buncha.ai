@@ -25,6 +25,7 @@ from .admin import analytics as admin_analytics
 from .admin import api as admin_api
 from .admin import blacklist as admin_blacklist
 from .admin import channels as admin_channels
+from .admin import deployment_channels as admin_deployment_channels
 from .admin import keys as admin_keys
 from .admin import mcp_endpoint as admin_mcp
 from .admin import model_capabilities as admin_model_capabilities
@@ -52,7 +53,7 @@ from .monitor import otel as otel_export
 from .monitor.health import health_check_loop
 from .monitor.retention import retention_loop
 from .monitor.slow_log import SlowResponseLog
-from .notify.channels import maybe_register_account_channels
+from .notify.channels import maybe_register_account_channels, maybe_register_deployment_channels
 from .notify.manager import get_manager, notification_loop
 from .notify.providers import maybe_register_gotify
 from .notify.restart import reset as reset_restart_state
@@ -245,6 +246,13 @@ async def lifespan(app: FastAPI):
     # account that adds its first webhook needs no restart to use it, which is #325's argument applied
     # one door later.
     maybe_register_account_channels(get_manager())
+
+    # #1230: the deployment-facing provider, registered the same unconditional way. It reaches every
+    # event — the deployment's own channel contract is "receives everything", and the sentinel rows
+    # (notify/channels.deployment_channels) are extra recipients beside the settings' Gotify, which
+    # keeps firing exactly as it did (#683 Q2). An installation with no sentinel rows pays one empty
+    # query per event, so a first deployment channel needs no restart.
+    maybe_register_deployment_channels(get_manager())
 
     # Restart rule (#703): remember the tunnel servers this process inherits, before any loop or
     # agent connection can change one. A tunnel server's liveness is its link to *this* process, so a
@@ -624,6 +632,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_keys.router)
     app.include_router(admin_blacklist.router)  # routing blacklist self-service (#691)
     app.include_router(admin_channels.router)  # per-account notification channels (#683)
+    app.include_router(admin_deployment_channels.router)  # deployment-wide channels (#1230)
     app.include_router(admin_servers.router)
     app.include_router(admin_models.router)  # discovered-model catalog (#62)
     app.include_router(admin_model_capacity.router)  # per-model concurrency capacity (#83)

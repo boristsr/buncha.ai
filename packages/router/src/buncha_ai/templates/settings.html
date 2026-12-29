@@ -568,6 +568,86 @@
         every change to the URL or the token.
       {% endtrans %}</p>
 
+      {# #1230: the deployment's own channels — sentinel rows in the same table accounts use
+         (`user_id IS NULL`), managed here because they have no owner to attach to. Every event
+         reaches them, beside the Gotify address above, which stays exactly as it is (#683 Q2).
+         An administrator-only surface: the list never appears on an account's profile page. #}
+      <div class="settings-group" id="deployment-channels">
+        <h3>{% trans %}Deployment channels{% endtrans %}</h3>
+        <p class="muted">{% trans trimmed %}
+          Channels the deployment itself watches: every event reaches them, the way it reaches the
+          Gotify address above — which stays exactly as it is. Only administrators manage this list;
+          it never appears on an account's profile page.
+        {% endtrans %}</p>
+        {% if deployment_channels %}
+          <table>
+            <thead>
+              <tr>
+                <th>{% trans %}Name{% endtrans %}</th>
+                <th>{% trans %}Provider{% endtrans %}</th>
+                <th>{% trans %}Target{% endtrans %}</th>
+                <th>{% trans %}Added{% endtrans %}</th>
+                <th>{% trans %}Test{% endtrans %}</th>
+                <th>{% trans %}Remove{% endtrans %}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for ch in deployment_channels %}
+                <tr>
+                  <td>{{ ch.label }}</td>
+                  <td>{{ ch.provider }}</td>
+                  <td>
+                    <code>{{ ch.target_masked }}</code>
+                    {% if not ch.readable %}
+                      {# #247's condition, on the one surface where an administrator can act on it. #}
+                      <small class="hint">{% trans %}This channel's stored address or token can no
+                        longer be read — remove it and add it again.{% endtrans %}</small>
+                    {% endif %}
+                  </td>
+                  <td><time class="ts" datetime="{{ ch.created_at | iso_utc }}">{{ ch.created_at.strftime('%Y-%m-%d %H:%M') }}</time></td>
+                  <td>
+                    <button type="submit" class="btn" form="dep-ch-test-{{ ch.id }}">{% trans %}Send a test{% endtrans %}</button>
+                  </td>
+                  <td>
+                    <button type="submit" class="btn" form="dep-ch-remove-{{ ch.id }}">{% trans %}Remove{% endtrans %}</button>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="hint">{% trans %}No deployment channels yet. Until one is added, events reach
+            only the Gotify address and the log above.{% endtrans %}</p>
+        {% endif %}
+        {# #1230: the add fields sit on this card but belong to a form outside the settings form —
+           a nested <form> is invalid HTML — reached with `form=` the way the action buttons below
+           are. A browser with no script sees the same fields and the same sentence; the server
+           refuses a Discord add that carries a token whatever the markup says. #}
+        <label for="dep-ch-provider">{% trans %}Provider{% endtrans %}
+          <select id="dep-ch-provider" name="provider" form="dep-ch-add" required>
+            <option value="discord">Discord</option>
+            <option value="gotify">Gotify</option>
+          </select>
+        </label>
+        <label for="dep-ch-label">{% trans %}Name{% endtrans %}
+          <input id="dep-ch-label" type="text" name="label" maxlength="80" form="dep-ch-add"
+                 placeholder="{% trans %}team alerts{% endtrans %}" required>
+        </label>
+        <label for="dep-ch-target">{% trans %}Target URL{% endtrans %}
+          <input id="dep-ch-target" type="url" name="target" maxlength="2048" form="dep-ch-add"
+                 required placeholder="https://discord.com/api/webhooks/…">
+        </label>
+        <label for="dep-ch-token">{% trans %}App token{% endtrans %}
+          <input id="dep-ch-token" type="password" name="token" maxlength="512" form="dep-ch-add"
+                 autocomplete="off">
+        </label>
+        <small class="hint">{% trans trimmed %}A <strong>Discord</strong> webhook needs only the
+          URL — that URL <em>is</em> the secret, so it is stored encrypted and never shown again,
+          and the form asks for no token. A <strong>Gotify</strong> channel needs the server's base
+          URL here and its app token in the box above.{% endtrans %}</small>
+        <button type="submit" class="btn" form="dep-ch-add">{% trans %}Add deployment channel{% endtrans %}</button>
+      </div>
+
       {# #1124: the card's own Advanced — #251's tuning constants moved into the page-level card,
          and #1124 gave them back a collapse on the card they belong to. Same #144 contract
          `ui.js` remembers per `data-section`: a closed <details> still submits its inputs. #}
@@ -716,6 +796,25 @@
   <form method="post" id="notify-test-form" action="/settings/notify/test" class="inline">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   </form>
+
+  {# #1230: the deployment channels card's own forms, outside the settings form for the same reason
+     as the ones above — a nested <form> is invalid HTML. The card's add fields and its per-row
+     *Send a test* / *Remove* buttons reach these with `form=`. #}
+  <form method="post" id="dep-ch-add" action="/settings/deployment-channels" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  </form>
+  {% for ch in deployment_channels %}
+    <form method="post" id="dep-ch-test-{{ ch.id }}" action="/settings/deployment-channels/test"
+          class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="channel_id" value="{{ ch.id }}">
+    </form>
+    <form method="post" id="dep-ch-remove-{{ ch.id }}" action="/settings/deployment-channels/remove"
+          class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="channel_id" value="{{ ch.id }}">
+    </form>
+  {% endfor %}
 
   <form method="post" id="reset-one" action="" class="inline" style="display:none">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

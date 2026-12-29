@@ -2577,6 +2577,7 @@ msgstr "创建密钥"
 #: packages/router/src/buncha_ai/templates/keys.html
 #: packages/router/src/buncha_ai/templates/profile.html
 #: packages/router/src/buncha_ai/templates/servers.html
+#: packages/router/src/buncha_ai/templates/settings.html
 #: packages/router/src/buncha_ai/templates/tokens.html
 #: packages/router/src/buncha_ai/templates/virtual.html
 msgid "Name"
@@ -4493,6 +4494,7 @@ msgid "What it excludes"
 msgstr "功能简介"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 #, fuzzy
 msgid "Remove"
 msgstr "撤销"
@@ -4567,18 +4569,22 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Provider"
 msgstr "提供商"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Added"
 msgstr "添加时间"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Test"
 msgstr "测试"
 
@@ -4589,6 +4595,7 @@ msgid ""
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Send a test"
 msgstr "发送测试"
 
@@ -4605,14 +4612,17 @@ msgid "my phone"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "Target URL"
 msgstr ""
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid "App token"
 msgstr "应用令牌"
 
 #: packages/router/src/buncha_ai/templates/profile.html
+#: packages/router/src/buncha_ai/templates/settings.html
 msgid ""
 "A <strong>Discord</strong> webhook needs only the URL — that URL "
 "<em>is</em> the secret, so it is stored encrypted and never shown again, "
@@ -7888,6 +7898,40 @@ msgstr ""
 "<em>失败</em>（并返回收到的响应）。它直接发送至提供商而非通过总线，因此队列已满或风暴防护不会吞掉响应 —— "
 "这也意味着它不是真实警报的演习：它不会等待事件，也不会检查针对每个事件的开关，仅检查通道本身是否可以承载流量。在每次更改 URL "
 "或令牌后请点击此按钮。"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, fuzzy
+msgid "Deployment channels"
+msgstr "添加渠道"
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"Channels the deployment itself watches: every event reaches them, the way "
+"it reaches the Gotify address above — which stays exactly as it is. Only "
+"administrators manage this list; it never appears on an account's profile "
+"page."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"This channel's stored address or token can no\n"
+"                        longer be read — remove it and add it again."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid ""
+"No deployment channels yet. Until one is added, events reach\n"
+"            only the Gotify address and the log above."
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/settings.html
+msgid "team alerts"
+msgstr ""
+
+#: packages/router/src/buncha_ai/templates/settings.html
+#, fuzzy
+msgid "Add deployment channel"
+msgstr "添加渠道"
 
 #: packages/router/src/buncha_ai/templates/settings.html
 msgid "Show advanced settings"

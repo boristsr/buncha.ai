@@ -1779,10 +1779,15 @@ class AdminApiToken(SQLModel, table=True):
 # No `enabled` column: the ruling (#683, 27451) named adding and removing a provider, and a row that
 # exists is a row that fires. No tombstone either — nothing else keys off a channel, so a hard delete
 # cannot orphan history the way revoking a key instead of deleting it would (#168's reasoning).
+#
+# #1230 (ruled 2026-12-29, comment 39436): `user_id` is nullable, and NULL is the deployment's own
+# sentinel — an administrator-managed channel every event reaches, an extra recipient beside the
+# router-wide settings channel. #683's owner-only rule holds structurally on the sentinel: every
+# account-facing query filters `WHERE user_id = ?`, and NULL never matches `= ?`.
 class NotifyChannel(SQLModel, table=True):
     __tablename__ = "notify_channel"
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int = Field(foreign_key="user.id", index=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     # "gotify" or "discord". Plain string, like `edit_source`: a new provider must be addable later
     # without re-typing history, and the send path already refuses a row whose provider it does not know.
     provider: str = Field(max_length=16)

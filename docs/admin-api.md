@@ -1229,6 +1229,11 @@ of `server_id` / `owner_id`; an owner row covers present and future servers), `D
 the caller's own rows only, administrators included (a foreign id answers the same `404` a stranger
 gets). Notification preferences are outside #141's owner-or-admin rule.
 
+**Deployment channels** (#1230) — `GET /admin/api/v1/deployment-channels`,
+`POST /admin/api/v1/deployment-channels`, `DELETE /admin/api/v1/deployment-channels/{channel_id}`,
+`POST /admin/api/v1/deployment-channels/{channel_id}/test` — admin-only; the sentinel rows
+(`user_id` NULL) every event reaches, extra recipients beside the unchanged router-wide channel.
+
 <!-- copy keep d9e00 #431 -->
 **Admin API tokens** — `GET /admin/api/v1/tokens`, `POST /admin/api/v1/tokens`,
 `DELETE /admin/api/v1/tokens/{token_id}` — all three are also MCP tools (#431: `list_admin_tokens`,
@@ -1410,6 +1415,41 @@ Everything else — `traffic_spike`, signup and login storms, `user_registration
 
 Delivery uses one provider on the bus (`notify/channels.py::AccountChannelsProvider`); each channel's
 failure is caught separately. Page equivalent: the **Notification channels** card on Profile.
+
+### Deployment channels (`/deployment-channels`) — the deployment's own alert destinations (#1230)
+
+Channels the deployment itself watches: **every** event reaches them, the way it reaches the
+router-wide channel — extra destinations beside the settings' Gotify, not a replacement for it
+(#683 Q2: the settings' Gotify keeps firing exactly as today; an operator who wants everything
+managed as channels adds their Gotify server here and clears the settings). They are sentinel rows
+in the same `notify_channel` table as account channels (`user_id IS NULL`, ruled 2026-12-29,
+comment 39436), so one table, one delivery path, one masking rule. #683's owner-only rule holds
+structurally on them: account-facing queries filter `WHERE user_id = ?`, and SQL never matches NULL
+against `= ?`, so a sentinel row never appears in anyone's list — and the `/channels` door answers
+`404` for one exactly as it does for another account's row.
+
+All four routes are **admin-only**: a sentinel row has no owner, so the surface that manages it
+belongs to whoever runs the deployment. A non-administrator gets `403`, and a suspended administrator
+the same refusal the rest of the admin surface gives.
+
+- `GET /deployment-channels` — the deployment's channels, oldest first, the same masked shape as
+  `/channels`: `[{id, provider, label, target_masked, has_token, readable, created_at}]`. None at
+  all is `[]`, not an error.
+- `POST /deployment-channels` `{provider, label, target, token?}` — the same body and the same
+  refusals as `/channels`: `422` for an unusable or unresolvable target or the wrong provider shape,
+  `409` for a duplicate of the deployment's rows or over the deployment's ceiling (10), `201` with
+  the masked shape. Live on the next event, with no restart.
+- `DELETE /deployment-channels/{channel_id}` — removes one of the deployment's channels (`204`),
+  deleted rather than tombstoned, the same reasoning as `/channels`. An account's channel id answers
+  the same `404` an unknown id does.
+- `POST /deployment-channels/{channel_id}/test` — one test notification, answering
+  `{ok, outcome(sent|skipped|failed), detail}` through the same delivery path a real event travels
+  (#390's rule: the send is the answer).
+
+Delivery uses one provider on the bus (`notify/channels.py::DeploymentChannelsProvider`), registered
+unconditionally; each channel's failure is caught separately. The router-wide *Send a test* button
+reports this provider as `n/a` — each channel carries its own button instead. Page equivalent: the
+**Deployment channels** block on the Settings page's Notifications card (admin-only).
 
 ### Peers (`/peers`) — another router, invited by handle (#1177 stage 1)
 
