@@ -1,0 +1,117 @@
+# Scan the shipped code for the classes this project's own surfaces produce (#914 item 3).
+#
+# Why a scanner at all, when #911's prguard sits in front of inbound pull requests: the two jobs are
+# different, and #914 says so explicitly — "these are the controls; #911 is triage that sits behind them".
+# A model reading a diff asks "does this look hostile". CodeQL asks "does this code let a request field
+# reach a server-side dial, or a path built from a parameter, or a template rendered without escaping",
+# which is a question about the tree rather than about intent, and it is answered the same way whether or
+# not anyone reviewed the change. The classes named in #914 are real here: `direct`-mode servers dial an
+# operator-supplied URL through the SSRF guard, and the admin panel builds paths from ids.
+#
+# Why **here**, on the GitHub mirror, and not in Gitea Actions: the same reason `checks.yml` states
+# (#599, ruling 27366). Gitea reports 0 workflows and 0 runs for this repository, so a workflow written for
+# it today is a file that never executes; code scanning needs an Actions runner to run the analyzer at all.
+# `make mirror` moves the ref GitHub scans.
+#
+# What this file deliberately does **not** do: it takes no credential. Code scanning uploads its results
+# with the run's own `GITHUB_TOKEN` under the `security-events: write` grant, so there is no secret in
+# reach of a job that fires on someone else's pull request, and nothing here publishes or deploys anything.
+
+name: code scanning
+
+on:
+  push:
+    # The branch that ships and that `images.yml` publishes from, the same list `checks.yml` gates. A scan
+    # of a branch nobody deploys is an alert nobody acts on.
+    branches: ["main"]
+  pull_request:
+    # `pull_request`, never `pull_request_target` — the spelling that runs the base branch's workflow with
+    # base-level access before anyone has read the change. `tests/test_codeql_workflow.py` asserts the
+    # absent one stays absent, the same way `tests/test_ci_gates.py` holds the gate.
+    branches: ["main"]
+  schedule:
+    # Nightly, so code that was clean when the analyzer's rules last changed gets re-scanned whether or
+    # not anyone has pushed since. Off `:00`, and off `checks.yml`'s 15:23, so the two are not competing
+    # for the same runner slot.
+    - cron: "41 16 * * *"
+      branches: ["main"]
+  workflow_dispatch:
+
+# The workflow-level grant is read-only. `security-events: write` appears on the job below and nowhere
+# else: it is the grant that lets the analyzer file alerts, and it is not a grant anything else in this
+# run needs.
+permissions:
+  contents: read
+
+concurrency:
+  # Separate from `checks.yml`'s group on purpose. Sharing one group would mean a push cancelling a scan or
+  # a scan cancelling the gate, and the two answer different questions.
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Only what uploading a SARIF result needs. `actions: read` is what the action uses to find its own
+      # run; no `packages`, no `deploy`, no secret.
+      security-events: write
+      actions: read
+    strategy:
+      # A language that fails to analyze must not hide the other one's findings — the failure mode of a
+      # scanner is silence, not a red run.
+      fail-fast: false
+      matrix:
+        # Python is the product. JavaScript is the console's own scripts under
+        # `packages/router/src/buncha_ai/static/`, which are browser files with no bundler and no
+        # TypeScript, so they extract in interpretation mode like the Python does.
+        language: ["python", "javascript"]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `build-mode: none` is a statement about this repository, not a default to lean on: there is no
+      # build step anywhere in it. `Dockerfile.router` runs `uv sync --frozen`, `checks.yml` runs the
+      # linters and the test set, and neither compiles anything. Both languages here are interpreted, so
+      # the database is created from source, which also means this job installs nothing and reaches
+      # nothing. If a build is ever added, `tests/test_codeql_workflow.py` is what makes this line a
+      # decision rather than an assumption.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      # The upload half is conditional in two ways that are each easy to get wrong, so both are spelled out
+      # rather than inherited. GitHub runs a fork's pull request with a **read-only** token: an upload
+      # attempt there is not a scan that found nothing, it is a 403 that turns the job red and teaches
+      # whoever reads the run that the scanner is broken. So the analyzer uploads on the events where the
+      # token can write — a push, the nightly, a manual run, and a pull request from this repository's own
+      # branches (which is what Dependabot opens) — and on a fork's pull request it still runs the
+      # analysis, writes the SARIF inside the checkout, and uploads nothing.
+      #
+      # The two ways: `upload` is not a boolean. `analyze` takes `always` | `failure-only` | `never`, and
+      # its own `getUploadValue` maps the string `"false"` — which is what a GitHub expression returning
+      # boolean `false` arrives as — to `failure-only`, not `never`. `failure-only` still uploads a
+      # debugging SARIF when the run fails, so a boolean would leave the fork's failed run making exactly
+      # the 403 this guard exists to prevent. The expression therefore yields the literals.
+      #
+      # And the path input is `output`, not `sarif-output`: `sarif-output` is the action's *output*, and an
+      # unknown input key is silently ignored, which would put the results in the default `../results` —
+      # outside the checkout, where nothing in this job can read them.
+      #
+      # The consequence, stated because it is the honest one: a fork's pull request is scanned when its
+      # change reaches `main`, not before the merge. The thing that gates a fork's pull request today is
+      # CODEOWNERS on the paths that decide what the artifact does, plus a human. Closing that gap needs
+      # `pull_request_target`, which runs the base branch's workflow before review, or a scan that fails
+      # the PR on its own findings — both are steering calls, so neither is made as a side effect here
+      # (#914's own "decide in the same pass" note).
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:${{ matrix.language }}"
+          output: ${{ github.workspace }}/sarif
+          upload: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'always' || 'never' }}
