@@ -105,6 +105,11 @@ class QueueBackend:
 
     shared: bool
 
+    # The cadence at which a shared-mode watcher looks at its row. The SQLite backend sets it
+    # from its constructor; the in-process backend never polls (every hook is gated on
+    # `shared`), so the class default is never a cadence in practice.
+    poll_s: float = POLL_S
+
     async def reserve(self, server_id: int, cap: int) -> bool:
         """Take one unit of this machine's fleet cap, or say no. `cap <= 0` is #697's unlimited."""
 
@@ -133,6 +138,9 @@ class QueueBackend:
 
     async def reclaim_dead_workers(self, *, stale_after_s: float = NODE_STALE_S) -> int:
         """Take back every row and every reserve of a worker `workernode` says is not heartbeating."""
+
+    async def close(self) -> None:
+        """Release whatever the backend holds at shutdown. The in-process backend holds nothing."""
 
 
 class InProcessQueueBackend(QueueBackend):

@@ -289,6 +289,21 @@ rather than being refused, with #333's starvation floor applied (#499, #165). It
 predicate because displacement and `outranking_waiters` need a hold to be a *when*, not a *who*. The
 rate-cap axis has no per-pair claim and remains a walk rule.
 
+**The queue's backend seam** (#1176 stage 3, `routing/queue_backend.py`). Boot chooses the backend
+from the same `workernode` registry #985's claim just stamped: one live worker selects the
+in-process backend, whose `WaitQueue` **is** the queue this section describes — every hook the
+scheduler takes from the seam is gated on `shared`, and one worker behaves identically with the
+backend installed (the stage's acceptance bar, `tests/test_queue_hooks.py`). The shared mode #1219
+ruled (comment 39474, option 1) exists behind the same seam: waiting entries and awards as
+`queueentry` rows ordered by the ladder through columns and one `ORDER BY`, the fleet cap as
+`slotreserve` units an arrival's grab atomically reserves before its slot grab, a ~50 ms wake poll
+per waiting row whose watcher mirrors a cross-worker award into this process's grant, and whoever
+frees a slot awarding it through one atomic `UPDATE`. It is **dormant groundwork**: the boot guard
+stays up, so no production install runs two workers, and the shared path is exercised by tests
+(`tests/test_queue_backend.py`, `tests/test_queue_hooks.py`). Lifting the guard is a later ticket,
+and what it must settle first — the cross-process slot accounting a live fleet would expose — is
+listed in `SqliteQueueBackend`'s docstring.
+
 **Slots.** Each server has `max_concurrent` (default 1, #145). **0 means no router-side ceiling**
 (#697): nothing refills, no queueing against it, engine limit left to the engine. A request first
 tries a non-blocking slot grab; failing that it enqueues. A freed slot is awarded by comparing one
