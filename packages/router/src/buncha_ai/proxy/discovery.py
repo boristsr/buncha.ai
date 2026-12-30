@@ -49,6 +49,7 @@ from ..models import (
 from ..notify import ServerStatusChanged, emit, restart
 from ..peering.catalog import (
     CATALOG_PATH,
+    HEALTH_CAUSE_PEER_CATALOG,
     PEER_CATALOG_UNANSWERED,
     catalog_request_headers,
 )
@@ -422,6 +423,48 @@ async def _refuse_nested_router(
     await set_server_status(server_id, ServerStatus.degraded, cause=HEALTH_CAUSE_NESTED_REFUSED)
 
 
+async def _refuse_peer_catalog(server_id: int, http_status: int) -> None:
+    """#1191: fail closed on a peer whose catalog door did not answer.
+
+    The same shape as :func:`_refuse_nested_router` because the same logic applies: a refusal that
+    leaves the previous catalog in place routes on a claim nobody can currently back. The verdict
+    tombstones every live model of this peer's row (#88 semantics — analytics keep their
+    attribution) so the peer holds nothing — including ids ingested before the door existed, which
+    were read from that router's ``/v1/models`` and may have been depth-2 — and holds the server
+    degraded while the cause names the peer's catalog (:data:`HEALTH_CAUSE_PEER_CATALOG`) rather
+    than a probe count, because the operator's fix is an upgrade on the other side, not a wiring
+    check here. The HTTP status rides the #739 record as the detail the cause holds: a `404` is the
+    router behind the release that added the door, a `401` is an identity this side no longer
+    recognises, and the sentence an operator reads is the same either way. ``discover_server``
+    returns False around this so the health loop counts each refusal as a failed probe and grows
+    the backoff. Recovery is the ordinary path: the first cycle the door answers re-ingests, and a
+    tombstoned row that reappears is live again (#88).
+    """
+    factory = get_session_factory()
+    async with factory() as session:
+        server = await session.get(Server, server_id)
+        if server is None or server.deleted_at is not None:
+            # #973: a deleted peer's cascade has already emptied the row — no models left to
+            # tombstone and no status to flip — so the verdict is dropped rather than written.
+            return
+        for row in (
+            await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id, ServerModel.deleted_at.is_(None)
+                )
+            )
+        ).all():
+            row.deleted_at = utcnow()
+            session.add(row)
+        await session.commit()
+    invalidate_server(server_id)  # warmth learned for models a closed door cannot answer is meaningless
+    # #110: emits the status-change event; #739: the cause names the peer's catalog, not a probe.
+    await set_server_status(
+        server_id, ServerStatus.degraded,
+        cause=HEALTH_CAUSE_PEER_CATALOG, http_status=http_status,
+    )
+
+
 # #139's outcome, and the one wording every surface that announces it uses. Three surfaces used to
 # describe one refusal differently — the card's tag, the REST payload's two booleans, and the config
 # import's silence — and only the card ever said it (#296).
@@ -774,13 +817,16 @@ async def discover_server(server_id: int, *, force_reprobe: bool = False) -> boo
         # refuses the server exactly as it did before this branch existed. The engine's own list always
         # outranks this: the branch cannot run on a cycle where `GET /v1/models` answered, and a later
         # cycle that does answer tombstones anything it no longer lists (#88).
-        # #1190: a peer whose catalog door did not answer is a failed probe, not an engine with no
+        # #1190/#1191: a peer whose catalog door did not answer is a verdict, not an engine with no
         # models. Nothing is ingested and nothing is inferred from another door: the alternative is
         # reading `GET /v1/models`, whose answer on a router includes the ids it federates from a third
-        # one, which is the depth-2 state the door exists to prevent.
+        # one, which is the depth-2 state the door exists to prevent. The verdict fails closed (#1191's
+        # ruling A): the ids the row already holds go with the refusal, and the row reads degraded with
+        # the cause naming the peer's catalog instead of the probe count.
         if not body_ok and server.peer_id is not None:
             log.warning("discovery_peer_catalog_refused", server_id=server_id,
                         status=resp.status_code, hint=PEER_CATALOG_UNANSWERED)
+            await _refuse_peer_catalog(server_id, resp.status_code)
             return False
         inferred: InferredModels | None = None
         if not body_ok and not refused_nested and _models_route_absent(resp.status_code):

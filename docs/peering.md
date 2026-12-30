@@ -245,13 +245,16 @@ HTTP status in `peering/routes.py` and nothing else:
 | `409` | This router's operator has **paused** the peer. The caller is the peer itself, so it is told the relationship is closed rather than debugging a signature. |
 | `503` | This router has no identity row to sign with, which means its database predates the boot pass that mints one. |
 
-The pulling side reads the door for any row with `Server.peer_id`, and **refuses the probe** when the
-door does not answer: no model rows, and the health loop degrades the row the way it degrades a machine
-that stopped answering. There is no fallback to `GET /v1/models`, because the only easier answer is the
+The pulling side reads the door for any row with `Server.peer_id`, and **fails closed** when the
+door does not answer (#1191's ruling): the verdict tombstones every model row the peer already
+holds — ids ingested before the door existed were read from that router's `/v1/models` and may have
+been depth-2 — and holds the row degraded with the cause `peer_catalog_refused` naming the door, not
+the probe count. There is no fallback to `GET /v1/models`, because the only easier answer is the
 wrong one — a peer behind the release that added the door federates nothing until it is upgraded, and
-`discovery_peer_catalog_refused` in the log says so with that remedy. A router with no identity row
-refuses before dialling at all (`discovery_peer_identity_missing`), rather than reading a peer's answer
-as if it were its own.
+`discovery_peer_catalog_refused` in the log says so with that remedy. Recovery is the ordinary path:
+the first cycle the door answers re-ingests, and a tombstoned row that reappears is live again (#88).
+A router with no identity row refuses before dialling at all (`discovery_peer_identity_missing`),
+rather than reading a peer's answer as if it were its own.
 
 The two halves of a pause are **not** symmetric, which one router cannot show: pausing *our* peer row
 switches our pseudo-server off and takes the federated ids off `GET /v1/models`, but it does not close
