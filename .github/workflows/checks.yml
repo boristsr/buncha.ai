@@ -99,7 +99,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-caching: true
+          enable-cache: true
 
       # Two commands, doing two different jobs — and the second one does not do the first one's work.
       # Both were measured here before this step was written, because the obvious one-liner is not the
@@ -177,7 +177,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-caching: true
+          enable-cache: true
 
       - name: Install the locked toolchain
         run: |
