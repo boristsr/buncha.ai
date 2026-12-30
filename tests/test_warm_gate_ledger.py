@@ -385,7 +385,10 @@ FOLDED_NAME_REVISION_FILE = "c3e8a1f4b6d2_folded_username_index.py"
 # by moving the branch's revision rather than by forking the chain.
 SETTINGS_EPOCH_REVISION = "a7d3e5b8c2f4"
 SETTINGS_EPOCH_REVISION_FILE = "a7d3e5b8c2f4_settings_epoch.py"
-HEAD_REVISION = SETTINGS_EPOCH_REVISION
+# #1230's deployment-wide notification channels extended the chain off the settings epoch and did not
+# move this pin — the same omission the note above records for #502 and #693 (#1238).
+DEPLOYMENT_CHANNELS_REVISION = "b8d2f4a6c9e1"
+HEAD_REVISION = DEPLOYMENT_CHANNELS_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
