@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 BASE_TEST_DIR = "/tmp/opencode/buncha_ai_tests"
@@ -304,6 +305,42 @@ _LONG_HINT_S = 1.0
 _long_candidates: list[tuple[float, str]] = []
 
 
+# --- CI: a failing test names itself in the check run --------------------------------
+# GitHub Actions reads `::error ...::` workflow commands from a step's stdout and turns them into
+# check-run annotations -- the line the PR's Checks tab and the API show without opening the raw log.
+# Without this, a red `make test-quick`/`make test-long` leaves only "Process completed with exit
+# code 2" on the check run, so the failing test's name is buried in a log that needs elevated rights
+# to download. Active only under Actions, so a developer's local output is unchanged.
+def _github_escape(text: str) -> str:
+    """Workflow-command **data** escaping (the message after `::`)."""
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _github_escape_property(text: str) -> str:
+    """Workflow-command **property** escaping (`key=value` before `::`).
+
+    Same as data escaping plus `:` and `,` (`actions/core.escapeProperty`). A pytest nodeid always
+    contains `::` (`tests/x.py::test_y`) and parametrized ids can contain commas, so an unescaped
+    title would make the command parser end the property list at the wrong separator.
+    """
+    return _github_escape(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def _annotate_github_failure(report) -> None:
+    crash = getattr(report.longrepr, "reprcrash", None)
+    message = getattr(crash, "message", None) or "test failed"
+    # The nodeid's first segment is already repo-relative; an absolute path in `file=` does not attach
+    # the annotation to the file on GitHub.
+    where = report.nodeid.split("::", 1)[0]
+    line = getattr(crash, "lineno", None) or 1
+    title = f"FAILED {report.nodeid}"
+    sys.__stdout__.write(
+        f"::error file={_github_escape_property(str(where))},line={int(line)},"
+        f"title={_github_escape_property(title)}::{_github_escape(message)}\n"
+    )
+    sys.__stdout__.flush()
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_makereport(item, call):
     report = (yield)
@@ -313,6 +350,8 @@ def pytest_runtest_makereport(item, call):
         and not item.get_closest_marker("slow")
     ):
         _long_candidates.append((report.duration, item.nodeid))
+    if report.failed and os.environ.get("GITHUB_ACTIONS") == "true":
+        _annotate_github_failure(report)
     return report
 
 
