@@ -212,15 +212,35 @@ async def run_as_leader(
     that dies hands the work over within one TTL, and a worker that comes back takes it only when the
     lease is actually free.
 
+    A renewal that cannot be written is a lease that is lost (#1227's ruling B), not a reason to end
+    this task: a `VACUUM` holding the database's exclusive lock used to raise through here and end the
+    loop for the process's lifetime while the lease stayed claimed, because the release was reached
+    only on the returned path. Now the failure is reported (`leader_renewal_failed`, never swallowed,
+    #1176), the loop stops, the lease is released, and the standby cadence below re-claims — the work
+    resumes as soon as the database answers, and in a multi-worker fleet the released lease goes to
+    whoever can run it instead of aging out over a TTL. A claim that cannot reach the database — the
+    same lock hits a standby worker's next claim and this re-claim — is reported
+    (`leader_claim_failed`) and retried on the standby cadence rather than ending the task.
+
     Cancelling this task cancels the loop it is running, so the shutdown path in `main.py` is
     unchanged: one `cancel()` per background task.
     """
     while True:
-        if not await claim_leadership(name, holder, ttl_s=ttl_s):
+        try:
+            claimed = await claim_leadership(name, holder, ttl_s=ttl_s)
+        except Exception as exc:
+            # #1227: a claim that cannot reach the database is not "someone else leads". Report it
+            # and stay on the standby cadence; letting it out of here would end the loop for the
+            # process's lifetime on one lock collision.
+            log.warning("leader_claim_failed", loop=name, worker_id=holder, error=str(exc))
+            await asyncio.sleep(standby_s)
+            continue
+        if not claimed:
             await asyncio.sleep(standby_s)
             continue
         task: asyncio.Task[None] = asyncio.create_task(factory(), name=f"{name}-leader")
         returned = False
+        renewal_failed = False
         try:
             while True:
                 await asyncio.sleep(renew_s)
@@ -231,7 +251,18 @@ async def run_as_leader(
                     task.result()
                     returned = True
                     break
-                if not await renew_leadership(name, holder):
+                try:
+                    renewed = await renew_leadership(name, holder)
+                except Exception as exc:
+                    # #1227 ruling B: a renewal that cannot be written — `database is locked` after
+                    # `busy_timeout` expires during a `VACUUM`, among others — is a lease that is
+                    # lost. Report it, then take the loss path below: stop the loop, release, fall
+                    # back to the standby cadence.
+                    log.warning("leader_renewal_failed", loop=name, worker_id=holder,
+                                error=str(exc))
+                    renewal_failed = True
+                    break
+                if not renewed:
                     log.warning("leadership_lost", loop=name, worker_id=holder)
                     break
         finally:
@@ -243,3 +274,14 @@ async def run_as_leader(
             # or another worker, does not wait out the TTL for a loop nobody is running.
             await release_leadership(name, holder)
             return
+        if renewal_failed:
+            # #1227's stuck-lease half: the exception path must reach the release, not only the
+            # returned path — otherwise this worker holds a lease nobody is running until the TTL
+            # expires. Best effort: if the database is still locked the release fails too, the lease
+            # ages out over the TTL as before, and the claim above keeps retrying on the standby
+            # cadence. Either way the failure is on the record.
+            try:
+                await release_leadership(name, holder)
+            except Exception as exc:
+                log.warning("leader_lease_release_failed", loop=name, worker_id=holder,
+                            error=str(exc))
