@@ -12,6 +12,15 @@ These cases hold the boundary fold from the three ends that matter: the frames r
 not yet in the main file (so a session that never folds does accumulate), a fold moves them and leaves
 the rows intact (so folding is not a lossy tidy-up), and the fixture is applied to every test so it
 cannot be dropped while the retention module silently depends on it.
+
+#1224 moved the fold and compaction cases onto a database they own. The coin flip on the shared file was
+not this module's doing: a handle another module abandoned — an event loop torn down with a pooled
+connection still open on it — holds a read mark on the suite's file forever, and a fold over that file
+reports busy through no fault of the test doing the folding (measured: ~8 open handles on a failing run
+against 3 on a passing one). A file nothing else has ever opened has no such handles, so `busy == 0` is
+a property of the file the test created rather than a draw from the suite's luck. The mechanism case and
+the boundary fixture still run against the shared file on purpose: one demonstrates the mode on the file
+the suite actually accumulates over, and the other is what keeps the retention module's fold honest.
 """
 from __future__ import annotations
 
@@ -19,14 +28,53 @@ import asyncio
 import os
 import uuid
 
-from sqlalchemy import delete, func
-from sqlmodel import select
+import pytest
+from sqlalchemy import delete, event, func
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlmodel import SQLModel, select
+from sqlmodel.ext.asyncio.session import AsyncSession
 
-from buncha_ai.db import get_session_factory
+from buncha_ai.db import _configure_sqlite, get_session_factory
 from buncha_ai.models import RequestLog, utcnow
 from buncha_ai.monitor.retention import _database_file, compact_database
 from buncha_ai.routing.scheduler import scheduler_registry
 from conftest import _fold_wal
+
+
+@pytest.fixture
+def private_db(tmp_path, monkeypatch):
+    """A database file this test owns end to end, with the router's seams pointed at it (#1224).
+
+    The engine carries the router's own per-connection PRAGMAs — WAL mode among them — so the file
+    behaves like a router database, not like a test fixture's toy. The two module globals in
+    `buncha_ai.db` and the retention module's file lookup are redirected for the duration of the test,
+    which is what makes the code under test run unchanged against a file it cannot share:
+    `get_session_factory()` writes here, and `compact_database()`'s autocommit connection and its file
+    measurement land here too. `monkeypatch` puts the shared engine back, so the next module never
+    learns this file existed.
+    """
+    path = tmp_path / "buncha_ai.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{path}",
+        connect_args={"check_same_thread": False},
+    )
+    event.listen(engine.sync_engine, "connect", _configure_sqlite)
+
+    async def _create_schema() -> None:
+        async with engine.begin() as conn:
+            await conn.run_sync(SQLModel.metadata.create_all)
+
+    asyncio.run(_create_schema())
+    monkeypatch.setattr("buncha_ai.db._engine", engine)
+    monkeypatch.setattr(
+        "buncha_ai.db._session_factory",
+        async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession),
+    )
+    monkeypatch.setattr("buncha_ai.monitor.retention._database_file", lambda: path)
+
+    yield path
+
+    asyncio.run(engine.dispose())
 
 
 def _path() -> str:
@@ -95,15 +143,17 @@ def test_a_modules_writes_are_in_the_log_and_not_yet_in_the_main_file():
     _drop(marker)
 
 
-def test_a_fold_moves_those_pages_into_the_main_file_and_keeps_the_rows():
+def test_a_fold_moves_those_pages_into_the_main_file_and_keeps_the_rows(private_db):
     """What the boundary fold does: the log ends empty, the data is still there, nothing is busy.
 
     `busy == 0` is the fact the retention module needs — a fold that reports busy is what makes
-    `compact_database()` decline — and `pages == 0` is the fold having finished. The rows surviving it is
-    the check that folding is isolation and not a cleanup that discards something.
+    `compact_database()` decline — and on a file this test owns it is true by construction: the only
+    handles on it are this test's own, and a pooled connection whose transaction has committed holds
+    no read mark (#1224). `pages == 0` is the fold having finished. The rows surviving it is the check
+    that folding is isolation and not a cleanup that discards something.
     """
     marker = f"walfold-{uuid.uuid4().hex[:8]}"
-    db = _path()
+    db = str(private_db)
     _pad(marker, 300)
     assert _wal_bytes(db) > 0
 
@@ -113,20 +163,20 @@ def test_a_fold_moves_those_pages_into_the_main_file_and_keeps_the_rows():
     assert _wal_bytes(db) == 0, "TRUNCATE leaves an empty log behind, not a file full of old frames"
     assert _count(marker) == 300, "the rows are in the database still, which is the whole point"
 
-    _drop(marker)
 
-
-def test_a_folded_log_does_not_make_the_compaction_job_decline(monkeypatch):
-    """The retention module's complaint, checked directly: on a folded log it does not say readers_open.
+def test_a_folded_log_does_not_make_the_compaction_job_decline(private_db, monkeypatch):
+    """The retention module's complaint, checked directly: a job that can fold does not say readers_open.
 
     This is the assertion that would have failed in a full run before #1182 — the job folded, the fold
-    reported busy, and the reason came back `readers_open` for a reader this test had not opened. The
-    traffic gate is pinned idle because the job asks it first and this suite has no requests in flight.
+    reported busy, and the reason came back `readers_open` for a reader this test had not opened. On the
+    shared file that reader was another module's abandoned handle (#1224); on a file this test owns
+    there is no such reader, so the job's own fold — over the frames padded below, which is the state
+    the flaky runs died in — completes and the job answers on the merits. The traffic gate is pinned
+    idle because the job asks it first and this suite has no requests in flight.
     """
     monkeypatch.setattr(scheduler_registry, "global_queued", lambda: 0)
     monkeypatch.setattr(scheduler_registry, "global_active", lambda: 0)
-    db = _path()
-    _fold_wal(db)
+    _pad(f"compactfold-{uuid.uuid4().hex[:8]}", 300)
 
     result = asyncio.run(compact_database())
     assert result["reason"] != "readers_open", result
