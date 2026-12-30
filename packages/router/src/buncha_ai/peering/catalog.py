@@ -59,7 +59,16 @@ from ..admin.name_checks import active_server_name_taken
 from ..auth.keys import KeyPrincipal
 from ..db import get_session_factory
 from ..logging_config import get_logger
-from ..models import ConnectMode, InstanceIdentity, Peer, PeerState, Server, ServerStatus, utcnow
+from ..models import (
+    ConnectMode,
+    InstanceIdentity,
+    Peer,
+    PeerState,
+    Server,
+    ServerStatus,
+    ShareScope,
+    utcnow,
+)
 from ..proxy.advertised import (
     advertised_architecture,
     advertised_entries,
@@ -196,6 +205,12 @@ async def ensure_peer_server(db: AsyncSession, peer: Peer, *, enabled: bool = Tr
             # its models instead of tombstoning them as an accidental nesting.
             allow_nested_router=True,
             max_concurrent=0,  # unlimited (#697): the remote router decides its own admission
+            # #1199: the tenant the peer's traffic arrives under reaches this row through a grant,
+            # and grants are consulted only under `specific` scope — under the default `owner` the
+            # owner check runs first and the tenant's row would be dead weight. The owner itself is
+            # exempt from the scope checks, so this widens nobody until a federation key mints a
+            # grant. Legacy rows keep their old scope until the first mint repairs it.
+            share_scope=ShareScope.specific,
             status=ServerStatus.offline,
             peer_id=peer.id,
         )

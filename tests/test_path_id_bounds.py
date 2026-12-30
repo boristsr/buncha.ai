@@ -70,7 +70,9 @@ def test_the_id_routes_are_the_ones_the_ticket_counted():
     """Guard against the enumeration going quietly empty, which would make every test below vacuous."""
     routes = _id_routes()
     assert routes, "no route with an integer id found in the OpenAPI document"
-    # 47 since #1230 added the two deployment-channel routes (`DELETE /deployment-channels/{channel_id}`
+    # 48 since #1199 added the peers' federation-key mint (`POST /peers/{peer_id}/federation-key`),
+    # taking `RowId` like the routes beside it. Before that, 47 since #1230 added the two
+    # deployment-channel routes (`DELETE /deployment-channels/{channel_id}`
     # and `POST /deployment-channels/{channel_id}/test`), each taking `RowId` like the routes beside
     # them. Before that, 45 since #1177 added the six peer routes (`GET`/`PATCH`/`DELETE /peers/{peer_id}`,
     # `POST /peers/{peer_id}/rotate-code`, and part 2's `POST /peers/{peer_id}/remote-code` and
@@ -79,10 +81,10 @@ def test_the_id_routes_are_the_ones_the_ticket_counted():
     # sits beside. Before that, 38 since #683 added `DELETE /channels/{channel_id}` and
     # `POST /channels/{channel_id}/test`, which take `RowId` like the other 36. A new route belongs in
     # this net by using the bound, and only then does the count go up here.
-    assert len(routes) == 47, (
+    assert len(routes) == 48, (
         f"#776 counted 35 routes with an id in the path, #691 added one, #683 two more, #924 one, "
-        f"#1177 six and #1230 two; the document now says {len(routes)}. A new one needs the bound, not "
-        f"a changed expectation here — see admin/row_id.py."
+        f"#1177 six, #1230 two and #1199 one; the document now says {len(routes)}. A new one needs the "
+        f"bound, not a changed expectation here — see admin/row_id.py."
     )
 
 

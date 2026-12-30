@@ -473,7 +473,8 @@ class Peer(SQLModel, table=True):
     A peer is a relationship, not a machine. This row is the only place both halves of it live: the
     **handle** that namespaces every federated model id (``<handle>/<model>``), the identity the other
     side proved, and — from the handshake commit onward — the pseudo-server its catalog is ingested
-    into and the tenant account its traffic arrives under.
+    into. The tenant account its traffic arrives under joins at the first federation-key mint
+    (#1199), not at the handshake: the ruling of 2026-12-29 puts the mint on demand, out of band.
 
     The handle is owned *here*, and mirrored into the pseudo-server's ``Server.name``. That mirroring
     is why a peer's pseudo-server name is never editable: two spellings of one namespace root would
@@ -516,9 +517,19 @@ class Peer(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     # The account that owns this peering. Every peer has an owner because the handle it reserves is a
     # claim on the shared prefix namespace, and #141's owner-or-admin rule is what decides who may
-    # change it; the remote side gets its own synthetic tenant account at the handshake (#129 §3),
-    # which is a *different* account and deliberately not this one.
+    # change it; the remote side gets its own synthetic tenant account at the first federation-key
+    # mint (#1199, #129 §3), which is a *different* account and deliberately not this one.
     owner_id: int = Field(foreign_key="user.id", index=True)
+    # The synthetic tenant account the peer's traffic arrives under (#1199): `peer_<handle>`, owning
+    # no servers, created at the **first federation-key mint** rather than at the handshake — the
+    # ruling of 2026-12-29 (#1199 comment 39489) puts the mint on demand and out of band, so a peer
+    # that has handshook but never been given a key has no tenant row yet. NULL therefore means
+    # "no credential minted", which is every peer's state until an operator runs
+    # `POST /admin/api/v1/peers/{id}/federation-key`. The federation key itself is an ordinary
+    # `clientkey` row under this account, and the tenant reaches the peer's models through
+    # `share_scope=specific` grants on the pseudo-server — the ownership keying #129 §3 names and
+    # `proxy/eligibility.py` already reads, so no routing code changes.
+    tenant_user_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     handle: str
     # Free-text label (#207's precedent): decoration beside the handle, never an addressing key.
     display_name: str | None = None

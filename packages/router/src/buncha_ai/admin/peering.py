@@ -17,9 +17,10 @@ Three rules the routes hold:
 * **HTTPS only.** #1177 is direct peering; NAT traversal is its own ticket (#1178), so a peer must be
   reachable at a plain address, and the address is judged by the same SSRF guard a direct-mode engine
   URL is (#284) rather than by a looser rule for a friendlier object.
-* **An owner re-points, an administrator pauses.** Changing a peer's base URL or minting its peering
-  code decides *where this router's traffic and trust go*, so it is the owner's act alone — the
-  #822 rule that no surface mints a credential as another account, applied to a peering code. An
+* **An owner re-points, an administrator pauses.** Changing a peer's base URL, minting its peering
+  code, or minting its federation key decides *where this router's traffic and trust go*, so it is
+  the owner's act alone — the #822 rule that no surface mints a credential as another account,
+  applied to a peering code and to the federation key minted under the peer's tenant. An
   administrator may pause and delete, which narrows, and may not resume, which widens (#141).
   ``active`` is the handshake's state, so a resume is accepted only for a peer that has already
   proved its key: an edit cannot move an unverified row into the state the catalog trusts (§3).
@@ -32,6 +33,7 @@ flash.
 """
 from __future__ import annotations
 
+import secrets
 from datetime import timedelta
 from urllib.parse import urlparse
 
@@ -41,15 +43,26 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from ..auth.account_state import admin_authority_holds
 from ..auth.deps import require_active_account, require_user
-from ..auth.tokens import hash_token
+from ..auth.keys import evict_user_keys
+from ..auth.tokens import generate_client_key, hash_token, key_prefix
 from ..config import get_settings
 from ..db import session_scope
-from ..models import Peer, PeerState, User, utcnow
+from ..models import (
+    ClientKey,
+    KeyPriority,
+    Peer,
+    PeerState,
+    ServerUser,
+    ShareScope,
+    User,
+    utcnow,
+)
 from ..names import SLUG_HINT, is_slug
 from ..peering.catalog import (
     PeerCatalogConflict,
     cut_peer_queue,
     ensure_peer_server,
+    peer_server_row,
     remove_peer_server,
     set_peer_server_state,
     sync_peer_server,
@@ -57,6 +70,7 @@ from ..peering.catalog import (
 from ..peering.handshake import HandshakeRefusal, dial_peer, store_remote_code
 from ..peering.identity import key_fingerprint, load_identity
 from ..proxy.ssrf import validate_engine_url
+from ..schemas.admin import KeyCreated
 from ..schemas.peering import (
     InstanceIdentityOut,
     PeerCreate,
@@ -65,8 +79,10 @@ from ..schemas.peering import (
     PeerRemoteCodeIn,
     PeerUpdate,
 )
-from ..security import new_token
-from .name_checks import server_name_taken
+from ..security import hash_password_async, new_token
+from .cascade import deactivate_user
+from .keys import _to_out
+from .name_checks import server_name_taken, username_taken
 from .row_id import RowId
 
 router = APIRouter(prefix="/admin/api/v1/peers", tags=["peering"])
@@ -123,6 +139,27 @@ NOT_VERIFIED = (
 NOT_OWNER_HANDSHAKE = (
     "Only the owner can store a peer's peering code or start a handshake: both decide who this router "
     "trusts and what identity it shows them"
+)
+# Minting a federation key hands the other router a credential into *this* account's advertised
+# models, so it is the widening act #141 reserves for the owner — the same family as re-pointing and
+# minting the peering code, and for the same #822 reason: a credential is created by the account's
+# own operator, out of band, never by a dial from the other side.
+NOT_OWNER_FEDERATION_KEY = (
+    "Only the owner can mint a peer's federation key: it hands the other router a credential into "
+    "this account's advertised models"
+)
+# The mint needs somewhere to route: the tenant's grant lands on the pseudo-server, and a peer that
+# has not handshook has none (§3's rule that an unverified peer routes nothing).
+NOT_ACTIVE_FOR_KEY = (
+    "A federation key can only be minted for an active peer: complete the handshake first, because "
+    "the key's grant lands on the peer's pseudo-server and an unverified peer has none"
+)
+# The synthetic tenant's name is pinned by the ruling (`peer_<handle>`, #1199 comment 39489), so a
+# live account holding that spelling is a refusal rather than something to route around: the fix is
+# to remove the squatter or invite the peer under a different handle.
+TENANT_NAME_TAKEN = (
+    "A local account already uses the name this peer's tenant needs (peer_<handle>). Remove that "
+    "account, or invite the peer under a different handle"
 )
 
 
@@ -253,7 +290,7 @@ async def invite_peer(
 async def edit_peer(
     db: AsyncSession, row: Peer, *, actor: User, display_name: str | None,
     base_url: str | None, state: PeerState | None,
-) -> tuple[Peer, tuple[int | None, bool] | None]:
+) -> tuple[Peer, tuple[int | None, bool] | None, int | None]:
     """Apply an operator's edit, and say what the queue owes after the commit.
 
     Shared by the REST `PATCH` and the console page (#1203) because these are the three rules a page
@@ -269,11 +306,14 @@ async def edit_peer(
     in before the pause widens nothing that had been proved: it re-opens the handshake, it does not
     complete one.
 
-    Returns the row, and `(server_id, enabled)` when a pause or resume really flipped the peer's
+    Returns the row, `(server_id, enabled)` when a pause or resume really flipped the peer's
     pseudo-server — the caller must commit before `cut_peer_queue` runs, which is why this hands the
-    target back rather than cutting a queue that a refused write never moved.
+    target back rather than cutting a queue that a refused write never moved — and the tenant user
+    id whose cached principals the caller must drop **after** its commit when a pause darkened the
+    peer's federation key (#1199; `None` on every other edit).
     """
     mine = row.owner_id == actor.id
+    tenant_evict: int | None = None
     if state is not None and state != row.state:
         if state is PeerState.paused:
             pass
@@ -290,6 +330,20 @@ async def edit_peer(
         else:
             raise HTTPException(400, STATE_HINT)
         row.state = state
+        # #1199: a paused peer's credential follows the peer's state, the way #406's rule does for
+        # the queue. Pausing deactivates the tenant so its federation keys answer `401` at the door
+        # instead of aging out of a cache; the eviction is the caller's after its commit, for the
+        # window #959 fixed. Resuming reactivates, and needs no eviction: a refused key is never
+        # cached, so the next lookup is already honest. A tombstoned tenant (the peer was deleted
+        # and the account cascade ran) is left dead — resume reopens the federation, it does not
+        # resurrect an erased account.
+        if row.tenant_user_id is not None:
+            tenant = await db.get(User, row.tenant_user_id)
+            if tenant is not None and tenant.deleted_at is None:
+                tenant.is_active = state is not PeerState.paused
+                db.add(tenant)
+                if state is PeerState.paused:
+                    tenant_evict = tenant.id
     # A trailing slash is not part of the address — `create_peer` strips one, so the stored value never
     # has it (#1177 §3). Comparing the stripped spelling is what makes an echo an echo (#243): an
     # administrator renaming a foreign peer's label used to be refused `403` for re-sending its URL with
@@ -324,15 +378,26 @@ async def edit_peer(
         await sync_peer_server(db, row, server)
     # Read before the commit: the commit expires the object, and an async session cannot lazy-load it
     # here. The cut is the queue's side of the switch, so it happens once the write has landed.
-    return row, (server.id, server.enabled) if server is not None and moved else None
+    return (
+        row,
+        (server.id, server.enabled) if server is not None and moved else None,
+        tenant_evict,
+    )
 
 
-async def revoke_peer(db: AsyncSession, row: Peer) -> None:
+async def revoke_peer(db: AsyncSession, row: Peer) -> int | None:
     """Tombstone a relationship and destroy both codes and the outstanding nonce.
 
     The REST `DELETE` and the page's revoke button share this: a tombstoned federation must not still
     be dialable in either direction, and the catalog row goes through the ordinary server tombstone so
     request history keeps its attribution while the federated ids leave the wire.
+
+    The peer's tenant account goes through the one account cascade (#168) with it: #1199's ruling
+    says deleting a peer revokes whatever credential that peer holds, and `deactivate_user` is the
+    cascade that revokes keys, drops grants and tombstones the account — renaming it, so the tenant
+    name frees for a re-invite while the row keeps its request-log attribution. Returns the tenant's
+    user id when one existed, so the caller can drop its cached principals **after** its commit
+    (#959's ordering); `None` when the peer never minted a key.
     """
     row.deleted_at = utcnow()
     row.peering_code_hash = None
@@ -342,6 +407,12 @@ async def revoke_peer(db: AsyncSession, row: Peer) -> None:
     row.challenge_issued_at = None
     db.add(row)
     await remove_peer_server(db, row)
+    tenant_id = row.tenant_user_id
+    if tenant_id is not None:
+        tenant = await db.get(User, tenant_id)
+        if tenant is not None and tenant.deleted_at is None:
+            await deactivate_user(db, tenant.id)
+    return tenant_id
 
 
 async def rotate_code(db: AsyncSession, *, row: Peer, actor: User) -> tuple[Peer, str]:
@@ -401,6 +472,114 @@ async def begin_handshake(db: AsyncSession, *, row: Peer, actor: User) -> Peer:
         raise HTTPException(exc.status, exc.message) from exc
     db.add(row)
     return row
+
+
+def tenant_username(handle: str) -> str:
+    """The synthetic account a peer's traffic arrives under (#1199's ruling, #129 §3).
+
+    Pinned by the ruling rather than chosen per mint, so a peer's keys, grants and ledger rows
+    stay recognisable as one tenant across mints, and the name is self-describing on the Users and
+    Keys pages: an administrator seeing `peer_box-a` knows which federation it belongs to. The
+    handle is already checked slug-legal at invite, and `peer_` + slug is slug-legal too, so the
+    name cannot collide with the prefix namespace in a way `eligibility.py` resolves differently.
+    """
+    return f"peer_{handle}"
+
+
+async def ensure_tenant_user(db: AsyncSession, row: Peer) -> User:
+    """The peer's tenant account, created at the **first mint** and reused after that (#1199).
+
+    Created here rather than at the handshake because the ruling puts the mint on demand and out of
+    band (#1199 comment 39489): a peer that has handshook but has never been given a key has no
+    credential to attribute, so it has no tenant row. An existing tenant is reused — a second mint
+    adds a key under the same account, which is what lets an operator rotate the credential the way
+    any key is rotated (mint a new one, revoke the old) without a second identity.
+
+    A tombstoned tenant is *not* reused: deleting the peer tombstones the account through the one
+    cascade (#168), which renames it, so the name is free for a re-invite and the old row keeps its
+    request-log attribution. A live account squatting on the name is a refusal, not a rename: the
+    ruling pins `peer_<handle>`, and #822's rule is that a credential is created by the account's
+    own operator — not by whatever spelling happened to be free.
+    """
+    if row.tenant_user_id is not None:
+        existing = await db.get(User, row.tenant_user_id)
+        if existing is not None and existing.deleted_at is None:
+            return existing
+    name = tenant_username(row.handle)
+    if await username_taken(db, name):
+        raise HTTPException(409, TENANT_NAME_TAKEN)
+    tenant = User(
+        username=name,
+        email=None,
+        # A well-formed but unknown hash — the same unusable password a tombstone carries. The
+        # account exists to own a federation key, never to sign in: its surface is the proxy door
+        # and this mint route, and a password nobody holds keeps both true.
+        password_hash=await hash_password_async(secrets.token_urlsafe(24)),
+        is_admin=False,
+        is_active=True,
+    )
+    db.add(tenant)
+    await db.flush()  # the id is what the grant and the Peer row point at
+    row.tenant_user_id = tenant.id
+    db.add(row)
+    return tenant
+
+
+async def mint_federation_key(
+    db: AsyncSession, *, row: Peer, actor: User,
+) -> tuple[ClientKey, str]:
+    """Mint the credential a peer's router presents at this router's `/v1`, shown once (#1199).
+
+    The inbound half of federation: stage 1's scope item 5, ruled into this stage on 2026-12-29
+    (#1199 comment 39489) — the tenant account is created here under `peer_<handle>`, the key is
+    minted under it at `medium` priority (the rung a hand-minted key gets; the `anonymous` rung is
+    ruled out for peers), and the value is shown on this one response and stored only as SHA-256,
+    exactly like the peering code and every other client key.
+
+    The mechanism is data, not routing code: the tenant reaches the pseudo-server through the
+    `share_scope=specific` grant #129 §3 names, and `proxy/eligibility.py` already reads that
+    envelope — so this repairs the scope if the row predates the grant (#1199 shipped after some
+    pseudo-servers existed, under the default `owner` scope where a grant would be dead) and adds
+    the grant, and nothing in the request path changes. The owner keeps routing either way: the
+    owner is exempt from the scope checks, so this widens nobody but the tenant.
+    """
+    if row.owner_id != actor.id:
+        raise HTTPException(403, NOT_OWNER_FEDERATION_KEY)
+    if row.state is not PeerState.active:
+        raise HTTPException(409, NOT_ACTIVE_FOR_KEY)
+    server = await peer_server_row(db, row.id or 0)
+    if server is None:
+        # The repair door `edit_peer` has for the same gap: a peer verified before its row existed.
+        try:
+            server = await ensure_peer_server(db, row)
+        except PeerCatalogConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+    if server.share_scope is not ShareScope.specific:
+        # A grant is consulted only under `specific` scope: under the default `owner` the owner
+        # check runs first and the tenant's row would be dead weight.
+        server.share_scope = ShareScope.specific
+        db.add(server)
+    tenant = await ensure_tenant_user(db, row)
+    granted = (
+        await db.exec(
+            select(ServerUser).where(
+                ServerUser.server_id == server.id, ServerUser.user_id == tenant.id
+            )
+        )
+    ).first()
+    if granted is None:
+        db.add(ServerUser(server_id=server.id or 0, user_id=tenant.id or 0))
+    raw = generate_client_key()
+    record = ClientKey(
+        user_id=tenant.id or 0,
+        name=f"federation:{row.handle}",
+        key_hash=hash_token(raw),
+        key_prefix=key_prefix(raw),
+        priority=KeyPriority.medium,
+        privacy_mode=False,  # the tenant's whole point is reaching servers it does not own
+    )
+    db.add(record)
+    return record, raw
 
 
 @router.get("", response_model=list[PeerOut])
@@ -464,11 +643,16 @@ async def update_peer(
     shares (#1203).
     """
     row = await live_peer(db, peer_id, user)
-    row, cut_target = await edit_peer(db, row, actor=user, display_name=body.display_name,
-                                      base_url=body.base_url, state=body.state)
+    row, cut_target, tenant_evict = await edit_peer(
+        db, row, actor=user, display_name=body.display_name,
+        base_url=body.base_url, state=body.state)
     await db.commit()
     if cut_target is not None:
         cut_peer_queue(cut_target[0] or 0, cut_target[1])
+    if tenant_evict is not None:
+        # #1199: the pause deactivated the tenant, and its cached principals must go after the
+        # commit — the ordering #959 fixed for every deactivation surface.
+        evict_user_keys(tenant_evict)
     await db.refresh(row)
     return peer_view(row)
 
@@ -505,10 +689,17 @@ async def delete_peer(
     with it through the ordinary server tombstone (§16.8), so the federated model rows, the share grants
     and the dial credential are dropped while the request history keeps its attribution: a dead
     federation must not still be routable under a handle that has just been released for reuse.
+
+    The peer's tenant account and the federation key minted under it go with it too (#1199's ruling:
+    deleting a peer revokes whatever credential that peer holds) — through the one account cascade, so
+    the keys are revoked and the account tombstoned rather than deleted, and the tenant name frees for
+    a re-invite.
     """
     row = await live_peer(db, peer_id, user)
-    await revoke_peer(db, row)
+    tenant_id = await revoke_peer(db, row)
     await db.commit()
+    if tenant_id is not None:
+        evict_user_keys(tenant_id)
 
 
 @router.post("/{peer_id}/remote-code", response_model=PeerOut)
@@ -548,6 +739,33 @@ async def start_handshake(
     await db.commit()
     await db.refresh(row)
     return peer_view(row)
+
+
+@router.post("/{peer_id}/federation-key", response_model=KeyCreated, status_code=201)
+async def create_federation_key(
+    peer_id: RowId,
+    user: User = Depends(require_active_account),
+    db: AsyncSession = Depends(session_scope),
+) -> KeyCreated:
+    """Mint the credential this peer's router presents at our `/v1` — shown once (#1199).
+
+    The inbound half of federation (#1177 scope item 5, ruled into stage 1 on 2026-12-29): a
+    synthetic tenant account `peer_<handle>` owning no servers, and an ordinary client key minted
+    under it at `medium` priority. The key is handed over the way the peering code is — this
+    response is the only place the value exists — and the peer's router carries it as a bearer at
+    the proxy door like any other caller's key.
+
+    Owner-only, and only for an `active` peer: minting hands the other router a credential into
+    this account's advertised models, which is the widening #141 reserves for the owner, and the
+    key's grant lands on the pseudo-server an unverified peer does not have. Deleting the peer
+    revokes the credential with it, and pausing darkens it while the federation is dark (#406's
+    rule, applied to the tenant).
+    """
+    record, raw = await mint_federation_key(
+        db, row=await live_peer(db, peer_id, user), actor=user)
+    await db.commit()
+    await db.refresh(record)
+    return KeyCreated(**_to_out(record).model_dump(), key=raw)
 
 
 # ------------------------------------------------------------------ this router's own identity (#1193)

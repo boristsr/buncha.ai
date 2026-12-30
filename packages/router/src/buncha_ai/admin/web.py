@@ -31,7 +31,7 @@ from ..auth.account_state import (
 from ..auth.csrf import get_csrf_token, set_csrf_cookie, validate_csrf
 from ..auth.deps import get_current_user
 from ..auth.flash import clear_flash, peek_flash, set_flash
-from ..auth.keys import KeyPrincipal, evict_client_key
+from ..auth.keys import KeyPrincipal, evict_client_key, evict_user_keys
 from ..auth.session_epoch import bump_session_epoch, current_epoch
 from ..auth.sessions import clear_session_cookie, set_session_cookie
 from ..auth.tokens import (
@@ -7806,9 +7806,11 @@ async def peers_edit(
         return await _redirect(request, "/peers", category="error",
                                message="Nothing to change: set the label or the address.")
     try:
-        row, cut_target = await edit_peer(db, await live_peer(db, peer_id, user),
-                                          actor=user, display_name=label,
-                                          base_url=address, state=None)
+        # `state=None` never moves a tenant, so the third element is always None here; the unpack
+        # matches `edit_peer`'s shape anyway rather than a second signature to keep in step.
+        row, cut_target, _tenant_evict = await edit_peer(db, await live_peer(db, peer_id, user),
+                                                         actor=user, display_name=label,
+                                                         base_url=address, state=None)
     except HTTPException as exc:
         return await _redirect(request, "/peers", category="error", message=str(exc.detail))
     await db.commit()
@@ -7847,14 +7849,18 @@ async def peers_set_state(
         return await _redirect(request, "/peers", category="error",
                                message="peer state: Field required")
     try:
-        row, cut_target = await edit_peer(db, await live_peer(db, peer_id, user),
-                                          actor=user, display_name=None,
-                                          base_url=None, state=choice)
+        row, cut_target, tenant_evict = await edit_peer(db, await live_peer(db, peer_id, user),
+                                                        actor=user, display_name=None,
+                                                        base_url=None, state=choice)
     except HTTPException as exc:
         return await _redirect(request, "/peers", category="error", message=str(exc.detail))
     await db.commit()
     if cut_target is not None:
         cut_peer_queue(cut_target[0] or 0, cut_target[1])
+    if tenant_evict is not None:
+        # #1199: pausing deactivated the tenant, and its cached principals must go after the commit
+        # — the ordering #959 fixed for every deactivation surface.
+        evict_user_keys(tenant_evict)
     if row.state is PeerState.paused:
         sentence = f"Peer {row.handle} paused. Its models are out of rotation."
     elif row.state is PeerState.active:
@@ -7976,8 +7982,12 @@ async def peers_delete(
     except HTTPException as exc:
         return await _redirect(request, "/peers", category="error", message=str(exc.detail))
     handle = row.handle
-    await revoke_peer(db, row)
+    tenant_id = await revoke_peer(db, row)
     await db.commit()
+    if tenant_id is not None:
+        # #1199: the tenant's cached principals must go after the commit (#959's ordering), or the
+        # next request re-caches a key the cascade just revoked.
+        evict_user_keys(tenant_id)
     return await _redirect(
         request, "/peers", category="success",
         message=(f"Peer {handle} removed. Both peering codes are destroyed and the handle "

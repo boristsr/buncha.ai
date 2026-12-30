@@ -265,8 +265,10 @@ WATCHED: dict[str, tuple[str, ...]] = {
     "channel": (None,),
     # #1177's peer invite. `peering_code_hash` is watched because minting a code for someone else's
     # peer is the failure #822 refuses: a stranger's rotated code would let their router finish the
-    # handshake as this account's peer.
-    "peer": ("handle", "display_name", "base_url", "state", "peering_code_hash", "deleted_at"),
+    # handshake as this account's peer. `tenant_user_id` joins the watch with #1199's mint: a
+    # stranger's refused mint must not have linked a tenant account to this peer's row.
+    "peer": ("handle", "display_name", "base_url", "state", "peering_code_hash", "tenant_user_id",
+             "deleted_at"),
     # #1203's page rows drive their own invite. `remote_code_enc` joins the watch here because the page
     # is the surface where an operator pastes the other router's code: a stranger's refused paste must
     # leave the stored envelope alone, not overwrite whose secret this row holds.

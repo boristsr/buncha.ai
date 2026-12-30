@@ -127,6 +127,13 @@ SWEEP: list[dict] = [
     {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/remote-code", "kind": "rest",
      "owner": 200, "stranger": (404, "not_found"),
      "body": {"code": "peer-code-from-their-router"}},
+    # The federation-key mint (#1199): a write handing another router a credential into this
+    # account's advertised models is the widening #141 reserves for the owner, and #822's rule
+    # applied to the inbound half. The fixture peer never handshook (`invited`), so the owner's
+    # mint is refused by the route's own gate (`409`, not active) before a credential exists —
+    # the stranger never reaches that gate at all, and the 404 says so without confirming the row.
+    {"method": "POST", "path": "/admin/api/v1/peers/{peer_id}/federation-key", "kind": "rest",
+     "owner": 409, "stranger": (404, "not_found"), "body": None},
     {"method": "DELETE", "path": "/admin/api/v1/peers/{peer_id}", "kind": "rest",
      "owner": 204, "stranger": (404, "not_found"), "body": None},
 
