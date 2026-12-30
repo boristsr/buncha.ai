@@ -236,7 +236,7 @@ _shutdown = live_uvicorn.stop
 
 def _stub_engine(model: str, hits: list[float], *, first_byte_s: float = 0.0,
                  chunks: int = 0, chunk_gap_s: float = 0.0, fail: bool = False,
-                 fail_after: int | None = None) -> FastAPI:
+                 fail_after: int | None = None, first_hit: asyncio.Event | None = None) -> FastAPI:
     """A box that is slow in exactly one of the two ways that matter here.
 
     `first_byte_s` is the wait before the status line and headers exist: the wait #616 bounds, because
@@ -245,7 +245,8 @@ def _stub_engine(model: str, hits: list[float], *, first_byte_s: float = 0.0,
     walk take a second candidate; `fail_after=N` answers the first N asks normally, which is how a test
     gets a machine **warm** before tightening a ceiling on it — #103's warm gate is otherwise the one
     unknown in an attempt's timing, and it is the difference between the walk stopping between
-    candidates and stopping just after the gate.
+    candidates and stopping just after the gate. `first_hit` is set when the first ask lands, so a test
+    can wait for "the box holds this caller" as a fact instead of racing it (#1234).
     """
     app = FastAPI(openapi_url=None)
 
@@ -256,6 +257,8 @@ def _stub_engine(model: str, hits: list[float], *, first_byte_s: float = 0.0,
     @app.post("/v1/chat/completions")
     async def _chat(request: Request):
         hits.append(time.monotonic())
+        if first_hit is not None:
+            first_hit.set()
         body = await request.json()
         if fail and (fail_after is None or len(hits) > fail_after):
             return JSONResponse(
@@ -292,13 +295,17 @@ class _Fleet:
         self.max_concurrent = max_concurrent
         self.model = f"pat-{uuid.uuid4().hex[:8]}"
         self.hits: dict[str, list[float]] = {name: [] for name, _spec in boxes}
+        # Same loop as the engines (live_uvicorn.start serves them as tasks), so an Event set by a stub
+        # on its first ask is a safe "the box holds this caller" signal for a test to await (#1234).
+        self.first_hits: dict[str, asyncio.Event] = {name: asyncio.Event() for name, _spec in boxes}
         self.server_ids: dict[str, int] = {}
         self._pairs: list = []
 
     async def boot(self) -> None:
         port_counts: dict[str, int] = {}
         for name, spec in self.boxes:
-            live = await _start(_stub_engine(self.model, self.hits[name], **spec))
+            live = await _start(_stub_engine(self.model, self.hits[name],
+                                             first_hit=self.first_hits[name], **spec))
             self._pairs.append(live)
             port_counts[name] = live.port
         self.router = await _start(router_app)
@@ -476,12 +483,20 @@ async def test_the_ceiling_is_handed_to_the_queue_as_well_as_to_the_attempt() ->
     The row is the queue's own shape: `server_id` NULL (#133), because no machine was ever asked, with
     the wait it ended in `queue_wait_ms` and no `Retry-After`, since the caller has just been told to stop
     waiting and a retry rejoins the line at the back (#642).
+
+    The two arrivals are serialized rather than raced (#1234): the claim is about a caller queuing
+    **behind a holder**, and when both `gather` for the one slot the non-streaming caller can win the
+    door race, be served in milliseconds and free the slot before the streaming caller's 0.3 s patience
+    expires — then both are served, the refusal never happens, and the wiring proof does not fire. Waiting
+    for the box's first hit makes "one holds, one queues" a fact instead of a coin flip.
     """
     boxes = [("slow", {"chunks": 9, "chunk_gap_s": 0.1})]
     async with _fleet(boxes, settings={"request_timeout_s": 0.3, "queue_wait_timeout_s": 5.0},
                       max_concurrent=1) as fleet:
-        served, refused = sorted(
-            await asyncio.gather(fleet.chat_raw(stream=True), fleet.chat_raw()), key=lambda r: r[0])
+        streamer = asyncio.create_task(fleet.chat_raw(stream=True))
+        await asyncio.wait_for(fleet.first_hits["slow"].wait(), 10.0)
+        queued = asyncio.create_task(fleet.chat_raw())
+        served, refused = sorted(await asyncio.gather(streamer, queued), key=lambda r: r[0])
     assert served[0] == 200, served
     status, body, waited, headers = refused
     assert status == 504 and "request_timeout" in body, refused
