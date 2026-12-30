@@ -803,3 +803,25 @@ def test_the_mirror_target_pushes_only_main_and_dev_and_never_prunes():
     assert set(re.findall(r":refs/heads/([A-Za-z0-9_.-]+)", command)) == {"main", "dev"}, command
     for forbidden in ("--all", "--prune", "--mirror", "*"):
         assert forbidden not in joined, f"mirror must not use {forbidden!r}: {lines}"
+
+
+def test_a_github_failure_annotation_property_escapes_the_nodeid(monkeypatch) -> None:
+    """#1238 review: workflow-command properties escape `:` and `,`; a nodeid contains `::`."""
+    import io
+    import sys
+    from types import SimpleNamespace
+
+    from conftest import _annotate_github_failure
+
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "__stdout__", buf)
+    crash = SimpleNamespace(message="assert 1 == 2\nmore", lineno=42)
+    report = SimpleNamespace(nodeid="tests/test_x.py::test_a[param,1]",
+                             longrepr=SimpleNamespace(reprcrash=crash))
+    _annotate_github_failure(report)
+    line = buf.getvalue().strip()
+    assert line.startswith("::error ")
+    props, sep, message = line[len("::error "):].partition("::")
+    assert sep == "::", "the only raw `::` is the command's property/message separator"
+    assert props == "file=tests/test_x.py,line=42,title=FAILED tests/test_x.py%3A%3Atest_a[param%2C1]"
+    assert message == "assert 1 == 2%0Amore"

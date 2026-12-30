@@ -312,7 +312,18 @@ _long_candidates: list[tuple[float, str]] = []
 # code 2" on the check run, so the failing test's name is buried in a log that needs elevated rights
 # to download. Active only under Actions, so a developer's local output is unchanged.
 def _github_escape(text: str) -> str:
+    """Workflow-command **data** escaping (the message after `::`)."""
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _github_escape_property(text: str) -> str:
+    """Workflow-command **property** escaping (`key=value` before `::`).
+
+    Same as data escaping plus `:` and `,` (`actions/core.escapeProperty`). A pytest nodeid always
+    contains `::` (`tests/x.py::test_y`) and parametrized ids can contain commas, so an unescaped
+    title would make the command parser end the property list at the wrong separator.
+    """
+    return _github_escape(text).replace(":", "%3A").replace(",", "%2C")
 
 
 def _annotate_github_failure(report) -> None:
@@ -324,8 +335,8 @@ def _annotate_github_failure(report) -> None:
     line = getattr(crash, "lineno", None) or 1
     title = f"FAILED {report.nodeid}"
     sys.__stdout__.write(
-        f"::error file={_github_escape(str(where))},line={int(line)},"
-        f"title={_github_escape(title)}::{_github_escape(message)}\n"
+        f"::error file={_github_escape_property(str(where))},line={int(line)},"
+        f"title={_github_escape_property(title)}::{_github_escape(message)}\n"
     )
     sys.__stdout__.flush()
 
