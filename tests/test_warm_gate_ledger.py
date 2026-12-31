@@ -388,7 +388,11 @@ SETTINGS_EPOCH_REVISION_FILE = "a7d3e5b8c2f4_settings_epoch.py"
 # #1230's deployment-wide notification channels extended the chain off the settings epoch and did not
 # move this pin — the same omission the note above records for #502 and #693 (#1238).
 DEPLOYMENT_CHANNELS_REVISION = "b8d2f4a6c9e1"
-HEAD_REVISION = DEPLOYMENT_CHANNELS_REVISION
+# #1199's peer tenant link: the nullable `peer.tenant_user_id` the federation-key mint anchors, with
+# its index. Off the deployment-channels head, and it moves the pin here.
+PEER_TENANT_USER_REVISION = "d3f8a1c6e9b2"
+PEER_TENANT_USER_REVISION_FILE = "d3f8a1c6e9b2_peer_tenant_user.py"
+HEAD_REVISION = PEER_TENANT_USER_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:

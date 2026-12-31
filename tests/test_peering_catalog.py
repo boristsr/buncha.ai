@@ -258,7 +258,11 @@ def test_a_verified_peer_gets_a_server_named_after_its_handle():
     assert server.allow_nested_router is True
     assert server.max_concurrent == 0, "the remote router decides its own admission (#697)"
     assert server.residency_enabled is False
-    assert server.share_scope is ShareScope.owner, "federated capacity is the inviter's to share"
+    # #1199: `specific`, because the tenant the peer's traffic arrives under reaches this row
+    # through a `ServerUser` grant, and a grant is consulted only under that scope. The inviter
+    # keeps routing either way — the owner is exempt from the scope checks — so this widens
+    # nobody but the tenant the mint anchors.
+    assert server.share_scope is ShareScope.specific
     assert server.owner_id == _user_id(ADMIN_USER)
 
 

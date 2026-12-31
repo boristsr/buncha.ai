@@ -1301,22 +1301,30 @@ shown once), `GET /admin/api/v1/peers/{peer_id}`, `PATCH /admin/api/v1/peers/{pe
 `POST /admin/api/v1/peers/{peer_id}/rotate-code` (shown once; supersedes the old code),
 `POST /admin/api/v1/peers/{peer_id}/remote-code` (stores the code *their* router minted for us; never
 echoed back), `POST /admin/api/v1/peers/{peer_id}/handshake` (dials them and records what it proved),
+`POST /admin/api/v1/peers/{peer_id}/federation-key` (shown once; mints the credential the peer's router
+presents at our `/v1` under the synthetic tenant `peer_<handle>`, at the `medium` rung — #1199),
 `DELETE /admin/api/v1/peers/{peer_id}` (204: tombstones the peer, releases its handle, destroys its
-code, and tombstones the server row its catalog lives in). A verified peer is therefore a server on the
+code, tombstones the server row its catalog lives in, and revokes the federation key minted under the
+tenant). A verified peer is therefore a server on the
 Servers page as well as a peer row here (#1177 part 3). `PATCH` takes `state` as `paused`,
 `active`, or `invited` — the last only to undo a pause on a peer that has never handshook,
-owner-only (#1204). Owner-or-admin, with the narrowing rule applied: an administrator may
+owner-only (#1204). Pausing also darkens the peer's federation key (the tenant is deactivated and its
+cached principals dropped, so the key answers `401` while the federation is dark); resuming reopens it
+(#1199, #406's rule applied to the account). Owner-or-admin, with the narrowing rule applied: an administrator may
 pause and delete but may
-not resume, re-point the address, mint a code, store their code, or start a handshake (#141, #822).
+not resume, re-point the address, mint a code, mint a federation key, store their code, or start a handshake (#141, #822).
 Their side dials `POST /peering/v1/challenge`, `POST /peering/v1/handshake` and
 `GET /peering/v1/catalog` (#1190, the hosted-models read its health cycle polls), which carry no admin
 credential at all. To read **this router's own** instance id, public key and fingerprint beside the
 peer's — the comparison `docs/peering.md` §8 asks both operators to make — use
-`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md). Every route here is
+`GET /admin/api/v1/peering/identity` (#1193). See [`docs/peering.md`](peering.md). Every peer route is
 also an MCP tool (#1201) — `list_peers`, `get_peer`, `create_peer`, `update_peer`, `rotate_peer_code`,
 `store_peer_code`, `handshake_peer`, `delete_peer` — so an agent holding one admin token can invite a
 router, paste its code, run the handshake and revoke the relationship without leaving the MCP surface
-([`docs/mcp.md`](mcp.md)). The peering code appears only in the create and rotate answers there too.
+([`docs/mcp.md`](mcp.md)) — with one deliberate exception: the federation-key
+mint is REST-only, because the ruling hands that credential over out of band the way the peering code
+is, by an operator's own act and no agent's (#1199). The peering code and the federation key appear only
+in their create answers there too.
 
 ### Client keys (`/keys`) — authenticate the `/v1` proxy
 - `POST /keys` `{name, priority(low|medium|high), privacy_mode}` → `KeyCreated` (includes the
@@ -1466,8 +1474,10 @@ handshake, the catalog, and what stage 2 adds (#1179) — and #1178's NAT traver
 why every peer must be reachable at a plain HTTPS address today.
 
 The peering code is an **invite secret, not a wire credential**: `/v1` resolves a bearer among this
-router's client keys and a peer has none there, so a peer holding our code is refused `401` and cannot
-route our models yet (#1198; **#1199** rules the credential that will, and at what queue priority).
+router's client keys and the peering code has no row there, so a peer holding our code is refused `401`.
+The credential the peer's router *may* present is the **federation key**, minted on demand under the
+peer's tenant account (#1199's ruling of 2026-12-29) — see `POST /peers/{peer_id}/federation-key` below
+and `docs/peering.md` §7.
 
 - `GET /peers` — the caller's own peers, oldest first; an administrator sees every account's.
 - `POST /peers` `{handle, base_url, display_name?}` → `201` `PeerCreated`, which carries
@@ -1509,11 +1519,26 @@ route our models yet (#1198; **#1199** rules the credential that will, and at wh
   when our own address is what was refused, `409` when a live server already answers to the handle and
   the peer therefore has no namespace to publish under. A verified answer opens the peer's server row in
   the same commit as the proof, so an `active` peer always has somewhere to route. Owner only.
+- `POST /peers/{peer_id}/federation-key` → `201` `KeyCreated`, the credential the peer's router presents
+  at our `/v1` — **shown once, ever** (#1199). The mint creates the synthetic tenant account
+  `peer_<handle>` at the first call and reuses it after (a second mint adds a key under the same
+  account, which is how the credential is rotated), mints an ordinary client key under it at the
+  `medium` rung, and anchors a `share_scope=specific` grant on the peer's pseudo-server, so the
+  federated ids resolve for the tenant while the tenant owns no servers of its own. Owner only, and
+  `409` unless the peer is `active`: the grant lands on a pseudo-server an unverified peer does not
+  have, and minting is the widening #141 reserves. `409` also when a live account already uses the
+  tenant's name — the ruling pins `peer_<handle>`, so the fix is removing the squatter or re-inviting
+  under a different handle. Pausing the peer deactivates the tenant (its keys answer `401` until
+  resume); deleting the peer revokes the key and tombstones the account through the one cascade.
+  REST-only by ruling: no MCP tool, no handshake mint — the value is handed over out of band the way
+  the peering code is.
 - `DELETE /peers/{peer_id}` (`204`) — tombstones. The handle becomes reusable, as a deleted server's
   name is, and both peering codes are destroyed rather than left stored: a dead relationship must not
   still be dialable in either direction. An outstanding nonce goes with them, and so does the peer's
   server row: tombstoned through the ordinary server path (§16.8), which drops its model rows, share
-  grants and dial credential while request history keeps its attribution.
+  grants and dial credential while request history keeps its attribution. The peer's tenant account and
+  its federation key go with it too (#1199): revoked and tombstoned through the one account cascade, so
+  the deleted relationship is not dialable on our `/v1` and the tenant name frees for a re-invite.
 
 **Own identity** (`/peering/identity`, #1193) — `GET /peering/identity` answers `instance_id`,
 `public_key`, `fingerprint` and `created_at`: what a peer sees when it handshakes with this box.
@@ -1526,8 +1551,9 @@ route, so the console and the door cannot print two different fingerprints for o
 
 **Ownership.** A foreign peer and a missing peer answer the same `404` (#141), administrators included.
 The narrowing rule decides the rest: pausing narrows and an administrator may do it; resuming widens,
-and so does re-pointing `base_url`, minting a peering code, storing the other router's code, or dialing
-it with this router's identity — those five are the owner's alone, for #822's reason that no surface
+and so does re-pointing `base_url`, minting a peering code, minting a federation key, storing the other
+router's code, or dialing
+it with this router's identity — those six are the owner's alone, for #822's reason that no surface
 mints a credential as another account, and because who this router trusts is not an administrator's call
 to make for someone else. A stranger's refused write leaves the row standing, which
 `test_cross_account_refusal.py` now checks for these six routes.
