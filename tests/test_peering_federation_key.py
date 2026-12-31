@@ -511,6 +511,42 @@ def test_the_mint_repairs_a_pseudo_server_that_predates_the_grant():
     assert _peer_server(peer_id).share_scope is ShareScope.specific
 
 
+def test_the_mint_preserves_an_explicit_all_scope(monkeypatch):
+    """The repair fires only on the `owner` default: an explicit `all` is never narrowed by a mint.
+
+    A pseudo-server whose operator set `share_scope = all` admitted every account to the peer's
+    federated models; a mint that quietly narrowed the row to `specific` would cut all of those
+    accounts off the moment the owner minted the peer's key. Under `all` the tenant already
+    reaches the models through the existing read envelope, so the mint leaves the scope alone and
+    the grant it adds is harmless there — the tenant still routes.
+    """
+    _clear()
+    handle = "all-peer"
+    peer_id, code = _invite(handle)
+    with _admin() as client:
+        _verify_through_the_door(client, peer_id, code)
+        server = _peer_server(peer_id)
+        assert server is not None
+        _seed_model(server.id, "their-box/llama-3")
+        _bring_online(server.id)
+
+        async def _open_the_scope() -> None:
+            async with get_session_factory()() as session:
+                row = await session.get(Server, server.id)
+                row.share_scope = ShareScope.all
+                session.add(row)
+                await session.commit()
+
+        asyncio.run(_open_the_scope())
+        body = _mint(client, peer_id)
+
+    assert _peer_server(peer_id).share_scope is ShareScope.all, "an explicit `all` survives the mint"
+
+    _engine_stub(monkeypatch)
+    response = _chat(body["key"], f"{handle}/their-box/llama-3")
+    assert response.status_code == 200, response.text
+
+
 # --------------------------------------------------------------------------- the credential follows the federation
 def test_pausing_darkens_the_key_and_resuming_reopens_it(monkeypatch):
     """#406's rule applied to the account: a paused federation's credential answers `401`.

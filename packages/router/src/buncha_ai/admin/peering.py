@@ -554,9 +554,12 @@ async def mint_federation_key(
             server = await ensure_peer_server(db, row)
         except PeerCatalogConflict as exc:
             raise HTTPException(409, str(exc)) from exc
-    if server.share_scope is not ShareScope.specific:
-        # A grant is consulted only under `specific` scope: under the default `owner` the owner
-        # check runs first and the tenant's row would be dead weight.
+    if server.share_scope is ShareScope.owner:
+        # The repair fires only on the pre-#1199 `owner` default, where a grant is dead weight:
+        # the owner check runs first and the tenant's row would never be consulted. An explicit
+        # `all` is preserved — narrowing it would cut every account that could already use the
+        # peer's federated models — and under `all` the tenant routes through the existing read
+        # envelope anyway, so the grant added below is harmless there. `specific` stands as is.
         server.share_scope = ShareScope.specific
         db.add(server)
     tenant = await ensure_tenant_user(db, row)
