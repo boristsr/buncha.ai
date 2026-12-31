@@ -23,10 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
 import aiosqlite
 
@@ -93,10 +94,10 @@ class EnqueueFacts:
     pushed_at: float | None = None
 
 
-class QueueBackend:
+class QueueBackend(Protocol):
     """The seam: `shared` says which world this is, the methods are the shared world's verbs.
 
-    A protocol in name — the two implementations are structurally checked by the hooks, which gate
+    A real `typing.Protocol` — the two implementations inherit it explicitly, and the hooks gate
     every call on `shared` and so never reach a method the in-process backend does not answer with
     a no-op. The method set is the lifecycle in order: reserve the fleet's cap, enqueue the row,
     award it (wherever a slot was freed), poll it (where the waiter waits), finish or drop it, and
@@ -182,6 +183,9 @@ class InProcessQueueBackend(QueueBackend):
     async def reclaim_dead_workers(self, *, stale_after_s: float = NODE_STALE_S) -> int:
         return 0
 
+    async def close(self) -> None:
+        return None
+
 
 class SqliteQueueBackend(QueueBackend):
     """The shared mode: the queue as rows, one dedicated connection, explicit transactions.
@@ -235,7 +239,7 @@ class SqliteQueueBackend(QueueBackend):
             self._conn = None
 
     @asynccontextmanager
-    async def _tx(self) -> AsyncIterator[aiosqlite.Cursor]:
+    async def _tx(self) -> AsyncGenerator[aiosqlite.Cursor]:
         """One `BEGIN IMMEDIATE` transaction, serialised against this backend's own tasks."""
         async with self._lock:
             conn = await self._db()
