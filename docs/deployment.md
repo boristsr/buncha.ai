@@ -957,16 +957,25 @@ What breaks under N workers:
   futures; slot counters admit up to N × `max_concurrent` on one engine; the single-model gate is
   per worker; warmth, residency, conversation identity, last-used and route-gap memory are
   per-process; connection pins are durable but buffered; scores are read at boot only; a tunnel
-  agent's WebSocket lives in one worker, so another cannot route to that server.
+  agent's WebSocket lives in one worker, so another cannot route to that server. The fleet queue's
+  shared-mode backend (#1176 stage 3, `routing/queue_backend.py`) now exists — `queueentry` and
+  `slotreserve` rows, reserve-before-grab, award-on-release — but it is dormant groundwork: this
+  refusal stays up, so it is never selected in production, and what it must settle before the
+  guard lifts is the cross-process slot accounting listed in `SqliteQueueBackend`'s docstring (a
+  granted waiter's slot return, the local-dispatch-versus-row-award race, the shared `queue_full`
+  depth).
 * **SQLite has one writer and N × 40 connections.** Every pool is per-worker while the writer stays
   one; `:memory:` is a different empty database in each process.
 
 Keep one replica and use a front proxy or a single process for throughput; Path B/C multi-worker work
-is #1176, whose first two stages have landed: a `workernode` registry naming every live process, a
+is #1176, whose first three stages have landed: a `workernode` registry naming every live process, a
 `leaderlease` row per fleet loop (`health`, `metrics`, `retention`, `notify`, `engine-keys`, `prewarm`),
-so those six run in exactly one worker however many are live, and a `settingsepoch` stamp every worker
+so those six run in exactly one worker however many are live, a `settingsepoch` stamp every worker
 follows on its own 2 s tick, so a Save is the settings of every worker and not only of the one that took
-the POST. `GET /admin/api/v1/workers` shows all of it (`docs/admin-api.md` § *Which workers are serving*).
+the POST, and the fleet queue's backend seam (#1176 stage 3, `routing/queue_backend.py`) with its shared
+`queueentry` / `slotreserve` rows — built and tested, but dormant while this refusal stands, because
+`choose_backend` still selects the in-process no-op in every production boot. `GET /admin/api/v1/workers`
+shows all of it (`docs/admin-api.md` § *Which workers are serving*).
 The guards and admission state above are why the boot refusal stays until that ticket's later stages give
 them a shared home. Two caches are bounded across
 processes already: admission's read-set since #839 (a `cacheepoch` row bumps in the same transaction and

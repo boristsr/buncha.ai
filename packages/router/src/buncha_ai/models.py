@@ -2109,6 +2109,86 @@ class LeaderLease(SQLModel, table=True):
     heartbeat_at: datetime = Field(default_factory=utcnow)
 
 
+class QueueEntryRow(SQLModel, table=True):
+    """One waiting waiter as a fleet-wide row (#1176 stage 3, #1219's ruled option 1).
+
+    #1176 item 3 moves the fleet queue's authority behind a `QueueBackend`: with one worker the
+    in-process `WaitQueue` stays the queue (and `InProcessQueueBackend` is that choice, with no
+    polling and no round-trip); with several, waiting entries and awards become rows so a waiter on
+    one worker can be awarded a slot freed on another. This table is the shared mode's half of that
+    sentence. It is dormant until #985's boot guard is lifted — `MULTI_WORKER_SUPPORTED` is still
+    `False`, so a second worker refuses to start and this table stays empty in production — and the
+    acceptance bar for the stage is that one worker behaves identically with the backend installed.
+
+    The ordering columns are #1219's follow-on B1: every mechanic the in-process heap orders by is a
+    column here, and the award is one `ORDER BY` over them rather than a Python comparison no other
+    worker can run. `ladder_band` and `owner_flag` are #386's ladder key computed at enqueue (the
+    scheduler owns `owner_id`, SQL cannot), `enqueue_time` is wall-clock because the in-process
+    field is a per-process monotonic reading that means nothing to another worker, and `seq` keeps
+    its place as the within-instant tiebreak it has always been. `stand_until`/`stand_server_id`
+    carry #473's residency hold: a hold owed **here** excludes the row from this machine's award,
+    and a hold owed elsewhere does not (#497 — the other machine has nothing resident to wait for).
+    `allowed` is #315's candidate list as a comma-joined id list, empty meaning no rule was
+    recorded, which `_may_award` reads as "admitted against this machine or not at all".
+
+    `state` is the award's whole vocabulary: `waiting` until one atomic `UPDATE` (#1219's follow-on
+    C) flips the top-ranked eligible row to `granted` and names the machine that freed the slot,
+    then the awarded waiter's own poll removes its row. A waiter whose worker dies leaves a row
+    behind exactly like a crashed process leaves a heartbeat behind — `workernode` says who is
+    still alive, and the reclamation pass takes the dead worker's rows with it.
+    """
+
+    __tablename__ = "queueentry"
+    id: int | None = Field(default=None, primary_key=True)
+    worker_id: str = Field(index=True)
+    server_id: int
+    model: str = ""
+    family: str = ""
+    # #386's ladder key, in the order the award orders by: band, then the owner flag, then rank.
+    rank: int
+    ladder_band: int
+    owner_flag: int
+    enqueue_time: float
+    seq: int
+    # #513's displacement evidence, and #473's hold: when this row was last pushed back (if ever),
+    # and the hold's outer bound on the machine it binds. NULL means never pushed / no hold owed.
+    pushed_at: float | None = None
+    stand_until: float | None = None
+    stand_server_id: int | None = None
+    # #315's candidate list, comma-joined; "" is the recorded-no-rule case, not an empty choice.
+    allowed: str = ""
+    user_id: int | None = None
+    key_id: int | None = None
+    conv_id: str | None = None
+    state: str = "waiting"
+    granted_by: int = 0
+    granted_at: float | None = None
+
+
+class SlotReserve(SQLModel, table=True):
+    """One worker's held share of one machine's fleet cap (#1176 stage 3, #1219's option 1).
+
+    The ruling's division: per-worker in-process counters stay authoritative for **local** headroom,
+    while the rows decide the **fleet** cap. A grab in shared mode is an awaited atomic reserve
+    here — one row per (machine, worker), the fleet total being the sum over a machine's rows — so
+    two workers cannot between them take a machine's last slot, and the check-then-take cannot be
+    split by a context switch because it runs inside one `BEGIN IMMEDIATE` transaction.
+
+    Rows are per worker rather than one counter per machine for the same reason `workernode` is a
+    registry rather than a count: a worker killed with SIGKILL holds units nobody will ever give
+    back, and a per-worker row is a unit the reclamation pass can take back the moment the registry
+    says its holder is dead. `max_concurrent` is the machine's ceiling mirrored at reserve time so
+    a reader of the table can see the cap the sum was measured against without a second join.
+    """
+
+    __tablename__ = "slotreserve"
+    server_id: int = Field(primary_key=True)
+    worker_id: str = Field(primary_key=True)
+    count: int = 0
+    max_concurrent: int = 0
+    updated_at: float = 0.0
+
+
 class CacheEpoch(SQLModel, table=True):
     """How many times a write has changed what admission answers (#839). One row, always.
 

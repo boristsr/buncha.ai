@@ -60,7 +60,7 @@ import asyncio
 import itertools
 import math
 import time
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Coroutine
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -77,6 +77,7 @@ from ..proxy.errors import OpenAIAPIError, QueueDepthRefusal
 from .metrics import metrics_registry
 from .patience import RequestPatience
 from .priority import ladder_band
+from .queue_backend import EnqueueFacts, QueueBackend, get_queue_backend
 from .shared_backlog import (
     REASON_FAMILY,
     REASON_MODEL_BATCH,
@@ -102,6 +103,31 @@ from .startability import (
 log = get_logger("scheduler")
 
 _seq = itertools.count()
+
+# #1176 stage 3: the shared mode's detached tasks — a release's award pass and a waiting row's
+# retirement — held by reference for their whole life the way `routing/warmth.py` holds its verdict
+# writes: the event loop keeps only weak references to tasks, so a detached task nobody holds can be
+# collected before its first step ever runs.
+_shared_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_shared(coro: Coroutine[Any, Any, None]) -> None:
+    """Run `coro` as a detached task, or drop it when there is no loop to run it on.
+
+    The shared-mode passes sit behind doors that cannot await them: `ServerScheduler.release` is
+    synchronous, and a wait's row retirement runs in a `finally` that must not wait on a database
+    round-trip inside a cancellation. Warmth's verdict writes established the shape — a running loop
+    or nothing happens (a synchronous harness schedules no pass, and the rows it left wait for the
+    next pass that has a loop), and the module-level set holds the task so it cannot be collected
+    mid-flight.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(coro)
+    _shared_tasks.add(task)
+    task.add_done_callback(_shared_tasks.discard)
 
 
 @dataclass
@@ -931,6 +957,48 @@ class ServerScheduler:
         if self.current_model not in self.active_by_model:
             self.current_model = next(iter(self.active_by_model), None)
         self._dispatch_next()
+        self._shared_release_pass()
+
+    def _shared_release_pass(self) -> None:
+        """#1176 stage 3: the shared mode's award pass behind this synchronous release.
+
+        #1219's option 1 kept the four sync doors synchronous, so the pass a release owes the fleet's
+        rows runs as a detached task instead: give this worker's reserve unit of this machine's cap
+        back, and — while this machine still has room — run the ruling's one atomic `UPDATE`
+        (follow-on C) so a waiter parked on another worker's line can take the freed slot. This
+        machine's own line was served first by the synchronous `_dispatch_next` above; the pass is
+        what reaches across the process boundary. `reclaim_dead_workers` rides along unconditionally:
+        a SIGKILLed worker's rows and reserve units are taken back by whoever releases next, two
+        indexed DELETEs against the registry #1176 stage 1 already keeps.
+        """
+        backend = get_queue_backend()
+        if backend is None or not backend.shared:
+            return
+        _spawn_shared(self._release_pass(backend))
+
+    async def _release_pass(self, backend: QueueBackend) -> None:
+        await backend.release_reserve(self.server_id)
+        # #406: a machine a person switched off awards nothing, exactly as the dispatch above it.
+        if not self.not_serving and (self.unlimited or self.active < self.max_concurrent):
+            held = self.quiet_models() | set(self.guard_holds())
+            busy: tuple[str, ...] = ()
+            award = True
+            if self.single_model_mode and self.active_by_model:
+                # #98's model gate, inside the award rather than beside it: a single-model server
+                # mid-flight frees its slot to waiters for an in-flight model only, and a model
+                # with a probe in flight or a ping-pong hold is not one. When every in-flight
+                # model is excluded the dispatch above would award nothing either, so this pass
+                # awards nothing either — an empty `busy` would open the gate to every model,
+                # which is the one thing #98 forbids.
+                busy = tuple(m for m in self._active_model_order()
+                             if m not in self.probing and m not in held)
+                award = bool(busy)
+            if award:
+                await backend.award_next(self.server_id, busy=busy, blocked=tuple(held))
+        # Opportunistic reclamation rides along: a SIGKILLed worker's rows and reserve units are
+        # taken back by whoever releases next — two indexed DELETEs against the registry #1176
+        # stage 1 already keeps.
+        await backend.reclaim_dead_workers()
 
     def _owner_flag(self, user_id: int | None) -> int:
         """0 for the server owner's waiter, 1 for everyone else — SPEC-P1's one-rung lift.
@@ -2209,6 +2277,106 @@ class StartableElsewhere(Exception):
         self.server_id = server_id
 
 
+def _row_facts(sched: ServerScheduler, entry: QueueEntry) -> EnqueueFacts:
+    """The scheduler's facts for this waiter's shared-mode row (#1176 stage 3).
+
+    Two conversions happen here because the row must mean the same thing to another worker:
+
+    * The ladder key is computed by the machine that owns the facts — #386's band from the rank, the
+      owner flag from `user_id` against this server's `owner_id` — and stored as columns, so the
+      award's one `ORDER BY` (#1219 follow-on B1) can rank this row against rows whose machines'
+      Python is not looking at them.
+    * The arrival is wall clock. The in-process `enqueue_time` is a per-process monotonic reading (a
+      stand's arrival or `time.monotonic()`), and a tiebreak that means nothing across a process
+      boundary is not a tiebreak: the offset between the two clocks is subtracted once, here, so the
+      row carries the same instant the heap does, in a unit another worker can compare.
+
+    `pushed_at` stays None: #513's displacement re-queues a victim in place, and rewriting the row's
+    ordering columns when a heap entry's place changes is one of the cross-process residuals
+    `SqliteQueueBackend`'s docstring disclaims until the guard lifts.
+    """
+    stand = entry.stand
+    owed = stand is not None and not stand.open
+    return EnqueueFacts(
+        server_id=entry.server_id,
+        model=entry.model,
+        family=entry.family,
+        rank=entry.rank,
+        ladder_band=ladder_band(entry.rank),
+        owner_flag=sched._owner_flag(entry.user_id),
+        enqueue_time=time.time() - (time.monotonic() - entry.enqueue_time),
+        seq=entry.seq,
+        allowed=entry.allowed,
+        user_id=entry.user_id,
+        key_id=entry.key_id,
+        conv_id=entry.conv_id,
+        # #473's hold excludes the row from the machine it binds and no other (#497), so the award's
+        # SQL compares the same figure the heap's `_stand_owed` would — and a stand already open at
+        # enqueue excludes nothing, exactly as it excludes nothing in the heap.
+        stand_until=(time.time() + (stand.until - time.monotonic()) if owed else None),
+        stand_server_id=stand.server_id if owed else None,
+    )
+
+
+async def _watch_row(backend: QueueBackend, row_id: int, entry: QueueEntry) -> None:
+    """#1176 stage 3: the shared mode's ~50 ms look at one waiter's row, while it waits.
+
+    This is the award path #1219's option 1 gave shared mode instead of rewriting the four sync
+    doors: whoever frees a slot runs one atomic `UPDATE` over the waiting rows (the freeing
+    machine's release pass), and the awarded waiter's own worker sees the flip here and performs
+    the grant in this process — the same mechanics `_dispatch_next` runs for a local grant, in the
+    same order: occupy on the machine that freed the slot, name it as the granter, wake a #572
+    stand the award moved off, uncount the machine that parked the waiter, resolve the future. The
+    row's retirement is the waiter's own `finally`, state-guarded so it cannot fight this pass.
+
+    The loop ends three ways: the row is gone (dropped, finished, or reclaimed with its worker);
+    the grant is mirrored and `finish_award` removes the row this waiter now holds; or the wait
+    ends under the look — a local grant, a refusal, a cancellation — in which case the row is left
+    for that `finally` to retire, and occupying now would double-count. A grant naming a machine
+    whose scheduler is gone from this process is not mirrored: the award is lost, the waiter's own
+    patience ends the wait, and the granted row dies with it in the retirement.
+    """
+    while not entry.future.done():
+        await asyncio.sleep(backend.poll_s)
+        row = await backend.poll_award(row_id)
+        if row is None or row.state != "granted":
+            continue
+        if entry.future.done():
+            # The wait ended under this look; the row is the `finally`'s to retire.
+            return
+        granter = scheduler_registry.peek(row.granted_by)
+        if granter is None:
+            return
+        granter._occupy(row.model, row.family, row.user_id)
+        entry.granted_by = row.granted_by
+        stand = entry.stand
+        if (stand is not None and not stand.open
+                and stand.server_id != row.granted_by):
+            # #572 (SPEC-H4): the award moved this waiter off the machine its hold binds, and a
+            # hold belongs to the box that dispatches — name the instant it may leave and wake
+            # its hold-await, exactly as `_dispatch_next` does for a local grant.
+            stand.granted_elsewhere_at = time.monotonic()
+            if stand.wake is not None:
+                stand.wake.set()
+        granter._unpark(entry)
+        if not entry.future.done():
+            entry.future.set_result(True)
+        await backend.finish_award(row_id)
+        return
+
+
+async def _retire_row(backend: QueueBackend, row_id: int) -> None:
+    """Take this waiter's row out of the fleet's queue, whichever state it is in.
+
+    Both verbs are state-guarded — `drop_if_waiting` removes a row still `waiting`, `finish_award`
+    a row already `granted` — so calling them in this order retires the row exactly once no matter
+    what a concurrent award pass did a moment earlier. Detached from the wait's `finally` on
+    purpose: the wait is over, and its cleanup must not run inside a cancellation.
+    """
+    await backend.drop_if_waiting(row_id)
+    await backend.finish_award(row_id)
+
+
 async def acquire_slot(
     server: Server, user_id: int | None, rank: int, model: str = "", family: str = "",
     disconnect_check: Callable[[], Awaitable[bool]] | None = None,
@@ -2328,8 +2496,22 @@ async def acquire_slot(
     """
     settings = get_settings()
     sched = scheduler_registry.get(server)
-    if stand is None and not must_queue and sched.try_acquire(model, family, rank=rank, user_id=user_id):
-        return Slot(sched, model, user_id=user_id)
+    if stand is None and not must_queue:
+        # #1176 stage 3 (#1219 option 1): in shared mode the grab is preceded by the fleet's awaited
+        # atomic reserve — one transaction that sums this machine's `slotreserve` rows across every
+        # worker and takes a unit only while the total is under the cap, so two workers cannot between
+        # them take the machine's last slot. The local grab itself is unchanged and stays the
+        # per-worker headroom truth (#1219's division: rows decide the fleet cap, in-process counters
+        # decide local headroom); with the in-process backend `shared` is False and this is the old
+        # three-word condition, which is the stage's acceptance bar. A queued waiter holds no fleet
+        # unit, so a reserve this grab does not spend goes straight back before the line is joined.
+        backend = get_queue_backend()
+        shared = backend is not None and backend.shared
+        if not shared or await backend.reserve(server.id, server.max_concurrent):
+            if sched.try_acquire(model, family, rank=rank, user_id=user_id):
+                return Slot(sched, model, user_id=user_id)
+            if shared:
+                await backend.release_reserve(server.id)
 
     # #876 (SPEC-Q2, ruled 2026-12-19): this machine cannot begin the request, and the walk says another
     # candidate it has not tried can. Step past rather than join the line.
@@ -2435,6 +2617,19 @@ async def acquire_slot(
     )
     entry.displaced = places_taken
     sched.enqueue(entry)
+    # #1176 stage 3: the shared mode's half of the queue — this waiter's row, so a slot freed on
+    # another worker's machine can award it (#1219 option 1: the rows carry the ordering mechanics
+    # as columns and the award is one `ORDER BY` + `UPDATE`; the in-process heap above stays the
+    # authority for this machine's own line). An entry the enqueue itself granted is not waiting and
+    # gets no row. The watcher is the shared mode's ~50 ms look at the row; the wait's retirement of
+    # it is in the `finally` below, state-guarded so it cannot fight a concurrent award.
+    backend = get_queue_backend()
+    row_id = 0
+    if backend is not None and backend.shared and not entry.future.done():
+        row_id = await backend.enqueue_entry(_row_facts(sched, entry))
+    watcher: asyncio.Task[None] | None = None
+    if row_id:
+        watcher = asyncio.create_task(_watch_row(backend, row_id, entry))
     poller: asyncio.Task[bool] | None = None
 
     def facts() -> QueueDisplacement | None:
@@ -2609,3 +2804,10 @@ async def acquire_slot(
     finally:
         if poller is not None:
             poller.cancel()
+        if watcher is not None:
+            watcher.cancel()
+        if row_id:
+            # The wait is over however it ended — served locally, awarded across the fleet, refused
+            # or cancelled — and its row goes with it. Both verbs are state-guarded, so the pair
+            # retires the row exactly once no matter which state a concurrent award left it in.
+            _spawn_shared(_retire_row(backend, row_id))

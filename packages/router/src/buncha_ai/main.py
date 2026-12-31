@@ -74,6 +74,11 @@ from .routing.log_writer import flush_logs, flush_pins, init_log_queue, log_writ
 from .routing.metrics import load_scores_from_db, metrics_snapshot_loop, snapshot_to_db
 from .routing.pins import pin_table
 from .routing.prewarm import prewarm_loop
+from .routing.queue_backend import (
+    choose_backend,
+    get_queue_backend,
+    install_queue_backend,
+)
 from .schema_gate import ensure_schema
 from .security_headers import SecurityHeaders
 from .settings_epoch import (
@@ -277,6 +282,13 @@ async def lifespan(app: FastAPI):
     except WorkerAlreadyRunningError as exc:
         log.error("worker_lease_refused", error=str(exc))
         raise
+    # #1176 stage 3: the fleet queue's backend, chosen from the same registry the claim above just
+    # stamped — one live worker is the in-process fast path (each scheduler's `WaitQueue` *is* the
+    # queue, and every shared-mode hook is gated on `shared`), more is the shared rows #1219 ruled.
+    # With #985's guard up the count cannot exceed one in production, so this selects the
+    # in-process backend at every boot today; the choice lives here so lifting the guard is a guard
+    # change and not a second design.
+    install_queue_backend(await choose_backend(worker_id))
     init_log_queue()
 
     # #1176 stage 1: claim the fleet-loop leases before yielding, so an operator who reads
@@ -401,6 +413,14 @@ async def lifespan(app: FastAPI):
         if not await release_worker_lease(worker_id):
             log.warning("worker_lease_release_skipped", worker_id=worker_id,
                         note="the row was already gone or owned by another worker")
+        # #1176 stage 3: close the fleet queue's backend connection. Shared mode only — the
+        # in-process backend holds nothing — and every task that could hold a shared pass in flight
+        # was cancelled and gathered above, so nothing is mid-statement on the connection being
+        # closed. Uninstalling after the close keeps a late straggler from using a closed one.
+        queue_backend = get_queue_backend()
+        if queue_backend is not None:
+            await queue_backend.close()
+            install_queue_backend(None)
     finally:
         # In a `finally` for the same reason as above: the pool is what holds this process's database
         # file, and a drain step that raised would otherwise leave it open past the lifespan for

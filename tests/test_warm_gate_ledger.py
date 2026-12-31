@@ -392,7 +392,12 @@ DEPLOYMENT_CHANNELS_REVISION = "b8d2f4a6c9e1"
 # its index. Off the deployment-channels head, and it moves the pin here.
 PEER_TENANT_USER_REVISION = "d3f8a1c6e9b2"
 PEER_TENANT_USER_REVISION_FILE = "d3f8a1c6e9b2_peer_tenant_user.py"
-HEAD_REVISION = PEER_TENANT_USER_REVISION
+# #1176 stage 3's fleet queue rows (#1219's ruled option 1): `queueentry` carries waiting waiters as
+# rows with the B1 ordering columns, `slotreserve` the per-worker shares of the fleet cap. Dormant
+# behind #985's guard until the guard-lift ticket; it moves the pin here.
+FLEET_QUEUE_REVISION = "e4a9c2f7b1d6"
+FLEET_QUEUE_REVISION_FILE = "e4a9c2f7b1d6_fleet_queue_rows.py"
+HEAD_REVISION = FLEET_QUEUE_REVISION
 
 
 def _login(client: TestClient, username: str = ADMIN_USER, password: str = ADMIN_PASS) -> None:
