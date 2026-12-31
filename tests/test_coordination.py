@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 from sqlmodel import select
+from structlog.testing import capture_logs
 
+from buncha_ai import coordination
 from buncha_ai.coordination import (
     NODE_STALE_S,
     claim_leadership,
@@ -276,6 +279,107 @@ def test_a_loop_that_finishes_gives_its_lease_back_and_is_not_restarted():
 
     asyncio.run(scenario())
     _clear()
+
+
+def test_a_failed_renewal_releases_the_lease_and_the_loop_resumes(monkeypatch):
+    """#1227 ruling B: a renewal that cannot be written is a lease that is lost.
+
+    The measured shape: a `VACUUM` holds the database's exclusive lock, a renewal lands inside that
+    window and raises after `busy_timeout`. Before the ruling that ended `run_as_leader` for the
+    process's lifetime while the lease stayed claimed — the release was reached only on the returned
+    path. Now the failure is reported, the loop stops, the lease is released, and the standby cadence
+    re-claims: the work resumes as soon as the database answers, and the re-claim re-stamps
+    `acquired_at`, which is how this test sees the release happen.
+    """
+    _clear()
+    ran = asyncio.Event()
+    stopped = asyncio.Event()
+    second = asyncio.Event()
+    park = asyncio.Event()
+
+    async def scenario() -> None:
+        real_renew = coordination.renew_leadership
+        failed_once = False
+
+        async def flaky_renew(name: str, holder: str, *, now=None):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise sqlite3.OperationalError("database is locked")
+            return await real_renew(name, holder, now=now)
+
+        async def loop() -> None:
+            (ran if not ran.is_set() else second).set()
+            try:
+                await park.wait()
+            except asyncio.CancelledError:
+                stopped.set()
+                raise
+
+        monkeypatch.setattr(coordination, "renew_leadership", flaky_renew)
+        task = asyncio.create_task(run_as_leader("health", "w1", loop,
+                                                 renew_s=0.05, ttl_s=1.0, standby_s=0.05))
+        await asyncio.wait_for(ran.wait(), 1.5)
+        before = (await leader_snapshot())[0]["acquired_at"]
+        await asyncio.wait_for(stopped.wait(), 1.5)  # the failed renewal stopped the loop…
+        await asyncio.wait_for(second.wait(), 1.5)   # …and the standby cadence resumed the work
+        after = (await leader_snapshot())[0]["acquired_at"]
+        assert after > before, (
+            "the lease was never released: the exception path must reach the release, not only "
+            "the returned path (#1227)")
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with capture_logs() as logs:
+        asyncio.run(scenario())
+    _clear()
+    failures = [e for e in logs if e.get("event") == "leader_renewal_failed"]
+    assert failures, "the failed renewal was swallowed; #1176 requires it reported"
+    assert "database is locked" in failures[0]["error"]
+
+
+def test_a_claim_that_cannot_reach_the_database_stays_on_standby(monkeypatch):
+    """#1227: the same lock hits the claim itself, and a claim must not end the task.
+
+    A standby worker's next claim — and the re-claim after a failed renewal — land on the same
+    `VACUUM` lock. Letting that raise would end the loop for the process's lifetime, which is the
+    bug the ruling removes on the renewal side; on the claim side the answer is the standby cadence:
+    report it (`leader_claim_failed`) and try again when the database answers.
+    """
+    _clear()
+    ran = asyncio.Event()
+    park = asyncio.Event()
+
+    async def scenario() -> None:
+        real_claim = coordination.claim_leadership
+        failed_once = False
+
+        async def flaky_claim(name: str, holder: str, **kwargs):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise sqlite3.OperationalError("database is locked")
+            return await real_claim(name, holder, **kwargs)
+
+        async def loop() -> None:
+            ran.set()
+            await park.wait()
+
+        monkeypatch.setattr(coordination, "claim_leadership", flaky_claim)
+        task = asyncio.create_task(run_as_leader("metrics", "w1", loop,
+                                                 renew_s=0.05, ttl_s=1.0, standby_s=0.05))
+        await asyncio.wait_for(ran.wait(), 1.5)  # the failed claim did not end the task
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    with capture_logs() as logs:
+        asyncio.run(scenario())
+    _clear()
+    failures = [e for e in logs if e.get("event") == "leader_claim_failed"]
+    assert failures, "the failed claim was swallowed; #1176 requires it reported"
+    assert "database is locked" in failures[0]["error"]
 
 
 # --------------------------------------------------------------------------- the operator read

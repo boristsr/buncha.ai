@@ -1935,6 +1935,13 @@ module can test.
   metrics snapshot, the worker row, and the engine dispose. `dispose_engine()` sits in a `finally` for the
   same reason — a pool left open keeps the database file held past the process, and a WAL fold by the next
   reader then reports busy over a reader nobody owns.
+* **A failed leader-lease renewal is a lost lease, not a dead loop** (#1227). A renewal that cannot be
+  written — `database is locked` after `busy_timeout` expires during a `VACUUM` — stops the loop, releases
+  the lease (the exception path reaches the release, not only the returned path) and falls back to the
+  standby cadence, so the work resumes as soon as the database answers and the released lease goes to
+  whoever can run it rather than aging out over a TTL. The failure is logged (`leader_renewal_failed`)
+  rather than swallowed; a claim that cannot reach the database — the same lock hits a standby worker's
+  next claim — is reported (`leader_claim_failed`) and retried on the same cadence.
 * **Request bodies are bounded on every surface, not only on `/v1`** (#258). The proxy cap
   (`max_request_body_bytes`, tightened to `anonymous_max_request_body_bytes` for keyless traffic) is
   enforced in the one function every `/v1` door uses, so the Responses-API relay routes are covered as well
