@@ -36,6 +36,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlmodel import select
+from structlog.testing import capture_logs
 
 from buncha_ai.db import get_session_factory
 from buncha_ai.main import app
@@ -56,6 +57,7 @@ from buncha_ai.peering.catalog import (
     CATALOG_SIGNATURE_HEADER,
     CATALOG_TIMESTAMP_HEADER,
     CATALOG_UNAUTHENTICATED,
+    HEALTH_CAUSE_PEER_CATALOG,
 )
 from buncha_ai.peering.identity import CATALOG_SKEW, catalog_request_message, challenge_message
 from buncha_ai.proxy import transport, upstream_clients
@@ -416,6 +418,26 @@ def _stored_ids(server_id: int) -> list[str]:
     return asyncio.run(_go())
 
 
+def _live_ids(server_id: int) -> list[str]:
+    """The ids the peer currently *holds*: tombstoned rows keep their attribution, not their routing."""
+    async def _go() -> list[str]:
+        async with get_session_factory()() as session:
+            return sorted(row.model_id for row in (await session.exec(
+                select(ServerModel).where(
+                    ServerModel.server_id == server_id,
+                    ServerModel.deleted_at.is_(None)))).all())
+
+    return asyncio.run(_go())
+
+
+def _server_status(server_id: int) -> ServerStatus:
+    async def _go() -> ServerStatus:
+        async with get_session_factory()() as session:
+            return (await session.get(Server, server_id)).status
+
+    return asyncio.run(_go())
+
+
 def test_the_pull_reads_the_catalog_door_and_stores_only_its_answer(monkeypatch) -> None:
     """The depth-1 rule enforced on the writing side: the federated id on the wire never lands.
 
@@ -442,8 +464,8 @@ def test_a_peer_whose_door_does_not_answer_ingests_nothing(monkeypatch) -> None:
     """No fallback to `/v1/models`, because the only easier answer is the wrong one.
 
     A peer behind the release that added the door answers `404`. Reading its wire listing there would
-    federate whatever that router relays, so the probe fails instead: no model rows, and the health
-    loop degrades the row the same way it degrades a machine that stopped answering.
+    federate whatever that router relays, so the probe fails instead: no model rows, and the row reads
+    degraded with the cause naming the peer's catalog (#1191's verdict, measured below).
     """
     _clear()
     _peer_connected("old-partner")
@@ -453,6 +475,59 @@ def test_a_peer_whose_door_does_not_answer_ingests_nothing(monkeypatch) -> None:
     assert asyncio.run(discover_server(server.id or 0)) is False
     assert _stored_ids(server.id or 0) == [], (
         "a peer without the door federates nothing until it is upgraded")
+
+
+def test_a_refused_door_tombstones_the_models_and_names_its_cause(monkeypatch) -> None:
+    """#1191's ruling A: fail closed is a verdict on the row, not just an empty ingestion.
+
+    The ids in the row came from a catalog the door used to answer. When the door stops answering,
+    the verdict tombstones them — a peer whose router is behind the release must hold nothing, not
+    the last list it could read — and the row reads degraded with the cause naming the peer's
+    catalog rather than the probe count, because the fix is an upgrade on the other side.
+    """
+    _clear()
+    _peer_connected("stale-partner")
+    server = _peer_row("stale-partner")
+
+    _peer_router_stub(monkeypatch)  # the door answers: the peer ingests first
+    assert asyncio.run(discover_server(server.id or 0)) is True
+    assert _live_ids(server.id or 0) == ["box-a/llama-3", "box-b/qwen-3"]
+
+    _peer_router_stub(monkeypatch, door_status=404)  # the peer's router is behind the door
+    with capture_logs() as logs:
+        assert asyncio.run(discover_server(server.id or 0)) is False
+
+    assert _live_ids(server.id or 0) == [], "fail closed: the peer holds no models"
+    assert _stored_ids(server.id or 0) == ["box-a/llama-3", "box-b/qwen-3"], (
+        "tombstoned, not deleted: the request ledger keeps its attribution (#88)")
+    flips = [e for e in logs if e.get("event") == "server_health_changed"]
+    assert flips and flips[-1]["new_status"] == "degraded", flips
+    assert flips[-1]["cause"] == HEALTH_CAUSE_PEER_CATALOG
+    assert flips[-1]["http_status"] == 404
+    assert _server_status(server.id or 0) is ServerStatus.degraded
+
+
+def test_a_peer_that_upgrades_regains_its_models_on_the_next_cycle(monkeypatch) -> None:
+    """Fail closed is not a one-way door: the first cycle the door answers re-ingests (#88).
+
+    The upgrade story option B was weighed against is the operator watching this row come back on its
+    own — the tombstoned ids reappear live and the peer routes again without a second change here.
+    """
+    _clear()
+    _peer_connected("upgrader")
+    server = _peer_row("upgrader")
+
+    _peer_router_stub(monkeypatch)
+    assert asyncio.run(discover_server(server.id or 0)) is True
+    _peer_router_stub(monkeypatch, door_status=404)
+    assert asyncio.run(discover_server(server.id or 0)) is False
+    assert _server_status(server.id or 0) is ServerStatus.degraded
+
+    _peer_router_stub(monkeypatch)  # the peer upgraded: the door answers again
+    assert asyncio.run(discover_server(server.id or 0)) is True
+    assert _live_ids(server.id or 0) == ["box-a/llama-3", "box-b/qwen-3"], (
+        "a tombstoned row that reappears is live again (#88)")
+    assert _server_status(server.id or 0) is ServerStatus.online
 
 
 # ------------------------------------------------------------------------ whose machines
